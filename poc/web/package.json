@@ -1,0 +1,23 @@
+{
+  "name": "pika-pi-review-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "@kobalte/core": "0.13.14",
+    "@shikijs/langs": "4.6.0",
+    "@shikijs/themes": "4.6.0",
+    "shiki": "4.6.0",
+    "simple-icons": "16.39.0",
+    "solid-js": "1.9.20"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vite-plugin-solid": "2.11.17"
+  },
+  "packageManager": "yarn@4.14.1"
+}

@@ -1,0 +1,32 @@
+:root {
+  --canvas: #f6f4ee;
+  --surface: #ffffff;
+  --surface-subtle: #f0f1ea;
+  --surface-hover: #f7f8f2;
+  --text: #202a26;
+  --muted: #53635b;
+  --line: #dce2d8;
+  --line-control: #aab9ae;
+  --accent: #205748;
+  --accent-hover: #164438;
+  --accent-soft: #dfede5;
+  --accent-soft-hover: #d2e5d9;
+  --on-accent: #ffffff;
+  --focus: #327d64;
+  --sidebar: #202a26;
+  --sidebar-text: #f0f5ef;
+  --sidebar-muted: #b7c9be;
+  --sidebar-hover: #34453d;
+  --waiting-bg: #f5ebcf;
+  --waiting-text: #694c13;
+  --active-bg: #e4edf7;
+  --active-text: #254f78;
+  --success-bg: #dfede5;
+  --success-text: #205748;
+  --danger-bg: #f8e7e2;
+  --danger-text: #8c3026;
+  --control-size: 44px;
+  --radius-control: 7px;
+  --radius-panel: 10px;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}

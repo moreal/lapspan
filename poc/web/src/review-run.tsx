@@ -1,0 +1,246 @@
+import { For, Show } from "solid-js";
+import { errorMessage, phases, type Evidence, type Run } from "./api";
+import { CodeBlock, languageForFile } from "./code-block";
+import { StatusLabel } from "./data-table";
+import { entityLink, sessionLink } from "./routes";
+import { RunMetrics } from "./run-metrics";
+
+const stageLabels = {
+  queued: "Queued",
+  delegated: "Delegated",
+  reviewed: "Reviewed",
+  completed: "Completed",
+  failed: "Failed",
+  error: "Failed",
+  cancelled: "Cancelled",
+};
+
+const stageDescriptions = {
+  queued: "Submission saved",
+  delegated: "Reviewer tasks assigned",
+  reviewed: "Worker reports received",
+  completed: "Final findings available",
+};
+
+function profileLabel(profile: string): string {
+  if (profile === "correctness") return "Correctness";
+  if (profile === "tests") return "Tests";
+  return profile;
+}
+
+function CodeEvidence(props: { item: Evidence }) {
+  return (
+    <div class="evidence">
+      <CodeBlock source={props.item.evidence} language={languageForFile(props.item.file)} label={`${props.item.file}:${props.item.line}`} />
+    </div>
+  );
+}
+
+function RunProgress(props: { run: Run }) {
+  const phaseIndex = () => phases.findIndex((phase) => phase === props.run.phase);
+  const assignments = () => props.run.plan?.actions?.filter((action) => action.type === "delegate") ?? [];
+  const lastFinished = () => phaseIndex() >= 0
+    ? phaseIndex() - 1
+    : props.run.results?.length ? 2 : assignments().length ? 1 : 0;
+
+  return (
+    <>
+      <div class="status-row">
+        <StatusLabel phase={props.run.phase} label={stageLabels[props.run.phase]} />
+        <code class="run-id" title={props.run.id}>{props.run.id}</code>
+      </div>
+      <div class="entity-links run-links">
+        <a href={entityLink("runs", { issue: props.run.issueId ?? props.run.id })}>Issue runs</a>
+        <a href={sessionLink(props.run.id)}>Run sessions</a>
+        <Show when={props.run.plan?.sessionId}>
+          {(id) => <a href={sessionLink(props.run.id, id())}>Planning</a>}
+        </Show>
+        <Show when={props.run.finalTurn?.sessionId}>
+          {(id) => <a href={sessionLink(props.run.id, id())}>Synthesis</a>}
+        </Show>
+      </div>
+      <Show when={props.run.phase === "failed" || props.run.phase === "error"}>
+        <p class="error" role="alert">{errorMessage(props.run.error, "This review run failed.")}</p>
+      </Show>
+      <ol class="steps">
+        <For each={phases}>{(phase, index) =>
+          <li data-state={index() <= lastFinished() ? "done" : index() === phaseIndex() ? "current" : "pending"}
+              aria-current={index() === phaseIndex() ? "step" : undefined}>
+            <span class="step-marker" aria-hidden="true" />
+            <div>
+              <strong>{stageLabels[phase]}</strong>
+              <span>{stageDescriptions[phase]}</span>
+            </div>
+          </li>
+        }</For>
+      </ol>
+      <Show when={props.run.results?.length || assignments().length}>
+        <div class="workers">
+          <h3>Reviewers</h3>
+          <Show when={props.run.results?.length} fallback={
+            <For each={assignments()}>{(assignment) =>
+              <div class="worker">
+                <strong>{profileLabel(assignment.profile ?? "Reviewer")}</strong>
+                <span>{assignment.scope}</span>
+              </div>
+            }</For>
+          }>
+            <For each={props.run.results}>{(worker) =>
+              <div class="worker">
+                <strong><a href={entityLink("profiles", { profile: worker.result.report.profile })}>{profileLabel(worker.result.report.profile)}</a></strong>
+                <dl>
+                  <dt>Device</dt><dd><a href={entityLink("devices", { device: worker.deviceId })}>{worker.deviceId}</a></dd>
+                  <dt>Worker</dt><dd><a href={entityLink("workers", { device: worker.deviceId, worker: worker.workerId })}>{worker.workerId}</a></dd>
+                  <Show when={worker.result.sessionId}>
+                    <dt>Session</dt><dd><a href={sessionLink(props.run.id, worker.result.sessionId)}>Open conversation</a></dd>
+                  </Show>
+                  <dt>Attempt</dt><dd>{worker.attemptId}</dd>
+                </dl>
+              </div>
+            }</For>
+          </Show>
+        </div>
+      </Show>
+    </>
+  );
+}
+
+function ReviewReport(props: { run: Run }) {
+  const findings = () => props.run.review?.findings ?? [];
+  return (
+    <section class="card report" aria-labelledby="report-title">
+      <div class="card-header">
+        <div>
+          <h2 id="report-title">Review report</h2>
+          <p>Final findings and evidence from each reviewer.</p>
+        </div>
+        <span class="count">{findings().length} {findings().length === 1 ? "finding" : "findings"}</span>
+      </div>
+      <div class="report-content">
+        <dl class="metadata">
+          <Show when={props.run.requirements?.version}>
+            {(version) => <><dt>Requirements</dt><dd>v{version()}</dd></>}
+          </Show>
+          <dt>Base revision</dt><dd>{props.run.revision || "Unspecified"}</dd>
+          <dt>Patch SHA-256</dt><dd>{props.run.patchSha256}</dd>
+        </dl>
+        <div class="findings">
+          <For each={findings()} fallback={<p class="muted">The reviewers returned no findings.</p>}>
+            {(finding) => (
+              <article class="finding">
+                <h3>{finding.message}</h3>
+                <CodeEvidence item={finding} />
+              </article>
+            )}
+          </For>
+        </div>
+        <Show when={props.run.results?.length}>
+          <h3 class="evidence-title">Reviewer evidence</h3>
+          <div class="reviewer-evidence">
+            <For each={props.run.results}>{(worker) =>
+              <article>
+                <h4>{profileLabel(worker.result.report.profile)}</h4>
+                <For each={worker.result.report.evidence} fallback={<p class="muted">No changed lines to cite.</p>}>
+                  {(item) => <CodeEvidence item={item} />}
+                </For>
+              </article>
+            }</For>
+          </div>
+        </Show>
+      </div>
+    </section>
+  );
+}
+
+const implementationStages = {
+  queued: "Queued",
+  delegated: "Implementing and reviewing",
+  reviewed: "Approved for application",
+  completed: "Applied",
+  failed: "Stopped",
+  error: "Stopped",
+  cancelled: "Cancelled",
+};
+
+function ImplementationResult(props: { run: Run; error: string }) {
+  return (
+    <div class="run-report">
+      <section class="card" aria-labelledby="implementation-status">
+        <div class="card-header">
+          <h2 id="implementation-status">Implementation status</h2>
+          <span role="status"><StatusLabel phase={props.run.phase} label={implementationStages[props.run.phase]} /></span>
+        </div>
+        <div class="report-content">
+          <div class="entity-links">
+            <Show when={props.run.issueId}>{(id) => <a href={entityLink("issues", { issue: id() })}>Open issue</a>}</Show>
+            <Show when={props.run.implementationSessions?.length}><a href={sessionLink(props.run.id)}>Run sessions</a></Show>
+          </div>
+          <Show when={props.error || props.run.error}>
+            <p class="error" role="alert">{errorMessage(props.error || props.run.error, "Implementation stopped.")}</p>
+          </Show>
+          <Show when={props.run.implementationSummary}>{(summary) => <p class="implementation-summary">{summary()}</p>}</Show>
+        </div>
+      </section>
+      <Show when={props.run.implementationReviews?.length}>
+        <section class="card" aria-labelledby="implementation-reviews">
+          <div class="card-header"><h2 id="implementation-reviews">Independent reviews</h2></div>
+          <div class="report-content findings">
+            <For each={props.run.implementationReviews}>{(review) =>
+              <article class="finding">
+                <h3>{profileLabel(review.focus)} · {review.approved ? "Approved" : "Changes requested"}</h3>
+                <p class="implementation-summary">{review.reason}</p>
+              </article>
+            }</For>
+          </div>
+        </section>
+      </Show>
+      <Show when={props.run.resultDiff}>{(patch) =>
+        <section class="card" aria-labelledby="implementation-diff">
+          <div class="card-header"><h2 id="implementation-diff">Result diff</h2></div>
+          <div class="report-content">
+            <CodeBlock source={patch()} language="diff" label={props.run.patchSha256} />
+          </div>
+        </section>
+      }</Show>
+    </div>
+  );
+}
+
+export function ReviewRun(props: { run: Run | undefined; error: string }) {
+  return (
+    <>
+      <div class="page-heading">
+        <a class="back-link" href={entityLink("runs")}>‹ Run history</a>
+        <h1 tabindex={-1}>{props.run?.kind === "implementation" ? "Implementation run" : "Review run"}</h1>
+        <Show when={props.run?.prompt}>{(value) => <p class="run-prompt">{value()}</p>}</Show>
+      </div>
+      <Show when={props.run} fallback={
+        <div class="card run-placeholder">
+          <Show when={props.error} fallback={<p role="status">Loading review…</p>}>
+            <p class="error" role="alert">{props.error}</p>
+          </Show>
+        </div>
+      }>{(current) => <Show when={current().kind === "implementation"}
+        fallback={<div class="run-layout">
+        <section class="card progress" aria-labelledby="progress-title">
+          <div class="card-header"><h2 id="progress-title">Run progress</h2></div>
+          <div class="progress-content">
+            <span class="visually-hidden" role="status">{`Review ${stageLabels[current().phase]}`}</span>
+            <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
+            <RunProgress run={current()} />
+          </div>
+        </section>
+        <div class="run-report">
+          <Show when={current().phase === "completed"} fallback={
+            <section class="card run-placeholder" aria-labelledby="result-title">
+              <h2 id="result-title">Review report</h2><p>{current().phase === "failed" ? "The run ended before producing a report." : "The final report will appear here when the review completes."}</p>
+            </section>
+          }><ReviewReport run={current()} /></Show>
+          <RunMetrics run={current()} />
+        </div>
+      </div>}>
+        <ImplementationResult run={current()} error={props.error} />
+      </Show>}</Show>
+    </>
+  );
+}
