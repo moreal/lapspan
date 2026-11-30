@@ -8,7 +8,7 @@ import { IssueRefinement, type Draft, type Requirements } from "./issue-refineme
 
 export interface Issue {
   id: string; title: string; goal?: string; criteria?: string;
-  latestRunId: string | null; latestRunKind?: "implementation" | null; phase: string; runCount: number;
+  latestRunId: string | null; latestRunKind?: "implementation" | null; latestRunCommitSha?: string | null; phase: string; runCount: number;
   refinements?: Draft[];
   acceptedRequirements?: Requirements & { version: number };
   requirementVersions?: (Requirements & { version: number })[];
@@ -16,7 +16,7 @@ export interface Issue {
 
 export interface Inventory {
   issues: Issue[];
-  runs: { id: string; issueId: string; prompt: string; phase: string; revision: string; kind?: "implementation" | null }[];
+  runs: { id: string; issueId: string; prompt: string; phase: string; revision: string; kind?: "implementation" | null; commitSha?: string | null }[];
   devices: { id: string; latestRunId: string }[];
   profiles: {
     id: string; role: string; storePath: string; skills: string[]; tools: string[];
@@ -165,7 +165,7 @@ export function InventoryPanel(props: {
               <Show when={props.section === "issues"}>
                 <DataTable label={sections[props.section]} columns={columns[props.section]} numeric={["Runs"]}>
                   <For each={visible()?.issues} fallback={<tr><td colSpan={4}>No matching issues.</td></tr>}>{(issue) =>
-                    <tr><th scope="row"><a href={entityLink("issues", { issue: issue.id })}>{issue.title}</a></th><td><StatusLabel phase={issue.phase} kind={issue.latestRunKind} /></td><td class="numeric"><a href={entityLink("runs", { issue: issue.id })}>{issue.runCount}</a></td>
+                    <tr><th scope="row"><a href={entityLink("issues", { issue: issue.id })}>{issue.title}</a></th><td><StatusLabel phase={issue.phase} kind={issue.latestRunKind} commitSha={issue.latestRunCommitSha} /></td><td class="numeric"><a href={entityLink("runs", { issue: issue.id })}>{issue.runCount}</a></td>
                       <td class="inventory-actions">
                         <Show when={issue.latestRunId}>{(id) => <a href={runLink(id())}>Latest run</a>}</Show>
                         <button type="button" onClick={() => props.followUp(issue)}>Run issue</button></td></tr>
@@ -176,7 +176,7 @@ export function InventoryPanel(props: {
                 <DataTable label={sections[props.section]} columns={columns[props.section]}>
                   <For each={visible()?.runs} fallback={<tr><td colSpan={4}>No matching runs.</td></tr>}>{(run) =>
                     <tr><th scope="row"><a class="mono" href={runLink(run.id)}>{run.id}</a></th>
-                      <td>{run.prompt}<div class="entity-links"><a href={sessionLink(run.id)}>Sessions</a></div></td><td class="mono">{run.revision || "Unspecified"}</td><td><StatusLabel phase={run.phase} kind={run.kind} /></td></tr>
+                      <td>{run.prompt}<div class="entity-links"><a href={sessionLink(run.id)}>Sessions</a></div></td><td class="mono">{run.revision || "Unspecified"}</td><td><StatusLabel phase={run.phase} kind={run.kind} commitSha={run.commitSha} /></td></tr>
                   }</For>
                 </DataTable>
               </Show>
@@ -325,7 +325,7 @@ export function InventoryPanel(props: {
           <aside class="card issue-detail" aria-labelledby="issue-properties">
             <h2 id="issue-properties">Properties</h2>
             <dl class="issue-properties">
-              <div><dt>Status</dt><dd><StatusLabel phase={issue().phase} kind={issue().latestRunKind} /></dd></div>
+              <div><dt>Status</dt><dd><StatusLabel phase={issue().phase} kind={issue().latestRunKind} commitSha={issue().latestRunCommitSha} /></dd></div>
               <div><dt>Review runs</dt><dd>{issue().runCount}</dd></div>
             </dl>
             <button class="review-action" type="button" onClick={() => props.followUp(issue())}>Run issue</button>

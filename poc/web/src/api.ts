@@ -52,6 +52,7 @@ export interface Session {
 export interface Run {
   kind?: "implementation";
   resultDiff?: string;
+  commitSha?: string;
   implementationSummary?: string;
   implementationSessions?: (Session & { profile: string })[];
   implementationReviews?: { focus: string; approved: boolean; reason: string; patchSha256: string }[];

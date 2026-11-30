@@ -19,10 +19,13 @@ export function DataTable(props: {
   );
 }
 
-export function StatusLabel(props: { phase: string; label?: string; kind?: "implementation" | null }) {
+export function StatusLabel(props: { phase: string; label?: string; kind?: "implementation" | null; commitSha?: string | null }) {
   const label = () => {
     if (props.label) return props.label;
-    if (props.phase === "completed") return props.kind === "implementation" ? "Applied" : "Review completed";
+    if (props.phase === "completed") {
+      if (props.kind === "implementation") return props.commitSha ? "Applied" : "Completed";
+      return "Review completed";
+    }
     return props.phase;
   };
   return <span class="status-label" data-phase={props.phase}>{label()}</span>;

@@ -88,7 +88,7 @@ h1, h2, h3, h4 { margin: 0; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-  box-shadow: 0 1px 2px #20233b0b;
+  box-shadow: 0 1px 2px #2020200b;
 }
 
 .card-header {
@@ -183,7 +183,7 @@ button:disabled { cursor: wait; opacity: .65; }
   .file-button:not(:has(input:disabled)):hover { background: var(--surface-subtle); }
 }
 
-.error { color: var(--danger-text); font-size: 13px; overflow-wrap: anywhere; }
+.error { color: var(--error-text); font-size: 13px; overflow-wrap: anywhere; }
 .progress-content > .error { margin-bottom: 14px; }
 
 .empty-state {
@@ -352,7 +352,7 @@ button:disabled { cursor: wait; opacity: .65; }
 }
 .status-label[data-phase="queued"] { background: var(--waiting-bg); color: var(--waiting-text); }
 .status-label[data-phase="completed"] { background: var(--success-bg); color: var(--success-text); }
-.status-label[data-phase="failed"], .status-label[data-phase="error"] { background: var(--danger-bg); color: var(--danger-text); }
+.status-label[data-phase="failed"], .status-label[data-phase="error"] { background: var(--danger-bg); color: var(--on-danger); }
 .status-label[data-phase="delegated"], .status-label[data-phase="reviewed"] { background: var(--active-bg); color: var(--active-text); }
 .session-detail { scroll-margin-top: 1rem; }
 
@@ -388,20 +388,21 @@ button:disabled { cursor: wait; opacity: .65; }
 .code-block {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #283044;
+  border: 1px solid #303030;
   border-radius: 8px;
-  background: #0d1117;
-  color: #e6edf3;
+  background: #141414;
+  color: #ededed;
 }
 .code-label {
   padding: .55rem .8rem;
-  border-bottom: 1px solid #303744;
-  background: #161b26;
-  color: #c1c9db;
+  border-bottom: 1px solid #373737;
+  background: #1c1c1c;
+  color: #cdcdcd;
   font: 12px var(--mono);
   overflow-wrap: anywhere;
 }
 .code-block pre {
+  filter: grayscale(1);
   max-block-size: 28rem;
   padding: .75rem .8rem;
   overflow: auto;
@@ -409,7 +410,7 @@ button:disabled { cursor: wait; opacity: .65; }
   font-variant-ligatures: none;
   tab-size: 2;
 }
-.code-block pre:focus-visible { outline-offset: -2px; }
+.code-block pre:focus-visible { outline-color: #aaaaaa; outline-offset: -2px; }
 .profile-source .code-block { margin-top: .65rem; }
 .role-settings { margin-block: 1rem; }
 .role-settings h4 { margin: 0 0 .6rem; }

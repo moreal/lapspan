@@ -1,18 +1,18 @@
 import { Show } from "solid-js";
 import { siApple, siLinux, siNixos, siNodedotjs, siNpm, siPostgresql, siRust } from "simple-icons";
 
-type Brand = { name: string; color: string; path: string } | { name: "Pi"; color: string; glyph: "π" };
+type Brand = { name: string; path: string } | { name: "Pi"; glyph: "π" };
 
-const icon = (name: string, source: { hex: string; path: string }): Brand =>
-  ({ name, color: `#${source.hex}`, path: source.path });
+const icon = (name: string, source: { path: string }): Brand =>
+  ({ name, path: source.path });
 
 const node = icon("Node.js", siNodedotjs);
 const apple = icon("macOS", siApple);
 const linux = icon("Linux", siLinux);
 const names = new Map<string, Brand>([
   ["node", node], ["nodejs", node],
-  ["pi", { name: "Pi", color: "#4940aa", glyph: "π" }],
-  ["pisdk", { name: "Pi", color: "#4940aa", glyph: "π" }],
+  ["pi", { name: "Pi", glyph: "π" }],
+  ["pisdk", { name: "Pi", glyph: "π" }],
   ["darwin", apple], ["macos", apple], ["linux", linux],
   ["nix", icon("Nix", siNixos)], ["nixos", icon("NixOS", siNixos)],
   ["npm", icon("npm", siNpm)], ["rust", icon("Rust", siRust)],
@@ -34,7 +34,7 @@ export function RuntimeLogo(props: { name: string; value?: string }) {
     <Show when={brand()}>{(match) => {
       const current = match();
       return (
-        <span class="runtime-logo" data-brand={current.name} style={{ color: current.color }} aria-hidden="true">
+        <span class="runtime-logo" data-brand={current.name} aria-hidden="true">
           {"path" in current
             ? <svg viewBox="0 0 24 24"><path fill="currentColor" d={current.path} /></svg>
             : current.glyph}

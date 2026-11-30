@@ -79,6 +79,13 @@ impl App {
                 current = load(&self.database, id)?;
                 eprintln!("run {id}: {error}");
                 let phase = string(&current, "phase")?;
+                if current["kind"] == "implementation" && phase == "reviewed" {
+                    // Leave the run replayable when saving the application result fails.
+                    return Err(error);
+                }
+                if phase == "completed" || phase == "failed" {
+                    continue;
+                }
                 current["phase"] = json!("failed");
                 current["finishedAtMs"] = json!(unix_ms()?);
                 let message = if current["kind"] == "implementation" {
@@ -306,13 +313,13 @@ impl App {
             return Err("Expected an issue ID and instructions up to 16 KiB.".into());
         }
         let issue = self.saved_issue(&issue_id)?.ok_or("Issue not found.")?;
-        let (revision, project_key) = super::implementation::baseline()?;
+        let (revision, project_key, target_ref) = super::implementation::baseline()?;
         let id = sql(&self.database, "SELECT lower(hex(randomblob(16)));")?;
         let id = id.trim();
         let requirements = issue.get("acceptedRequirements").cloned().unwrap_or_else(
             || json!({"version":1,"goal":issue["goal"],"criteria":issue["criteria"]}),
         );
-        let run = json!({"id":id,"kind":"implementation","issueId":issue_id,"revision":revision,"projectKey":project_key,
+        let run = json!({"id":id,"kind":"implementation","issueId":issue_id,"revision":revision,"projectKey":project_key,"targetRef":target_ref,
             "patchSha256":"","prompt":prompt,"phase":"queued","requirements":requirements,"submittedAtMs":unix_ms()?});
         sql(
             &self.database,
@@ -452,6 +459,7 @@ impl App {
                 issue["latestRunId"] = json!(id);
                 issue["phase"] = run["phase"].clone();
                 issue["latestRunKind"] = run["kind"].clone();
+                issue["latestRunCommitSha"] = run["commitSha"].clone();
             }
             issue["runCount"] = json!(count + 1);
             if issue_id == id {
@@ -459,7 +467,7 @@ impl App {
             }
             runs.push(json!({
                 "id":id, "issueId":issue_id, "phase":run["phase"], "prompt":run["prompt"],
-                "revision":run["revision"]
+                "revision":run["revision"], "kind":run["kind"], "commitSha":run["commitSha"]
             }));
             for execution in run["implementationSessions"]
                 .as_array()

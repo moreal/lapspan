@@ -156,7 +156,7 @@ const implementationStages = {
   queued: "Queued",
   delegated: "Implementing and reviewing",
   reviewed: "Approved for application",
-  completed: "Applied",
+  completed: "Completed",
   failed: "Stopped",
   error: "Stopped",
   cancelled: "Cancelled",
@@ -168,7 +168,7 @@ function ImplementationResult(props: { run: Run; error: string }) {
       <section class="card" aria-labelledby="implementation-status">
         <div class="card-header">
           <h2 id="implementation-status">Implementation status</h2>
-          <span role="status"><StatusLabel phase={props.run.phase} label={implementationStages[props.run.phase]} /></span>
+          <span role="status"><StatusLabel phase={props.run.phase} kind="implementation" commitSha={props.run.commitSha} label={props.run.phase === "completed" ? undefined : implementationStages[props.run.phase]} /></span>
         </div>
         <div class="report-content">
           <div class="entity-links">
@@ -178,6 +178,9 @@ function ImplementationResult(props: { run: Run; error: string }) {
           <Show when={props.error || props.run.error}>
             <p class="error" role="alert">{errorMessage(props.error || props.run.error, "Implementation stopped.")}</p>
           </Show>
+          <Show when={props.run.commitSha}>{(sha) =>
+            <dl class="metadata"><dt>Commit SHA</dt><dd><code>{sha()}</code></dd></dl>
+          }</Show>
           <Show when={props.run.implementationSummary}>{(summary) => <p class="implementation-summary">{summary()}</p>}</Show>
         </div>
       </section>
