@@ -40,6 +40,12 @@ import time
 workload = Path(sys.argv[1])
 backend = sys.argv[2]
 kata = backend == "kata"
+try:
+    rounds = int(os.environ.get("PIKA_BENCH_ROUNDS", "5"))
+    if rounds < 1:
+        raise ValueError
+except ValueError:
+    raise SystemExit("PIKA_BENCH_ROUNDS must be a positive integer.") from None
 if kata:
     import tomllib
 
@@ -285,7 +291,7 @@ try:
             "--root", str(scope / "root"), "--state", str(scope / "state"), "--address", str(socket)], stdout=log, stderr=log)
     wait_for(lambda: ctr("version", check=False).returncode == 0, "Private containerd did not start")
     baseline = pss_kib(Path(f"/proc/{daemon.pid}"))
-    for run in range(1, 6):
+    for run in range(1, rounds + 1):
         sample = {"run": run, "single": measure(run, 1, template), "four": measure(run, 4, template)}
         samples.append(sample)
         print(json.dumps(sample), flush=True)

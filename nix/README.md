@@ -192,8 +192,28 @@ network device. Five rounds each start one microVM followed by four
 concurrent microVMs. Startup runs from launching Firecracker to the first
 guest serial marker. The guest runs the same tool probe as gVisor, then waits
 while the script samples the Firecracker processes' PSS and times killing
-and reaping them. For a cross-backend comparison, run on one KVM host with
-the same toolchain paths and alternate which backend runs first.
+and reaping them.
+
+### Compare the three Linux backends
+
+On one disposable KVM host with all three runtimes installed, pass the same
+BusyBox and Nix toolchain paths to the comparison runner. Kata's configured
+guest memory also sets the Firecracker memory. Include the runtime binaries
+and the Linux Nix tools on `PATH`.
+
+```sh
+set -o pipefail
+sudo env PATH="/opt/gvisor:/opt/kata/bin:/opt/firecracker:/opt/containerd/bin:/run/current-system/sw/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  python3 sandbox/benchmark-compare.py ./configuration-qemu.toml \
+  ./vmlinux /usr/bin/busybox "$(command -v node)" "$(command -v git)" \
+  "$(command -v sqlite3)" "$(command -v rustc)" | tee sandbox-comparison.jsonl
+```
+
+Each backend gets six rounds of one fresh sandbox followed by four concurrent
+sandboxes. The six possible backend orders give each backend each position
+twice. The JSON lines include per-round load and runtime configuration, raw
+samples, and summary medians and ranges. A failed workload or cleanup ends the
+comparison without a summary.
 
 ## macOS Device VM
 

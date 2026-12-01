@@ -145,6 +145,12 @@ def main():
     parser.add_argument("toolchain", type=Path, nargs=4, metavar=("NODE", "GIT", "SQLITE3", "RUSTC"))
     parser.add_argument("--memory-mib", type=int, default=512)
     args = parser.parse_args()
+    try:
+        rounds = int(os.environ.get("PIKA_BENCH_ROUNDS", "5"))
+        if rounds < 1:
+            raise ValueError
+    except ValueError:
+        parser.error("PIKA_BENCH_ROUNDS must be a positive integer.")
     kvm = Path("/dev/kvm")
     if os.uname().sysname != "Linux" or not kvm.exists() or not stat.S_ISCHR(kvm.stat().st_mode) or not os.access(kvm, os.R_OK | os.W_OK):
         parser.error("A Linux host with read/write access to /dev/kvm is required.")
@@ -174,7 +180,7 @@ def main():
             build_root(disk, args.busybox, args.toolchain, closure)
             config = Path(directory) / "vm.json"
             config.write_text(json.dumps(vm_config(args.kernel.resolve(), disk, args.memory_mib)))
-            for run in range(1, 6):
+            for run in range(1, rounds + 1):
                 sample = {"run": run, "single": measure(config, executable, 1), "four": measure(config, executable, 4)}
                 samples.append(sample)
                 print(json.dumps(sample), flush=True)
