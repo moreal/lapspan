@@ -4628,6 +4628,408 @@ async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn task_group_submits_atomically_and_replays_scoped_child_events() {
+    const COLLECTION: &str = "/v1/task-groups";
+
+    async fn submit(app: &Router, token: &str, request: Value, status: StatusCode) -> Value {
+        call(app, "POST", COLLECTION, token, request, status).await
+    }
+
+    async fn get(app: &Router, path: &str, token: &str, status: StatusCode) -> Value {
+        call(app, "GET", path, token, Value::Null, status).await
+    }
+
+    async fn cancel(app: &Router, path: &str, token: &str) -> Value {
+        call(app, "POST", path, token, json!({}), StatusCode::ACCEPTED).await
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-group-web-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("central.html"), "<title>Task groups</title>").unwrap();
+    let executors = json!({
+        "group-api":{"executorId":"solver","token":GRANT},
+        "group-web":{"executorId":"solver","token":DEVICE}
+    })
+    .to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_workspace_ui(&assets, OTHER)
+            .unwrap()
+            .with_implementation_executors(&executors)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    for (project, issue) in [("group-api", "contract"), ("group-web", "consumer")] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}/issues/{issue}"),
+            ADMIN,
+            json!({"title":issue,"description":"Synchronize the contract","criteria":"Keep existing callers working"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+
+    let group = "/v1/task-groups/group-contract-rollout";
+    let request = json!({
+        "requestId":"contract-rollout",
+        "outcome":"Roll out the new API contract.",
+        "targets":[
+            {"project":"group-api","issueId":"contract"},
+            {"project":"group-web","issueId":"consumer"}
+        ]
+    });
+    let mut missing_issue = request.clone();
+    missing_issue["targets"][1]["issueId"] = json!("contract");
+    submit(&app, OTHER, missing_issue, StatusCode::NOT_FOUND).await;
+    get(&app, group, ADMIN, StatusCode::NOT_FOUND).await;
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let queued_tasks =
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pika_implementation_tasks")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(queued_tasks, 0);
+
+    let mut duplicate = request.clone();
+    duplicate["targets"][1] = duplicate["targets"][0].clone();
+    submit(&app, ADMIN, duplicate, StatusCode::BAD_REQUEST).await;
+
+    let (created, retried) = tokio::join!(
+        submit(&app, OTHER, request.clone(), StatusCode::ACCEPTED),
+        submit(&app, OTHER, request.clone(), StatusCode::ACCEPTED)
+    );
+    assert_eq!(created, retried);
+    assert_eq!(created["id"], "group-contract-rollout");
+    assert_eq!(created["kind"], "implementation-group");
+    assert_eq!(created["outcome"], request["outcome"]);
+    assert_eq!(created["state"], "queued");
+    let targets = created["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 2);
+    for (index, task) in targets.iter().enumerate() {
+        assert_eq!(task["project"], request["targets"][index]["project"]);
+        assert_eq!(task["issueId"], request["targets"][index]["issueId"]);
+        assert_eq!(task["state"], "queued");
+        let id = task["id"].as_str().unwrap();
+        let detail = get(&app, &format!("/v1/tasks/{id}"), OTHER, StatusCode::OK).await;
+        assert_eq!(detail["outcome"], request["outcome"]);
+        assert_eq!(detail["project"], task["project"]);
+        assert_eq!(detail["issueId"], task["issueId"]);
+        assert_eq!(detail["groupId"], created["id"]);
+        assert_eq!(detail["traceId"], created["traceId"]);
+    }
+    assert_ne!(targets[0]["id"], targets[1]["id"]);
+    let mut different = request.clone();
+    different["outcome"] = json!("Roll out different changes.");
+    submit(&app, OTHER, different, StatusCode::CONFLICT).await;
+
+    let events_path = format!("{group}/events");
+    let queued = get(&app, &events_path, OTHER, StatusCode::OK).await;
+    assert_eq!(queued["state"], "queued");
+    let queued_events = queued["events"].as_array().unwrap();
+    assert_eq!(queued_events.len(), 2);
+    for target in targets {
+        assert!(
+            queued_events
+                .iter()
+                .any(|event| event["taskId"] == target["id"]
+                    && event["project"] == target["project"]
+                    && event["state"] == "queued")
+        );
+    }
+    let first_cursor = queued_events[0]["cursor"].as_i64().unwrap();
+    let cursor = queued_events[1]["cursor"].as_i64().unwrap();
+    assert!(first_cursor < cursor);
+    let suffix = get(
+        &app,
+        &format!("{events_path}?after={first_cursor}"),
+        OTHER,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(suffix["events"], json!([queued_events[1]]));
+
+    let cancel_path = format!("{group}/cancel");
+    let cancelled = cancel(&app, &cancel_path, OTHER).await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert!(
+        cancelled["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|target| target["state"] == "cancelled")
+    );
+    assert_eq!(cancel(&app, &cancel_path, OTHER).await, cancelled);
+    drop(app);
+    let app = open().await;
+    assert_eq!(get(&app, group, OTHER, StatusCode::OK).await, cancelled);
+    let replay = get(
+        &app,
+        &format!("{events_path}?after={cursor}"),
+        OTHER,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(replay["state"], "cancelled");
+    let cancelled_events = replay["events"].as_array().unwrap();
+    assert_eq!(cancelled_events.len(), 2);
+    for target in targets {
+        assert!(
+            cancelled_events
+                .iter()
+                .any(|event| event["taskId"] == target["id"]
+                    && event["project"] == target["project"]
+                    && event["state"] == "cancelled")
+        );
+    }
+
+    let mut colliding_request = request;
+    colliding_request["requestId"] = json!("admin-rollout");
+    let mut private = colliding_request.clone();
+    private["targets"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("issueId");
+    submit(&app, OTHER, private.clone(), StatusCode::BAD_REQUEST).await;
+    let private_group = submit(&app, ADMIN, private, StatusCode::ACCEPTED).await;
+    submit(&app, OTHER, colliding_request, StatusCode::NOT_FOUND).await;
+    let private_path = format!("{COLLECTION}/{}", private_group["id"].as_str().unwrap());
+    for (method, path) in [
+        ("GET", private_path.clone()),
+        ("GET", format!("{private_path}/events")),
+        ("POST", format!("{private_path}/cancel")),
+    ] {
+        call(
+            &app,
+            method,
+            &path,
+            OTHER,
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    let visible = get(&app, &private_path, ADMIN, StatusCode::OK).await;
+    assert_eq!(visible["state"], "queued");
+    let child_id = private_group["targets"][0]["id"].as_str().unwrap();
+    let visible_child = get(
+        &app,
+        &format!("/v1/tasks/{child_id}"),
+        OTHER,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(visible_child.get("groupId").is_none());
+    let operator_list = get(&app, COLLECTION, OTHER, StatusCode::OK).await;
+    let administrator_list = get(&app, COLLECTION, ADMIN, StatusCode::OK).await;
+    assert_eq!(operator_list["items"], json!([cancelled]));
+    assert_eq!(
+        administrator_list["items"],
+        json!([private_group, cancelled])
+    );
+
+    let instance = "a".repeat(32);
+    let assignments = call(
+        &app,
+        "POST",
+        "/v1/project-executor/group-api/poll",
+        GRANT,
+        json!({"executorId":"solver","localInstance":instance}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(assignments["tasks"][0]["id"], child_id);
+    call(
+        &app,
+        "POST",
+        &format!("/v1/project-executor/group-api/{child_id}/sync"),
+        GRANT,
+        json!({
+            "executorId":"solver","localInstance":instance,
+            "after":0,
+            "events":[{"cursor":1,"phase":"failed","state":"failed"}],
+            "observation":{"phase":"failed","state":"failed"}
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let partial = get(&app, &private_path, ADMIN, StatusCode::OK).await;
+    assert_eq!(partial["targets"][0]["state"], "failed");
+    assert_eq!(partial["targets"][1]["state"], "queued");
+    assert!(!matches!(
+        partial["state"].as_str().unwrap(),
+        "failed" | "succeeded" | "cancelled"
+    ));
+    let mixed = cancel(&app, &format!("{private_path}/cancel"), ADMIN).await;
+    assert_eq!(mixed["state"], "failed");
+    assert_eq!(mixed["targets"][0]["state"], "failed");
+    assert_eq!(mixed["targets"][1]["state"], "cancelled");
+    std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn task_group_replay_orders_concurrent_child_event_commits() {
+    async fn blocked_by(db: &sqlx::PgPool, blocker: i32) -> i32 {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pid) = sqlx::query_scalar(
+                    "SELECT pid FROM pg_stat_activity
+                     WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+                )
+                .bind(blocker)
+                .fetch_optional(db)
+                .await
+                .unwrap()
+                {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected a blocked SQL transaction")
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({
+                "replay-first":{"executorId":"solver","token":GRANT},
+                "replay-second":{"executorId":"solver","token":DEVICE}
+            })
+            .to_string(),
+        )
+        .unwrap()
+        .router();
+    for project in ["replay-first", "replay-second"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let group = call(
+        &app,
+        "POST",
+        "/v1/task-groups",
+        ADMIN,
+        json!({"requestId":"concurrent-replay","outcome":"Use the same contract.",
+               "targets":[{"project":"replay-first"},{"project":"replay-second"}]}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let path = "/v1/task-groups/group-concurrent-replay/events";
+    let before = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    let after = before["events"][1]["cursor"].as_i64().unwrap();
+    let page_path = format!("{path}?after={after}");
+
+    for (index, (project, token)) in [("replay-first", GRANT), ("replay-second", DEVICE)]
+        .into_iter()
+        .enumerate()
+    {
+        let assignment = call(
+            &app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            json!({"executorId":"solver","localInstance":"a".repeat(32)}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(assignment["tasks"][0]["id"], group["targets"][index]["id"]);
+    }
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION hold_first_replay_event() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.event->>'state'='failed' AND EXISTS (
+                SELECT 1 FROM pika_implementation_tasks WHERE id=NEW.task_id AND project='replay-first'
+             ) THEN
+                 PERFORM pg_advisory_xact_lock(390172);
+             END IF;
+             RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER hold_first_replay_event AFTER INSERT ON pika_implementation_task_events
+         FOR EACH ROW EXECUTE FUNCTION hold_first_replay_event();",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let mut gate = db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(390172)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let holder = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .unwrap();
+    let fail = |index: usize, token| {
+        let app = app.clone();
+        let target = &group["targets"][index];
+        let project = target["project"].as_str().unwrap();
+        let id = target["id"].as_str().unwrap();
+        let sync = format!("/v1/project-executor/{project}/{id}/sync");
+        tokio::spawn(async move {
+            call(
+                &app,
+                "POST",
+                &sync,
+                token,
+                json!({"executorId":"solver","localInstance":"a".repeat(32),"after":0,
+                    "events":[{"cursor":1,"phase":"failed","state":"failed"}],
+                    "observation":{"phase":"failed","state":"failed"}}),
+                StatusCode::NO_CONTENT,
+            )
+            .await
+        })
+    };
+    let first = fail(0, GRANT);
+    let first_pid = blocked_by(&db, holder).await;
+    let mut second = fail(1, DEVICE);
+    tokio::select! {
+        _ = blocked_by(&db, first_pid) => {}
+        result = &mut second => panic!("second event committed before the first: {result:?}"),
+    }
+    let partial = call(&app, "GET", &page_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(partial["events"], json!([]));
+    gate.commit().await.unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
+
+    let complete = call(&app, "GET", &page_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(complete["state"], "failed");
+    let events = complete["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["taskId"], group["targets"][0]["id"]);
+    assert_eq!(events[1]["taskId"], group["targets"][1]["id"]);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn implementation_concurrency_is_shared_across_projects_and_survives_restart() {
     struct Executor {
         project: &'static str,

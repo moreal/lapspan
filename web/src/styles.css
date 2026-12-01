@@ -667,6 +667,30 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   white-space: pre-wrap;
 }
 
+.task-group-list li, .task-group-status, .task-group-actions {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+}
+
+.task-group-list li > div { min-inline-size: 0; overflow-wrap: anywhere; }
+.task-group-list small { display: block; color: var(--muted); }
+.task-group-status p { margin: 0; }
+.task-group-form form { display: grid; gap: .65rem; }
+.task-group-target {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: end;
+  gap: .4rem .8rem;
+  padding: .5rem .75rem;
+  border: 1px solid var(--line);
+  min-inline-size: 0;
+}
+.task-group-target .field { margin: 0; }
+.task-group-target > button { justify-self: start; }
+
 .central-budget {
   margin-block-start: 1rem;
   min-width: 0;

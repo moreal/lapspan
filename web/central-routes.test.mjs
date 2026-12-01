@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devicesLink, issueLink, workspaceRoute } from "./src/central-routes.ts";
+import { devicesLink, implementationLink, issueLink, taskGroupLink, taskGroupsLink, workspaceRoute } from "./src/central-routes.ts";
 
 test("device inventory leaves every single-segment issue path available", () => {
   for (const issue of ["-", "devices", "list"]) {
@@ -11,4 +11,13 @@ test("device inventory leaves every single-segment issue path available", () => 
   for (const path of [devices, devices + "/"]) {
     assert.deepEqual(workspaceRoute(path), { project: "alpha", issue: "", devices: true });
   }
+});
+
+test("task group and child detail routes leave existing project and issue paths available", () => {
+  assert.deepEqual(workspaceRoute(issueLink("-", "-")), { project: "-", issue: "-", devices: false });
+  assert.deepEqual(workspaceRoute(issueLink("-", "task-groups")), { project: "-", issue: "task-groups", devices: false });
+  assert.deepEqual(workspaceRoute(taskGroupsLink), { project: "", issue: "", devices: false, taskGroups: true, taskGroup: undefined });
+  assert.deepEqual(workspaceRoute(taskGroupLink("group-123")), { project: "", issue: "", devices: false, taskGroups: true, taskGroup: "group-123" });
+  assert.deepEqual(workspaceRoute(implementationLink("alpha", "-", "impl-123")),
+    { project: "alpha", issue: "-", devices: false, implementation: "impl-123" });
 });

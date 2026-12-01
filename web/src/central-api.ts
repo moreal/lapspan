@@ -47,7 +47,7 @@ interface ImplementationTaskRequest extends TaskSubmission {
 export interface TaskPage<T> { tasks: T[]; nextCursor: string | null }
 
 const taskStates = ["queued", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
-type TaskState = (typeof taskStates)[number];
+export type TaskState = (typeof taskStates)[number];
 
 export interface ImplementationTask {
   kind: "implementation";
@@ -57,6 +57,23 @@ export interface ImplementationTask {
   outcome: string;
   cancelRequested?: boolean | null;
   budgetHold?: BudgetHold | null;
+}
+
+interface TaskGroupTarget extends Pick<ImplementationTask, "id" | "phase" | "state" | "cancelRequested"> {
+  project: string;
+  issueId: string | null;
+}
+
+export interface TaskGroup extends Pick<ImplementationTask, "id" | "outcome" | "phase" | "state" | "cancelRequested"> {
+  kind: "implementation-group";
+  targets: TaskGroupTarget[];
+  cancellable: boolean;
+}
+
+interface TaskGroupRequest {
+  requestId: string;
+  outcome: string;
+  targets: { project: string; issueId: string }[];
 }
 
 interface TaskQuestion { id: string; question: string; reason: string }
@@ -102,6 +119,7 @@ interface RemoteReview {
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
+  groupId?: string | null;
   question?: TaskQuestion | null;
   answerPending?: boolean | null;
   commitSha?: string | null;
@@ -155,6 +173,17 @@ const isImplementationTask = (value: unknown): value is ImplementationTask =>
   typeof value.phase === "string" && taskStates.some((state) => state === value.state) &&
   typeof value.outcome === "string" && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
   (value.budgetHold == null || (value.state === "waiting" && value.question == null && isBudgetHold(value.budgetHold)));
+
+const isTaskGroupTarget = (value: unknown): value is TaskGroupTarget =>
+  record(value) && typeof value.id === "string" && typeof value.project === "string" &&
+  (typeof value.issueId === "string" || value.issueId === null) && typeof value.phase === "string" &&
+  taskStates.some((state) => state === value.state) && (value.cancelRequested == null || typeof value.cancelRequested === "boolean");
+
+const isTaskGroup = (value: unknown): value is TaskGroup =>
+  record(value) && value.kind === "implementation-group" && typeof value.id === "string" &&
+  typeof value.outcome === "string" && typeof value.phase === "string" && typeof value.cancellable === "boolean" &&
+  taskStates.some((state) => state === value.state) && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
+  Array.isArray(value.targets) && value.targets.length >= 2 && value.targets.length <= 8 && value.targets.every(isTaskGroupTarget);
 
 const isTaskQuestion = (value: unknown): value is TaskQuestion =>
   record(value) && typeof value.id === "string" && typeof value.question === "string" && typeof value.reason === "string";
@@ -225,6 +254,24 @@ function parseImplementationEvent(value: unknown): ImplementationEvent {
   }
 }
 
+function parseTaskGroupEvent(value: unknown) {
+  if (!record(value) || typeof value.taskId !== "string" || typeof value.project !== "string") {
+    throw new Error("Central returned an unexpected task group event.");
+  }
+  return { ...parseImplementationEvent(value), taskId: value.taskId, project: value.project };
+}
+
+function parseEventPage<T extends ImplementationEvent>(value: unknown, parse: (value: unknown) => T, after = 0) {
+  if (!record(value) || !Array.isArray(value.events) || !taskStates.some((state) => state === value.state)) {
+    throw new Error("Central returned an unexpected event page.");
+  }
+  const events = value.events.map(parse);
+  if (events.some((event, index) => event.cursor <= (events[index - 1]?.cursor ?? after))) {
+    throw new Error("Central returned an unexpected event page.");
+  }
+  return { events, finished: terminalStates.some((state) => state === value.state) };
+}
+
 export const isImplementationReviewId = (value: unknown): value is string =>
   typeof value === "string" && /^implementation-review-[a-f0-9]{32}$/.test(value);
 
@@ -233,6 +280,7 @@ const isRemoteReview = (value: unknown): value is RemoteReview =>
 
 const isImplementationDetail = (value: unknown): value is ImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
+  (value.groupId == null || typeof value.groupId === "string") &&
   (value.question == null || isTaskQuestion(value.question)) &&
   (value.answerPending == null || typeof value.answerPending === "boolean") &&
   (value.commitSha == null || typeof value.commitSha === "string") &&
@@ -307,6 +355,8 @@ export function centralClient(token: string) {
   const projectPath = (project: string) => `/v1/projects/${encodeURIComponent(project)}`;
   const issuePath = (project: string, issue: string) => `${projectPath(project)}/issues/${encodeURIComponent(issue)}`;
   const taskPath = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
+  const taskGroupsPath = "/v1/task-groups";
+  const taskGroupPath = (id: string) => `${taskGroupsPath}/${encodeURIComponent(id)}`;
   const after = (id?: string | number) => id === undefined ? "" : `?after=${encodeURIComponent(id)}`;
 
   async function taskPage<T>(kind: "implementation" | "review", project: string, issue: string,
@@ -371,22 +421,20 @@ export function centralClient(token: string) {
       }
       return task;
     },
-    implementationEvents: async (id: string, cursor?: number) => {
-      const page = decode(await request(`${taskPath(id)}/events${after(cursor)}`), record);
-      if (!Array.isArray(page.events) || !taskStates.some((state) => state === page.state)) {
-        throw new Error("Central returned an unexpected event page.");
-      }
-      const events = page.events.map(parseImplementationEvent);
-      if (events.some((event, index) => event.cursor <= (events[index - 1]?.cursor ?? cursor ?? 0))) {
-        throw new Error("Central returned an unexpected event page.");
-      }
-      return { events, finished: terminalStates.some((state) => state === page.state) };
-    },
+    implementationEvents: async (id: string, cursor?: number) =>
+      parseEventPage(await request(`${taskPath(id)}/events${after(cursor)}`), parseImplementationEvent, cursor),
     submitImplementation: async (submission: ImplementationTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), isImplementationDetail),
     answerImplementation: async (id: string, questionId: string, answer: string) =>
       decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), isImplementationDetail),
     cancelImplementation: async (id: string) =>
       decode(await request(`${taskPath(id)}/cancel`, "POST"), isImplementationDetail),
+    taskGroups: async () => list(decode(await request(taskGroupsPath), record).items, isTaskGroup),
+    taskGroup: async (id: string) => decode(await request(taskGroupPath(id)), isTaskGroup),
+    taskGroupEvents: async (id: string, cursor?: number) =>
+      parseEventPage(await request(`${taskGroupPath(id)}/events${after(cursor)}`), parseTaskGroupEvent, cursor),
+    submitTaskGroup: async (submission: TaskGroupRequest) =>
+      decode(await request(taskGroupsPath, "POST", submission), isTaskGroup),
+    cancelTaskGroup: async (id: string) => decode(await request(`${taskGroupPath(id)}/cancel`, "POST"), isTaskGroup),
   };
 }

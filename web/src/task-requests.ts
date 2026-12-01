@@ -3,16 +3,18 @@ import { sha256Hex, type InputArtifact } from "./input-artifacts";
 type TaskIdentity = { project: string; issueId: string; outcome: string } & (
   { kind: "implementation"; inputArtifacts?: InputArtifact[] } |
   { kind: "review"; revision: string; patch: string; workflow?: string }
-);
+) | { kind: "implementation-group"; outcome: string; targets: { project: string; issueId: string }[] };
 
 const pendingRequests = new Map<string, string>();
 
 export async function beginTaskRequest(task: TaskIdentity) {
-  const fields: (string | string[][])[] = [task.project, task.issueId, task.outcome];
+  const fields: (string | string[][])[] = task.kind === "implementation-group"
+    ? [task.kind, task.outcome, task.targets.map(({ project, issueId }) => [project, issueId])]
+    : [task.project, task.issueId, task.outcome];
   if (task.kind === "review") {
     fields.push(task.kind, task.revision, task.patch);
     if (task.workflow !== undefined) fields.push(task.workflow);
-  } else if (task.inputArtifacts?.length) {
+  } else if (task.kind === "implementation" && task.inputArtifacts?.length) {
     fields.push(task.kind, task.inputArtifacts.map(({ kind, name, sha256 }) => [kind, name, sha256]));
   }
   const content = new TextEncoder().encode(JSON.stringify(fields));

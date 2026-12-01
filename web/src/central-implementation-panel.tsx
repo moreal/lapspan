@@ -1,8 +1,9 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
+import { taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
@@ -33,8 +34,15 @@ function status(task: ImplementationTask, hasQuestion = false) {
   return labels[task.state];
 }
 
-export function IssueImplementationPanel(props: { client: CentralClient; project: string; issue: Issue }) {
-  const [selected, select] = createSignal<string>();
+export function IssueImplementationPanel(props: {
+  client: CentralClient;
+  project: string;
+  issue: Issue;
+  taskId?: string;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
+  const [selected, select] = createSignal(props.taskId);
+  createEffect(() => { select(props.taskId); });
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
@@ -98,6 +106,10 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
         }</Show>
         <dl class="issue-properties">
           <div><dt>Task</dt><dd><code>{current().id}</code></dd></div>
+          <Show when={current().groupId}>{(id) => <div>
+            <dt>Task group</dt>
+            <dd><a href={taskGroupLink(id())} onClick={(event) => props.onFollow(event, taskGroupLink(id()))}>Open task group</a></dd>
+          </div>}</Show>
           <div><dt>Phase</dt><dd>{current().phase}</dd></div>
           <Show when={current().commitSha}>{(commit) => <div><dt>Commit</dt><dd><code>{commit()}</code></dd></div>}</Show>
           <Show when={current().traceId}>{(trace) => <div><dt>Trace ID</dt><dd><code>{trace()}</code></dd></div>}</Show>
@@ -108,7 +120,7 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
           </div>}</Show>
         </dl>
         <Show when={current().id} keyed>{(taskId) =>
-          <ImplementationProgress client={props.client} taskId={taskId} />
+          <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)} />
         }</Show>
         <ImplementationAttempts task={current()} />
         <Show when={current().inputArtifacts?.length}>

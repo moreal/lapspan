@@ -34,6 +34,10 @@ const usage = `Usage:
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
+  pika-pi task --central group submit <markdown-path|-> <request-id> --target=<project[:issue]> ...
+  pika-pi task --central group status <group-id>
+  pika-pi task --central group watch <group-id> [after-cursor]
+  pika-pi task --central group cancel <group-id>
 ${deviceReviewUsage}
 ${reviewUsage}
 ${workspaceUsage}
@@ -98,7 +102,7 @@ async function answerRun(send, path, questionId, markdownPath) {
   return send(path, "POST", { questionId, answer: await readMarkdown(markdownPath) });
 }
 
-async function watchRun(send, path, start = "0") {
+async function watchRun(send, path, start = "0", { stopAtTerminalEvent = true } = {}) {
   if (!/^\d+$/.test(start) || !Number.isSafeInteger(Number(start))) {
     throw new Error("Expected a non-negative event cursor.");
   }
@@ -125,7 +129,7 @@ async function watchRun(send, path, start = "0") {
       print(event);
       cursor = event.cursor;
       const state = event.state ?? event.phase;
-      if (terminal.has(state)) {
+      if (stopAtTerminalEvent && terminal.has(state)) {
         if (failed.has(state)) process.exitCode = 1;
         return;
       }
@@ -177,6 +181,50 @@ function validateImplementationRequestId(requestId) {
   }
 }
 
+const workspaceIdentifier = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
+
+async function taskGroup(send, [action, ...args]) {
+  const groups = "/v1/task-groups";
+  if (action === "submit" && args.length >= 2) {
+    const [path, requestId, ...flags] = args;
+    validateImplementationRequestId(requestId);
+    const { targetSpecs = [] } = taskOptions(flags, {}, { target: "targetSpecs" });
+    if (targetSpecs.length < 2 || targetSpecs.length > 8) {
+      throw new Error("Expected between two and eight project targets.");
+    }
+    const targets = targetSpecs.map((target) => {
+      const [project, issueId, extra] = target.split(":");
+      if (extra !== undefined || !workspaceIdentifier.test(project) ||
+          (issueId !== undefined && !workspaceIdentifier.test(issueId))) {
+        throw new Error("Expected each target to be a project identifier with an optional ':issue' suffix.");
+      }
+      return { project, issueId };
+    });
+    if (new Set(targets.map(({ project }) => project)).size !== targets.length) {
+      throw new Error("Expected distinct project targets.");
+    }
+    const outcome = await readMarkdown(path);
+    if (!outcome.trim()) throw new Error("Expected a nonempty task outcome.");
+    await submitWithTrace("implementation", `group-${requestId}`, (traceparent) =>
+      send(groups, "POST", { requestId, outcome, targets }, traceparent));
+    return;
+  }
+
+  const [id, ...parameters] = args;
+  if (!id) throw new Error(usage);
+  if (!/^group-[A-Za-z0-9-]{1,64}$/.test(id)) throw new Error("Expected a task group identifier.");
+  const path = `${groups}/${id}`;
+  if (action === "watch" && parameters.length <= 1) {
+    await watchRun(send, `${path}/events`, parameters[0], { stopAtTerminalEvent: false });
+  } else if (action === "status" && parameters.length === 0) {
+    print(await send(path));
+  } else if (action === "cancel" && parameters.length === 0) {
+    print(await send(`${path}/cancel`, "POST"));
+  } else {
+    throw new Error(usage);
+  }
+}
+
 async function task(inputs) {
   const remote = inputs[0] === "--central";
   const [action, ...args] = remote ? inputs.slice(1) : inputs;
@@ -194,7 +242,7 @@ async function task(inputs) {
   if (action === "operator-session") {
     const [project] = args;
     if (remote || args.length !== 1) throw new Error(usage);
-    if (!/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/.test(project)) {
+    if (!workspaceIdentifier.test(project)) {
       throw new Error("Expected a project identifier.");
     }
     const session = await request(`/v1/projects/${encodeURIComponent(project)}/operator-session`);
@@ -203,6 +251,11 @@ async function task(inputs) {
       throw new Error("The service returned an invalid project operator session.");
     }
     print(session);
+    return;
+  }
+  if (action === "group") {
+    if (!remote) throw new Error(usage);
+    await taskGroup(await centralClient(process.env), args);
     return;
   }
   const send = remote ? await centralClient(process.env) : request;

@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub(super) mod attempts;
+pub(crate) mod groups;
 mod remote_reviews;
 pub(super) mod trace;
 pub(crate) mod verification_artifacts;
@@ -217,6 +218,29 @@ pub(crate) async fn submit<Q>(
     request: ImplementationRequest,
 ) -> Reply {
     let access = central.workspace_access(headers)?;
+    let pool = central.reviews.pool();
+    let mut tx = pool.begin().await?;
+    let upstream = TraceParent::from_headers(headers);
+    let (id, status) =
+        submit_in(central, access, request, upstream.as_ref(), None, &mut tx).await?;
+    tx.commit().await?;
+    reply(status, load(pool, access, &id).await?)
+}
+
+struct GroupMembership<'a> {
+    id: &'a str,
+    position: i32,
+    trace_id: &'a str,
+}
+
+async fn submit_in<Q>(
+    central: &Central<Q>,
+    access: WorkspaceAccess,
+    request: ImplementationRequest,
+    upstream: Option<&TraceParent>,
+    group: Option<GroupMembership<'_>>,
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(String, StatusCode), ApiError> {
     if !local_identifier(&request.request_id, 64) {
         return Err(ApiError::Invalid("invalid project or request identifier"));
     }
@@ -235,37 +259,35 @@ pub(crate) async fn submit<Q>(
     if !request.input_artifacts.is_empty() {
         document["inputArtifacts"] = json!(request.input_artifacts.manifest());
     }
-    let pool = central.reviews.pool();
-    let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 317))")
         .bind(&id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    if let Some(DbJson(saved)) = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT request FROM pika_implementation_tasks WHERE id = $1",
-    )
-    .bind(&id)
-    .fetch_optional(&mut *tx)
-    .await?
+    if let Some((DbJson(saved), saved_group)) =
+        sqlx::query_as::<_, (DbJson<Value>, Option<String>)>(
+            "SELECT request, group_id FROM pika_implementation_tasks WHERE id = $1",
+        )
+        .bind(&id)
+        .fetch_optional(&mut **tx)
+        .await?
     {
-        if saved != document {
+        if saved != document || saved_group.as_deref() != group.as_ref().map(|group| group.id) {
             return Err(ApiError::Conflict);
         }
-        tx.commit().await?;
-        return detail(central, headers, &id).await;
+        return Ok((id, StatusCode::OK));
     }
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM pika_review_workflows WHERE id = $1)",
     )
     .bind(&id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?
     {
         return Err(ApiError::Conflict);
     }
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pika_projects WHERE id = $1)")
         .bind(&request.project)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
     {
         return Err(ApiError::NotFound);
@@ -274,7 +296,7 @@ pub(crate) async fn submit<Q>(
         Some(sqlx::query_scalar::<_, DbJson<Value>>(
             "SELECT jsonb_build_object('title',title,'description',description,'criteria',criteria,'version',version)
              FROM pika_issues WHERE project_id = $1 AND id = $2")
-            .bind(&request.project).bind(issue).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?.0)
+            .bind(&request.project).bind(issue).fetch_optional(&mut **tx).await?.ok_or(ApiError::NotFound)?.0)
     } else {
         None
     };
@@ -303,23 +325,23 @@ pub(crate) async fn submit<Q>(
         "SELECT 'central-' || replace(gen_random_uuid()::text, '-', ''),
                 replace(gen_random_uuid()::text, '-', '')",
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let upstream = TraceParent::from_headers(headers);
     let trace_id = upstream
-        .as_ref()
-        .map_or(&trace_seed, |context| &context.trace);
+        .map(|context| context.trace.as_str())
+        .or_else(|| group.as_ref().map(|group| group.trace_id))
+        .unwrap_or(&trace_seed);
     let mut local = json!({"requestId":local_key,"project":request.project,"outcome":request.outcome,"constraints":constraints,"criteria":criteria});
     if !request.input_artifacts.is_empty() {
         local["inputArtifacts"] = json!(request.input_artifacts);
     }
-    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent,group_id,group_position) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
         .bind(&id).bind(&request.project).bind(&request.issue_id).bind(&executor.id).bind(DbJson(document)).bind(DbJson(local))
-        .bind(issue.map(DbJson)).bind(trace_id).bind(upstream.as_ref().map(TraceParent::header))
-        .execute(&mut *tx).await?;
-    append_event(&mut tx, &id, json!({"phase":"queued","state":"queued"})).await?;
-    tx.commit().await?;
-    reply(StatusCode::ACCEPTED, load(pool, access, &id).await?)
+        .bind(issue.map(DbJson)).bind(trace_id).bind(upstream.map(TraceParent::header))
+        .bind(group.as_ref().map(|group| group.id)).bind(group.as_ref().map(|group| group.position))
+        .execute(&mut **tx).await?;
+    append_event(tx, &id, json!({"phase":"queued","state":"queued"})).await?;
+    Ok((id, StatusCode::ACCEPTED))
 }
 
 fn reply(status: StatusCode, document: Value) -> Reply {
@@ -333,6 +355,8 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
+         || COALESCE((SELECT jsonb_build_object('groupId',id)
+         FROM pika_implementation_task_group_details WHERE id=pika_implementation_tasks.group_id AND (NOT $2 OR operator_visible)), '{}'::jsonb)
          || COALESCE((SELECT jsonb_build_object('remoteReview',jsonb_build_object('id', review.id, 'phase', review.phase))
          FROM pika_implementation_remote_reviews link JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE link.task_id=pika_implementation_tasks.id),'{}'::jsonb)
@@ -353,6 +377,14 @@ async fn append_event(
     id: &str,
     event: Value,
 ) -> Result<(), ApiError> {
+    sqlx::query(
+        "SELECT group_row.id FROM pika_implementation_task_groups group_row
+        JOIN pika_implementation_tasks task ON task.group_id=group_row.id
+        WHERE task.id=$1 FOR NO KEY UPDATE OF group_row",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
     sqlx::query("INSERT INTO pika_implementation_task_events(task_id,event) VALUES($1,$2)")
         .bind(id)
         .bind(DbJson(event))
@@ -502,35 +534,41 @@ pub(crate) async fn cancel<Q>(central: &Central<Q>, headers: &HeaderMap, id: &st
     let pool = central.reviews.pool();
     let mut tx = pool.begin().await?;
     let task = lock_task(&mut tx, id, access == WorkspaceAccess::Operator).await?;
-    let mut cancelled_now = false;
-    if task["cancelRequested"] != true {
-        if task["phase"] == "reviewed" || terminal(task["state"].as_str().ok_or(ApiError::Storage)?)
-        {
-            return Err(ApiError::Conflict);
-        }
-        if task["dispatched"] == true {
-            let action = json!({"id":next_action_id(&mut tx).await?,"kind":"cancel"});
-            sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,action=$2,last_polled_at=NULL WHERE id=$1")
-                .bind(id).bind(DbJson(action)).execute(&mut *tx).await?;
-            append_event(&mut tx, id, json!({"kind":"cancellation_requested","phase":task["phase"],"state":task["state"]})).await?;
-            remote_reviews::cancel_in(&mut tx, id).await?;
-        } else {
-            sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,phase='cancelled',state='cancelled' WHERE id=$1")
-                .bind(id).execute(&mut *tx).await?;
-            append_event(
-                &mut tx,
-                id,
-                json!({"phase":"cancelled","state":"cancelled"}),
-            )
-            .await?;
-            cancelled_now = true;
-        }
-    }
+    let cancelled_now = cancel_in(&mut tx, id, &task).await?;
     tx.commit().await?;
     if cancelled_now {
         trace::export(central, id);
     }
     reply(StatusCode::ACCEPTED, load(pool, access, id).await?)
+}
+
+fn cancellable(task: &Value) -> bool {
+    task["phase"] != "reviewed" && !task["state"].as_str().is_some_and(terminal)
+}
+
+async fn cancel_in(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    task: &Value,
+) -> Result<bool, ApiError> {
+    if task["cancelRequested"] != true {
+        if !cancellable(task) {
+            return Err(ApiError::Conflict);
+        }
+        if task["dispatched"] == true {
+            let action = json!({"id":next_action_id(tx).await?,"kind":"cancel"});
+            sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,action=$2,last_polled_at=NULL WHERE id=$1")
+                .bind(id).bind(DbJson(action)).execute(&mut **tx).await?;
+            append_event(tx, id, json!({"kind":"cancellation_requested","phase":task["phase"],"state":task["state"]})).await?;
+            remote_reviews::cancel_in(tx, id).await?;
+        } else {
+            sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,phase='cancelled',state='cancelled' WHERE id=$1")
+                .bind(id).execute(&mut **tx).await?;
+            append_event(tx, id, json!({"phase":"cancelled","state":"cancelled"})).await?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(crate) fn executor_routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {

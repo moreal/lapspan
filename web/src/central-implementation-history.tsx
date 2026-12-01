@@ -112,8 +112,11 @@ function eventContent(event: ProgressEvent) {
   }
 }
 
-export function ImplementationProgress(props: { client: CentralClient; taskId: string }) {
-  const [events, setEvents] = createSignal<ProgressEvent[]>([]);
+export function ImplementationProgress<T extends ProgressEvent>(props: {
+  loadPage: (cursor?: number) => Promise<{ events: T[]; finished: boolean }>;
+  subject?: (event: T) => string;
+}) {
+  const [events, setEvents] = createSignal<T[]>([]);
   const [more, setMore] = createSignal(false);
   const [finished, setFinished] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
@@ -124,7 +127,7 @@ export function ImplementationProgress(props: { client: CentralClient; taskId: s
     if (disposed || loading() || finished()) return;
     setLoading(true);
     try {
-      const page = await props.client.implementationEvents(props.taskId, events().at(-1)?.cursor);
+      const page = await props.loadPage(events().at(-1)?.cursor);
       if (disposed) return;
       setEvents((previous) => [...previous, ...page.events]);
       setMore(page.events.length === pageSize);
@@ -151,6 +154,7 @@ export function ImplementationProgress(props: { client: CentralClient; taskId: s
     <ol class="central-progress">
       <For each={events()}>{(event) =>
         <li>
+          <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
           {eventContent(event)}
           <Timestamp ms={eventTimestamp(event)} />
         </li>

@@ -7,7 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [origin, credentialFile, adminFile, ...artifactArgs] = process.argv.slice(2);
+const [origin, credentialFile, adminFile, ...fixtureArgs] = process.argv.slice(2);
+const taskGroupProjects = fixtureArgs[0] === "--task-group" ? fixtureArgs.slice(1) : [];
+if (fixtureArgs[0] === "--task-group") assert.equal(taskGroupProjects.length, 2);
+const artifactArgs = taskGroupProjects.length ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
@@ -96,12 +99,69 @@ try {
     const input = document.querySelector(${JSON.stringify(selector)});
     input.value = ${JSON.stringify(value)};
     input.dispatchEvent(new Event("input", {bubbles:true}));
+    input.dispatchEvent(new Event("change", {bubbles:true}));
   })()`);
   const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
   async function signIn() {
     await waitFor("document.querySelector('input[type=password]') !== null", "operator form");
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
+  }
+  if (taskGroupProjects.length) {
+    const issue = ".joint-work";
+    const outcome = "Coordinate the settings update";
+    for (const id of taskGroupProjects) {
+      const path = `/v1/projects/${encodeURIComponent(id)}`;
+      await central(path, { name: id }, token);
+      await central(`${path}/issues/${issue}`, { title: "Settings work", description: outcome, criteria: "Check the result." }, token);
+    }
+    await signIn();
+    const link = "/workspace/-/-/task-groups";
+    await waitFor(`Boolean(document.querySelector('nav a[href="${link}"]'))`, "task group navigation");
+    await click(`document.querySelector('nav a[href="${link}"]')`);
+    await waitFor(bodyHas("New task group"), "task group list");
+    await click("document.querySelector('.task-group-form summary')");
+    await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Add target')");
+    assert.equal(await evaluate("document.querySelectorAll('.task-group-target').length"), 3);
+    await click("document.querySelector('button[aria-label=\"Remove target 3\"]')");
+    assert.equal(await evaluate("document.querySelectorAll('.task-group-target').length"), 2);
+    await fill("[name=outcome]", outcome);
+    for (const target of [1, 2]) {
+      await fill(`[name=project-${target}]`, taskGroupProjects[0]);
+      await fill(`[name=issue-${target}]`, issue);
+    }
+    const form = "form[aria-label='New task group']";
+    await fill("[name=issue-2]", "..");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form)}).checkValidity()`), false);
+    await fill("[name=issue-2]", issue);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form)}).checkValidity()`), true);
+    await submit(form);
+    await waitFor(bodyHas("Choose a different project for each target."), "duplicate project validation");
+    await fill("[name=project-2]", taskGroupProjects[1]);
+    await submit(form);
+    await waitFor("location.pathname.includes('/task-groups/group-')", "submitted group route");
+    const groupPath = await evaluate("location.pathname");
+    await waitFor("document.querySelectorAll('[aria-label=\"Project tasks\"] tbody tr').length === 2", "project task table");
+    await click("document.querySelector('[aria-label=\"Task group details\"] summary')");
+    await waitFor("document.querySelectorAll('.central-progress li').length === 2", "group progress timeline");
+    await click("document.querySelector('[aria-label=\"Project tasks\"] tbody a')");
+    await waitFor("location.pathname.includes('/implementation/')", "project implementation route");
+    await waitFor(bodyHas("Open task group"), "child task detail backlink");
+    await click(`document.querySelector('[aria-label="Implementation task details"] a[href="${groupPath}"]')`);
+    await waitFor("Boolean(document.querySelector('[aria-label=\"Project tasks\"]'))", "returned to group detail");
+    const cancel = "[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel task group' && !button.disabled)";
+    await waitFor(`Boolean(${cancel})`, "enabled group cancellation");
+    await click(cancel);
+    await waitFor("document.querySelector('[aria-label=\"Task group details\"] [role=status]')?.innerText === 'Cancelled'", "group cancellation");
+    assert.equal(await evaluate("document.querySelectorAll('[aria-label=\"Project tasks\"] tbody [data-phase=cancelled]').length"), 2);
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+    await send("Emulation.clearDeviceMetricsOverride");
+    const reopened = await fetch(origin + groupPath);
+    assert.equal(reopened.status, 200);
+    assert.match(await reopened.text(), /<title>Central workspace/);
+    console.log("PASS: task group creation with leading-dot IDs, project timelines, child navigation, cancellation, and mobile layout");
+    await send("Page.navigate", { url: origin + "/workspace" });
   }
   if (artifactArgs.length) {
     const artifactRequests = [];
