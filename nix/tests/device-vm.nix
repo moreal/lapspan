@@ -108,6 +108,14 @@
         central.wait_for_unit("pika-pi-central.service")
         central.wait_for_unit("nginx.service")
         central.wait_until_succeeds(request("/v1/projects"))
+        setup_finished = int(central.succeed(
+            "systemctl show --value -p ActiveEnterTimestampMonotonic postgresql-setup.service"
+        ))
+        central_started = int(central.succeed(
+            "systemctl show --value -p InactiveExitTimestampMonotonic pika-pi-central.service"
+        ))
+        assert 0 < setup_finished <= central_started, (setup_finished, central_started)
+        central.succeed('test "$(systemctl show --value -p NRestarts pika-pi-central.service)" = 0')
         central.succeed(request("/v1/projects/fixture", "PUT", {"name": "Device VM verification"}))
         catalog = json.loads(central.succeed(request("/v1/projects/fixture/review-workflows")))
         assert "release-check" in catalog["workflows"], catalog

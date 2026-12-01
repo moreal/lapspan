@@ -74,7 +74,7 @@ in
       description = "pika-pi central service";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
-      after = [ "network-online.target" "postgresql.service" ];
+      after = [ "network-online.target" "postgresql.target" ];
 
       environment = {
         PIKA_LISTEN_ADDRESS = cfg.listenAddress;
