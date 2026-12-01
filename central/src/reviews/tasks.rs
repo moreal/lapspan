@@ -185,8 +185,9 @@ impl TaskState {
     }
 }
 
-const REVIEW_PHASES: [&str; 8] = [
+const REVIEW_PHASES: [&str; 9] = [
     "planning",
+    "waiting",
     "reviewing",
     "synthesizing",
     "cancelling",
@@ -199,6 +200,7 @@ const REVIEW_PHASES: [&str; 8] = [
 fn task_state(phase: &str) -> Result<TaskState, ApiError> {
     match phase {
         "planning" => Ok(TaskState::Queued),
+        "waiting" => Ok(TaskState::Waiting),
         "reviewing" | "synthesizing" | "cancelling" => Ok(TaskState::Running),
         "completed" | "partial" => Ok(TaskState::Succeeded),
         "failed" => Ok(TaskState::Failed),
@@ -400,15 +402,19 @@ async fn answer<Q: Queue + Clone>(
     request: axum::extract::Request,
 ) -> Reply {
     let headers = request.headers().clone();
-    if is_implementation(&central, &headers, &id).await? {
-        let Json(body) = match Json::<Value>::from_request(request, &central).await {
-            Ok(body) => body,
-            Err(error) => return Ok(error.into_response()),
-        };
-        return implementation_tasks::answer(&central, &headers, &id, body).await;
+    let implementation = is_implementation(&central, &headers, &id).await?;
+    if !implementation {
+        authorize_review(&central, &headers, &id).await?;
     }
-    authorize_review(&central, &headers, &id).await?;
-    Err(ApiError::Conflict)
+    let Json(body) = match Json::<Value>::from_request(request, &central).await {
+        Ok(body) => body,
+        Err(error) => return Ok(error.into_response()),
+    };
+    if implementation {
+        implementation_tasks::answer(&central, &headers, &id, body).await
+    } else {
+        super::questions::answer(&central, &headers, &id, body).await
+    }
 }
 
 async fn cancel<Q: Queue + Clone>(

@@ -37,8 +37,11 @@ type Report = {
 type Action =
   | { type: "delegate"; profile: Profile; scope: string }
   | { type: "wait" }
+  | { type: "ask"; question: string; reason: string }
   | { type: "swarm"; workflow: string; workers: WorkerAssignment[] }
   | { type: "finalize"; findings: Finding[] };
+
+const unsupportedQuestionControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
 type Proposal = { goal: string; scope: string; criteria: string; questions: string };
 type ReviewOutput = {
@@ -48,7 +51,10 @@ type ReviewOutput = {
 };
 
 type ReviewRequest =
-  | { role: "orchestrator"; phase: "plan"; workflow?: SwarmWorkflow; structuredBriefs?: true }
+  | ({ role: "orchestrator"; phase: "plan" } & (
+      | { workflow?: never; structuredBriefs?: never; allowClarification?: never }
+      | { workflow: SwarmWorkflow; structuredBriefs?: true; allowClarification?: true }
+    ))
   | { role: "orchestrator"; phase: "refine" }
   | ({ role: "orchestrator"; phase: "synthesize" } & (
       | { workflow?: never; reports: Report[]; failedProfiles: Profile[] }
@@ -95,19 +101,26 @@ function isSwarmReport(value: unknown): value is Report & { slot: string } {
   return isRecord(value) && typeof value.slot === "string" && isReport(value);
 }
 
+export function hasNamedReviewFields(value: Record<string, unknown>): boolean {
+  return value.workflow !== undefined || value.workers !== undefined || value.failedSlots !== undefined ||
+    value.structuredBriefs !== undefined || value.allowClarification !== undefined;
+}
+
 export function parseReview(value: Record<string, unknown>): ReviewRequest {
-  if (value.workflow !== undefined || value.workers !== undefined || value.failedSlots !== undefined ||
-      value.structuredBriefs !== undefined) {
+  if (hasNamedReviewFields(value)) {
     const workflow = parseSwarm(value.workflow, value.workers);
     if (value.role === "orchestrator" && value.phase === "plan" && value.failedSlots === undefined) {
       const assigned = workflow ?? (value.workflow === "review" && value.workers === undefined ? legacySwarm : undefined);
-      if (assigned && (value.structuredBriefs === undefined || value.structuredBriefs === true)) {
-        return { role: "orchestrator", phase: "plan", workflow: assigned, structuredBriefs: value.structuredBriefs };
+      if (assigned && (value.structuredBriefs === undefined || value.structuredBriefs === true) &&
+          (value.allowClarification === undefined || value.allowClarification === true)) {
+        return { role: "orchestrator", phase: "plan", workflow: assigned, structuredBriefs: value.structuredBriefs,
+          allowClarification: value.allowClarification };
       }
     }
     if (value.role === "orchestrator" && value.phase === "synthesize" && workflow &&
         Array.isArray(value.reports) && value.reports.length > 0 && value.reports.every(isSwarmReport) &&
-        value.structuredBriefs === undefined && value.failedProfiles === undefined && Array.isArray(value.failedSlots) &&
+        value.structuredBriefs === undefined && value.allowClarification === undefined &&
+        value.failedProfiles === undefined && Array.isArray(value.failedSlots) &&
         value.failedSlots.every((slot: unknown): slot is string => typeof slot === "string")) {
       const assigned = new Map(workflow.workers.map(({ slot, agent }) => [slot, agent]));
       const completed = [...value.reports.map(({ slot }) => slot), ...value.failedSlots];
@@ -124,7 +137,8 @@ export function parseReview(value: Record<string, unknown>): ReviewRequest {
     return { role: "reviewer", profile: value.profile, patch: value.patch };
   }
   if (value.role === "orchestrator") {
-    if (value.phase === "plan" || value.phase === "refine") return { role: "orchestrator", phase: value.phase };
+    if (value.phase === "plan") return { role: "orchestrator", phase: "plan" };
+    if (value.phase === "refine") return { role: "orchestrator", phase: "refine" };
     const failedProfiles = value.failedProfiles ?? [];
     if (value.phase === "synthesize" && Array.isArray(value.reports) && value.reports.length > 0 &&
         value.reports.every(isReport) && Array.isArray(failedProfiles) && failedProfiles.every(isProfile)) {
@@ -360,7 +374,11 @@ export function createReviewTurn(
       verification: type.String({ minLength: 1, maxLength: 4_000, description: "Procedure for verifying the review" }),
     }, { additionalProperties: false }) : type.Object(slotAndScope, { additionalProperties: false });
     instructions = [
-      `Call swarm once for the assigned workflow ${JSON.stringify(name)}. Supply each worker slot exactly once.`,
+      ...(request.allowClarification ? [
+        "If unresolved ambiguity would change the intended review outcome or its authorized scope, call ask once with a focused question and its reason, then end the turn.",
+        "Use the operator's recorded answers to resolve ambiguity. Proceed to the review when the request is sufficiently clear.",
+      ] : []),
+      `${request.allowClarification ? "When the request is clear, call" : "Call"} swarm once for the assigned workflow ${JSON.stringify(name)}. Supply each worker slot exactly once.`,
       `Assigned slots and reviewer agents ${JSON.stringify(assigned)}.`,
       request.structuredBriefs
         ? "For each slot, provide the work scope, the evidence to return, and the verification procedure in their respective fields."
@@ -376,7 +394,7 @@ export function createReviewTurn(
         workers: type.Array(assignment, { minItems: slots.size, maxItems: slots.size }),
       }, { additionalProperties: false }),
       async execute(_id, { workflow, workers }) {
-        if (actions.length > 0) throw new Error("The review swarm was already requested");
+        if (actions.length > 0) throw new Error("The review plan already has an action");
         const assignments: WorkerAssignment[] = workers;
         if (workflow !== name || assignments.length !== slots.size ||
             new Set(assignments.map(({ slot }) => slot)).size !== slots.size ||
@@ -391,6 +409,27 @@ export function createReviewTurn(
         return result("Review swarm request recorded.");
       },
     }));
+    if (request.allowClarification) {
+      const maxQuestionBytes = 2_048;
+      tools.push(tool({
+        name: "ask",
+        label: "Ask for clarification",
+        description: "Pause planning to ask a focused question and explain why the answer is needed.",
+        parameters: type.Object({
+          question: type.String({ minLength: 1, maxLength: maxQuestionBytes }),
+          reason: type.String({ minLength: 1, maxLength: maxQuestionBytes }),
+        }, { additionalProperties: false }),
+        async execute(_id, { question, reason }) {
+          if (actions.length > 0) throw new Error("The review plan already has an action");
+          if ([question, reason].some((value) => !value.trim() || Buffer.byteLength(value) > maxQuestionBytes ||
+              unsupportedQuestionControls.test(value))) {
+            throw new Error("Provide a nonempty question and reason of up to 2,048 bytes each, without unsupported control characters");
+          }
+          actions.push({ type: "ask", question, reason });
+          return result("Clarification recorded.");
+        },
+      }));
+    }
   } else if (request.phase === "plan") {
     tools.push(tool({
       name: "delegate",

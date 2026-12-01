@@ -2,9 +2,10 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { DataTable, StatusLabel } from "./data-table";
+import { TaskAnswerForm } from "./task-answer-form";
 
 export const labels: Record<string, string> = {
-  planning: "Planning", reviewing: "Reviewing", synthesizing: "Synthesizing", cancelling: "Cancelling",
+  planning: "Planning", waiting: "Waiting for input", reviewing: "Reviewing", synthesizing: "Synthesizing", cancelling: "Cancelling",
   completed: "Completed", partial: "Partially completed", failed: "Failed", cancelled: "Cancelled",
   queued: "Queued", leased: "Running", succeeded: "Succeeded", blocked: "Waiting for model budget", expired: "Expired",
 };
@@ -37,6 +38,10 @@ export interface ReviewSummary {
   workflow?: string;
 }
 
+export interface TaskQuestion { id: string; question: string; reason: string }
+
+interface ReviewClarification extends TaskQuestion { answer: string }
+
 interface Finding {
   file: string;
   line: number;
@@ -64,6 +69,8 @@ export interface ReviewDetail extends ReviewSummary {
   traceId: string;
   findings: Finding[] | null;
   error: string | null;
+  question?: TaskQuestion | null;
+  clarifications?: ReviewClarification[];
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
   stageOrder?: string[];
   stages: Record<string, ReviewStage>;
@@ -75,6 +82,14 @@ export function record(value: unknown): value is Record<string, unknown> {
 
 export function isReviewIdentifier(value: unknown): value is string {
   return typeof value === "string" && /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,128}$/.test(value);
+}
+
+export function isTaskQuestion(value: unknown): value is TaskQuestion {
+  return record(value) && typeof value.id === "string" && typeof value.question === "string" && typeof value.reason === "string";
+}
+
+function isReviewClarification(value: unknown): value is ReviewClarification {
+  return record(value) && isTaskQuestion(value) && typeof value.answer === "string";
 }
 
 export function summary(value: unknown): value is ReviewSummary {
@@ -112,6 +127,8 @@ function finding(value: unknown): boolean {
 export function detail(value: unknown): value is ReviewDetail {
   return record(value) && typeof value.traceId === "string" &&
     (value.error === null || typeof value.error === "string") && record(value.stages) &&
+    (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
+    (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
     (value.stageOrder === undefined || (Array.isArray(value.stageOrder) && value.stageOrder.length >= 3 &&
       value.stageOrder.at(0) === "plan" && value.stageOrder.at(-1) === "synthesis" &&
       value.stageOrder.every(isReviewIdentifier) &&
@@ -131,7 +148,7 @@ async function request(path: string, options?: RequestInit): Promise<unknown> {
 }
 
 export function isActive(phase: string) {
-  return ["planning", "reviewing", "synthesizing", "cancelling"].includes(phase);
+  return ["planning", "waiting", "reviewing", "synthesizing", "cancelling"].includes(phase);
 }
 
 export function refreshesReview(review: ReviewDetail | undefined) {
@@ -157,18 +174,22 @@ export function IssueReviews(props: { issueId: string }) {
       return { error: errorMessage(error, "Could not load Central reviews.") };
     }
   });
-  const [review, { refetch: refreshReview }] = createResource(selection, async (id) => {
+  const [review, { refetch: refreshReview, mutate: replaceReview }] = createResource(selection, async (id) => {
     try {
       const value = await request(`${base()}/${encodeURIComponent(id)}`);
-      if (!detail(value)) throw new Error("Central returned invalid review details.");
-      return { review: value };
+      if (!detail(value) || value.id !== id) throw new Error("Central returned invalid review details.");
+      return { id, review: value };
     } catch (error) {
-      return { error: errorMessage(error, "Could not load the review.") };
+      return { id, error: errorMessage(error, "Could not load the review.") };
     }
   });
+  const selectedReview = () => {
+    const current = review();
+    return current?.id === selection() ? current : undefined;
+  };
   const timer = window.setInterval(() => {
     if (!history.loading && history()?.reviews?.some(({ phase }) => isActive(phase))) void refreshHistory();
-    if (!review.loading && selection() && (review()?.error || refreshesReview(review()?.review))) void refreshReview();
+    if (!busy() && !review.loading && selection() && (selectedReview()?.error || refreshesReview(selectedReview()?.review))) void refreshReview();
   }, 2500);
   onCleanup(() => window.clearInterval(timer));
 
@@ -209,6 +230,28 @@ export function IssueReviews(props: { issueId: string }) {
     }
   }
 
+  async function answer(id: string, questionId: string, answer: string) {
+    if (busy()) return;
+    setBusy(true);
+    setActionError("");
+    try {
+      const updated = await request(`${base()}/${encodeURIComponent(id)}/answer`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ questionId, answer }),
+      });
+      if (!detail(updated) || updated.id !== id) throw new Error("Central returned invalid review details.");
+      if (selection() === id) {
+        replaceReview({ id, review: updated });
+        void refreshReview();
+      }
+      void refreshHistory();
+    } catch (error) {
+      setActionError(errorMessage(error, "Could not answer the review question."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Show when={history()?.enabled || history()?.error}>
       <section class="card issue-detail central-reviews" aria-labelledby="central-reviews">
@@ -239,10 +282,11 @@ export function IssueReviews(props: { issueId: string }) {
               }</For>
             </ul>
           </Show>
-          <Show when={review.loading && !review()}><p role="status">Loading review…</p></Show>
-          <Show when={review()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-          <Show when={review()?.review}>{(current) =>
-            <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void cancel(id)} />
+          <Show when={review.loading && !selectedReview()}><p role="status">Loading review…</p></Show>
+          <Show when={selectedReview()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+          <Show when={selectedReview()?.review}>{(current) =>
+            <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void cancel(id)}
+              onAnswer={(id, questionId, response) => void answer(id, questionId, response)} />
           }</Show>
         </Show>
       </section>
@@ -252,6 +296,11 @@ export function IssueReviews(props: { issueId: string }) {
 
 const attemptColumns = ["Stage", "Attempt", "Status", "Device", "Worker", "Timing"];
 const attemptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
+
+function reviewStageLabel(stage: string) {
+  const planningRound = /^plan\.r([1-9]\d*)$/.exec(stage);
+  return planningRound ? `Plan round ${Number(planningRound[1]) + 1}` : stageLabels.get(stage) ?? stage;
+}
 
 function reviewStage(review: ReviewDetail, id: string) {
   return Object.hasOwn(review.stages, id) ? review.stages[id] : undefined;
@@ -279,7 +328,7 @@ function ReviewAttemptHistory(props: { review: ReviewDetail }) {
               { label: "Cleanup confirmed", value: attempt.cleanup_confirmed_at_ms },
             ].flatMap(({ label, value }) => value == null ? [] : [{ label, value }]);
             return <tr>
-              <td>{stageLabels.get(stage) ?? stage}</td>
+              <td>{reviewStageLabel(stage)}</td>
               <th scope="row">
                 <span>{attempt.key.generation == null ? "—" : `#${attempt.key.generation}`}</span>
                 <Show when={attempt.key.job}>{(job) => <code class="review-attempt-job">{job()}</code>}</Show>
@@ -304,7 +353,12 @@ function ReviewAttemptHistory(props: { review: ReviewDetail }) {
   );
 }
 
-export function ReviewDetails(props: { review: ReviewDetail; busy: boolean; onCancel: (id: string) => void }) {
+export function ReviewDetails(props: {
+  review: ReviewDetail;
+  busy: boolean;
+  onCancel: (id: string) => void;
+  onAnswer: (id: string, questionId: string, answer: string) => void;
+}) {
   const current = () => props.review;
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
   const cleanupLabels = {
@@ -328,7 +382,7 @@ export function ReviewDetails(props: { review: ReviewDetail; busy: boolean; onCa
           const entry = () => reviewStage(current(), id);
           const worker = () => entry()?.attempts.at(-1)?.key;
           const verdict = () => entry()?.reportVerdict;
-          return <li><strong class="implementation-summary">{stageLabels.get(id) ?? id}</strong>
+          return <li><strong class="implementation-summary">{reviewStageLabel(id)}</strong>
             <Show when={verdict()} fallback={<span>{reviewStateLabel(entry()?.state ?? "Pending")}</span>}>{(key) => {
               const description = (): { label: string; reason?: string } => reportVerdicts[key()];
               return <><span>{description().label}</span><Show when={description().reason}>{(reason) => <small>{reason()}</small>}</Show></>;
@@ -338,6 +392,26 @@ export function ReviewDetails(props: { review: ReviewDetail; busy: boolean; onCa
         }}</For>
       </ul>
       <ReviewAttemptHistory review={current()} />
+      <Show when={current().id} keyed>{(reviewId) =>
+        <Show when={current().phase === "waiting" && current().question?.id} keyed>{(questionId) => <>
+          <h4 class="central-copy">{current().question?.question}</h4>
+          <p class="central-copy">{current().question?.reason}</p>
+          <TaskAnswerForm label="Answer review question" busy={props.busy}
+            onAnswer={(answer) => props.onAnswer(reviewId, questionId, answer)} />
+        </>}</Show>
+      }</Show>
+      <Show when={current().clarifications?.length}>
+        <details>
+          <summary>Answered questions ({current().clarifications?.length})</summary>
+          <ol>
+            <For each={current().clarifications}>{(entry) => <li>
+              <strong class="central-copy">{entry.question}</strong>
+              <p class="central-copy">{entry.reason}</p>
+              <p class="central-copy"><strong>Answer</strong>{" "}{entry.answer}</p>
+            </li>}</For>
+          </ol>
+        </details>
+      </Show>
       <Show when={budgetBlocked()}>
         <p role="status">The project budget cannot cover the next model request. Work resumes when funds are available.</p>
       </Show>

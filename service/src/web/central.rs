@@ -109,12 +109,14 @@ impl Central {
                 "Central could not process the review request.",
             ));
         }
-        let value = if status == StatusCode::ACCEPTED {
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| error_response(502, "Central returned an invalid review response."))?;
+        let value = if status == StatusCode::ACCEPTED && bytes.is_empty() {
             Value::Null
         } else {
-            response
-                .json()
-                .await
+            serde_json::from_slice(&bytes)
                 .map_err(|_| error_response(502, "Central returned an invalid review response."))?
         };
         Ok((status, value))
@@ -271,6 +273,30 @@ pub(super) async fn cancel(
         .await
     {
         Ok((status, _)) => json_response(status.as_u16(), json!({"id":id})),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn answer(
+    State(web): State<Arc<Web>>,
+    Path((issue, id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(response) = load(&web, &issue, &id).await {
+        return response;
+    }
+    let (Some(question_id), Some(answer)) = (body["questionId"].as_str(), body["answer"].as_str())
+    else {
+        return error_response(400, "A review question ID and answer are required.");
+    };
+    let central = web.app.central.as_ref().expect("configured Central");
+    let path = format!("/v1/tasks/{id}/answer");
+    let payload = json!({"questionId": question_id, "answer": answer});
+    match central.request(&path, Some(payload)).await {
+        Ok((status, review)) if review["id"] == id && belongs(central, &review, &issue) => {
+            json_response(status.as_u16(), review)
+        }
+        Ok(_) => error_response(502, "Central returned an invalid review response."),
         Err(response) => response,
     }
 }

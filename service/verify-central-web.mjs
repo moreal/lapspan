@@ -24,8 +24,11 @@ assert.deepEqual(await call(scoped(first), 200, draft), created);
 await call(scoped(first), 409, { ...draft, prompt: "A different review" });
 
 const path = scoped(first) + "/" + created.id;
+const answer = { questionId: "question-1", answer: "Use the criteria from the issue." };
 await call(scoped(second) + "/" + created.id, 404);
 await call(scoped(second) + "/" + created.id + "/cancel", 404, {});
+await call(scoped(second) + "/" + created.id + "/answer", 404, answer);
+await call(path + "/answer", 403, answer, { origin: "https://untrusted.example" });
 assert.deepEqual((await call(scoped(second), 200)).reviews, []);
 assert.deepEqual((await call(scoped(first), 200)).reviews.map((review) => review.id), [created.id]);
 
@@ -39,4 +42,5 @@ assert.equal(review.phase, "completed", JSON.stringify(review));
 assert.equal(review.issueId, first.id);
 assert.deepEqual(Object.keys(review.stages).sort(), ["correctness", "plan", "synthesis", "tests"]);
 assert.ok(review.findings.some(({ file, line, severity }) => file && line > 0 && severity === "warning"));
+await call(path + "/answer", 409, answer);
 console.log(JSON.stringify({ issue: first.id, review: created.id, phase: review.phase }));

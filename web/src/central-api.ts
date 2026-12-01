@@ -5,7 +5,7 @@ import {
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
 import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
-import { detail, isReviewIdentifier, record, summary, type ReviewDetail, type ReviewSummary } from "./issue-reviews";
+import { detail, isReviewIdentifier, isTaskQuestion, record, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 
 export interface Project { id: string; name: string }
 interface DeviceWorker {
@@ -76,7 +76,6 @@ interface TaskGroupRequest {
   targets: { project: string; issueId: string }[];
 }
 
-interface TaskQuestion { id: string; question: string; reason: string }
 const implementationRoles = ["operator", "implementation", "correctness", "tests"] as const;
 const terminalStates = ["succeeded", "failed", "cancelled"] as const;
 const finishedAttemptStates = [...terminalStates, "interrupted"] as const;
@@ -109,7 +108,7 @@ type ImplementationEvent = {
   | { kind: "implementation_attempt"; attempt: ImplementationAttemptEvent }
 );
 
-const reviewPhases = ["planning", "reviewing", "synthesizing", "cancelling", "completed", "partial", "failed", "cancelled"] as const;
+const reviewPhases = ["planning", "waiting", "reviewing", "synthesizing", "cancelling", "completed", "partial", "failed", "cancelled"] as const;
 
 interface RemoteReview {
   id: string;
@@ -184,9 +183,6 @@ const isTaskGroup = (value: unknown): value is TaskGroup =>
   typeof value.outcome === "string" && typeof value.phase === "string" && typeof value.cancellable === "boolean" &&
   taskStates.some((state) => state === value.state) && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
   Array.isArray(value.targets) && value.targets.length >= 2 && value.targets.length <= 8 && value.targets.every(isTaskGroupTarget);
-
-const isTaskQuestion = (value: unknown): value is TaskQuestion =>
-  record(value) && typeof value.id === "string" && typeof value.question === "string" && typeof value.reason === "string";
 
 const isTaskVerification = (value: unknown): value is VerificationReport =>
   record(value) && Array.isArray(value.requiredChecks) && value.requiredChecks.every((check) => typeof check === "string") &&
@@ -401,6 +397,8 @@ export function centralClient(token: string) {
     reviews: (project: string, issue: string, cursor?: string) => taskPage("review", project, issue, summary, cursor),
     submitReview: async (submission: ReviewTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), detail),
+    answerReview: async (id: string, questionId: string, answer: string) =>
+      decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), detail),
     cancelReview: async (id: string) => decode(await request(`${taskPath(id)}/cancel`, "POST"), detail),
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),

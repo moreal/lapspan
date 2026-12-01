@@ -2,15 +2,19 @@ use pika_pi_queue::{AttemptState, JobSnapshot, LeaseKey, Queue, QueueError};
 use serde_json::{Value, json};
 
 use super::{
-    Request, Schedule, TraceParent, child_id, delegation_span, valid_span, workflow_trace_id,
+    Request, Schedule, TraceParent, child_id, delegation_span, questions, review_stages,
+    valid_span, workflow_trace_id,
 };
 use crate::budget::ModelCall;
 use crate::telemetry::{Span, span_id};
 
 fn review_stage<'a>(run: &str, job: &str, schedule: &'a Schedule) -> Option<(&'a str, &'a str)> {
-    let stage = schedule
-        .stages()
-        .find(|stage| child_id(run, stage) == job)?;
+    let prefix = child_id(run, "");
+    let name = job.strip_prefix(&prefix)?;
+    if questions::plan_round(name).is_some() {
+        return Some(("plan", "orchestrator"));
+    }
+    let stage = schedule.stages().find(|stage| *stage == name)?;
     let role = match stage {
         "plan" | "synthesis" => "orchestrator",
         worker => schedule.agent(worker),
@@ -50,10 +54,11 @@ pub(super) async fn review<Q: Queue>(
     phase: &str,
     created: i64,
     finished: i64,
+    round: i16,
 ) -> Result<Value, QueueError> {
     let mut stages = Vec::new();
-    for stage in schedule.stages() {
-        if let Some(job) = queue.inspect(&child_id(&request.id, stage)).await? {
+    for stage in review_stages(schedule, round) {
+        if let Some(job) = queue.inspect(&child_id(&request.id, &stage)).await? {
             stages.push((stage, job));
         }
     }
@@ -78,20 +83,26 @@ pub(super) async fn review<Q: Queue>(
         ]),
     ];
 
+    let plan_stage = questions::plan_stage(round);
     let planner = stages
         .iter()
-        .find(|(stage, _)| *stage == "plan")
+        .find(|(stage, _)| *stage == plan_stage)
         .and_then(|(_, job)| request.output(job))
         .filter(|output| timing(&output["span"]).is_some());
     for (stage, job) in &stages {
+        let stage = if questions::plan_round(stage).is_some() {
+            "plan"
+        } else {
+            stage.as_str()
+        };
         let parent = planner
-            .filter(|_| !matches!(*stage, "plan" | "synthesis"))
+            .filter(|_| !matches!(stage, "plan" | "synthesis"))
             .and_then(|plan| delegation_span(plan, schedule.plan_protocol, stage))
             .filter(|span| timing(span).is_some())
             .and_then(|span| span["spanId"].as_str())
             .or_else(|| {
                 planner
-                    .filter(|_| *stage != "plan")
+                    .filter(|_| stage != "plan")
                     .and_then(|plan| plan["span"]["spanId"].as_str())
             })
             .unwrap_or(&root);

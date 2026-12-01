@@ -347,6 +347,45 @@ test("the Device lead synthesizes the successful report and keeps its severity",
 
 const plan = { version: 1, role: "orchestrator", command: "review", phase: "plan", revision, prompt: "Plan this review." };
 
+test("an enabled Device lead records one bounded clarification before delegating", async () => {
+  const workers = [{ slot: "behavior", agent: "correctness" }];
+  const assignment = { slot: "behavior", scope: "Check failure handling.",
+    evidence: "Return the relevant branch.", verification: "Compare it against the expected result." };
+  const question = { question: "Should an interrupted write be retried?", reason: "Retry behavior changes the intended outcome.\r\n\tThis needs confirmation." };
+  const ask = { name: "ask", arguments: question };
+  const swarm = { name: "swarm", arguments: { workflow: "review", workers: [assignment] } };
+  const artifact = JSON.stringify({ ...plan, workflow: "review", workers, structuredBriefs: true, allowClarification: true });
+  const invalid = [
+    { name: "ask", arguments: { ...question, question: " " } },
+    { name: "ask", arguments: { ...question, reason: "한".repeat(683) } },
+    { name: "ask", arguments: { ...question, question: "Embedded\x00NUL" } },
+    { name: "ask", arguments: { ...question, reason: "Embedded\x1fcontrol" } },
+  ];
+  const responses = [...invalid, ask, swarm, ask];
+  const result = await runDeviceReviewLead(artifact, undefined, reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["ask", "read", "swarm"]);
+    return responses[messages.filter(({ role }) => role === "tool").length];
+  }));
+  assert.deepEqual(result.actions, [{ type: "ask", ...question }]);
+  assert.deepEqual(result.toolCalls, responses.map(({ name }, index) => ({ name, ok: index === invalid.length })));
+  assert.doesNotMatch(JSON.stringify(result.toolEvents), /interrupted write|Retry behavior/);
+
+  const afterAnswer = [swarm, ask];
+  const resumed = await runDeviceReviewLead(artifact, undefined, reviewModel((messages) =>
+    afterAnswer[messages.filter(({ role }) => role === "tool").length]));
+  assert.deepEqual(resumed.actions, [{ type: "swarm", ...swarm.arguments }]);
+  assert.deepEqual(resumed.toolCalls, [{ name: "swarm", ok: true }, { name: "ask", ok: false }]);
+});
+
+test("clarification permission requires an assigned Device review plan", async () => {
+  assert.throws(() => parseRequest({ ...plan, allowClarification: true }), /assigned Device review plan/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...plan, allowClarification: true })), /coordinator plan/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...plan, workflow: "review", allowClarification: "true" })),
+    /coordinator plan/);
+  await assert.rejects(runDeviceReview(JSON.stringify({ ...request, allowClarification: true }), "correctness"),
+    /assigned Device review plan/);
+});
+
 test("a structured Central review plan requires and returns each worker's complete brief", async () => {
   const workers = [{ slot: "correctness", agent: "correctness" }];
   const assignment = {

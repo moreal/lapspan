@@ -84,7 +84,9 @@ fn executor_status(task: &Value, link: &Value) -> Value {
     let terminal = link["phase"]
         .as_str()
         .is_some_and(|phase| TERMINAL_PHASES.contains(&phase));
-    if terminal && (task["executionSlot"] != true || task["cancelRequested"] == true) {
+    if link["phase"] == "waiting"
+        || (terminal && (task["executionSlot"] != true || task["cancelRequested"] == true))
+    {
         return json!({"id":link["id"],"phase":"awaiting-resume"});
     }
     public_status(link)
@@ -204,7 +206,7 @@ pub(super) async fn cancel_in(db: &mut PgConnection, id: &str) -> Result<(), Api
     sqlx::query(
         "UPDATE pika_review_workflows SET phase='cancelling',checked_at='-infinity'
          WHERE id=(SELECT review_id FROM pika_implementation_remote_reviews WHERE task_id=$1)
-         AND phase IN ('planning','reviewing','synthesizing')",
+         AND phase IN ('planning','waiting','reviewing','synthesizing')",
     )
     .bind(id)
     .execute(db)
@@ -216,7 +218,7 @@ pub(super) async fn active(db: &mut PgConnection, id: &str) -> Result<bool, ApiE
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pika_implementation_remote_reviews l
            JOIN pika_review_workflows r ON r.id=l.review_id
-           WHERE l.task_id=$1 AND r.phase IN ('planning','reviewing','synthesizing','cancelling'))",
+           WHERE l.task_id=$1 AND r.phase IN ('planning','waiting','reviewing','synthesizing','cancelling'))",
     )
     .bind(id)
     .fetch_one(db)
@@ -246,6 +248,16 @@ pub(super) async fn completed(db: &mut PgConnection, id: &str) -> Result<bool, A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_operator_clarification_keeps_the_executor_on_its_existing_pending_contract() {
+        let review = json!({"id":"review","phase":"waiting"});
+        assert_eq!(public_status(&review), review);
+        assert_eq!(
+            executor_status(&json!({"executionSlot":true}), &review),
+            json!({"id":"review","phase":"awaiting-resume"})
+        );
+    }
 
     #[test]
     fn an_unstarted_verification_policy_does_not_prevent_handoff() {

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { createReviewTurn, isRecord, parseReview } from "./review.ts";
+import { createReviewTurn, hasNamedReviewFields, isRecord, parseReview } from "./review.ts";
 import { observeModelRequests, type ModelRequestRecord } from "./model-requests.ts";
 import { modelBudget, reconcileModelBudget } from "./model-budget.ts";
 import type { openModelPipe } from "./model-pipe.mjs";
@@ -95,9 +95,7 @@ export function parseRequest(value: unknown, { allowReviewSwarm = false } = {}):
   if (value.command !== undefined && value.command !== "review") {
     throw new Error("Expected the review command");
   }
-  const namedReview = value.workflow !== undefined || value.workers !== undefined ||
-    value.failedSlots !== undefined || value.structuredBriefs !== undefined;
-  if (namedReview && (!allowReviewSwarm || value.command !== "review")) {
+  if (hasNamedReviewFields(value) && (!allowReviewSwarm || value.command !== "review")) {
     throw new Error("A named review workflow requires an assigned Device review plan");
   }
   let { traceId, parentSpanId } = value;
@@ -726,7 +724,7 @@ async function runSessionTurn(
       if (event.type === "tool_execution_start") {
         const parent = event.parentToolCallId ? pendingTools.get(event.parentToolCallId) : undefined;
         pendingTools.set(event.toolCallId, {
-          request: sourceSnapshot ? null : capturePayload(event.args),
+          request: sourceSnapshot || event.toolName === "ask" ? null : capturePayload(event.args),
           timing: startSpan(turnSpan.span.traceId, parent?.timing.span.spanId ?? turnSpan.span.spanId),
         });
       } else if (event.type === "tool_execution_end") {
@@ -735,7 +733,7 @@ async function runSessionTurn(
         if (pending) {
           const span = pending.timing.finish();
           telemetry?.recordTool(span, event.toolName, !event.isError);
-          let response = sourceSnapshot && event.isError ? null : event.result;
+          let response = event.toolName === "ask" || (sourceSnapshot && event.isError) ? null : event.result;
           if (event.toolName === "read_source" || (event.toolName === "read_patch" && !event.isError)) {
             response = !event.isError && isRecord(event.result) ? { details: event.result.details } : null;
           }

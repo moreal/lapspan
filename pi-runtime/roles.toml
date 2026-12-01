@@ -1,7 +1,7 @@
 [roles.orchestrator]
 skills = ["delegate-review"]
 tools = ["read"]
-review_tools = ["delegate", "wait", "swarm", "finalize", "propose_requirements"]
+review_tools = ["delegate", "wait", "ask", "swarm", "finalize", "propose_requirements"]
 
 [roles.reviewer]
 skills = ["review-evidence"]

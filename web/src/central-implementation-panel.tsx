@@ -9,6 +9,7 @@ import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
+import { TaskAnswerForm } from "./task-answer-form";
 import { beginTaskRequest } from "./task-requests";
 import { VerificationResults } from "./verification-results";
 
@@ -159,16 +160,10 @@ export function IssueImplementationPanel(props: {
           <h3>{current().question?.question}</h3>
           <p>{current().question?.reason}</p>
           <Show when={!current().answerPending} fallback={<p>Answer submitted</p>}>
-            <form aria-label="Answer implementation question" onSubmit={(event) => {
-              event.preventDefault();
+            <TaskAnswerForm label="Answer implementation question" busy={busy()} onAnswer={(answer) => {
               const id = current().id;
-              const answer = new FormData(event.currentTarget).get("answer");
-              if (typeof answer !== "string" || !answer.trim()) return;
               void apply(() => props.client.answerImplementation(id, questionId, answer));
-            }}>
-              <label class="field">Your answer<textarea name="answer" class="input" required rows={3} maxlength={4096} /></label>
-              <button class="review-action" type="submit" disabled={busy()}>Send answer</button>
-            </form>
+            }} />
           </Show>
         </>}</Show>
         <Show when={active(current()) && current().phase !== "reviewed" && !cancelling(current())}>

@@ -25,6 +25,11 @@ behavior = {
 regression = {
     **behavior, "severity": "warning", "message": "Exercise rejected patch admission in a regression test.",
 }
+question = {
+    "question": "Which outcome should reviewers prioritize when assessing rejected patches?",
+    "reason": "The criterion does not specify what the operator needs from a rejection.",
+}
+answer = "Prioritize a useful error for empty patches and unchanged inputs."
 stalled = Event()
 release_stall = Event()
 stall_lock = Lock()
@@ -40,10 +45,14 @@ def next_call(payload):
     if "swarm" in tools:
         assert user.startswith("Review pika-pi patch admission.") and step <= 1
         if step == 0:
+            if "Operator clarifications for this review" not in user:
+                assert "ask" in tools
+                return "ask", question
+            assert f'Question: {question["question"]}\nReason: {question["reason"]}\nAnswer: {answer}' in user
             return "swarm", {"workflow": "release-check", "workers": briefs}
     elif "read_patch" in tools:
         [brief] = [brief for brief in briefs if brief["scope"] in user]
-        assert all(brief[key] in user for key in ("evidence", "verification"))
+        assert answer in user and all(brief[key] in user for key in ("evidence", "verification"))
         assert step <= 2
         if step == 0:
             return "read_patch", {}
@@ -57,6 +66,7 @@ def next_call(payload):
         if step == 0:
             synthesis = json.loads(user)
             assert synthesis["failedSlots"] == []
+            assert answer in synthesis["prompt"]
             findings = [finding for report in synthesis["reports"] for finding in report["findings"]]
             assert findings.count(behavior) == 2 and findings.count(regression) == 1 and len(findings) == 3
             return "finalize", {"findings": [behavior, regression]}

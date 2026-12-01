@@ -4025,6 +4025,490 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_questions_resume_once_with_durable_operator_answers() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-review-questions-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(
+        assets.join("central.html"),
+        "<title>Review questions</title>",
+    )
+    .unwrap();
+    let config = r#"
+[workflows.release]
+coordinator = "orchestrator"
+workers = [{ slot = "api", agent = "correctness" }]
+concurrency = 1
+aggregation = "review-findings"
+"#;
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(config)
+        .unwrap()
+        .with_workspace_ui(&assets, OTHER)
+        .unwrap();
+    let app = service.router();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/releases",
+        ADMIN,
+        json!({"name":"Releases"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/releases/issues/api",
+        ADMIN,
+        json!({"title":"Check API","description":"Check the client-facing behavior","criteria":"Verify compatibility with the declared client versions."}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(&app, "PUT", "/v1/admin/devices/review-worker", ADMIN,
+        json!({"enrollment_token":GRANT,"projects":["releases"],"profiles":["orchestrator","correctness"],"capacity":1}),
+        StatusCode::CREATED).await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/review-worker/enroll",
+        GRANT,
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let revision = "c".repeat(40);
+    let request = |request_id: &str| {
+        json!({"requestId":request_id,"project":"releases","issueId":"api",
+        "outcome":"Review the compatibility change.","review":{"revision":revision,"workflow":"release",
+        "patch":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+example\n"}})
+    };
+    let ask = json!({"type":"ask","question":"Which clients are in scope?","reason":"The public API contract differs for older clients."});
+    let claim = "/v1/devices/review-worker/claim";
+    let complete = "/v1/devices/review-worker/complete";
+    let worker = |profile| json!({"worker":profile,"profiles":[profile],"capacity":1});
+    let artifact = |assignment: &Value| -> Value {
+        let content = assignment["job"]["input"]["artifact"]["content_base64"]
+            .as_str()
+            .unwrap();
+        serde_json::from_slice(&STANDARD.decode(content).unwrap()).unwrap()
+    };
+    let output = |assignment: &Value, mut outcome: Value| {
+        outcome["revision"] = json!(revision);
+        outcome["artifactSha256"] = assignment["job"]["input"]["artifact"]["sha256"].clone();
+        outcome["sessionId"] = json!("review-question-session");
+        outcome["span"] =
+            json!({"spanId":"5555555555555555","traceId":artifact(assignment)["traceId"]});
+        json!({"key":assignment["key"],"result":{"state":"succeeded","output":outcome}})
+    };
+    let path = "/v1/tasks/task-clarify";
+    let answers = format!("{path}/answer");
+    let events = format!("{path}/events");
+    let created = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OTHER,
+        request("clarify"),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(created["state"], "queued");
+    assert!(created["question"].is_null());
+    let initial = call(&app, "GET", &events, OTHER, Value::Null, StatusCode::OK).await;
+    let initial_cursor = initial["events"][0]["cursor"].as_i64().unwrap();
+    service.advance_reviews().await.unwrap();
+    let original = call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(artifact(&original)["allowClarification"], true);
+    call(
+        &app,
+        "POST",
+        complete,
+        DEVICE,
+        output(&original, json!({"actions":[ask]})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    service.advance_reviews().await.unwrap();
+    let waiting = call(&app, "GET", path, OTHER, Value::Null, StatusCode::OK).await;
+    assert_eq!(waiting["phase"], "waiting");
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(
+        waiting["question"],
+        json!({"id":"question-1","question":ask["question"],"reason":ask["reason"]})
+    );
+    assert!(waiting["stages"].get("api").is_none());
+    let waiting_events = call(
+        &app,
+        "GET",
+        &format!("{events}?after={initial_cursor}"),
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let [waiting_event] = waiting_events["events"].as_array().unwrap().as_slice() else {
+        panic!("expected one waiting transition: {waiting_events}");
+    };
+    assert_eq!(waiting_event["state"], "waiting");
+    assert!(waiting_event.get("question").is_none());
+    let waiting_cursor = waiting_event["cursor"].as_i64().unwrap();
+    let waiting_list = call(
+        &app,
+        "GET",
+        "/v1/tasks?project=releases&state=waiting",
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(waiting_list["tasks"][0]["id"], created["id"]);
+    drop(app);
+    drop(service);
+
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_workspace_ui(&assets, OTHER)
+        .unwrap();
+    let app = restarted.router();
+    restarted.advance_reviews().await.unwrap();
+    assert_eq!(
+        call(&app, "GET", path, OTHER, Value::Null, StatusCode::OK).await,
+        waiting
+    );
+    call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("correctness"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("orchestrator"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let answer = "Check clients released this year only.";
+    let submission = json!({"questionId":waiting["question"]["id"],"answer":answer});
+    call(
+        &app,
+        "POST",
+        &answers,
+        DEVICE,
+        submission.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &answers,
+        OTHER,
+        json!({"questionId":"question-999","answer":answer}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let (accepted, replayed) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            &answers,
+            OTHER,
+            submission.clone(),
+            StatusCode::ACCEPTED
+        ),
+        call(
+            &app,
+            "POST",
+            &answers,
+            OTHER,
+            submission.clone(),
+            StatusCode::ACCEPTED
+        ),
+    );
+    assert_eq!(accepted["id"], created["id"]);
+    assert_eq!(accepted["phase"], "planning");
+    assert!(accepted["question"].is_null());
+    assert_eq!(accepted["clarifications"], replayed["clarifications"]);
+    assert_eq!(accepted["clarifications"].as_array().unwrap().len(), 1);
+    assert_eq!(accepted["clarifications"][0]["answer"], answer);
+    call(
+        &app,
+        "POST",
+        &answers,
+        OTHER,
+        json!({"questionId":"question-1","answer":"Different answer"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let resumed_events = call(
+        &app,
+        "GET",
+        &format!("{events}?after={waiting_cursor}"),
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(resumed_events["events"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed_events["events"][0]["phase"], "planning");
+    restarted.advance_reviews().await.unwrap();
+    restarted.advance_reviews().await.unwrap();
+    let resumed = call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(original["job"]["id"], resumed["job"]["id"]);
+    assert!(
+        resumed["job"]["id"].as_str().unwrap().ends_with("plan.r1"),
+        "{resumed}"
+    );
+    let prompt = artifact(&resumed)["prompt"].as_str().unwrap().to_owned();
+    assert!(prompt.contains(answer), "{prompt}");
+    assert!(
+        prompt.contains(ask["question"].as_str().unwrap()),
+        "{prompt}"
+    );
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/model-rates",
+        ADMIN,
+        json!({"provider":"review-fixture","model":"model","version":"v1",
+            "nanoUsdPerToken":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let metering = "/v1/devices/review-worker/projects/releases/model-requests/resumed-planner";
+    let tokens = json!({"input":1,"output":1,"cacheRead":0,"cacheWrite":0});
+    call(
+        &app,
+        "PUT",
+        &format!("{metering}/reservation"),
+        DEVICE,
+        json!({"key":resumed["key"],"run":created["id"],"provider":"review-fixture",
+            "model":"model","version":"v1","estimate":tokens}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{metering}/settlement"),
+        DEVICE,
+        json!({"key":resumed["key"],"usage":tokens}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("correctness"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let plan = json!({"type":"swarm","workflow":"release","workers":[review_brief("api", "Check compatible clients.")]});
+    call(
+        &app,
+        "POST",
+        complete,
+        DEVICE,
+        output(&resumed, json!({"actions":[plan]})),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let reviewer = call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("correctness"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        artifact(&reviewer)["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(answer)
+    );
+    let finding = json!({"file":"a","line":1,"evidence":"example","message":"Check the updated contract.","severity":"warning"});
+    call(
+        &app,
+        "POST",
+        complete,
+        DEVICE,
+        output(
+            &reviewer,
+            json!({"report":{"profile":"correctness","evidence":[],"findings":[finding]}}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let synthesis = call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        complete,
+        DEVICE,
+        output(
+            &synthesis,
+            json!({"actions":[{"type":"finalize","findings":[finding]}]}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let finished = call(&app, "GET", path, OTHER, Value::Null, StatusCode::OK).await;
+    assert_eq!(finished["id"], created["id"]);
+    assert_eq!(finished["phase"], "completed");
+    assert_eq!(finished["findings"], json!([finding]));
+    assert!(finished["question"].is_null());
+    assert_eq!(finished["clarifications"], accepted["clarifications"]);
+    let budget = call(
+        &app,
+        "GET",
+        "/v1/projects/releases/budget?run=task-clarify",
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(budget["usage"]["estimatedCostNanoUsd"], "30");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &answers,
+            OTHER,
+            submission,
+            StatusCode::ACCEPTED
+        )
+        .await["phase"],
+        "completed"
+    );
+
+    let restarted = restarted.with_review_swarm(config).unwrap();
+    let app = restarted.router();
+    for (request_id, actions, phase) in [
+        ("cancel-waiting", json!([ask]), "waiting"),
+        ("mixed-plan", json!([ask, plan]), "failed"),
+    ] {
+        let created = call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OTHER,
+            request(request_id),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let path = format!("/v1/tasks/{}", created["id"].as_str().unwrap());
+        restarted.advance_reviews().await.unwrap();
+        let planner = call(
+            &app,
+            "POST",
+            claim,
+            DEVICE,
+            worker("orchestrator"),
+            StatusCode::OK,
+        )
+        .await;
+        assert!(
+            planner["job"]["id"].as_str().unwrap().ends_with("plan"),
+            "{planner}"
+        );
+        call(
+            &app,
+            "POST",
+            complete,
+            DEVICE,
+            output(&planner, json!({"actions":actions})),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        restarted.advance_reviews().await.unwrap();
+        assert_eq!(
+            call(&app, "GET", &path, OTHER, Value::Null, StatusCode::OK).await["phase"],
+            phase
+        );
+        if phase == "waiting" {
+            call(
+                &app,
+                "POST",
+                &format!("{path}/cancel"),
+                OTHER,
+                Value::Null,
+                StatusCode::ACCEPTED,
+            )
+            .await;
+            restarted.advance_reviews().await.unwrap();
+            let cancelled = call(&app, "GET", &path, OTHER, Value::Null, StatusCode::OK).await;
+            assert_eq!(cancelled["phase"], "cancelled");
+            assert!(cancelled["question"].is_null());
+            call(
+                &app,
+                "POST",
+                &format!("{path}/answer"),
+                OTHER,
+                json!({"questionId":"question-1","answer":answer}),
+                StatusCode::CONFLICT,
+            )
+            .await;
+        }
+        call(
+            &app,
+            "POST",
+            claim,
+            DEVICE,
+            worker("correctness"),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

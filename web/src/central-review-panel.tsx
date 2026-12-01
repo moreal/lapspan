@@ -1,13 +1,14 @@
 import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { isImplementationReviewId, type CentralClient } from "./central-api";
 import { errorMessage } from "./api";
-import { labels, refreshesReview, ReviewDetails } from "./issue-reviews";
+import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./issue-reviews";
 import { ModelBudget } from "./central-budget";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { beginTaskRequest } from "./task-requests";
 
 const defaultWorkflow = "review";
+type ReviewAction = "detail" | "submit";
 
 function reviewFromFragment() {
   const id = window.location.hash.slice(1);
@@ -17,7 +18,7 @@ function reviewFromFragment() {
 export function IssueReviewPanel(props: { client: CentralClient; project: string; issue: string }) {
   const [linkedReview, setLinkedReview] = createSignal(reviewFromFragment());
   const [selected, select] = createSignal(linkedReview());
-  const [error, setError] = createSignal("");
+  const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews");
   const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
@@ -55,18 +56,35 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
   }
 
   const timer = window.setInterval(() => {
-    if (!document.hidden && !review.loading() &&
+    if (!document.hidden && !busy() && !review.loading() &&
         (review.unavailable() || refreshesReview(review.data()))) void review.refetch();
   }, 2500);
   onCleanup(() => window.clearInterval(timer));
 
-  async function apply(save: () => Promise<void>) {
+  function actionError(action: ReviewAction) {
+    const failure = error();
+    return failure?.action === action ? failure.message : undefined;
+  }
+
+  async function apply(action: ReviewAction, save: () => Promise<void>) {
     if (busy()) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try { await save(); }
-    catch (cause) { setError(errorMessage(cause, "Could not update review.")); }
+    catch (cause) { setError({ action, message: errorMessage(cause, "Could not update review.") }); }
     finally { setBusy(false); }
+  }
+
+  function updateReview(id: string, change: () => Promise<ReviewDetail>) {
+    void apply("detail", async () => {
+      const updated = await change();
+      if (updated.id !== id) throw new Error("Central returned a different review.");
+      if (selected() === id) {
+        review.replace(updated);
+        void review.refetch();
+      }
+      void history.refetch();
+    });
   }
 
   return <section class="card issue-detail central-reviews" aria-labelledby="central-review-title">
@@ -95,11 +113,10 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
       <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
       <Show when={review.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={review.data()}>{(current) => <>
-        <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void apply(async () => {
-          await props.client.cancelReview(id);
-          void review.refetch();
-          void history.refetch();
-        })} />
+        <ReviewDetails review={current()} busy={busy()}
+          onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
+          onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))} />
+        <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <ModelBudget client={props.client} project={props.project}
           view={{ kind: "review", id: current().id, phase: current().phase }} />
       </>}</Show>
@@ -110,7 +127,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
         event.preventDefault();
         const form = event.currentTarget;
         const data = new FormData(form);
-        void apply(async () => {
+        void apply("submit", async () => {
           const file = data.get("patch");
           const revision = data.get("revision");
           const prompt = data.get("prompt");
@@ -152,7 +169,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
         <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain" required /></label>
         <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required maxlength={8192} /></label>
-        <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+        <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <button class="review-action" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</button>
       </form>
     </details>

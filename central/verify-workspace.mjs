@@ -10,7 +10,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [origin, credentialFile, adminFile, ...fixtureArgs] = process.argv.slice(2);
 const taskGroupProjects = fixtureArgs[0] === "--task-group" ? fixtureArgs.slice(1) : [];
 if (fixtureArgs[0] === "--task-group") assert.equal(taskGroupProjects.length, 2);
-const artifactArgs = taskGroupProjects.length ? [] : fixtureArgs;
+const reviewQuestionFixture = fixtureArgs[0] === "--review-question";
+if (reviewQuestionFixture) {
+  assert.equal(fixtureArgs.length, 1);
+  assert.ok(adminFile);
+}
+const artifactArgs = taskGroupProjects.length || reviewQuestionFixture ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
@@ -39,7 +44,8 @@ async function central(path, body, access = admin) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   assert.ok(response.ok, `${path} returned ${response.status}`);
-  return response.status === 204 ? undefined : response.json();
+  const text = await response.text();
+  return text ? JSON.parse(text) : undefined;
 }
 
 async function recordUsage(id, run, usage) {
@@ -106,6 +112,117 @@ try {
     await waitFor("document.querySelector('input[type=password]') !== null", "operator form");
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
+  }
+  if (reviewQuestionFixture) {
+    const questionProject = "review-questions-" + randomBytes(6).toString("hex");
+    const issue = "checks-security-assumptions";
+    const title = "Review the URL validation";
+    const question = "Should redirects be allowed?";
+    const reason = "The answer determines which behavior the reviewers should verify.";
+    const answer = "Reject all redirects. 외부 리디렉션 금지.";
+    const revision = "a".repeat(40);
+    const projectPath = "/v1/projects/" + questionProject;
+    await central(projectPath, { name: "Review questions workspace" }, token);
+    await central(projectPath + "/issues/" + issue, { title, description: title, criteria: "Confirm scope." }, token);
+    const post = async (path, body, access, expected) => {
+      const response = await fetch(origin + path, {
+        method: "POST", headers: { authorization: "Bearer " + access, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const text = await response.text();
+      assert.ok(expected.includes(response.status), path + " returned " + response.status + " " + text);
+      return text ? JSON.parse(text) : undefined;
+    };
+    const submission = {
+      requestId: questionProject, project: questionProject, issueId: issue, outcome: title,
+      review: {
+        revision,
+        patch: "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1,2 @@\n old\n+new\n",
+      },
+    };
+    const review = await post("/v1/tasks", submission, token, [200, 201, 202]);
+    const taskPath = "/v1/tasks/" + review.id;
+    const deviceId = "planner-" + questionProject;
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    await central("/v1/admin/devices/" + deviceId, {
+      enrollment_token: enrollment, projects: [questionProject], profiles: ["orchestrator"], capacity: 1,
+    });
+    const device = "/v1/devices/" + deviceId;
+    await post(device + "/enroll", { credential }, enrollment, [204]);
+    const claim = () => post(device + "/claim", {
+      worker: "planner", profiles: ["orchestrator"], capacity: 1,
+    }, credential, [200, 204]);
+    async function ask(assignment, questionText) {
+      const artifact = assignment.job.input.artifact;
+      const input = JSON.parse(Buffer.from(artifact.content_base64, "base64").toString("utf8"));
+      assert.equal(input.allowClarification, true);
+      await post(device + "/complete", {
+        key: assignment.key,
+        result: { state: "succeeded", output: {
+          revision, artifactSha256: artifact.sha256, sessionId: "browser-planner",
+          span: { spanId: "3333333333333333", traceId: input.traceId },
+          actions: [{ type: "ask", question: questionText, reason }],
+        } },
+      }, credential, [204]);
+      return input;
+    }
+    const first = await until(claim, "initial planner");
+    await ask(first, question);
+    await send("Page.navigate", { url: origin + "/workspace/" + questionProject + "/" + issue });
+    await signIn();
+    async function selectReview(outcome) {
+      const button = `[...document.querySelectorAll('.central-review-list button')].find((button) =>
+        button.firstElementChild?.textContent === ${JSON.stringify(outcome)})`;
+      await waitFor(`Boolean(${button})`, "review entry");
+      await click(button);
+    }
+    await selectReview(title);
+    await waitFor(bodyHas("Waiting for input"), "review status");
+    await waitFor(bodyHas(question), "durable question");
+    await waitFor(bodyHas(reason), "question reason");
+    const form = "form[aria-label='Answer review question']";
+    await waitFor(`Boolean(document.querySelector(${JSON.stringify(form)}))`, "answer form");
+    const otherTitle = "Review a separate request";
+    await post("/v1/tasks", { ...submission, requestId: questionProject + "-other", outcome: otherTitle }, token, [200, 201, 202]);
+    const other = await until(claim, "another review planner");
+    const otherQuestion = "Does this other request allow redirects?";
+    await ask(other, otherQuestion);
+    await fill(form + " [name=answer]", "Draft for the original review");
+    await selectReview(otherTitle);
+    await waitFor(bodyHas(otherQuestion), "other review question");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).value`), "");
+    await selectReview(title);
+    await waitFor(bodyHas(question), "original review question");
+    await fill(form + " [name=answer]", "   ");
+    await submit(form);
+    assert.equal((await central(taskPath, undefined, token)).phase, "waiting");
+    await fill(form + " [name=answer]", "한".repeat(1400));
+    await submit(form);
+    await waitFor(bodyHas("answer up to 4 KiB"), "visible answer size error");
+    await fill(form + " [name=answer]", answer);
+    await submit(form);
+    await waitFor(bodyHas("Answered questions (1)"), "answer accepted");
+    await click("[...document.querySelectorAll('summary')].find((item) => item.textContent === 'Answered questions (1)')");
+    await waitFor(bodyHas(answer), "saved answer in history");
+    assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
+    const resumed = await until(claim, "resumed planner");
+    assert.notEqual(resumed.key.job, first.key.job);
+    const nextInput = await ask(resumed, "Is there any host exception?");
+    assert.ok(JSON.stringify(nextInput).includes(answer));
+    await send("Page.navigate", { url: origin + "/workspace/" + questionProject + "/" + issue });
+    await signIn();
+    await selectReview(title);
+    await waitFor(bodyHas("Is there any host exception?"), "next persisted question");
+    await waitFor(bodyHas("Plan round 2"), "resumed planner stage");
+    const cancel = "[...document.querySelectorAll('[aria-label=\"Central review details\"] button')].find((item) => item.textContent === 'Cancel review')";
+    await waitFor(`Boolean(${cancel})`, "waiting review cancellation");
+    await click(cancel);
+    await until(async () => (await central(taskPath, undefined, token)).phase === "cancelled", "persisted cancellation");
+    await waitFor(`document.querySelector('[aria-label="Central review details"] h3')?.textContent === "Cancelled"`, "cancelled status");
+    assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
+    console.log("PASS: patch review waits for input, resumes with the answer, and can be cancelled while waiting");
+    await send("Page.navigate", { url: origin + "/workspace" });
   }
   if (taskGroupProjects.length) {
     const issue = ".joint-work";

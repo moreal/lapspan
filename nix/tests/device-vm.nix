@@ -211,7 +211,7 @@
         device.succeed("systemctl restart pika-pi-device.service")
         device.succeed(compare + 'test "$before" = "$after"')
 
-    with subtest("Resume a review of a pika-pi patch and recover a lost worker lease"):
+    with subtest("Answer a durable review question and recover a lost worker lease"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
         patch = central.succeed("cat /etc/pika-review.patch")
         task = json.loads(central.succeed(request("/v1/tasks", "POST", {
@@ -224,19 +224,43 @@
         run = task["id"]
         assert run == "task-vm-check", task
         status = request("/v1/tasks/" + run)
-        watch = (
+        cli = (
             "PIKA_CENTRAL_URL=https://central PIKA_ADMIN_TOKEN_FILE=/run/pika-test-admin "
             "NODE_EXTRA_CA_CERTS=/etc/pika-test-tls.pem "
-            "/run/current-system/sw/bin/pika-pi task --central watch " + shlex.quote(run)
+            "/run/current-system/sw/bin/pika-pi task --central"
         )
+        watch = cli + " watch " + shlex.quote(run)
         central.succeed("systemd-run --unit=pika-review-watch /bin/sh -c " + shlex.quote(
             watch + " > /run/pika-review-watch.log 2>&1"
         ))
-        central.wait_until_succeeds("grep -q '\"phase\":\"reviewing\"' /run/pika-review-watch.log")
-        central.wait_until_succeeds("curl -fs http://127.0.0.1:18786/fixture/stalled")
+        central.wait_until_succeeds("grep -q '\"phase\":\"waiting\"' /run/pika-review-watch.log")
         central.succeed("systemctl stop pika-review-watch.service")
         before = [json.loads(line) for line in central.succeed("cat /run/pika-review-watch.log").splitlines()]
-        assert [event["phase"] for event in before] == ["planning", "reviewing"], before
+        assert [event["phase"] for event in before] == ["planning", "waiting"], before
+
+        question = {
+            "id": "question-1",
+            "question": "Which outcome should reviewers prioritize when assessing rejected patches?",
+            "reason": "The criterion does not specify what the operator needs from a rejection.",
+        }
+        waiting = json.loads(central.succeed(status))
+        assert waiting["id"] == run and waiting["state"] == "waiting", waiting
+        assert waiting["question"] == question and waiting["clarifications"] == [], waiting
+        assert set(waiting["stages"]) == {"plan"}, waiting
+
+        central.succeed("systemctl restart pika-pi-central.service")
+        central.wait_for_unit("pika-pi-central.service")
+        central.wait_until_succeeds(status)
+        assert json.loads(central.succeed(cli + " status " + shlex.quote(run))) == waiting
+        answer = "Prioritize a useful error for empty patches and unchanged inputs."
+        clarifications = [{**question, "answer": answer}]
+        replied = json.loads(central.succeed(
+            "printf %s " + shlex.quote(answer) + " | " + cli + " answer "
+            + shlex.quote(run) + " " + shlex.quote(question["id"]) + " -"
+        ))
+        assert replied["id"] == run and replied["question"] is None, replied
+        assert replied["clarifications"] == clarifications, replied
+        central.wait_until_succeeds("curl -fs http://127.0.0.1:18786/fixture/stalled")
 
         def sibling_finished(_last):
             code, text = central.execute(status)
@@ -294,12 +318,13 @@
         assert result["phase"] == "completed", result
         central.wait_until_succeeds("grep -q '\"phase\":\"completed\"' /run/pika-review-resume.log")
         after = [json.loads(line) for line in central.succeed("cat /run/pika-review-resume.log").splitlines()]
-        assert [event["phase"] for event in after] == ["synthesizing", "completed"], after
+        assert [event["phase"] for event in after] == ["planning", "reviewing", "synthesizing", "completed"], after
         cursors = [event["cursor"] for event in before + after]
         assert cursors == sorted(set(cursors)), cursors
         assert result["revision"] == revision and result["id"] == run, result
+        assert result["question"] is None and result["clarifications"] == clarifications, result
         assert result["workflow"] == "release-check", result
-        assert result["stageOrder"] == ["plan", "behavior", "regression-coverage", "second-look", "synthesis"], result
+        assert result["stageOrder"] == ["plan", "plan.r1", "behavior", "regression-coverage", "second-look", "synthesis"], result
         assert len(result["findings"]) == 2, result
         assert {(item["file"], item["line"], item["evidence"]) for item in result["findings"]} == {
             ("central/src/reviews.rs", 302, "let valid_patch = evidence::is_review_patch(&request.patch);"),
@@ -313,7 +338,9 @@
             })) + " https://central/v1/devices/worker/complete"
         )
         assert device.succeed(stale_report) == "409"
-        [plan] = result["stages"]["plan"]["attempts"][0]["output"]["actions"]
+        [asked] = result["stages"]["plan"]["attempts"][0]["output"]["actions"]
+        assert asked == {"type": "ask", "question": question["question"], "reason": question["reason"]}, asked
+        [plan] = result["stages"]["plan.r1"]["attempts"][0]["output"]["actions"]
         briefs = {worker["slot"]: worker for worker in plan["workers"]}
         assert set(briefs) == {"behavior", "regression-coverage", "second-look"}, briefs
         sessions = set()
@@ -341,7 +368,7 @@
                     f'{brief["scope"]}\n\nEvidence to return: {brief["evidence"]}'
                     f'\nVerification procedure: {brief["verification"]}'
                 ), name
-        assert len(sessions) == 5, sessions
+        assert len(sessions) == 6, sessions
         report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=" + run)))
         assert report["run"] == run and int(report["budget"]["reservedNanoUsd"]) > 0, report
         assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report

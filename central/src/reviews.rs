@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod evidence;
+mod questions;
 mod swarm;
 pub(super) mod tasks;
 mod trace;
@@ -74,6 +75,10 @@ enum NamedPlanAction {
     Swarm {
         workflow: String,
         workers: Vec<PlanWorker>,
+    },
+    Ask {
+        question: String,
+        reason: String,
     },
 }
 
@@ -211,6 +216,7 @@ impl Reviews {
                 22,
                 include_str!("../migrations/022_implementation_task_groups.sql"),
             ),
+            (23, include_str!("../migrations/023_review_questions.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -368,8 +374,8 @@ impl Reviews {
 
     async fn advance_one<Q: Queue>(&self, queue: &Q, id: &str) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query_as::<_, (DbJson<Request>, String, i64, Option<String>, Option<DbJson<Schedule>>)>(
-            "SELECT request, phase, (extract(epoch FROM created_at) * 1000)::bigint, upstream_traceparent, swarm_schedule
+        let row = sqlx::query_as::<_, (DbJson<Request>, String, i64, Option<String>, Option<DbJson<Schedule>>, i16)>(
+            "SELECT request, phase, (extract(epoch FROM created_at) * 1000)::bigint, upstream_traceparent, swarm_schedule, plan_round
              FROM pika_review_workflows WHERE id = $1 AND phase = ANY($2) FOR UPDATE SKIP LOCKED",
         )
         .bind(id)
@@ -377,12 +383,12 @@ impl Reviews {
         .fetch_optional(&mut *tx)
         .await?;
         let mut terminal = None;
-        if let Some((DbJson(mut request), phase, created, upstream, schedule)) = row {
+        if let Some((DbJson(mut request), phase, created, upstream, schedule, round)) = row {
             request.upstream = upstream.as_deref().and_then(TraceParent::parse);
             let schedule = schedule.map(|value| value.0).unwrap_or_default();
             let transition = if phase == "cancelling" {
-                revoke_stage_jobs(queue, id, &schedule).await?;
-                let waiting = waiting_for_cleanup(&mut tx, queue, id, &schedule).await?;
+                revoke_stage_jobs(queue, id, &schedule, round).await?;
+                let waiting = waiting_for_cleanup(&mut tx, queue, id, &schedule, round).await?;
                 (
                     if waiting { "cancelling" } else { "cancelled" },
                     None,
@@ -390,9 +396,29 @@ impl Reviews {
                     None,
                 )
             } else {
-                match request.advance(queue, &phase, &schedule).await? {
+                let instructions = request.task.as_ref().map(tasks::Instructions::render);
+                let prompt = instructions.as_deref().unwrap_or(&request.prompt);
+                let resumed = if round > 0 {
+                    Some(questions::prompt(&mut tx, id, prompt).await?)
+                } else {
+                    None
+                };
+                match request
+                    .advance(
+                        queue,
+                        &phase,
+                        &schedule,
+                        round,
+                        resumed.as_deref().unwrap_or(prompt),
+                    )
+                    .await?
+                {
                     Decision::Pending => (phase.as_str(), None, None, None),
                     Decision::Next(next) => (next, None, None, None),
+                    Decision::Ask(question) => {
+                        question.save(&mut tx, id, round + 1).await?;
+                        ("waiting", None, None, None)
+                    }
                     Decision::Failed(message) => ("failed", None, Some(message), None),
                     Decision::ReportsChecked {
                         verdicts,
@@ -417,32 +443,45 @@ impl Reviews {
             };
             let final_phase = transition.0;
             let finished = save(&mut tx, id, transition).await?;
-            if self.trace_sender.is_some() && !ACTIVE.contains(&final_phase) {
-                terminal = Some((request, schedule, final_phase.to_owned(), created, finished));
+            if self.trace_sender.is_some()
+                && final_phase != "waiting"
+                && !ACTIVE.contains(&final_phase)
+            {
+                terminal = Some((
+                    request,
+                    schedule,
+                    final_phase.to_owned(),
+                    created,
+                    finished,
+                    round,
+                ));
             }
         }
         tx.commit().await?;
-        if let (Some(sender), Some((request, schedule, phase, created, finished))) =
+        if let (Some(sender), Some((request, schedule, phase, created, finished, round))) =
             (&self.trace_sender, terminal)
             && let Ok(spans) =
-                trace::review(queue, &request, &schedule, &phase, created, finished).await
+                trace::review(queue, &request, &schedule, &phase, created, finished, round).await
         {
             let _ = sender.try_send(spans);
         }
         Ok(())
     }
 
-    async fn cancel(&self, id: &str) -> Result<Option<Schedule>, ApiError> {
-        let schedule = sqlx::query_scalar::<_, Option<DbJson<Schedule>>>(
+    async fn cancel(&self, id: &str) -> Result<Option<(Schedule, i16)>, ApiError> {
+        let schedule = sqlx::query_as::<_, (Option<DbJson<Schedule>>, i16)>(
             "UPDATE pika_review_workflows SET phase = 'cancelling', checked_at = '-infinity'
-             WHERE id = $1 AND phase = ANY($2) RETURNING swarm_schedule",
+             WHERE id = $1 AND (phase = ANY($2) OR phase = 'waiting') RETURNING swarm_schedule, plan_round",
         )
         .bind(id)
         .bind(&ACTIVE[..])
         .fetch_optional(&self.pool)
         .await?;
-        if let Some(schedule) = schedule {
-            return Ok(Some(schedule.map(|value| value.0).unwrap_or_default()));
+        if let Some((schedule, round)) = schedule {
+            return Ok(Some((
+                schedule.map(|value| value.0).unwrap_or_default(),
+                round,
+            )));
         }
         let phase = sqlx::query_scalar::<_, String>(
             "SELECT phase FROM pika_review_workflows WHERE id = $1",
@@ -458,13 +497,23 @@ impl Reviews {
     }
 }
 
+fn review_stages(schedule: &Schedule, round: i16) -> impl Iterator<Item = String> {
+    (0..=round).map(questions::plan_stage).chain(
+        schedule
+            .stages()
+            .filter(|stage| *stage != "plan")
+            .map(str::to_owned),
+    )
+}
+
 async fn revoke_stage_jobs<Q: Queue>(
     queue: &Q,
     id: &str,
     schedule: &Schedule,
+    round: i16,
 ) -> Result<(), ApiError> {
-    for stage in schedule.stages() {
-        queue.cancel(&child_id(id, stage)).await?;
+    for stage in review_stages(schedule, round) {
+        queue.cancel(&child_id(id, &stage)).await?;
     }
     Ok(())
 }
@@ -474,14 +523,15 @@ async fn waiting_for_cleanup<Q: Queue>(
     queue: &Q,
     id: &str,
     schedule: &Schedule,
+    round: i16,
 ) -> Result<bool, ApiError> {
     let now = sqlx::query_scalar::<_, i64>(
         "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
     )
     .fetch_one(&mut **tx)
     .await?;
-    for stage in schedule.stages() {
-        if let Some(job) = queue.inspect(&child_id(id, stage)).await?
+    for stage in review_stages(schedule, round) {
+        if let Some(job) = queue.inspect(&child_id(id, &stage)).await?
             && job.attempts.iter().any(|attempt| {
                 attempt.state == AttemptState::Cancelled
                     && attempt.cleanup_confirmed_at_ms.is_none()
@@ -527,6 +577,7 @@ async fn save(
 enum Decision {
     Pending,
     Next(&'static str),
+    Ask(questions::Question),
     Failed(&'static str),
     ReportsChecked {
         verdicts: ReportVerdicts,
@@ -601,7 +652,7 @@ impl Request {
         let trace = self.trace_id();
         value["traceId"] = json!(trace);
         if self.upstream.is_some() {
-            if stage == "plan" {
+            if questions::plan_round(stage).is_some() {
                 value["parentSpanId"] = json!(self.root_span_id(&trace));
             }
             if let Some(parent) = value["parentSpanId"].as_str() {
@@ -637,11 +688,16 @@ impl Request {
         queue: &Q,
         phase: &str,
         schedule: &Schedule,
+        round: i16,
+        prompt: &str,
     ) -> Result<Decision, ApiError> {
         let plan_protocol = schedule.plan_protocol;
-        let instructions = self.task.as_ref().map(tasks::Instructions::render);
-        let prompt = instructions.as_deref().unwrap_or(&self.prompt);
-        if phase == "planning" {
+        let plan_stage = questions::plan_stage(round);
+        let may_ask = phase == "planning"
+            && matches!(plan_protocol, PlanProtocol::NamedBrief)
+            && round < questions::MAX_ROUNDS;
+        let plan = queue.inspect(&child_id(&self.id, &plan_stage)).await?;
+        if phase == "planning" && plan.is_none() {
             let mut input = json!({"role":"orchestrator","phase":"plan","prompt":prompt});
             if !matches!(plan_protocol, PlanProtocol::Legacy) {
                 input["workflow"] = json!(schedule.name);
@@ -651,14 +707,28 @@ impl Request {
                 if matches!(plan_protocol, PlanProtocol::NamedBrief) {
                     input["structuredBriefs"] = json!(true);
                 }
+                if may_ask {
+                    input["allowClarification"] = json!(true);
+                }
             }
             queue
-                .submit(&self.job(schedule, "plan", "orchestrator", input))
+                .submit(&self.job(schedule, &plan_stage, "orchestrator", input))
                 .await?;
+            return Ok(Decision::Pending);
         }
-        let Some(plan) = finished(queue, &self.id, "plan").await? else {
+        let Some(plan) = plan.filter(is_finished) else {
             return Ok(Decision::Pending);
         };
+        if may_ask
+            && let Some(output) = self.output(&plan)
+            && let Ok([NamedPlanAction::Ask { question, reason }]) =
+                <[NamedPlanAction; 1]>::deserialize(&output["actions"])
+        {
+            let question = questions::Question { question, reason };
+            if question.valid() {
+                return Ok(Decision::Ask(question));
+            }
+        }
         let Some((plan, scopes)) = self
             .output(&plan)
             .and_then(|plan| planned_scopes(plan, schedule).map(|scopes| (plan, scopes)))
@@ -946,7 +1016,10 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<Vec<(String, Stri
         }
         PlanProtocol::Named | PlanProtocol::NamedBrief => {
             let [NamedPlanAction::Swarm { workflow, workers }] =
-                <[NamedPlanAction; 1]>::deserialize(actions).ok()?;
+                <[NamedPlanAction; 1]>::deserialize(actions).ok()?
+            else {
+                return None;
+            };
             if workflow != schedule.name {
                 return None;
             }
@@ -1016,14 +1089,11 @@ pub(super) async fn review_job_run(
     else {
         return Ok(None);
     };
-    let row = sqlx::query_as::<_, (String, Option<DbJson<Schedule>>)>(
-        "SELECT id, swarm_schedule FROM pika_review_workflows WHERE encode(sha256(id::bytea),'hex') = $1 AND request->>'project' = $2",
+    let row = sqlx::query_as::<_, (String, Option<DbJson<Schedule>>, i16)>(
+        "SELECT id, swarm_schedule, plan_round FROM pika_review_workflows WHERE encode(sha256(id::bytea),'hex') = $1 AND request->>'project' = $2",
     ).bind(digest).bind(project).fetch_optional(&mut **tx).await?;
-    Ok(row.and_then(|(id, schedule)| {
-        schedule
-            .map(|value| value.0)
-            .unwrap_or_default()
-            .stages()
+    Ok(row.and_then(|(id, schedule, round)| {
+        review_stages(&schedule.map(|value| value.0).unwrap_or_default(), round)
             .any(|valid| valid == stage)
             .then_some(id)
     }))
@@ -1137,6 +1207,8 @@ async fn review_detail<Q: Queue>(
         task,
         snapshot,
         report_verdicts,
+        round,
+        review_data,
     ) = sqlx::query_as::<
         _,
         (
@@ -1152,12 +1224,25 @@ async fn review_detail<Q: Queue>(
             Option<DbJson<tasks::Instructions>>,
             Option<String>,
             Option<DbJson<ReportVerdicts>>,
+            i16,
+            DbJson<questions::Details>,
         ),
     >(
         "SELECT request->>'project', request->>'issueId', request->>'revision',
                 COALESCE(request->'task'->>'outcome', request->>'prompt'),
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
-                request->>'sourceSnapshotSha256', report_verdicts FROM pika_review_workflows WHERE id = $1",
+                request->>'sourceSnapshotSha256', report_verdicts, plan_round, history.details
+         FROM pika_review_workflows workflow
+         CROSS JOIN LATERAL (
+             SELECT jsonb_build_object(
+                 'pending', (jsonb_agg(document) FILTER (WHERE workflow.phase='waiting' AND round=workflow.plan_round+1 AND answer IS NULL))->0,
+                 'answered', COALESCE(jsonb_agg(document ORDER BY round) FILTER (WHERE answer IS NOT NULL),'[]'::jsonb)) AS details
+             FROM (
+                 SELECT round, answer, jsonb_strip_nulls(jsonb_build_object('id', 'question-' || round,
+                        'question', question, 'reason', reason, 'answer', answer)) AS document
+                 FROM pika_review_questions WHERE workflow_id=workflow.id
+             ) questions
+         ) history WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(central.reviews.pool())
@@ -1166,13 +1251,14 @@ async fn review_detail<Q: Queue>(
     if access == WorkspaceAccess::Operator {
         require_review_issue(central.reviews.pool(), &project, issue.as_deref()).await?;
     }
+    let DbJson(questions::Details { pending, answered }) = review_data;
     let mut stages = serde_json::Map::new();
     let cancelled = phase == "cancelled";
     let mut cleanup_required = false;
     let mut cleanup_unconfirmed = false;
     let schedule = schedule.map(|value| value.0).unwrap_or_default();
-    let stage_order: Vec<_> = schedule.stages().collect();
-    for &stage in &stage_order {
+    let stage_order: Vec<_> = review_stages(&schedule, round).collect();
+    for stage in &stage_order {
         if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
             if cancelled {
                 for attempt in &job.attempts {
@@ -1192,7 +1278,7 @@ async fn review_detail<Q: Queue>(
             {
                 detail["reportVerdict"] = json!(verdict);
             }
-            stages.insert(stage.into(), detail);
+            stages.insert(stage.clone(), detail);
         }
     }
     let cancellation_cleanup = cancelled.then_some(if cleanup_unconfirmed {
@@ -1206,7 +1292,7 @@ async fn review_detail<Q: Queue>(
         "id":id,"project":project,"issueId":issue,"revision":revision,"prompt":prompt,"workflow":schedule.name,
         "traceId":workflow_trace_id(id, upstream.as_deref().and_then(TraceParent::parse).as_ref()),"phase":phase,
         "findings":findings.map(|value|value.0),"error":error,"stages":stages,"stageOrder":stage_order,
-        "cancellationCleanup":cancellation_cleanup,
+        "cancellationCleanup":cancellation_cleanup,"question":pending,"clarifications":answered,
     });
     if task_view {
         tasks::add_fields(&mut result)?;
@@ -1271,8 +1357,8 @@ async fn cancel_review<Q: Queue>(
     id: &str,
 ) -> Result<(), ApiError> {
     authorize_review(central, headers, id).await?;
-    if let Some(schedule) = central.reviews.cancel(id).await? {
-        revoke_stage_jobs(&central.queue, id, &schedule).await?;
+    if let Some((schedule, round)) = central.reviews.cancel(id).await? {
+        revoke_stage_jobs(&central.queue, id, &schedule, round).await?;
     }
     Ok(())
 }
