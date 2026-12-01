@@ -1,0 +1,258 @@
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
+    routing::{post, put},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use pika_pi_queue::{LeaseKey, Queue};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+
+use crate::{ApiError, Central, Reply, check_identifier, check_lease};
+
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    version: u32,
+    revision: String,
+    files: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", deny_unknown_fields)]
+enum Entry {
+    #[serde(rename = "100644", alias = "100755", alias = "120000")]
+    Blob {
+        path: String,
+        #[serde(rename = "contentBase64")]
+        content: String,
+    },
+    #[serde(rename = "160000")]
+    Gitlink {
+        path: String,
+        #[serde(rename = "objectId")]
+        object_id: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, remote = "LeaseKey")]
+struct LeaseKeyFields {
+    job: String,
+    generation: i32,
+    device: String,
+    worker: String,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct DownloadLease(#[serde(with = "LeaseKeyFields")] LeaseKey);
+
+pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
+    Router::new()
+        .route(
+            "/v1/projects/{project}/review-snapshots/{sha256}",
+            put(upload::<Q>).layer(DefaultBodyLimit::max(MAX_SNAPSHOT_BYTES)),
+        )
+        .route(
+            "/v1/devices/{device}/review-snapshots/{sha256}",
+            post(download::<Q>),
+        )
+}
+
+pub fn is_full_revision(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && is_lower_hex(value)
+}
+
+fn is_lower_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn check_digest(value: &str) -> Result<(), ApiError> {
+    if value.len() != 64 || !is_lower_hex(value) {
+        return Err(ApiError::Invalid("invalid review snapshot SHA-256"));
+    }
+    Ok(())
+}
+
+impl Manifest {
+    fn validate(&self) -> Result<(), ApiError> {
+        if self.version != 1 || !is_full_revision(&self.revision) {
+            return Err(ApiError::Invalid(
+                "invalid review snapshot version or revision",
+            ));
+        }
+        let mut paths = Vec::with_capacity(self.files.len());
+        for entry in &self.files {
+            let path = match entry {
+                Entry::Blob { path, content } => {
+                    STANDARD
+                        .decode(content)
+                        .map_err(|_| ApiError::Invalid("invalid review snapshot blob"))?;
+                    path
+                }
+                Entry::Gitlink { path, object_id } => {
+                    if object_id.len() != self.revision.len() || !is_lower_hex(object_id) {
+                        return Err(ApiError::Invalid(
+                            "invalid review snapshot Gitlink object ID",
+                        ));
+                    }
+                    path
+                }
+            };
+            if path.contains(['\\', '\0'])
+                || path.split('/').any(|component| {
+                    matches!(component, "" | "." | "..") || component.eq_ignore_ascii_case(".git")
+                })
+            {
+                return Err(ApiError::Invalid("invalid review snapshot path"));
+            }
+            paths.push(path.as_str());
+        }
+        paths.sort_unstable_by(|left, right| left.split('/').cmp(right.split('/')));
+        if paths.windows(2).any(|pair| {
+            pair[1]
+                .strip_prefix(pair[0])
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+        }) {
+            return Err(ApiError::Invalid(
+                "duplicate or overlapping review snapshot paths",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub async fn require_snapshot(
+    pool: &PgPool,
+    project: &str,
+    revision: &str,
+    sha256: &str,
+) -> Result<(), ApiError> {
+    check_digest(sha256)?;
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pika_review_snapshots WHERE project = $1 AND sha256 = $2 AND revision = $3)",
+    )
+    .bind(project)
+    .bind(sha256)
+    .bind(revision)
+    .fetch_one(pool)
+    .await?;
+    if !exists {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
+}
+
+async fn upload<Q: Queue>(
+    State(central): State<Central<Q>>,
+    Path((project, sha256)): Path<(String, String)>,
+    request: Request,
+) -> Reply {
+    central.admin(request.headers())?;
+    check_identifier(&project)?;
+    check_digest(&sha256)?;
+    let content = match Bytes::from_request(request, &central).await {
+        Ok(content) => content,
+        Err(rejection) => return Ok(rejection.into_response()),
+    };
+    if hex::encode(Sha256::digest(&content)) != sha256 {
+        return Err(ApiError::Invalid(
+            "review snapshot does not match its SHA-256",
+        ));
+    }
+    let revision = {
+        let manifest: Manifest = serde_json::from_slice(&content)
+            .map_err(|_| ApiError::Invalid("invalid review snapshot manifest"))?;
+        manifest.validate()?;
+        manifest.revision
+    };
+
+    let pool = central.reviews.pool();
+    let inserted = sqlx::query(
+        "INSERT INTO pika_review_snapshots (project, sha256, revision, content) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (project, sha256) DO NOTHING",
+    )
+    .bind(&project)
+    .bind(&sha256)
+    .bind(&revision)
+    .bind(content.as_ref())
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1;
+    if inserted {
+        return Ok(StatusCode::CREATED.into_response());
+    }
+
+    let same = sqlx::query_scalar::<_, bool>(
+        "SELECT revision = $3 AND content = $4 FROM pika_review_snapshots WHERE project = $1 AND sha256 = $2",
+    )
+    .bind(&project)
+    .bind(&sha256)
+    .bind(&revision)
+    .bind(content.as_ref())
+    .fetch_one(pool)
+    .await?;
+    if !same {
+        return Err(ApiError::Conflict);
+    }
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn download<Q: Queue>(
+    State(central): State<Central<Q>>,
+    Path((device, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(DownloadLease(key)): Json<DownloadLease>,
+) -> Reply {
+    let access = central
+        .registry
+        .authorize(&device, &central.device_token(&headers)?)
+        .await?;
+    check_lease(&device, &key)?;
+    check_digest(&sha256)?;
+
+    let job = central.queue.inspect(&key.job).await?.map(|row| row.job);
+    let mut db = central.reviews.pool().acquire().await?;
+    let lease = central
+        .queue
+        .lock_live_lease(&key)
+        .await?
+        .ok_or(ApiError::Conflict)?;
+    let allowed = access.grant.projects.contains(&lease.project)
+        && access.grant.profiles.contains(&lease.profile)
+        && job.is_some_and(|job| {
+            job.project == lease.project
+                && job.profile == lease.profile
+                && job.input["sourceSnapshotSha256"] == sha256
+        });
+    if !allowed {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let content = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT content FROM pika_review_snapshots WHERE project = $1 AND sha256 = $2",
+    )
+    .bind(&lease.project)
+    .bind(&sha256)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        content,
+    )
+        .into_response())
+}

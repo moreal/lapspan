@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const origin = process.argv[2] ?? "http://127.0.0.1:8765";
+async function call(path, status, body, options = {}) {
+  const response = await fetch(origin + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "content-type": "application/json", ...options },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const result = await response.json();
+  assert.equal(response.status, status, JSON.stringify(result));
+  return result;
+}
+
+const first = await call("/api/issues", 201, { request: "Check how save failures are reported." });
+const second = await call("/api/issues", 201, { request: "Check a separate issue." });
+const scoped = (issue) => `/api/issues/${issue.id}/central-reviews`;
+assert.deepEqual(await call(scoped(first), 200), { enabled: true, reviews: [] });
+const draft = { requestId: "same-request", prompt: "Verify the changed code and its regression tests." };
+await call(scoped(first), 403, draft, { origin: "https://untrusted.example" });
+const created = await call(scoped(first), 201, draft);
+assert.deepEqual(await call(scoped(first), 200, draft), created);
+await call(scoped(first), 409, { ...draft, prompt: "A different review" });
+
+const path = scoped(first) + "/" + created.id;
+await call(scoped(second) + "/" + created.id, 404);
+await call(scoped(second) + "/" + created.id + "/cancel", 404, {});
+assert.deepEqual((await call(scoped(second), 200)).reviews, []);
+assert.deepEqual((await call(scoped(first), 200)).reviews.map((review) => review.id), [created.id]);
+
+let review;
+for (let attempt = 0; attempt < 100; attempt++) {
+  review = await call(path, 200);
+  if (["completed", "failed", "partial"].includes(review.phase)) break;
+  await sleep(150);
+}
+assert.equal(review.phase, "completed", JSON.stringify(review));
+assert.equal(review.issueId, first.id);
+assert.deepEqual(Object.keys(review.stages).sort(), ["correctness", "plan", "synthesis", "tests"]);
+assert.ok(review.findings.some(({ file, line, severity }) => file && line > 0 && severity === "warning"));
+console.log(JSON.stringify({ issue: first.id, review: created.id, phase: review.phase }));

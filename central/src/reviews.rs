@@ -1,0 +1,1007 @@
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, Queue};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
+
+use crate::telemetry::TraceSender;
+use crate::{
+    ApiError, Central, Reply, StartupError, WorkspaceAccess, check_identifier, review_snapshots,
+};
+
+mod swarm;
+pub(super) mod tasks;
+mod trace;
+
+use swarm::{PlanProtocol, REVIEW_WORKFLOW, ReviewSwarm, Schedule};
+
+const PROFILES: [&str; 2] = ["correctness", "tests"];
+const STAGES: [&str; 4] = ["plan", "correctness", "tests", "synthesis"];
+const ACTIVE: [&str; 4] = ["planning", "reviewing", "synthesizing", "cancelling"];
+const CLEANUP_GRACE_MS: i64 = 2_000;
+pub const CHILD_PREFIX: &str = "review-workflow-";
+
+#[derive(Clone)]
+pub struct Reviews {
+    pool: PgPool,
+    trace_sender: Option<TraceSender>,
+    swarm: ReviewSwarm,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Request {
+    id: String,
+    project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "issueId")]
+    issue_id: Option<String>,
+    revision: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "sourceSnapshotSha256"
+    )]
+    source_snapshot_sha256: Option<String>,
+    patch: String,
+    prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<tasks::Instructions>,
+    #[serde(skip)]
+    upstream: Option<TraceParent>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum PlanAction {
+    Delegate { profile: String, scope: String },
+    Wait,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum NamedPlanAction {
+    Swarm {
+        workflow: String,
+        workers: [PlanWorker; 2],
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanWorker {
+    slot: String,
+    scope: String,
+}
+
+#[derive(Clone, Deserialize, Eq, Hash, PartialEq, Serialize)]
+struct Finding {
+    file: String,
+    line: u32,
+    evidence: String,
+    message: String,
+    severity: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum SynthesisAction {
+    Finalize { findings: Vec<Finding> },
+}
+
+const PLAN_ERROR: &str = "Planner did not return two valid review assignments and a wait action";
+const SWARM_PLAN_ERROR: &str = "Planner did not request the review swarm with both valid slots";
+const SYNTHESIS_ERROR: &str =
+    "Synthesis did not match the findings supported by the review reports";
+
+impl Reviews {
+    pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
+        let pool = PgPool::connect(url).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(24780915617490275)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS pika_review_migrations (version integer PRIMARY KEY)",
+        )
+        .execute(&mut *tx)
+        .await?;
+        for (version, migration) in [
+            (2, include_str!("../migrations/002_review_workflow.sql")),
+            (3, include_str!("../migrations/003_review_issues.sql")),
+            (4, include_str!("../migrations/004_workspace.sql")),
+            (5, include_str!("../migrations/005_model_budget.sql")),
+            (6, include_str!("../migrations/006_device_billing.sql")),
+            (
+                7,
+                include_str!("../migrations/007_review_billing_lookup.sql"),
+            ),
+            (
+                8,
+                include_str!("../migrations/008_review_trace_context.sql"),
+            ),
+            (9, include_str!("../migrations/009_review_snapshots.sql")),
+            (10, include_str!("../migrations/010_review_swarm.sql")),
+            (11, include_str!("../migrations/011_review_task_events.sql")),
+            (12, include_str!("../migrations/012_model_checkpoints.sql")),
+            (
+                13,
+                include_str!("../migrations/013_implementation_tasks.sql"),
+            ),
+        ] {
+            let pending = sqlx::query(
+                "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
+            )
+            .bind(version)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+                == 1;
+            if pending {
+                sqlx::raw_sql(migration).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(Self {
+            pool,
+            trace_sender: None,
+            swarm: ReviewSwarm::default(),
+        })
+    }
+
+    pub fn set_swarm(&mut self, config: &str) -> Result<(), StartupError> {
+        self.swarm = ReviewSwarm::parse(config)?;
+        Ok(())
+    }
+
+    pub fn set_trace_sender(&mut self, sender: Option<TraceSender>) {
+        self.trace_sender = sender;
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    async fn submit(&self, request: &Request) -> Result<bool, ApiError> {
+        request.validate()?;
+        if let Some(sha256) = &request.source_snapshot_sha256 {
+            review_snapshots::require_snapshot(
+                &self.pool,
+                &request.project,
+                &request.revision,
+                sha256,
+            )
+            .await?;
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO pika_review_workflows (id, request, upstream_traceparent, swarm_schedule)
+             SELECT $1, $2, $3, $4 WHERE $5 ON CONFLICT DO NOTHING",
+        )
+        .bind(&request.id)
+        .bind(DbJson(request))
+        .bind(request.upstream.as_ref().map(TraceParent::header))
+        .bind(DbJson(&self.swarm.schedule))
+        .bind(self.swarm.allows(&request.project))
+        .execute(&self.pool)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|error| error.constraint())
+                == Some("pika_review_issue_fk")
+            {
+                ApiError::NotFound
+            } else {
+                ApiError::from(error)
+            }
+        })?
+        .rows_affected()
+            == 1;
+        if !inserted {
+            let same: Option<bool> =
+                sqlx::query_scalar("SELECT request = $2 FROM pika_review_workflows WHERE id = $1")
+                    .bind(&request.id)
+                    .bind(DbJson(request))
+                    .fetch_optional(&self.pool)
+                    .await?;
+            match same {
+                Some(true) => {}
+                Some(false) => return Err(ApiError::Conflict),
+                None => return Err(ApiError::ReviewSwarmForbidden),
+            }
+        }
+        Ok(inserted)
+    }
+
+    pub async fn advance<Q: Queue>(&self, queue: &Q) -> Result<(), ApiError> {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT id FROM pika_review_workflows WHERE phase = ANY($1) ORDER BY checked_at, id LIMIT 32",
+        ).bind(&ACTIVE[..]).fetch_all(&self.pool).await?;
+        let mut error = None;
+        for id in ids {
+            if let Err(err) = self.advance_one(queue, &id).await {
+                error = Some(err);
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
+    async fn advance_one<Q: Queue>(&self, queue: &Q, id: &str) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query_as::<_, (DbJson<Request>, String, i64, Option<String>, Option<DbJson<Schedule>>)>(
+            "SELECT request, phase, (extract(epoch FROM created_at) * 1000)::bigint, upstream_traceparent, swarm_schedule
+             FROM pika_review_workflows WHERE id = $1 AND phase = ANY($2) FOR UPDATE SKIP LOCKED",
+        )
+        .bind(id)
+        .bind(&ACTIVE[..])
+        .fetch_optional(&mut *tx)
+        .await?;
+        let mut terminal = None;
+        if let Some((DbJson(mut request), phase, created, upstream, schedule)) = row {
+            request.upstream = upstream.as_deref().and_then(TraceParent::parse);
+            let schedule = schedule.map(|value| value.0).unwrap_or_default();
+            let transition = if phase == "cancelling" {
+                revoke_stage_jobs(queue, id).await?;
+                let waiting = waiting_for_cleanup(&mut tx, queue, id).await?;
+                (if waiting { "cancelling" } else { "cancelled" }, None, None)
+            } else {
+                match request.advance(queue, &phase, &schedule).await? {
+                    Decision::Pending => (phase.as_str(), None, None),
+                    Decision::Next(next) => (next, None, None),
+                    Decision::Failed(message) => ("failed", None, Some(message)),
+                    Decision::Done { partial, findings } => (
+                        if partial { "partial" } else { "completed" },
+                        Some(DbJson(findings)),
+                        None,
+                    ),
+                }
+            };
+            let final_phase = transition.0;
+            let finished = save(&mut tx, id, transition).await?;
+            if self.trace_sender.is_some() && !ACTIVE.contains(&final_phase) {
+                terminal = Some((
+                    request,
+                    schedule.plan_protocol,
+                    final_phase.to_owned(),
+                    created,
+                    finished,
+                ));
+            }
+        }
+        tx.commit().await?;
+        if let (Some(sender), Some((request, protocol, phase, created, finished))) =
+            (&self.trace_sender, terminal)
+            && let Ok(spans) =
+                trace::review(queue, &request, protocol, &phase, created, finished).await
+        {
+            let _ = sender.try_send(spans);
+        }
+        Ok(())
+    }
+
+    async fn cancel(&self, id: &str) -> Result<(), ApiError> {
+        let phase = sqlx::query_scalar::<_, String>(
+            "UPDATE pika_review_workflows SET phase = 'cancelling', checked_at = '-infinity'
+             WHERE id = $1 AND phase = ANY($2) RETURNING phase",
+        )
+        .bind(id)
+        .bind(&ACTIVE[..])
+        .fetch_optional(&self.pool)
+        .await?;
+        if phase.is_none() {
+            let phase = sqlx::query_scalar::<_, String>(
+                "SELECT phase FROM pika_review_workflows WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+            if phase != "cancelled" {
+                return Err(ApiError::Conflict);
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn revoke_stage_jobs<Q: Queue>(queue: &Q, id: &str) -> Result<(), ApiError> {
+    for stage in STAGES {
+        queue.cancel(&child_id(id, stage)).await?;
+    }
+    Ok(())
+}
+
+async fn waiting_for_cleanup<Q: Queue>(
+    tx: &mut Transaction<'_, Postgres>,
+    queue: &Q,
+    id: &str,
+) -> Result<bool, ApiError> {
+    let now = sqlx::query_scalar::<_, i64>(
+        "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    for stage in STAGES {
+        if let Some(job) = queue.inspect(&child_id(id, stage)).await?
+            && job.attempts.iter().any(|attempt| {
+                attempt.state == AttemptState::Cancelled
+                    && attempt.cleanup_confirmed_at_ms.is_none()
+                    && now
+                        < attempt.expires_at_ms.max(
+                            attempt.finished_at_ms.unwrap_or(attempt.expires_at_ms)
+                                + CLEANUP_GRACE_MS,
+                        )
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+type Transition<'a> = (&'a str, Option<DbJson<Vec<Finding>>>, Option<&'static str>);
+
+async fn save(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    (phase, findings, error): Transition<'_>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "UPDATE pika_review_workflows SET phase=$2, findings=$3, error=$4, checked_at=clock_timestamp() WHERE id=$1
+         RETURNING (extract(epoch FROM checked_at) * 1000)::bigint",
+    ).bind(id).bind(phase).bind(findings).bind(error).fetch_one(&mut **tx).await
+}
+
+enum Decision {
+    Pending,
+    Next(&'static str),
+    Failed(&'static str),
+    Done {
+        partial: bool,
+        findings: Vec<Finding>,
+    },
+}
+
+impl Request {
+    fn trace_id(&self) -> String {
+        workflow_trace_id(&self.id, self.upstream.as_ref())
+    }
+
+    fn root_span_id(&self, trace: &str) -> String {
+        crate::telemetry::span_id(trace, &format!("workflow:{}", self.id), 0)
+    }
+
+    fn validate(&self) -> Result<(), ApiError> {
+        check_identifier(&self.id)?;
+        check_identifier(&self.project)?;
+        if let Some(issue) = &self.issue_id {
+            check_identifier(issue)?;
+        }
+        if !review_snapshots::is_full_revision(&self.revision)
+            || self.prompt.trim().is_empty()
+            || self.prompt.len() > 8_192
+            || self.patch.trim().is_empty()
+            || serde_json::to_vec(&self.patch).map_or(true, |bytes| bytes.len() > 900_000)
+        {
+            return Err(ApiError::Invalid(
+                "review requires a full Git revision, patch and instructions within size limits",
+            ));
+        }
+        Ok(())
+    }
+
+    fn job(&self, stage: &str, profile: &str, mut value: Value) -> Job {
+        value["revision"] = json!(self.revision);
+        value["version"] = json!(1);
+        value["command"] = json!("review");
+        let trace = self.trace_id();
+        value["traceId"] = json!(trace);
+        if self.upstream.is_some() {
+            if stage == "plan" {
+                value["parentSpanId"] = json!(self.root_span_id(&trace));
+            }
+            if let Some(parent) = value["parentSpanId"].as_str() {
+                value["traceparent"] = json!(format!("00-{trace}-{parent}-01"));
+            }
+        }
+        let source_snapshot = self
+            .source_snapshot_sha256
+            .as_ref()
+            .filter(|_| PROFILES.contains(&profile));
+        if let Some(sha256) = source_snapshot {
+            value["sourceSnapshotSha256"] = json!(sha256);
+        }
+        let bytes = value.to_string();
+        let sha256 = hex::encode(Sha256::digest(bytes.as_bytes()));
+        let mut input =
+            json!({"artifact":{"content_base64":STANDARD.encode(bytes), "sha256":sha256}});
+        if let Some(sha256) = source_snapshot {
+            input["sourceSnapshotSha256"] = json!(sha256);
+        }
+        Job {
+            id: child_id(&self.id, stage),
+            project: self.project.clone(),
+            profile: profile.into(),
+            input,
+            max_attempts: 3,
+        }
+    }
+
+    async fn advance<Q: Queue>(
+        &self,
+        queue: &Q,
+        phase: &str,
+        schedule: &Schedule,
+    ) -> Result<Decision, ApiError> {
+        let plan_protocol = schedule.plan_protocol;
+        let prompt = &self.prompt;
+        if phase == "planning" {
+            let mut input = json!({"role":"orchestrator","phase":"plan","prompt":prompt});
+            if matches!(plan_protocol, PlanProtocol::Named) {
+                input["workflow"] = json!(REVIEW_WORKFLOW);
+            }
+            queue
+                .submit(&self.job("plan", "orchestrator", input))
+                .await?;
+        }
+        let Some(plan) = finished(queue, &self.id, "plan").await? else {
+            return Ok(Decision::Pending);
+        };
+        let Some((plan, scopes)) = self
+            .output(&plan)
+            .and_then(|plan| planned_scopes(plan, plan_protocol).map(|scopes| (plan, scopes)))
+        else {
+            return Ok(Decision::Failed(match plan_protocol {
+                PlanProtocol::Legacy => PLAN_ERROR,
+                PlanProtocol::Named => SWARM_PLAN_ERROR,
+            }));
+        };
+
+        let workers = [
+            queue.inspect(&child_id(&self.id, PROFILES[0])).await?,
+            queue.inspect(&child_id(&self.id, PROFILES[1])).await?,
+        ];
+        if matches!(phase, "planning" | "reviewing") {
+            let active = workers
+                .iter()
+                .flatten()
+                .filter(|worker| !is_finished(worker))
+                .count();
+            let mut available = schedule.concurrency.saturating_sub(active);
+            for profile in &schedule.workers {
+                if available == 0 {
+                    break;
+                }
+                if workers
+                    .iter()
+                    .flatten()
+                    .any(|job| job.job.profile == *profile)
+                {
+                    continue;
+                }
+                let (_, scope) = scopes
+                    .iter()
+                    .find(|(name, _)| name == profile)
+                    .ok_or(ApiError::Storage)?;
+                let parent = delegation_span(plan, plan_protocol, profile)
+                    .map(|span| &span["spanId"])
+                    .unwrap_or(&plan["span"]["spanId"]);
+                queue
+                    .submit(&self.job(
+                        profile,
+                        profile,
+                        json!({
+                            "role":"reviewer","profile":profile,"patch":self.patch,
+                            "prompt":format!("{prompt}\n\n{scope}"),"parentSpanId":parent,
+                        }),
+                    ))
+                    .await?;
+                available -= 1;
+            }
+        }
+        if phase == "planning" {
+            return Ok(Decision::Next("reviewing"));
+        }
+
+        let mut reports = Vec::new();
+        let mut failures = Vec::new();
+        for (profile, worker) in PROFILES.into_iter().zip(workers) {
+            let Some(worker) = worker.filter(is_finished) else {
+                return Ok(Decision::Pending);
+            };
+            let report = self
+                .output(&worker)
+                .map(|output| &output["report"])
+                .filter(|report| {
+                    report["profile"] == profile
+                        && findings(report).is_some()
+                        && report["evidence"].is_array()
+                });
+            match report {
+                Some(report) => reports.push(report.clone()),
+                None => failures.push(profile),
+            }
+        }
+        if reports.is_empty() {
+            return Ok(Decision::Failed("Neither reviewer returned a valid report"));
+        }
+        if phase == "reviewing" {
+            queue.submit(&self.job("synthesis", "orchestrator", json!({
+                "role":"orchestrator","phase":"synthesize","prompt":prompt,
+                "reports":reports,"failedProfiles":failures,"parentSpanId":plan["span"]["spanId"],
+            }))).await?;
+            return Ok(Decision::Next("synthesizing"));
+        }
+
+        let Some(synthesis) = finished(queue, &self.id, "synthesis").await? else {
+            return Ok(Decision::Pending);
+        };
+        let Some(output) = self.output(&synthesis) else {
+            return Ok(Decision::Failed(SYNTHESIS_ERROR));
+        };
+        let Ok(actions) = serde_json::from_value::<Vec<SynthesisAction>>(output["actions"].clone())
+        else {
+            return Ok(Decision::Failed(SYNTHESIS_ERROR));
+        };
+        let [
+            SynthesisAction::Finalize {
+                findings: final_findings,
+            },
+        ] = actions.as_slice()
+        else {
+            return Ok(Decision::Failed(SYNTHESIS_ERROR));
+        };
+        let expected: std::collections::HashSet<_> =
+            reports.iter().filter_map(findings).flatten().collect();
+        let actual: std::collections::HashSet<_> = final_findings.iter().cloned().collect();
+        if actual != expected || actual.len() != final_findings.len() {
+            return Ok(Decision::Failed(SYNTHESIS_ERROR));
+        }
+        Ok(Decision::Done {
+            partial: !failures.is_empty(),
+            findings: final_findings.clone(),
+        })
+    }
+
+    fn output<'a>(&self, snapshot: &'a JobSnapshot) -> Option<&'a Value> {
+        let output = snapshot.attempts.last()?.output.as_ref()?;
+        (snapshot.state == JobState::Succeeded
+            && output["artifactSha256"] == snapshot.job.input["artifact"]["sha256"]
+            && snapshot
+                .job
+                .input
+                .get("sourceSnapshotSha256")
+                .is_none_or(|sha256| output.get("sourceSnapshotSha256") == Some(sha256))
+            && output["revision"] == self.revision
+            && output["span"]["traceId"] == self.trace_id()
+            && output["span"]["spanId"].as_str().is_some_and(valid_span)
+            && output["sessionId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()))
+        .then_some(output)
+    }
+}
+
+fn findings(report: &Value) -> Option<Vec<Finding>> {
+    let findings: Vec<Finding> = serde_json::from_value(report["findings"].clone()).ok()?;
+    findings
+        .iter()
+        .all(|f| {
+            !f.file.is_empty()
+                && f.line > 0
+                && !f.message.is_empty()
+                && matches!(f.severity.as_str(), "info" | "warning" | "error")
+        })
+        .then_some(findings)
+}
+
+fn valid_span(id: &str) -> bool {
+    valid_trace_id(id, 16)
+}
+
+fn valid_trace_id(id: &str, width: usize) -> bool {
+    id.len() == width && !id.bytes().all(|b| b == b'0') && id.bytes().all(lower_hex)
+}
+
+fn lower_hex(byte: u8) -> bool {
+    byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+}
+
+struct TraceParent {
+    trace: String,
+    parent: String,
+    flags: u8,
+}
+
+impl TraceParent {
+    fn parse(header: &str) -> Option<Self> {
+        let mut fields = header.split('-');
+        let (Some("00"), Some(trace), Some(parent), Some(flags), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return None;
+        };
+        if !valid_trace_id(trace, 32)
+            || !valid_span(parent)
+            || flags.len() != 2
+            || !flags.bytes().all(lower_hex)
+        {
+            return None;
+        }
+        Some(Self {
+            trace: trace.into(),
+            parent: parent.into(),
+            flags: u8::from_str_radix(flags, 16).ok()?,
+        })
+    }
+
+    fn header(&self) -> String {
+        format!("00-{}-{}-{:02x}", self.trace, self.parent, self.flags)
+    }
+
+    fn from_headers(headers: &HeaderMap) -> Option<Self> {
+        let mut values = headers.get_all("traceparent").iter();
+        let value = values.next()?.to_str().ok()?;
+        if values.next().is_some() {
+            return None;
+        }
+        Self::parse(value)
+    }
+}
+
+fn planned_scopes(plan: &Value, protocol: PlanProtocol) -> Option<[(String, String); 2]> {
+    let actions = &plan["actions"];
+    let scopes = match protocol {
+        PlanProtocol::Legacy => {
+            let [
+                PlanAction::Delegate {
+                    profile: first,
+                    scope: first_scope,
+                },
+                PlanAction::Delegate {
+                    profile: second,
+                    scope: second_scope,
+                },
+                PlanAction::Wait,
+            ] = <[PlanAction; 3]>::deserialize(actions).ok()?
+            else {
+                return None;
+            };
+            [(first, first_scope), (second, second_scope)]
+        }
+        PlanProtocol::Named => {
+            let [NamedPlanAction::Swarm { workflow, workers }] =
+                <[NamedPlanAction; 1]>::deserialize(actions).ok()?;
+            if workflow != REVIEW_WORKFLOW {
+                return None;
+            }
+            workers.map(|worker| (worker.slot, worker.scope))
+        }
+    };
+    (scopes[0].0 != scopes[1].0
+        && scopes.iter().all(|(profile, scope)| {
+            PROFILES.contains(&profile.as_str()) && !scope.trim().is_empty() && scope.len() <= 4_000
+        }))
+    .then_some(scopes)
+}
+
+fn delegation_span<'a>(
+    plan: &'a Value,
+    protocol: PlanProtocol,
+    profile: &str,
+) -> Option<&'a Value> {
+    plan["toolEvents"]
+        .as_array()?
+        .iter()
+        .find(|tool| {
+            let matches_tool = match protocol {
+                PlanProtocol::Legacy => {
+                    tool["name"] == "delegate" && tool["request"]["profile"] == profile
+                }
+                PlanProtocol::Named => tool["name"] == "swarm",
+            };
+            matches_tool
+                && tool["ok"] == true
+                && tool["span"]["traceId"] == plan["span"]["traceId"]
+                && tool["span"]["parentSpanId"] == plan["span"]["spanId"]
+                && tool["span"]["spanId"].as_str().is_some_and(valid_span)
+        })
+        .map(|tool| &tool["span"])
+}
+
+fn workflow_trace_id(workflow: &str, upstream: Option<&TraceParent>) -> String {
+    upstream.map_or_else(
+        || hex::encode(&Sha256::digest(format!("pika-review-trace:{workflow}"))[..16]),
+        |context| context.trace.clone(),
+    )
+}
+
+fn child_id(workflow: &str, stage: &str) -> String {
+    format!(
+        "{CHILD_PREFIX}{}{stage}",
+        hex::encode(Sha256::digest(workflow))
+    )
+}
+
+pub(super) async fn review_job_run(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    job: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let Some((digest, stage)) = job
+        .strip_prefix(CHILD_PREFIX)
+        .and_then(|suffix| suffix.split_at_checked(64))
+    else {
+        return Ok(None);
+    };
+    if !STAGES.contains(&stage) {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT id FROM pika_review_workflows WHERE encode(sha256(id::bytea),'hex') = $1 AND request->>'project' = $2")
+        .bind(digest).bind(project).fetch_optional(&mut **tx).await
+}
+
+async fn finished<Q: Queue>(
+    queue: &Q,
+    id: &str,
+    stage: &str,
+) -> Result<Option<JobSnapshot>, ApiError> {
+    let job = queue.inspect(&child_id(id, stage)).await?;
+    Ok(job.filter(is_finished))
+}
+
+fn is_finished(job: &JobSnapshot) -> bool {
+    matches!(
+        job.state,
+        JobState::Succeeded | JobState::Failed | JobState::Cancelled
+    )
+}
+
+pub async fn submit<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    headers: HeaderMap,
+    Json(mut request): Json<Request>,
+) -> Reply {
+    request.task = None;
+    let created = submit_review(&central, &headers, &mut request).await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({"id":request.id})),
+    )
+        .into_response())
+}
+
+async fn submit_review<Q>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    request: &mut Request,
+) -> Result<bool, ApiError> {
+    match central.workspace_access(headers)? {
+        WorkspaceAccess::Administrator => request.upstream = TraceParent::from_headers(headers),
+        WorkspaceAccess::Operator if request.issue_id.is_none() => {
+            return Err(ApiError::Invalid("operator reviews require an issue"));
+        }
+        WorkspaceAccess::Operator => {}
+    }
+    if request.task.is_some() && request.issue_id.is_none() {
+        check_identifier(&request.project)?;
+        crate::workspace::require_project(central.reviews.pool(), &request.project).await?;
+    }
+    if request
+        .id
+        .starts_with(crate::implementation_tasks::ID_PREFIX)
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pika_review_workflows WHERE id=$1)",
+        )
+        .bind(&request.id)
+        .fetch_one(central.reviews.pool())
+        .await?
+    {
+        return Err(ApiError::Invalid(
+            "review identifier uses the implementation namespace",
+        ));
+    }
+    central.reviews.submit(request).await
+}
+
+pub async fn get<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    Ok(Json(review_detail(&central, &headers, &id, false).await?).into_response())
+}
+
+async fn review_detail<Q: Queue>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    id: &str,
+    task_view: bool,
+) -> Result<Value, ApiError> {
+    let access = central.workspace_access(headers)?;
+    check_identifier(id)?;
+    let (
+        project,
+        issue,
+        revision,
+        prompt,
+        phase,
+        findings,
+        error,
+        upstream,
+        schedule,
+        task,
+        snapshot,
+    ) = sqlx::query_as::<
+        _,
+        (
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            Option<DbJson<Vec<Finding>>>,
+            Option<String>,
+            Option<String>,
+            Option<DbJson<Schedule>>,
+            Option<DbJson<tasks::Instructions>>,
+            Option<String>,
+        ),
+    >(
+        "SELECT request->>'project', request->>'issueId', request->>'revision',
+                COALESCE(request->'task'->>'outcome', request->>'prompt'),
+                phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
+                request->>'sourceSnapshotSha256' FROM pika_review_workflows WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    if access == WorkspaceAccess::Operator {
+        require_review_issue(central.reviews.pool(), &project, issue.as_deref()).await?;
+    }
+    let mut stages = serde_json::Map::new();
+    let cancelled = phase == "cancelled";
+    let mut cleanup_required = false;
+    let mut cleanup_unconfirmed = false;
+    let schedule = schedule.map(|value| value.0).unwrap_or_default();
+    let stage_order = schedule.stages();
+    for stage in stage_order {
+        if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
+            if cancelled {
+                for attempt in &job.attempts {
+                    if matches!(
+                        attempt.state,
+                        AttemptState::Cancelled | AttemptState::Expired
+                    ) {
+                        cleanup_required = true;
+                        cleanup_unconfirmed |= attempt.cleanup_confirmed_at_ms.is_none();
+                    }
+                }
+            }
+            stages.insert(
+                stage.into(),
+                json!({"id":job.job.id,"state":job.state,"attempts":job.attempts}),
+            );
+        }
+    }
+    let cancellation_cleanup = cancelled.then_some(if cleanup_unconfirmed {
+        "unconfirmed"
+    } else if cleanup_required {
+        "confirmed"
+    } else {
+        "not_required"
+    });
+    let mut result = json!({
+        "id":id,"project":project,"issueId":issue,"revision":revision,"prompt":prompt,
+        "traceId":workflow_trace_id(id, upstream.as_deref().and_then(TraceParent::parse).as_ref()),"phase":phase,
+        "findings":findings.map(|value|value.0),"error":error,"stages":stages,"stageOrder":stage_order,
+        "cancellationCleanup":cancellation_cleanup,
+    });
+    if task_view {
+        tasks::add_fields(&mut result)?;
+        let task = task.map(|task| task.0).unwrap_or_default();
+        result["constraints"] = json!(task.constraints);
+        result["criteria"] = json!(task.criteria);
+        result["sourceSnapshotSha256"] = json!(snapshot);
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub struct IssueReviews {
+    project: String,
+    issue: String,
+}
+
+pub async fn list<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Query(query): Query<IssueReviews>,
+    headers: HeaderMap,
+) -> Reply {
+    let access = central.workspace_access(&headers)?;
+    check_identifier(&query.project)?;
+    check_identifier(&query.issue)?;
+    if access == WorkspaceAccess::Operator {
+        require_review_issue(central.reviews.pool(), &query.project, Some(&query.issue)).await?;
+    }
+    Ok(
+        Json(issue_history(central.reviews.pool(), &query.project, &query.issue).await?)
+            .into_response(),
+    )
+}
+
+pub async fn issue_history(
+    pool: &PgPool,
+    project: &str,
+    issue: &str,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT jsonb_build_object('id', id, 'revision', request->>'revision',
+                                  'prompt', COALESCE(request->'task'->>'outcome', request->>'prompt'),
+                                  'phase', phase, 'createdAtMs', (extract(epoch FROM created_at) * 1000)::bigint)
+         FROM pika_review_workflows WHERE request->>'project' = $1 AND request->>'issueId' = $2
+         ORDER BY created_at DESC, id DESC LIMIT 50",
+    ).bind(project).bind(issue).fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|entry| entry.0).collect())
+}
+
+pub async fn cancel<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    cancel_review(&central, &headers, &id).await?;
+    Ok(StatusCode::ACCEPTED.into_response())
+}
+
+async fn cancel_review<Q: Queue>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(), ApiError> {
+    authorize_review(central, headers, id).await?;
+    central.reviews.cancel(id).await?;
+    revoke_stage_jobs(&central.queue, id).await
+}
+
+async fn authorize_review<Q>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(), ApiError> {
+    let access = central.workspace_access(headers)?;
+    check_identifier(id)?;
+    let (project, issue) = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT request->>'project', issue_id FROM pika_review_workflows WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    if access == WorkspaceAccess::Operator {
+        require_review_issue(central.reviews.pool(), &project, issue.as_deref()).await?;
+    }
+    Ok(())
+}
+
+async fn require_review_issue(
+    pool: &PgPool,
+    project: &str,
+    issue: Option<&str>,
+) -> Result<(), ApiError> {
+    crate::workspace::require_issue(pool, project, issue.ok_or(ApiError::NotFound)?).await
+}

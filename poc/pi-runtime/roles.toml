@@ -1,9 +1,0 @@
-[roles.orchestrator]
-skills = ["delegate-review"]
-tools = ["read"]
-review_tools = ["delegate", "wait", "finalize", "propose_requirements"]
-
-[roles.reviewer]
-skills = ["review-evidence"]
-tools = ["read"]
-review_tools = ["review_patch"]

@@ -1,0 +1,411 @@
+use std::fmt::Write;
+
+use axum::{
+    Json, Router,
+    extract::{FromRequest, Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, post},
+};
+use pika_pi_queue::Queue;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::types::Json as DbJson;
+
+use super::{
+    Request, authorize_review, cancel_review, require_review_issue, review_detail, submit_review,
+};
+use crate::implementation_tasks::{self, ImplementationRequest};
+use crate::{ApiError, Central, Reply, WorkspaceAccess, check_identifier};
+
+pub(crate) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
+    Router::new()
+        .route("/v1/tasks", get(list::<Q>).post(submit::<Q>))
+        .route("/v1/tasks/{id}", get(detail::<Q>))
+        .route("/v1/tasks/{id}/events", get(events::<Q>))
+        .route("/v1/tasks/{id}/answer", post(answer::<Q>))
+        .route("/v1/tasks/{id}/cancel", post(cancel::<Q>))
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(super) struct Instructions {
+    outcome: String,
+    pub(super) constraints: Vec<String>,
+    pub(super) criteria: Vec<String>,
+}
+
+impl Instructions {
+    fn render(&self) -> String {
+        let mut prompt = self.outcome.clone();
+        for (heading, instructions) in [
+            ("Constraints", &self.constraints),
+            ("Acceptance criteria", &self.criteria),
+        ] {
+            if !instructions.is_empty() {
+                write!(prompt, "\n\n{heading}:").expect("writing to a String succeeds");
+                for instruction in instructions {
+                    write!(prompt, "\n- {instruction}").expect("writing to a String succeeds");
+                }
+            }
+        }
+        prompt
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TaskRequest {
+    request_id: String,
+    project: String,
+    outcome: String,
+    issue_id: Option<String>,
+    #[serde(default)]
+    constraints: Vec<String>,
+    #[serde(default)]
+    criteria: Vec<String>,
+    review: Option<ReviewInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviewInput {
+    revision: String,
+    patch: String,
+    source_snapshot_sha256: Option<String>,
+}
+
+impl TaskRequest {
+    fn into_review(self, review: ReviewInput) -> Result<Request, ApiError> {
+        check_identifier(&self.request_id)?;
+        if self.request_id.len() > 64 {
+            return Err(ApiError::Invalid("requestId must be at most 64 bytes"));
+        }
+        if self.outcome.trim().is_empty() {
+            return Err(ApiError::Invalid("task outcome must be nonempty"));
+        }
+        if self
+            .constraints
+            .iter()
+            .chain(&self.criteria)
+            .any(|entry| entry.trim().is_empty())
+        {
+            return Err(ApiError::Invalid(
+                "task constraints and acceptance criteria must be nonempty",
+            ));
+        }
+        let task = Instructions {
+            outcome: self.outcome,
+            constraints: self.constraints,
+            criteria: self.criteria,
+        };
+        Ok(Request {
+            id: format!("task-{}", self.request_id),
+            project: self.project,
+            issue_id: self.issue_id,
+            revision: review.revision,
+            source_snapshot_sha256: review.source_snapshot_sha256,
+            patch: review.patch,
+            prompt: task.render(),
+            task: Some(task),
+            upstream: None,
+        })
+    }
+}
+
+async fn submit<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    headers: HeaderMap,
+    Json(mut input): Json<TaskRequest>,
+) -> Reply {
+    let Some(review) = input.review.take() else {
+        return implementation_tasks::submit(
+            &central,
+            &headers,
+            ImplementationRequest {
+                request_id: input.request_id,
+                project: input.project,
+                issue_id: input.issue_id,
+                outcome: input.outcome,
+                constraints: input.constraints,
+                criteria: input.criteria,
+            },
+        )
+        .await;
+    };
+    let mut request = input.into_review(review)?;
+    let created = submit_review(&central, &headers, &mut request).await?;
+    let status = if created {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        Json(review_detail(&central, &headers, &request.id, true).await?),
+    )
+        .into_response())
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskState {
+    Queued,
+    Running,
+    Waiting,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl TaskState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+const REVIEW_PHASES: [&str; 8] = [
+    "planning",
+    "reviewing",
+    "synthesizing",
+    "cancelling",
+    "completed",
+    "partial",
+    "failed",
+    "cancelled",
+];
+
+fn task_state(phase: &str) -> Result<TaskState, ApiError> {
+    match phase {
+        "planning" => Ok(TaskState::Queued),
+        "reviewing" | "synthesizing" | "cancelling" => Ok(TaskState::Running),
+        "completed" | "partial" => Ok(TaskState::Succeeded),
+        "failed" => Ok(TaskState::Failed),
+        "cancelled" => Ok(TaskState::Cancelled),
+        _ => Err(ApiError::Storage),
+    }
+}
+
+pub(super) fn add_fields(result: &mut Value) -> Result<(), ApiError> {
+    result["state"] = json!(task_state(
+        result["phase"].as_str().ok_or(ApiError::Storage)?
+    )?);
+    result["outcome"] = result["prompt"].clone();
+    result["kind"] = json!("review");
+    Ok(())
+}
+
+async fn is_implementation<Q>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<bool, ApiError> {
+    if !id.starts_with(implementation_tasks::ID_PREFIX) {
+        return Ok(false);
+    }
+    central.workspace_access(headers)?;
+    check_identifier(id)?;
+    implementation_tasks::exists(central, id).await
+}
+
+async fn detail<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    if is_implementation(&central, &headers, &id).await? {
+        return implementation_tasks::detail(&central, &headers, &id).await;
+    }
+    Ok(Json(review_detail(&central, &headers, &id, true).await?).into_response())
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum TaskKind {
+    Review,
+    Implementation,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskFilters {
+    project: Option<String>,
+    issue: Option<String>,
+    state: Option<TaskState>,
+    kind: Option<TaskKind>,
+    after: Option<String>,
+}
+
+async fn list<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Query(filters): Query<TaskFilters>,
+    headers: HeaderMap,
+) -> Reply {
+    let access = central.workspace_access(&headers)?;
+    let restricted = access == WorkspaceAccess::Operator;
+    if let Some(project) = &filters.project {
+        check_identifier(project)?;
+    }
+    if let Some(after) = &filters.after {
+        check_identifier(after)?;
+    }
+    if let Some(issue) = &filters.issue {
+        check_identifier(issue)?;
+        let project = filters
+            .project
+            .as_deref()
+            .ok_or(ApiError::Invalid("issue requires a project filter"))?;
+        if restricted {
+            require_review_issue(central.reviews.pool(), project, Some(issue)).await?;
+        }
+    }
+    let phases: Vec<_> = REVIEW_PHASES
+        .into_iter()
+        .filter(|phase| {
+            filters
+                .state
+                .is_none_or(|state| task_state(phase).is_ok_and(|current| current == state))
+        })
+        .collect();
+    let (anchor_visible, DbJson(mut tasks)) = sqlx::query_as::<_, (bool, DbJson<Vec<Value>>)>(
+        "WITH visible AS NOT MATERIALIZED (
+            SELECT review.id, review.request->>'project' AS project, review.issue_id, review.phase,
+                   review.created_at, review.request->>'revision' AS revision,
+                   COALESCE(review.request->'task'->>'outcome', review.request->>'prompt') AS outcome,
+                   'review' AS kind, NULL::text AS state, false AS cancel_requested
+            FROM pika_review_workflows AS review
+            WHERE $7 AND ($1::text IS NULL OR review.request->>'project' = $1)
+              AND ($2::text IS NULL OR review.issue_id = $2)
+              AND (NOT $3 OR EXISTS (SELECT 1 FROM pika_issues AS issue
+                  WHERE issue.project_id = review.issue_project AND issue.id = review.issue_id))
+            UNION ALL
+            SELECT implementation.id, implementation.project, implementation.issue_id, implementation.phase,
+                   implementation.created_at, implementation.observation->>'revision', implementation.request->>'outcome',
+                   'implementation', implementation.state, implementation.cancel_requested
+            FROM pika_implementation_tasks AS implementation
+            WHERE $8 AND ($1::text IS NULL OR implementation.project = $1)
+              AND ($2::text IS NULL OR implementation.issue_id = $2)
+              AND (NOT $3 OR EXISTS (SELECT 1 FROM pika_issues AS issue
+                  WHERE issue.project_id = implementation.project AND issue.id = implementation.issue_id))
+         ), anchor AS (SELECT created_at, id FROM visible WHERE id = $5), page AS (
+            SELECT * FROM visible WHERE ($6::text IS NULL OR state = $6 OR (kind = 'review' AND phase = ANY($4)))
+              AND ($5::text IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+            ORDER BY created_at DESC, id DESC LIMIT 51
+         )
+         SELECT $5::text IS NULL OR EXISTS (SELECT 1 FROM anchor), COALESCE((
+             SELECT jsonb_agg(jsonb_build_object(
+                 'id', id, 'project', project, 'issueId', issue_id,
+                 'revision', revision, 'prompt', outcome, 'outcome', outcome,
+                 'kind', kind, 'state', state, 'phase', phase, 'cancelRequested', cancel_requested,
+                 'createdAtMs', (extract(epoch FROM created_at) * 1000)::bigint
+             ) ORDER BY created_at DESC, id DESC) FROM page
+         ), '[]'::jsonb)",
+    ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)
+        .bind(filters.state.map(TaskState::as_str))
+        .bind(filters.kind != Some(TaskKind::Implementation)).bind(filters.kind != Some(TaskKind::Review))
+        .fetch_one(central.reviews.pool()).await?;
+    if !anchor_visible {
+        return Err(ApiError::NotFound);
+    }
+    let next = if tasks.len() > 50 {
+        tasks.truncate(50);
+        tasks.last().map(|task| &task["id"]).cloned()
+    } else {
+        None
+    };
+    for task in &mut tasks {
+        if task["kind"] == "review" {
+            add_fields(task)?;
+        }
+    }
+    Ok(Json(json!({"tasks": tasks, "nextCursor": next})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventQuery {
+    #[serde(default)]
+    after: i64,
+}
+
+async fn events<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    Query(query): Query<EventQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    if is_implementation(&central, &headers, &id).await? {
+        return implementation_tasks::events(&central, &headers, &id, query.after).await;
+    }
+    authorize_review(&central, &headers, &id).await?;
+    if query.after < 0 {
+        return Err(ApiError::Invalid("expected a non-negative event cursor"));
+    }
+    let (phase, DbJson(events)) = sqlx::query_as::<_, (String, DbJson<Vec<PhaseEvent>>)>(
+        "SELECT phase, COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('cursor', cursor, 'phase', event.phase,
+              'createdAtMs', (extract(epoch FROM event.created_at) * 1000)::bigint) ORDER BY cursor)
+            FROM (SELECT cursor, phase, created_at FROM pika_review_task_events
+                  WHERE workflow_id = $1 AND cursor > $2 ORDER BY cursor LIMIT 100) AS event
+         ), '[]'::jsonb) FROM pika_review_workflows WHERE id = $1",
+    )
+    .bind(&id)
+    .bind(query.after)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let events = events.into_iter().map(|event| {
+        Ok(json!({"cursor": event.cursor, "phase": event.phase, "state": task_state(&event.phase)?, "createdAtMs": event.created_at_ms}))
+    }).collect::<Result<Vec<_>, ApiError>>()?;
+    Ok(
+        Json(json!({"events": events, "phase": phase, "state": task_state(&phase)?}))
+            .into_response(),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PhaseEvent {
+    cursor: i64,
+    phase: String,
+    created_at_ms: i64,
+}
+
+async fn answer<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    request: axum::extract::Request,
+) -> Reply {
+    let headers = request.headers().clone();
+    if is_implementation(&central, &headers, &id).await? {
+        let Json(body) = match Json::<Value>::from_request(request, &central).await {
+            Ok(body) => body,
+            Err(error) => return Ok(error.into_response()),
+        };
+        return implementation_tasks::answer(&central, &headers, &id, body).await;
+    }
+    authorize_review(&central, &headers, &id).await?;
+    Err(ApiError::Conflict)
+}
+
+async fn cancel<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    if is_implementation(&central, &headers, &id).await? {
+        return implementation_tasks::cancel(&central, &headers, &id).await;
+    }
+    cancel_review(&central, &headers, &id).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(review_detail(&central, &headers, &id, true).await?),
+    )
+        .into_response())
+}

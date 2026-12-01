@@ -1,6 +1,24 @@
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 let
   cfg = config.services.pika-pi.device;
+  limitsFor = profile: lib.filterAttrs (_: value: value != null) profile.resources;
+  controllers = lib.filter (controller: lib.any
+    (profile: profile.resources.${controller.limit} != null)
+    (lib.attrValues cfg.profiles)) [
+    { name = "cpu"; limit = "cpuPercent"; }
+    { name = "memory"; limit = "memoryBytes"; }
+    { name = "pids"; limit = "maxProcesses"; }
+  ];
+  delegatedControllers = map (controller: controller.name) controllers;
+  daemon = "${cfg.package}/bin/pika-pi-device";
+  boundedDaemon = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ../device-delegated.sh);
+  delegate = lib.concatStringsSep " " delegatedControllers;
+  profilesFile = pkgs.writeText "pika-pi-device-profiles.json" (builtins.toJSON (lib.mapAttrs (_: profile: {
+    inherit (profile) argv timeoutMs modelBroker deviceTimings;
+    runtimePathsFile = "${pkgs.closureInfo { rootPaths = profile.runtimePackages; }}/store-paths";
+  } // lib.optionalAttrs (limitsFor profile != {}) {
+    resources = limitsFor profile;
+  }) cfg.profiles));
 in
 {
   options.services.pika-pi.device = {
@@ -20,7 +38,7 @@ in
       description = "Stable identifier for this Device.";
     };
     capacity = lib.mkOption {
-      type = lib.types.ints.positive;
+      type = lib.types.ints.between 1 256;
       default = 1;
       description = "Maximum concurrent attempts on this Device.";
     };
@@ -28,6 +46,64 @@ in
       type = lib.types.nonEmptyStr;
       example = "/run/secrets/pika-pi-enrollment-token";
       description = "Absolute runtime path to the Device enrollment token.";
+    };
+    modelConfigFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Optional JSON configuration for the Device's model broker.";
+    };
+    modelTokenFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Absolute runtime path to the Device model provider token.";
+    };
+    profiles = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          argv = lib.mkOption {
+            type = lib.types.nonEmptyListOf lib.types.str;
+            description = "Trusted command and fixed arguments for this sandbox profile.";
+          };
+          runtimePackages = lib.mkOption {
+            type = lib.types.nonEmptyListOf lib.types.package;
+            description = "Nix packages whose closures are made visible inside the sandbox.";
+          };
+          timeoutMs = lib.mkOption {
+            type = lib.types.ints.between 1 3600000;
+            default = 120000;
+            description = "Maximum duration of each attempt in milliseconds.";
+          };
+          resources = {
+            cpuPercent = lib.mkOption {
+              type = lib.types.nullOr (lib.types.ints.between 1 6400);
+              default = null;
+              description = "Maximum CPU time for each attempt as a percentage of one logical CPU.";
+            };
+            memoryBytes = lib.mkOption {
+              type = lib.types.nullOr (lib.types.ints.between 1 9007199254740991);
+              default = null;
+              description = "Maximum memory in bytes for each attempt. Swap is disabled when this is set.";
+            };
+            maxProcesses = lib.mkOption {
+              type = lib.types.nullOr (lib.types.ints.between 1 65535);
+              default = null;
+              description = "Maximum number of tasks, including processes and threads, for each attempt.";
+            };
+          };
+          modelBroker = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Connect this profile to the Device's metered model pipe.";
+          };
+          deviceTimings = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Include Device input and workspace timings in attempt results.";
+          };
+        };
+      });
+      default = {};
+      description = "Sandbox profiles available on this Device, keyed by the Central profile ID.";
     };
   };
 
@@ -41,7 +117,27 @@ in
         assertion = lib.hasPrefix "/" cfg.enrollmentTokenFile && !(lib.hasPrefix "/nix/store/" cfg.enrollmentTokenFile);
         message = "services.pika-pi.device.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
       }
+      {
+        assertion = cfg.profiles != {};
+        message = "services.pika-pi.device.profiles must define at least one sandbox profile.";
+      }
+      {
+        assertion = (cfg.modelConfigFile == null) == (cfg.modelTokenFile == null)
+          && (cfg.modelConfigFile == null || lib.hasPrefix "/" cfg.modelConfigFile)
+          && (cfg.modelTokenFile == null || (lib.hasPrefix "/" cfg.modelTokenFile && !(lib.hasPrefix "/nix/store/" cfg.modelTokenFile)));
+        message = "Device model configuration and a runtime token file must be configured together.";
+      }
+      {
+        assertion = cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
+        message = "Device profiles using the model broker require modelConfigFile.";
+      }
     ];
+
+    users.groups.pika-pi-device = {};
+    users.users.pika-pi-device = {
+      isSystemUser = true;
+      group = "pika-pi-device";
+    };
 
     systemd.services.pika-pi-device = {
       description = "pika-pi Device daemon";
@@ -53,17 +149,27 @@ in
         PIKA_CENTRAL_URL = cfg.centralUrl;
         PIKA_DEVICE_ID = cfg.deviceId;
         PIKA_DEVICE_CAPACITY = toString cfg.capacity;
-      };
+        PIKA_DEVICE_PROFILES_FILE = toString profilesFile;
+      } // lib.optionalAttrs (cfg.modelConfigFile != null) { PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile; };
 
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/pika-pi-device";
-        DynamicUser = true;
+        ExecStart = if delegatedControllers == [] then daemon else "${boundedDaemon} ${daemon} ${delegate}";
+        User = "pika-pi-device";
+        Group = "pika-pi-device";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
         StateDirectory = "pika-pi-device";
         StateDirectoryMode = "0700";
-        LoadCredential = "enrollment-token:${cfg.enrollmentTokenFile}";
+        LoadCredential = [ "enrollment-token:${cfg.enrollmentTokenFile}" ]
+          ++ lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
+      } // lib.optionalAttrs (delegatedControllers != []) {
+        Delegate = delegate;
+        DelegateSubgroup = "daemon";
       };
     };
   };

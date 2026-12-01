@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const [origin, credentialFile, adminFile] = process.argv.slice(2);
+const chrome = process.env.PIKA_CHROME_EXECUTABLE ??
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const token = (await readFile(credentialFile, "utf8")).trim();
+const admin = adminFile && (await readFile(adminFile, "utf8")).trim();
+const directory = await mkdtemp(join(tmpdir(), "pika-workspace-browser-"));
+const profile = join(directory, "chrome");
+const patch = join(directory, "changes.patch");
+const project = "browser-" + randomBytes(6).toString("hex");
+const browser = spawn(chrome, ["--headless", "--disable-background-networking",
+  "--remote-debugging-port=0", `--user-data-dir=${profile}`, origin + "/workspace"],
+  { stdio: "ignore" });
+let socket;
+
+async function central(path, body, access = admin) {
+  const response = await fetch(origin + path, {
+    method: body === undefined ? "GET" : "PUT",
+    headers: { authorization: "Bearer " + access, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.ok(response.ok, `${path} returned ${response.status}`);
+  return response.status === 204 ? undefined : response.json();
+}
+
+async function recordUsage(id, run, usage) {
+  const request = `/v1/projects/${project}/model-requests/${id}`;
+  await central(request + "/reservation", {
+    run, provider: "browser-fixture", model: "budget-model", version: "v1",
+    estimate: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 },
+  });
+  await central(request + "/settlement", { usage });
+}
+
+async function until(assertion, label) {
+  for (let count = 0; count < 150; count++) {
+    const result = await assertion();
+    if (result) return result;
+    if (browser.exitCode !== null) throw new Error("Chrome closed before completing the test");
+    await sleep(100);
+  }
+  throw new Error("Timed out waiting for " + label);
+}
+
+try {
+  const port = await until(async () => {
+    try { return (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; }
+    catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }, "DevTools");
+  const pages = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
+  const page = pages.find((entry) => entry.type === "page");
+  assert.ok(page);
+  socket = new WebSocket(page.webSocketDebuggerUrl);
+  await once(socket, "open");
+  let next = 0;
+  const pending = new Map();
+  socket.addEventListener("message", ({ data }) => {
+    const { id, result, error } = JSON.parse(data);
+    if (id) {
+      const callbacks = pending.get(id);
+      pending.delete(id);
+      if (error) callbacks?.reject(new Error(error.message));
+      else callbacks?.resolve(result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++next;
+    pending.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => {
+    const result = await send("Runtime.evaluate", { expression, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? "Browser evaluation failed");
+    return result.result.value;
+  };
+  const waitFor = (expression, label) => until(() => evaluate(expression), label);
+  const bodyHas = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`;
+  const click = async (expression) => evaluate(`(${expression}).click()`);
+  const fill = (selector, value) => evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+  })()`);
+  const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
+  async function signIn() {
+    await waitFor("document.querySelector('input[type=password]') !== null", "operator form");
+    await fill("input[type=password]", token);
+    await submit("form[aria-label='Sign in']");
+  }
+  await signIn();
+  await waitFor(bodyHas("Register project"), "workspace");
+  await fill("[name=id]", project);
+  await fill("[name=name]", "Browser verification");
+  await submit("form");
+  await waitFor(bodyHas("New issue"), "project detail");
+  if (admin) {
+    await waitFor(bodyHas("No limit"), "uncapped budget");
+    await central("/v1/admin/model-rates", {
+      provider: "browser-fixture", model: "budget-model", version: "v1",
+      nanoUsdPerToken: { input: 10_000_000, output: 20_000_000, cacheRead: 2_000_000, cacheWrite: 4_000_000 },
+    });
+    await central(`/v1/projects/${project}/budget`, { limitNanoUsd: 500_000_000 });
+    await recordUsage("known", "analysis-run", { input: 0, output: 1, cacheRead: 2, cacheWrite: 1 });
+    await recordUsage("unknown", "other-run", null);
+    await click("document.querySelector('button[aria-label=\"Refresh budget and usage\"]')");
+    await waitFor(bodyHas("$0.402"), "funded budget balance");
+    const panel = "[aria-label='Project budget and usage']";
+    const panelText = () => evaluate(`document.querySelector(${JSON.stringify(panel)}).innerText`);
+    assert.match(await panelText(), /\$0\.50[\s\S]*\$0\.028[\s\S]*\$0\.07[\s\S]*\$0\.402/);
+    assert.match(await panelText(), /Unreported requests\s+1/);
+    await fill("[name=usage-run]", "analysis-run");
+    await submit("form[aria-label='Filter model usage']");
+    await waitFor(bodyHas("Run usage"), "run-scoped usage");
+    assert.match(await panelText(), /Unreported requests\s+0/);
+    assert.match(await panelText(), /Cache read tokens\s+2/);
+    await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+    await send("Emulation.clearDeviceMetricsOverride");
+  }
+  await click("document.querySelector('section[aria-labelledby=issue-list] summary')");
+  await fill("[name=id]", "file-stays-open");
+  await fill("[name=title]", "Keep the form open");
+  await fill("[name=description]", "A save may fail.");
+  await fill("[name=criteria]", "Keep the user's edits.");
+  await submit("form[aria-label='Create issue']");
+  await waitFor(bodyHas("Keep the user's edits."), "issue details");
+  assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open`);
+  await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
+  await submit("section[aria-labelledby=discussion] form");
+  await waitFor(bodyHas("Verify the draft stays editable."), "discussion entry");
+  await click("document.querySelector('section[aria-labelledby=description] summary')");
+  await fill("form[aria-label='Edit issue'] [name=criteria]", "Keep the draft after a retry.");
+  await submit("form[aria-label='Edit issue']");
+  await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
+
+  await writeFile(patch, "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1,2 @@\n old\n+new\n");
+  async function submitReview() {
+    await waitFor("document.querySelector('section[aria-labelledby=central-review-title] summary') !== null", "review form");
+    await click("document.querySelector('section[aria-labelledby=central-review-title] summary')");
+    await fill("[name=revision]", "a".repeat(40));
+    await fill("form[aria-label='Submit review'] [name=prompt]", "Review the proposed save behavior.");
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "[name=patch]" });
+    assert.ok(nodeId);
+    await send("DOM.setFileInputFiles", { nodeId, files: [patch] });
+    await submit("form[aria-label='Submit review']");
+  }
+  await evaluate(`(() => {
+    const fetchTask = window.fetch.bind(window);
+    window.fetch = async (url, options) => {
+      const response = await fetchTask(url, options);
+      if (url === "/v1/tasks" && options?.method === "POST" && response.ok) {
+        throw new TypeError("Review acknowledgement lost");
+      }
+      return response;
+    };
+  })()`);
+  await submitReview();
+  await waitFor(bodyHas("Review acknowledgement lost"), "lost review acknowledgement");
+  const query = new URLSearchParams({ project, issue: "file-stays-open" });
+  const accepted = (await central(`/v1/tasks?${query}`, undefined, token)).tasks;
+  assert.equal(accepted.length, 1);
+  assert.match(accepted[0].id, /^task-/);
+  await send("Page.enable");
+  const pageReloaded = new Promise((resolve) => {
+    const loaded = ({ data }) => {
+      if (JSON.parse(data).method !== "Page.loadEventFired") return;
+      socket.removeEventListener("message", loaded);
+      resolve();
+    };
+    socket.addEventListener("message", loaded);
+  });
+  await send("Page.reload");
+  await pageReloaded;
+  await signIn();
+  await submitReview();
+  await waitFor(bodyHas("Cancel review"), "submitted review");
+  const { tasks } = await central(`/v1/tasks?${query}`, undefined, token);
+  assert.deepEqual(tasks.map(({ id }) => id), [accepted[0].id]);
+  if (admin) {
+    await recordUsage("review", accepted[0].id, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
+    await waitFor("document.querySelector('[aria-label=\"Review model usage\"]') !== null", "review usage section");
+    await click("document.querySelector('button[aria-label=\"Refresh review usage\"]')");
+    await waitFor("document.querySelector('[aria-label=\"Review model usage\"]').innerText.includes('$0.03')", "review-scoped cost");
+  }
+  await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
+  await waitFor(bodyHas("Cancelled"), "cancelled review");
+  assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
+  await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
+  await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");
+  const reopened = await fetch(origin + `/workspace/${project}/file-stays-open`);
+  assert.equal(reopened.status, 200);
+  assert.match(await reopened.text(), /<title>Central workspace/);
+  console.log("PASS: browser sign-in, project and issue forms, discussion, review upload, lost acknowledgement retry, and cancellation" +
+    (admin ? ", project budget and run usage" : ""));
+} finally {
+  socket?.close();
+  if (browser.exitCode === null && browser.signalCode === null) {
+    const exited = once(browser, "exit");
+    browser.kill("SIGTERM");
+    await exited;
+  }
+  await rm(directory, { recursive: true, force: true });
+}

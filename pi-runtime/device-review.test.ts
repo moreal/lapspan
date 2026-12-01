@@ -1,0 +1,400 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { runDeviceReview, runDeviceReviewLead } from "./device-review.ts";
+import { parseRequest } from "./runtime.ts";
+import { loadSourceSnapshot } from "./source-snapshot.ts";
+
+const revision = "a".repeat(40);
+const patch = [
+  "diff --git a/src/settings.rs b/src/settings.rs",
+  "--- a/src/settings.rs",
+  "+++ b/src/settings.rs",
+  "@@ -1 +1,2 @@",
+  " pub fn settings() {}",
+  "+// TODO check failed saves",
+].join("\n");
+
+const request = {
+  version: 1,
+  role: "reviewer",
+  command: "review",
+  profile: "correctness",
+  prompt: "Review this patch.",
+  revision,
+  patch,
+};
+
+test("the Device runner returns revision-bound evidence from a real Pi session", async () => {
+  const artifact = JSON.stringify(request);
+  const result = await runDeviceReview(artifact, "correctness");
+  assert.equal(result.revision, revision);
+  assert.equal(result.artifactSha256, createHash("sha256").update(artifact).digest("hex"));
+  assert.equal("sourceSnapshotSha256" in result, false);
+  assert.equal(result.piVersion, "1.7.0");
+  assert.ok(result.sessionId);
+  assert.deepEqual(result.toolCalls, [{ name: "review_patch", ok: true }]);
+  assert.equal(result.usage.source, "fixture");
+  assert.equal(result.report.profile, "correctness");
+  assert.deepEqual(result.report.evidence, [{ file: "src/settings.rs", line: 2, evidence: "// TODO check failed saves" }]);
+  assert.equal(result.report.findings.length, 1);
+  assert.equal(result.toolEvents[0].span.parentSpanId, result.span.spanId);
+});
+
+type ProviderMessage =
+  | { role: "user"; content: { type: "text"; text: string }[] }
+  | { role: "system" | "assistant" | "tool"; content: string };
+
+function reviewModel(respond: (messages: ProviderMessage[], tools: string[]) => {
+  name: string; arguments: object;
+} | undefined) {
+  let sequence = 0;
+  return {
+    model: { id: "test-model", contextWindow: 8_192, maxTokens: 512 },
+    async fetch(resource: string, options: RequestInit) {
+      const body = await new Request(resource, options).json();
+      const call = respond(body.messages, body.tools.map(({ function: tool }: { function: { name: string } }) => tool.name));
+      const delta = call ? { tool_calls: [{ index: 0, id: `call_${++sequence}`, type: "function", function: {
+        name: call.name, arguments: JSON.stringify(call.arguments),
+      } }] } : { content: "Reviewed." };
+      const chunks = [
+        { choices: [{ index: 0, delta, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+      ];
+      return new Response(chunks.map((chunk) => `data: ${JSON.stringify({
+        id: "test-review-model", object: "chat.completion.chunk", created: 1, model: body.model, ...chunk,
+      })}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+    close() {},
+  };
+}
+
+test("fresh Device sandboxes send identical provider requests and can read the declared skill alias", async () => {
+  const requests: unknown[][] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const bodies: unknown[] = [];
+    const pipe = reviewModel((messages) => {
+      const system = messages.find(({ role }) => role === "system");
+      const results = messages.filter(({ role }) => role === "tool");
+      const alias = "/pika-review/skills/review-evidence/SKILL.md";
+      assert.ok(system?.content.includes(alias));
+      assert.ok(system?.content.includes("<cwd>\n/pika-review\n</cwd>"));
+      if (results.length === 0) return { name: "read", arguments: { path: alias } };
+      assert.match(results[0].content, /name: review-evidence/);
+      if (results.length === 1) return { name: "read_patch", arguments: {} };
+      if (results.length === 2) return { name: "submit_review", arguments: { findings: [] } };
+    });
+    const result = await runDeviceReview(JSON.stringify(request), "correctness", undefined, {
+      ...pipe,
+      async fetch(resource, options) {
+        bodies.push(await new Request(resource, options).json());
+        return pipe.fetch(resource, options);
+      },
+    });
+    assert.deepEqual(result.toolCalls, ["read", "read_patch", "submit_review"].map((name) => ({ name, ok: true })));
+    requests.push(bodies);
+  }
+  assert.deepEqual(requests[0], requests[1]);
+});
+
+test("the Device provider reads the declared diff and authors the findings", async () => {
+  const finding = {
+    file: "src/settings.rs", line: 2, severity: "error", evidence: "let _ = save(settings);",
+    message: "Ignoring the save result makes callers see success even when persistence fails.",
+  };
+  const diff = patch.replace("+// TODO check failed saves", "+    let _ = save(settings);");
+  const pipe = reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["read", "read_patch", "submit_review"]);
+    const results = messages.filter(({ role }) => role === "tool");
+    if (results.length === 0) return { name: "read_patch", arguments: {} };
+    if (results.length === 1) {
+      assert.deepEqual(JSON.parse(results[0].content), { diff, nextCursor: null });
+      return { name: "submit_review", arguments: { findings: [finding] } };
+    }
+  });
+  const result = await runDeviceReview(JSON.stringify({ ...request, patch: diff }), "correctness", undefined, pipe);
+  assert.equal(result.usage.source, "provider");
+  assert.equal(result.usage.modelCalls, 3);
+  assert.deepEqual(result.report, {
+    profile: "correctness",
+    evidence: [{ file: finding.file, line: finding.line, evidence: finding.evidence }],
+    findings: [finding],
+  });
+});
+
+test("the Device reviewer accepts an empty provider report after rejecting an unsupported finding", async () => {
+  const pipe = reviewModel((messages) => {
+    const results = messages.filter(({ role }) => role === "tool");
+    if (results.length === 0) return { name: "read_patch", arguments: {} };
+    if (results.length === 1) return { name: "submit_review", arguments: { findings: [{
+      file: "src/settings.rs", line: 2, severity: "error", evidence: "fabricated evidence",
+      message: "Unsupported finding.",
+    }] } };
+    if (results.length === 2) return { name: "submit_review", arguments: { findings: [] } };
+  });
+  const result = await runDeviceReview(JSON.stringify(request), "correctness", undefined, pipe);
+  assert.deepEqual(result.toolCalls, [
+    { name: "read_patch", ok: true }, { name: "submit_review", ok: false }, { name: "submit_review", ok: true },
+  ]);
+  assert.deepEqual(result.report.findings, []);
+});
+
+test("the Device reviewer reads a multi-page diff before accepting a removed-line citation", async () => {
+  const diff = [
+    'diff --git "a/\\303\\251.txt" "b/\\303\\251.txt"',
+    '--- "a/\\303\\251.txt"',
+    '+++ "b/\\303\\251.txt"',
+    "@@ -10,2 +10 @@",
+    " " + "한".repeat(2_600),
+    "-guardFailedSave()",
+    "",
+  ].join("\n");
+  const finding = { file: "é.txt", line: 11, severity: "warning", evidence: "guardFailedSave()",
+    message: "Failed writes now leave callers without an error." };
+  const pipe = reviewModel((messages) => {
+    const results = messages.filter(({ role }) => role === "tool");
+    if (results.length === 0) return { name: "read_patch", arguments: {} };
+    const firstPage = JSON.parse(results[0].content);
+    assert.ok(Number.isInteger(firstPage.nextCursor));
+    assert.ok(Buffer.byteLength(firstPage.diff) <= 8_192);
+    if (results.length === 1) return { name: "submit_review", arguments: { findings: [] } };
+    if (results.length === 2) return { name: "read_patch", arguments: { cursor: firstPage.nextCursor } };
+    const secondPage = JSON.parse(results[2].content);
+    assert.equal(firstPage.diff + secondPage.diff, diff);
+    assert.equal(secondPage.nextCursor, null);
+    if (results.length === 3) return { name: "submit_review", arguments: { findings: [finding] } };
+  });
+  const result = await runDeviceReview(JSON.stringify({ ...request, patch: diff }), "correctness", undefined, pipe);
+  assert.deepEqual(result.report.findings, [finding]);
+  assert.deepEqual(result.toolCalls, [
+    { name: "read_patch", ok: true }, { name: "submit_review", ok: false },
+    { name: "read_patch", ok: true }, { name: "submit_review", ok: true },
+  ]);
+  for (const event of result.toolEvents.filter(({ name }) => name === "read_patch")) {
+    assert.doesNotMatch(JSON.stringify(event.response), /guardFailedSave|한/);
+  }
+});
+
+test("the Device runner refuses a different role, profile, or unbound patch", async () => {
+  for (const change of [
+    { role: "orchestrator" },
+    { profile: "tests" },
+    { revision: "main" },
+    { patch: undefined },
+  ]) {
+    await assert.rejects(runDeviceReview(JSON.stringify({ ...request, ...change }), "correctness"),
+      /Device review/);
+  }
+});
+
+test("the live Device reviewer reads paged snapshot text and cannot read an undeclared path", async (t) => {
+  const text = "\uFEFF" + "한".repeat(3_000) + "\nconst snapshotOnly = 12;\n";
+  const files = [
+    { path: "src/defaults.rs", mode: "100644", contentBase64: Buffer.from(text).toString("base64") },
+    { path: "bin/data", mode: "100755", contentBase64: "w6kA" },
+    { path: "bin/invalid", mode: "100644", contentBase64: "/w==" },
+    { path: "external", mode: "120000", contentBase64: Buffer.from("/etc/passwd").toString("base64") },
+    { path: "vendor/module", mode: "160000", objectId: "b".repeat(40) },
+  ];
+  const { path, digest } = await stageSnapshot(t, { version: 1, revision, files });
+  const artifact = JSON.stringify({ ...request, sourceSnapshotSha256: digest });
+  const model = reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["read", "read_patch", "read_source", "submit_review"]);
+    const results = messages.filter(({ role }) => role === "tool");
+    switch (results.length) {
+      case 0:
+        return { name: "read_patch", arguments: {} };
+      case 1:
+        assert.deepEqual(JSON.parse(results[0].content), { diff: patch, nextCursor: null });
+        return { name: "read_source", arguments: {} };
+      case 2: {
+        const listing = JSON.parse(results[1].content);
+        assert.equal(listing.nextCursor, null);
+        assert.deepEqual(listing.entries.trimEnd().split("\n").map((line: string) => JSON.parse(line).path),
+          files.map((file) => file.path));
+        return { name: "read_source", arguments: { path: "src/defaults.rs" } };
+      }
+      case 3: {
+        const first = JSON.parse(results[2].content);
+        assert.equal(first.kind, "text");
+        assert.ok(first.nextCursor > 0);
+        assert.equal(first.nextCursor, Buffer.byteLength(first.text));
+        return { name: "read_source", arguments: { path: "src/defaults.rs", cursor: first.nextCursor } };
+      }
+      case 4: {
+        const first = JSON.parse(results[2].content);
+        const last = JSON.parse(results[3].content);
+        assert.equal(first.text + last.text, text);
+        assert.equal(last.nextCursor, null);
+        return { name: "read_source", arguments: { path: "external" } };
+      }
+      case 5:
+        assert.deepEqual(JSON.parse(results[4].content), {
+          kind: "symlink", mode: "120000", sizeBytes: 11, nextCursor: null,
+        });
+        return { name: "read_source", arguments: { path: "bin/data" } };
+      case 6:
+        assert.deepEqual(JSON.parse(results[5].content), {
+          kind: "binary", mode: "100755", sizeBytes: 3, nextCursor: null,
+        });
+        return { name: "read_source", arguments: { path: "bin/invalid" } };
+      case 7:
+        assert.deepEqual(JSON.parse(results[6].content), {
+          kind: "binary", mode: "100644", sizeBytes: 1, nextCursor: null,
+        });
+        return { name: "read_source", arguments: { path: "vendor/module" } };
+      case 8:
+        assert.deepEqual(JSON.parse(results[7].content), {
+          kind: "gitlink", mode: "160000", objectId: files.at(-1)?.objectId, nextCursor: null,
+        });
+        return { name: "read_source", arguments: { path: "external/passwd" } };
+      case 9:
+        assert.match(results[8].content, /absent from the declared source snapshot/);
+        return { name: "read_source", arguments: { path: "src/defaults.rs", cursor: 1 } };
+      case 10:
+        assert.match(results[9].content, /UTF-8 byte boundary/);
+        return { name: "submit_review", arguments: { findings: [{
+          file: "src/defaults.rs", line: 2, severity: "warning", evidence: "const snapshotOnly = 12;",
+          message: "A finding grounded only in source.",
+        }] } };
+      case 11:
+        assert.match(results[10].content, /must cite an excerpt from that added or removed line/);
+        return { name: "submit_review", arguments: { findings: [] } };
+    }
+  });
+  const result = await runDeviceReview(artifact, "correctness", undefined, model, path);
+  assert.equal(result.sourceSnapshotSha256, digest);
+  assert.equal(result.toolEvents.findLast(({ name }) => name === "read_source")?.ok, false);
+  assert.doesNotMatch(JSON.stringify(result), /snapshotOnly|한|\/etc\/passwd/);
+});
+
+test("the Device rejects missing, unsolicited, mismatched, and invalid source snapshots", async (t) => {
+  const valid = { version: 1, revision, files: [] };
+  const { path, digest } = await stageSnapshot(t, valid);
+  const run = (declaration: object, stagedPath?: string) =>
+    runDeviceReview(JSON.stringify({ ...request, ...declaration }), "correctness", undefined, undefined, stagedPath);
+  await assert.rejects(run({ sourceSnapshotSha256: digest }), /requires a staged source snapshot/);
+  await assert.rejects(run({}, path), /unexpected staged source snapshot/);
+  await assert.rejects(run({ sourceSnapshotSha256: "b".repeat(64) }, path), /snapshot SHA-256 mismatch/);
+  await assert.rejects(run({ sourceSnapshotSha256: "not-a-digest" }, path), /source snapshot SHA-256/);
+  const linked = join(dirname(path), "link.json");
+  await symlink(path, linked);
+  await assert.rejects(run({ sourceSnapshotSha256: digest }, linked), /read the staged source snapshot/);
+  for (const snapshot of [
+    { ...valid, revision: "b".repeat(40) },
+    { ...valid, files: [{ path: "../secret", mode: "100644", contentBase64: "" }] },
+    { ...valid, files: [{ path: "secret", mode: "100644", contentBase64: "YQ" }] },
+    { ...valid, files: [{ path: "secret", mode: "100644", contentBase64: "", objectId: revision }] },
+    { ...valid, files: Array(2).fill({ path: "secret", mode: "100644", contentBase64: "" }) },
+    { ...valid, files: [
+      { path: "src", mode: "120000", contentBase64: "YQ==" },
+      { path: "src-other", mode: "100644", contentBase64: "" },
+      { path: "src/file", mode: "100644", contentBase64: "" },
+    ] },
+    { ...valid, files: [{ path: "vendor", mode: "160000", objectId: "a".repeat(64) }] },
+  ]) {
+    const invalid = await stageSnapshot(t, snapshot);
+    await assert.rejects(run({ sourceSnapshotSha256: invalid.digest }, invalid.path), /Invalid source snapshot/);
+  }
+  const fixture = await run({ sourceSnapshotSha256: digest }, path);
+  assert.equal(fixture.sourceSnapshotSha256, digest);
+  assert.deepEqual(fixture.toolCalls, [{ name: "review_patch", ok: true }]);
+});
+
+test("manifest pages preserve complete UTF-8 file metadata across page boundaries", async (t) => {
+  const files = [
+    { path: "src/" + "한".repeat(80), mode: "100644", contentBase64: "" },
+    { path: "another", mode: "100644", contentBase64: "" },
+  ];
+  const { path, digest } = await stageSnapshot(t, { version: 1, revision, files });
+  const snapshot = await loadSourceSnapshot(path, digest, revision);
+  let cursor: number | null = 0;
+  let entries = "";
+  while (cursor !== null) {
+    const page = snapshot.list(cursor, 64);
+    assert.equal(page.bytesRead, Buffer.byteLength(page.entries));
+    assert.ok(page.bytesRead > 0 && page.bytesRead <= 64);
+    if (page.nextCursor !== null) assert.equal(page.nextCursor, cursor + page.bytesRead);
+    entries += page.entries;
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(entries.trimEnd().split("\n").map((line) => JSON.parse(line)),
+    files.map(({ path, mode }) => ({ path, mode, sizeBytes: 0 })));
+});
+
+async function stageSnapshot(t: TestContext, snapshot: object) {
+  const directory = await mkdtemp(join(tmpdir(), "pika-pi-source-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "source.json");
+  const bytes = JSON.stringify(snapshot);
+  await writeFile(path, bytes, { mode: 0o400 });
+  return { path, digest: createHash("sha256").update(bytes).digest("hex") };
+}
+
+test("the Device lead synthesizes the successful report and keeps its severity", async () => {
+  const finding = { file: "src/settings.rs", line: 2, evidence: "// TODO", message: "Unresolved behavior", severity: "warning" };
+  const result = await runDeviceReviewLead(JSON.stringify({
+    version: 1, role: "orchestrator", command: "review", phase: "synthesize", revision,
+    prompt: "Review the patch.", failedProfiles: ["tests"],
+    reports: [{ profile: "correctness", evidence: [], findings: [finding] }],
+  }));
+  assert.deepEqual(result.actions, [{ type: "finalize", findings: [finding] }]);
+});
+
+const plan = { version: 1, role: "orchestrator", command: "review", phase: "plan", revision, prompt: "Plan this review." };
+
+test("the Device lead requests the assigned swarm exactly once after validating both slots", async () => {
+  const workers = [{ slot: "tests", scope: "Check regression coverage." }, { slot: "correctness", scope: "Check failed saves." }];
+  const valid = { workflow: "review", workers };
+  const calls = [
+    { ...valid, project: "another-project" },
+    { ...valid, workers: [{ ...workers[0], artifact: "undeclared" }, workers[1]] },
+    { ...valid, workflow: "another-workflow" },
+    { ...valid, workers: [workers[0], workers[0]] },
+    { ...valid, workers: [{ ...workers[0], scope: " " }, workers[1]] },
+    { ...valid, workers: [{ ...workers[0], scope: "한".repeat(1_334) }, workers[1]] },
+    valid,
+    valid,
+  ];
+  const pipe = reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["read", "swarm"]);
+    assert.deepEqual(messages.find(({ role }) => role === "user")?.content, [{ type: "text", text: plan.prompt }]);
+    assert.match(String(messages.find(({ role }) => role === "system")?.content),
+      /behavior to inspect, the evidence to return, and a verification procedure/);
+    const args = calls[messages.filter(({ role }) => role === "tool").length];
+    if (args) return { name: "swarm", arguments: args };
+  });
+  const artifact = JSON.stringify({ ...plan, workflow: "review" });
+  const result = await runDeviceReviewLead(artifact, undefined, pipe);
+  assert.equal(result.artifactSha256, createHash("sha256").update(artifact).digest("hex"));
+  assert.deepEqual(result.actions, [{ type: "swarm", ...valid }]);
+  assert.deepEqual(result.toolCalls, calls.map((_, index) => ({ name: "swarm", ok: index === 6 })));
+  assert.equal(result.toolEvents.find(({ ok }) => ok)?.span.parentSpanId, result.span.spanId);
+});
+
+test("workflow selection is limited to an assigned Device coordinator plan", async () => {
+  assert.throws(() => parseRequest({ ...plan, workflow: "review" }), /assigned Device review plan/);
+  await assert.rejects(runDeviceReview(JSON.stringify({ ...request, workflow: "review" }), "correctness"),
+    /assigned Device review plan/);
+  for (const update of [
+    { workflow: "unknown" },
+    { workflow: "review", phase: "synthesize" },
+    { workflow: "review", phase: "refine" },
+  ]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...plan, ...update })),
+      /coordinator plan|planning or synthesis/);
+  }
+  const result = await runDeviceReviewLead(JSON.stringify({ ...plan, workflow: "review" }));
+  assert.deepEqual(result.toolCalls, [{ name: "swarm", ok: true }]);
+});
+
+test("the Device lead rejects source declarations and staged snapshots", async () => {
+  await assert.rejects(runDeviceReviewLead(JSON.stringify(plan), undefined, undefined, "/input/source"),
+    /unexpected source snapshot/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...plan, sourceSnapshotSha256: "a".repeat(64) })),
+    /unexpected source snapshot/);
+});

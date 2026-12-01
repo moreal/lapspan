@@ -1,0 +1,593 @@
+mod budget;
+mod implementation_tasks;
+mod model_checkpoints;
+mod registry;
+mod review_snapshots;
+mod reviews;
+mod telemetry;
+mod workspace;
+mod workspace_ui;
+
+use std::time::Duration;
+
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
+};
+use pika_pi_queue::{
+    Claim, CleanupConfirmation, Completion, Job, Lease, LeaseKey, PgQueue, Queue, QueueError,
+};
+use registry::{DeviceGrant, Registry};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+type Reply = Result<Response, ApiError>;
+type StartupError = Box<dyn std::error::Error + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Central<Q = PgQueue> {
+    queue: Q,
+    registry: Registry,
+    reviews: reviews::Reviews,
+    admin: [u8; 32],
+    workspace_ui: Option<workspace_ui::WorkspaceUi>,
+    implementation_executors: implementation_tasks::Executors,
+    ttl: Duration,
+}
+
+impl Central<PgQueue> {
+    pub async fn connect(url: &str, admin: &str, ttl: Duration) -> Result<Self, StartupError> {
+        let admin = digest(admin).ok_or("admin token must be 64 hexadecimal characters")?;
+        if !(Duration::from_millis(1)..=Duration::from_secs(86_400)).contains(&ttl) {
+            return Err("lease duration must be between 1 ms and 24 hours".into());
+        }
+        let queue = PgQueue::connect(url).await?;
+        let registry = Registry::connect(url).await?;
+        let reviews = reviews::Reviews::connect(url).await?;
+        Ok(Self {
+            queue,
+            registry,
+            reviews,
+            admin,
+            workspace_ui: None,
+            implementation_executors: implementation_tasks::Executors::default(),
+            ttl,
+        })
+    }
+
+    pub fn with_workspace_ui(
+        mut self,
+        path: &std::path::Path,
+        token: &str,
+    ) -> Result<Self, StartupError> {
+        let operator = digest(token).ok_or("operator token must be 64 hexadecimal characters")?;
+        if self.privileged(&operator) {
+            return Err("operator token must differ from other privileged tokens".into());
+        }
+        self.workspace_ui = Some(workspace_ui::WorkspaceUi::open(path, operator)?);
+        Ok(self)
+    }
+
+    pub fn with_telemetry_from_env(mut self) -> Self {
+        self.reviews.set_trace_sender(telemetry::from_env());
+        self
+    }
+
+    pub fn with_review_swarm(mut self, config: &str) -> Result<Self, StartupError> {
+        self.reviews.set_swarm(config)?;
+        Ok(self)
+    }
+
+    pub fn with_implementation_executors(mut self, config: &str) -> Result<Self, StartupError> {
+        self.implementation_executors = implementation_tasks::Executors::parse(config, &self)?;
+        Ok(self)
+    }
+}
+
+impl<Q: Queue + Clone + 'static> Central<Q> {
+    pub fn router(&self) -> Router {
+        Router::new()
+            .merge(budget::routes::<Q>())
+            .merge(workspace::routes::<Q>())
+            .merge(workspace_ui::routes::<Q>())
+            .merge(reviews::tasks::routes::<Q>())
+            .merge(implementation_tasks::executor_routes::<Q>())
+            .route("/v1/jobs", post(submit::<Q>))
+            .route("/v1/jobs/{job}", get(inspect::<Q>))
+            .route("/v1/jobs/{job}/events", get(events::<Q>))
+            .route("/v1/jobs/{job}/cancel", post(cancel::<Q>))
+            .route(
+                "/v1/reviews",
+                get(reviews::list::<Q>).post(reviews::submit::<Q>),
+            )
+            .route("/v1/reviews/{id}", get(reviews::get::<Q>))
+            .route("/v1/reviews/{id}/cancel", post(reviews::cancel::<Q>))
+            .route(
+                "/v1/admin/devices/{device}",
+                put(provision::<Q>).delete(revoke::<Q>),
+            )
+            .route("/v1/devices/{device}/enroll", post(enroll::<Q>))
+            .route("/v1/devices/{device}/claim", post(claim::<Q>))
+            .route("/v1/devices/{device}/renew", post(renew::<Q>))
+            .route("/v1/devices/{device}/complete", post(complete::<Q>))
+            .route("/v1/devices/{device}/cleanup", post(confirm_cleanup::<Q>))
+            .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+            .merge(review_snapshots::routes::<Q>())
+            .merge(model_checkpoints::routes::<Q>())
+            .with_state(self.clone())
+    }
+
+    pub async fn reap_expired(&self) -> Result<usize, QueueError> {
+        self.queue.reap_expired().await
+    }
+
+    pub async fn prune_model_checkpoints(&self) -> Result<(), sqlx::Error> {
+        model_checkpoints::prune(self.reviews.pool()).await
+    }
+
+    pub async fn advance_reviews(&self) -> Result<(), &'static str> {
+        let advanced = self.reviews.advance(&self.queue).await;
+        budget::resume_holds(self.reviews.pool(), &self.queue)
+            .await
+            .map_err(|_| "could not resume budget holds")?;
+        advanced.map_err(|_| "could not advance reviews")
+    }
+}
+
+impl<Q> Central<Q> {
+    fn admin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        if bool::from(bearer(headers)?.ct_eq(&self.admin)) {
+            Ok(())
+        } else {
+            Err(ApiError::Unauthorized)
+        }
+    }
+
+    fn workspace_access(&self, headers: &HeaderMap) -> Result<WorkspaceAccess, ApiError> {
+        let token = bearer(headers)?;
+        if bool::from(token.ct_eq(&self.admin)) {
+            Ok(WorkspaceAccess::Administrator)
+        } else if self
+            .workspace_ui
+            .as_ref()
+            .is_some_and(|ui| ui.accepts(&token))
+        {
+            Ok(WorkspaceAccess::Operator)
+        } else {
+            Err(ApiError::Unauthorized)
+        }
+    }
+
+    fn privileged(&self, token: &[u8; 32]) -> bool {
+        bool::from(token.ct_eq(&self.admin))
+            || self.implementation_executors.contains(token)
+            || self
+                .workspace_ui
+                .as_ref()
+                .is_some_and(|ui| ui.accepts(token))
+    }
+
+    fn device_token(&self, headers: &HeaderMap) -> Result<[u8; 32], ApiError> {
+        let token = bearer(headers)?;
+        if self.privileged(&token) {
+            Err(ApiError::Unauthorized)
+        } else {
+            Ok(token)
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkspaceAccess {
+    Administrator,
+    Operator,
+}
+
+#[derive(Deserialize)]
+struct Register {
+    enrollment_token: String,
+    #[serde(flatten)]
+    grant: DeviceGrant,
+}
+
+#[derive(Deserialize)]
+struct Enrollment {
+    credential: String,
+}
+
+#[derive(Deserialize)]
+struct Worker {
+    worker: String,
+    profiles: Vec<String>,
+    capacity: i32,
+}
+
+#[derive(Serialize)]
+struct Assignment {
+    #[serde(flatten)]
+    lease: Lease,
+    lease_for_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct Report {
+    key: LeaseKey,
+    result: Completion,
+}
+
+#[derive(Deserialize)]
+struct Cursor {
+    #[serde(default)]
+    after: i64,
+}
+
+async fn provision<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(mut request): Json<Register>,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&device)?;
+    check_names(&request.grant.projects)?;
+    check_names(&request.grant.profiles)?;
+    check_capacity(request.grant.capacity)?;
+    let token =
+        digest(&request.enrollment_token).ok_or(ApiError::Invalid("invalid enrollment token"))?;
+    if central.privileged(&token) {
+        return Err(ApiError::Invalid(
+            "enrollment token must differ from privileged tokens",
+        ));
+    }
+    request.grant.projects.sort_unstable();
+    request.grant.projects.dedup();
+    request.grant.profiles.sort_unstable();
+    request.grant.profiles.dedup();
+    let created = central
+        .registry
+        .provision(&device, &token, &request.grant)
+        .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::NO_CONTENT
+    };
+    Ok(status.into_response())
+}
+
+async fn revoke<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&device)?;
+    if let Some(revocation) = central.registry.begin_revocation(&device).await? {
+        central.queue.release_device(&device).await?;
+        revocation.commit().await?;
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn enroll<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<Enrollment>,
+) -> Reply {
+    let token = central.device_token(&headers)?;
+    check_identifier(&device)?;
+    let credential =
+        digest(&request.credential).ok_or(ApiError::Invalid("invalid Device credential"))?;
+    if central.privileged(&credential) {
+        return Err(ApiError::Unauthorized);
+    }
+    central
+        .registry
+        .enroll(&device, &token, &credential)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn claim<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(worker): Json<Worker>,
+) -> Reply {
+    let access = central
+        .registry
+        .authorize(&device, &central.device_token(&headers)?)
+        .await?;
+    check_identifier(&worker.worker)?;
+    check_names(&worker.profiles)?;
+    check_capacity(worker.capacity)?;
+    let projects = access
+        .grant
+        .projects
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let profiles = worker
+        .profiles
+        .iter()
+        .filter(|profile| access.grant.profiles.contains(profile))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let lease = central
+        .queue
+        .claim(Claim {
+            device: &device,
+            worker: &worker.worker,
+            capacity: i64::from(worker.capacity.min(access.grant.capacity)),
+            projects: &projects,
+            profiles: &profiles,
+            ttl: central.ttl,
+        })
+        .await?;
+    Ok(match lease {
+        Some(lease) => Json(Assignment {
+            lease,
+            lease_for_ms: central.ttl.as_millis() as u64,
+        })
+        .into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+async fn renew<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(key): Json<LeaseKey>,
+) -> Reply {
+    let _access = central
+        .registry
+        .authorize(&device, &central.device_token(&headers)?)
+        .await?;
+    check_lease(&device, &key)?;
+    if !central.queue.renew(&key, central.ttl).await? {
+        return Err(ApiError::Conflict);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn complete<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(report): Json<Report>,
+) -> Reply {
+    let _access = central
+        .registry
+        .authorize(&device, &central.device_token(&headers)?)
+        .await?;
+    check_lease(&device, &report.key)?;
+    if let Completion::Blocked(output) = &report.result {
+        budget::validate_hold(output)?;
+    }
+    central.queue.complete(&report.key, &report.result).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn confirm_cleanup<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(key): Json<LeaseKey>,
+) -> Reply {
+    let _access = central
+        .registry
+        .authorize(&device, &central.device_token(&headers)?)
+        .await?;
+    if device != key.device {
+        return Ok(StatusCode::GONE.into_response());
+    }
+    check_lease(&device, &key)?;
+    let status = match central.queue.confirm_cleanup(&key).await? {
+        CleanupConfirmation::Confirmed => StatusCode::NO_CONTENT,
+        CleanupConfirmation::Pending => return Err(ApiError::Conflict),
+        CleanupConfirmation::Rejected => StatusCode::GONE,
+    };
+    Ok(status.into_response())
+}
+
+async fn submit<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    headers: HeaderMap,
+    Json(job): Json<Job>,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&job.id)?;
+    if job.id.starts_with(reviews::CHILD_PREFIX) {
+        return Err(ApiError::Invalid("job ID is reserved for review workflows"));
+    }
+    check_identifier(&job.project)?;
+    check_identifier(&job.profile)?;
+    if !(1..=32).contains(&job.max_attempts) {
+        return Err(ApiError::Invalid("max_attempts must be between 1 and 32"));
+    }
+    let created = central.queue.submit(&job).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(serde_json::json!({"id":job.id}))).into_response())
+}
+
+async fn inspect<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(job): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&job)?;
+    let snapshot = central
+        .queue
+        .inspect(&job)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(snapshot).into_response())
+}
+
+async fn events<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(job): Path<String>,
+    Query(cursor): Query<Cursor>,
+    headers: HeaderMap,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&job)?;
+    if cursor.after < 0 {
+        return Err(ApiError::Invalid("event cursor must be nonnegative"));
+    }
+    Ok(Json(central.queue.events(&job, cursor.after).await?).into_response())
+}
+
+async fn cancel<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(job): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&job)?;
+    if job.starts_with(reviews::CHILD_PREFIX) {
+        return Err(ApiError::Invalid("cancel the parent review workflow"));
+    }
+    if !central.queue.cancel(&job).await? {
+        use pika_pi_queue::JobState;
+        let snapshot = central
+            .queue
+            .inspect(&job)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        if snapshot.state != JobState::Cancelled {
+            return Err(ApiError::Conflict);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn digest(token: &str) -> Option<[u8; 32]> {
+    let mut bytes = [0; 32];
+    hex::decode_to_slice(token, &mut bytes).ok()?;
+    Some(Sha256::digest(bytes).into())
+}
+
+fn bearer(headers: &HeaderMap) -> Result<[u8; 32], ApiError> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(digest)
+        .ok_or(ApiError::Unauthorized)
+}
+
+fn check_identifier(id: &str) -> Result<(), ApiError> {
+    if !(1..=128).contains(&id.len())
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || matches!(id, "." | "..")
+    {
+        return Err(ApiError::Invalid("invalid identifier"));
+    }
+    Ok(())
+}
+
+fn check_names(names: &[String]) -> Result<(), ApiError> {
+    if !(1..=128).contains(&names.len()) {
+        return Err(ApiError::Invalid("expected between 1 and 128 identifiers"));
+    }
+    names.iter().try_for_each(|name| check_identifier(name))
+}
+
+fn check_capacity(capacity: i32) -> Result<(), ApiError> {
+    if !(1..=256).contains(&capacity) {
+        return Err(ApiError::Invalid("capacity must be between 1 and 256"));
+    }
+    Ok(())
+}
+
+fn check_lease(device: &str, key: &LeaseKey) -> Result<(), ApiError> {
+    if device != key.device {
+        return Err(ApiError::Unauthorized);
+    }
+    if key.generation < 1 {
+        return Err(ApiError::Invalid("lease generation must be positive"));
+    }
+    check_identifier(&key.job)?;
+    check_identifier(&key.worker)
+}
+
+#[derive(Debug)]
+enum ApiError {
+    Invalid(&'static str),
+    ImplementationExecutorUnavailable,
+    Unauthorized,
+    ReviewSwarmForbidden,
+    NotFound,
+    Conflict,
+    CheckpointCapacity,
+    BudgetExceeded(i64),
+    Storage,
+}
+
+impl From<QueueError> for ApiError {
+    fn from(error: QueueError) -> Self {
+        match error {
+            QueueError::Conflict => Self::Conflict,
+            QueueError::Invalid(message) => Self::Invalid(message),
+            QueueError::Storage(_) => Self::Storage,
+        }
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Storage
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+            Self::ImplementationExecutorUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no implementation executor is configured for this project",
+            ),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "invalid credentials"),
+            Self::ReviewSwarmForbidden => (
+                StatusCode::FORBIDDEN,
+                "review swarm is unavailable for this project",
+            ),
+            Self::NotFound => (StatusCode::NOT_FOUND, "record not found"),
+            Self::Conflict => (StatusCode::CONFLICT, "request conflicts with stored state"),
+            Self::CheckpointCapacity => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "review job reached its model checkpoint capacity",
+            ),
+            Self::BudgetExceeded(amount) => {
+                return (
+                    StatusCode::PAYMENT_REQUIRED,
+                    Json(serde_json::json!({
+                        "error":"project budget cannot reserve this model request",
+                        "requiredNanoUsd":amount.to_string(),
+                    })),
+                )
+                    .into_response();
+            }
+            Self::Storage => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "central storage unavailable",
+            ),
+        };
+        (status, Json(serde_json::json!({"error":message}))).into_response()
+    }
+}

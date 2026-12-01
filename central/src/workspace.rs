@@ -1,0 +1,375 @@
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{get, put},
+};
+use pika_pi_queue::Queue;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
+
+use crate::{ApiError, Central, Reply, check_identifier};
+
+#[derive(Deserialize)]
+struct Project {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Issue {
+    title: String,
+    description: String,
+    criteria: String,
+}
+
+impl Issue {
+    fn validate(&self) -> Result<(), ApiError> {
+        text(&self.title, 512)?;
+        text(&self.description, 32_768)?;
+        if self.criteria.len() > 16_384 {
+            return Err(ApiError::Invalid("criteria exceed the allowed length"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct IssueEdit {
+    version: i64,
+    #[serde(flatten)]
+    issue: Issue,
+}
+
+#[derive(Deserialize)]
+struct Comment {
+    id: String,
+    body: String,
+}
+
+#[derive(Deserialize, Default)]
+struct Position<T> {
+    after: Option<T>,
+}
+
+pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
+    Router::new()
+        .route("/v1/projects", get(list_projects::<Q>))
+        .route(
+            "/v1/projects/{project}",
+            get(get_project::<Q>).put(put_project::<Q>),
+        )
+        .route("/v1/projects/{project}/issues", get(list_issues::<Q>))
+        .route(
+            "/v1/projects/{project}/issues/{issue}",
+            put(put_issue::<Q>)
+                .get(get_issue::<Q>)
+                .patch(edit_issue::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/comments",
+            get(list_comments::<Q>).post(post_comment::<Q>),
+        )
+}
+
+fn text(value: &str, max: usize) -> Result<(), ApiError> {
+    if value.trim().is_empty() || value.len() > max || value.contains('\0') {
+        return Err(ApiError::Invalid(
+            "a required field is empty or exceeds its allowed length",
+        ));
+    }
+    Ok(())
+}
+
+fn pagination(after: Option<String>) -> Result<String, ApiError> {
+    if let Some(cursor) = after {
+        check_identifier(&cursor)?;
+        Ok(cursor)
+    } else {
+        Ok(String::new())
+    }
+}
+
+fn created(new: bool, value: Value) -> Reply {
+    Ok((
+        if new {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(value),
+    )
+        .into_response())
+}
+
+pub(super) async fn require_project(pool: &PgPool, project: &str) -> Result<(), ApiError> {
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM pika_projects WHERE id = $1)")
+        .bind(project)
+        .fetch_one(pool)
+        .await?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+pub async fn require_issue(pool: &PgPool, project: &str, issue: &str) -> Result<(), ApiError> {
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pika_issues WHERE project_id = $1 AND id = $2)",
+    )
+    .bind(project)
+    .bind(issue)
+    .fetch_one(pool)
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
+async fn list_projects<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Query(position): Query<Position<String>>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    let after = pagination(position.after)?;
+    let rows = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT to_jsonb(p) FROM pika_projects p WHERE id > $1 ORDER BY id LIMIT 100",
+    )
+    .bind(after)
+    .fetch_all(central.reviews.pool())
+    .await?;
+    Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
+}
+
+async fn read_project(pool: &PgPool, id: &str) -> Result<Value, ApiError> {
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT to_jsonb(p) FROM pika_projects p WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(row.0)
+}
+
+async fn get_project<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    Ok(Json(read_project(central.reviews.pool(), &project).await?).into_response())
+}
+
+async fn put_project<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Project>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    text(&body.name, 256)?;
+    let pool = central.reviews.pool();
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "INSERT INTO pika_projects AS p (id, name) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING RETURNING to_jsonb(p)",
+    )
+    .bind(&project)
+    .bind(&body.name)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = row {
+        return created(true, row.0);
+    }
+    let row = read_project(pool, &project).await?;
+    if row["name"] != body.name {
+        return Err(ApiError::Conflict);
+    }
+    created(false, row)
+}
+
+async fn list_issues<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    Query(position): Query<Position<String>>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    let after = pagination(position.after)?;
+    let pool = central.reviews.pool();
+    require_project(pool, &project).await?;
+    let rows = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id > $2 ORDER BY id LIMIT 100",
+    ).bind(project).bind(after).fetch_all(pool).await?;
+    Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
+}
+
+async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id = $2",
+    )
+    .bind(project)
+    .bind(issue)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(row.0)
+}
+
+async fn get_issue<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    let pool = central.reviews.pool();
+    let mut row = read_issue(pool, &project, &issue).await?;
+    row["reviews"] = json!(crate::reviews::issue_history(pool, &project, &issue).await?);
+    Ok(Json(row).into_response())
+}
+
+async fn put_issue<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Issue>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    body.validate()?;
+    let pool = central.reviews.pool();
+    require_project(pool, &project).await?;
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)",
+    )
+    .bind(&project)
+    .bind(&issue)
+    .bind(&body.title)
+    .bind(&body.description)
+    .bind(&body.criteria)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = row {
+        return created(true, row.0);
+    }
+    let row = read_issue(pool, &project, &issue).await?;
+    if row["title"] != body.title
+        || row["description"] != body.description
+        || row["criteria"] != body.criteria
+    {
+        return Err(ApiError::Conflict);
+    }
+    created(false, row)
+}
+
+async fn edit_issue<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<IssueEdit>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    body.issue.validate()?;
+    let pool = central.reviews.pool();
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "UPDATE pika_issues AS i SET title = $4, description = $5, criteria = $6,
+         version = version + 1, updated_at = clock_timestamp()
+         WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)",
+    )
+    .bind(&project)
+    .bind(&issue)
+    .bind(body.version)
+    .bind(&body.issue.title)
+    .bind(&body.issue.description)
+    .bind(&body.issue.criteria)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = row {
+        return Ok(Json(row.0).into_response());
+    }
+    require_issue(pool, &project, &issue).await?;
+    Err(ApiError::Conflict)
+}
+
+async fn list_comments<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    Query(position): Query<Position<i64>>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    let after = position.after.unwrap_or(0);
+    if after < 0 {
+        return Err(ApiError::Invalid("comment cursor must be nonnegative"));
+    }
+    let pool = central.reviews.pool();
+    require_issue(pool, &project, &issue).await?;
+    let rows = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT to_jsonb(c) FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND cursor > $3
+         ORDER BY cursor LIMIT 100",
+    ).bind(project).bind(issue).bind(after).fetch_all(pool).await?;
+    Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
+}
+
+async fn post_comment<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Comment>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    check_identifier(&body.id)?;
+    text(&body.body, 16_384)?;
+    let mut tx = central.reviews.pool().begin().await?;
+    lock_issue(&mut tx, &project, &issue).await?;
+    let row = sqlx::query_scalar::<_, DbJson<Value>>(
+        "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (project_id, issue_id, id) DO NOTHING RETURNING to_jsonb(c)",
+    ).bind(&project).bind(&issue).bind(&body.id).bind(&body.body).fetch_optional(&mut *tx).await?;
+    let (new, value) = match row {
+        Some(row) => (true, row.0),
+        None => {
+            let row = sqlx::query_scalar::<_, DbJson<Value>>(
+                "SELECT to_jsonb(c) FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND id = $3",
+            ).bind(project).bind(issue).bind(&body.id).fetch_one(&mut *tx).await?;
+            if row.0["body"] != body.body {
+                return Err(ApiError::Conflict);
+            }
+            (false, row.0)
+        }
+    };
+    tx.commit().await?;
+    created(new, value)
+}
+
+async fn lock_issue(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    issue: &str,
+) -> Result<(), ApiError> {
+    sqlx::query("SELECT id FROM pika_issues WHERE project_id = $1 AND id = $2 FOR UPDATE")
+        .bind(project)
+        .bind(issue)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(())
+}

@@ -1,0 +1,231 @@
+import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { link, mkdir, open, readFile, rm } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { parseLeaseKey, runLease } from "./lease.mjs";
+import { openCleanupOutbox } from "./cleanup-outbox.mjs";
+import { createSandbox, loadProfiles } from "./sandbox.mjs";
+import { loadModelBroker } from "./model-broker.mjs";
+import { createCgroups } from "../sandbox/cgroup.mjs";
+
+const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
+const tokenPattern = /^[0-9a-f]{64}$/i;
+
+function settings(env) {
+  const url = new URL(env.PIKA_CENTRAL_URL ?? "");
+  const loopback = ["127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback && env.PIKA_DEVICE_ALLOW_LOOPBACK_HTTP === "1"))
+      || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("PIKA_CENTRAL_URL must be an HTTPS origin");
+  }
+  const device = env.PIKA_DEVICE_ID ?? "";
+  const capacity = Number(env.PIKA_DEVICE_CAPACITY ?? 1);
+  const state = env.STATE_DIRECTORY ?? "";
+  const profilesFile = env.PIKA_DEVICE_PROFILES_FILE ?? "";
+  if (!identifier.test(device) || !Number.isInteger(capacity) || capacity < 1 || capacity > 256 ||
+      !isAbsolute(state) || !isAbsolute(profilesFile)) {
+    throw new Error("Device requires an ID, bounded capacity, a state directory and a profiles file");
+  }
+  const enrollmentFile = env.PIKA_ENROLLMENT_TOKEN_FILE ??
+    (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "enrollment-token"));
+  return { url, device, capacity, state, profilesFile, enrollmentFile };
+}
+
+async function storeOnce(path, data) {
+  const scratch = path + "." + randomBytes(12).toString("hex");
+  const file = await open(scratch, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    try { await link(scratch, path); }
+    catch (error) { if (error.code !== "EEXIST") throw error; }
+  } finally {
+    await rm(scratch, { force: true });
+  }
+}
+
+async function loadIdentity(config) {
+  await mkdir(config.state, { recursive: true, mode: 0o700 });
+  const path = join(config.state, "identity.json");
+  const read = async () => JSON.parse(await readFile(path, "utf8"));
+  let identity;
+  try { identity = await read(); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    await storeOnce(path, JSON.stringify({ origin: config.url.origin, device: config.device, token: randomBytes(32).toString("hex") }));
+    identity = await read();
+  }
+  if (identity.origin !== config.url.origin || identity.device !== config.device || !tokenPattern.test(identity.token)) {
+    throw new Error("Saved Device identity does not match this Central and Device ID");
+  }
+  return identity.token;
+}
+
+async function request(base, endpoint, token, command, body, signal, readStatus, method = "POST") {
+  const response = await fetch(new URL(endpoint + command, base), {
+    method, redirect: "error", headers: {
+      authorization: "Bearer " + token, "content-type": "application/json",
+    }, body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
+  });
+  if (response.status === 402 && readStatus === 402) {
+    return { status: response.status, body: await response.json().catch(() => undefined) };
+  }
+  if (response.status === readStatus) {
+    return { status: response.status, body: await response.json() };
+  }
+  await response.body?.cancel();
+  return { status: response.status };
+}
+
+async function enrollIfNeeded(config, token, signal) {
+  const marker = join(config.state, "enrolled");
+  try { await readFile(marker); return; }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  if (!config.enrollmentFile) throw new Error("Device has no enrollment token file");
+  const enrollment = (await readFile(config.enrollmentFile, "utf8")).trim();
+  if (!tokenPattern.test(enrollment)) throw new Error("Invalid enrollment token");
+  const endpoint = `/v1/devices/${config.device}/`;
+  const { status } = await request(config.url, endpoint, enrollment, "enroll", { credential: token }, signal);
+  if (status !== 204) throw new Error(`Central refused Device enrollment (HTTP ${status})`);
+  await storeOnce(marker, "");
+}
+
+function validateAssignment({ key, job, lease_for_ms: ttl }, profiles) {
+  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86_400_000 ||
+      !key || !job || !identifier.test(job.id ?? "") || !identifier.test(job.project ?? "") ||
+      key.job !== job.id || !profiles.has(job.profile)) {
+    throw new Error("Central returned an invalid assignment");
+  }
+}
+
+async function work(config, worker, profiles, sandboxes, token, broker, recordCleanup, signal) {
+  const endpoint = `/v1/devices/${config.device}/`;
+  const api = (command, body, lifetime, readStatus) =>
+    request(config.url, endpoint, token, command, body, lifetime, readStatus);
+  const put = async (command, body, lifetime, readBudgetDenial = false) => {
+    const result = await request(config.url, endpoint, token, command, body, lifetime, readBudgetDenial ? 402 : undefined, "PUT");
+    return readBudgetDenial ? result : result.status;
+  };
+  while (!signal.aborted) {
+    const sentAt = performance.now();
+    let claim;
+    try {
+      claim = await api("claim", { worker, profiles: [...profiles.keys()], capacity: config.capacity }, signal, 200);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof SyntaxError) throw new Error("Central returned invalid claim JSON");
+    }
+
+    if (claim?.status === 200) {
+      const parsedKey = parseLeaseKey(claim.body?.key, config.device);
+      const key = parsedKey?.worker === worker ? parsedKey : undefined;
+      const assignment = { ...claim.body, key };
+      let profile;
+      let model;
+      try {
+        validateAssignment(assignment, profiles);
+        profile = profiles.get(assignment.job.profile);
+        model = profile.modelBroker ? broker.forLease(assignment, put,
+          (command, key, lifetime) => api(command, key, lifetime, 200)) : undefined;
+      } catch (error) {
+        if (key) await recordCleanup(key);
+        throw error;
+      }
+      const sandbox = sandboxes.get(assignment.job.profile);
+      await runLease({
+        assignment, sentAt, shutdown: signal,
+        execute: (job, lifetime, confirmCleanup) => sandbox(profile, job.input, lifetime, model, confirmCleanup,
+          (digest, signal) => fetch(new URL(endpoint + "review-snapshots/" + digest, config.url), {
+            method: "POST", redirect: "error", headers: {
+              authorization: "Bearer " + token, "content-type": "application/json",
+            }, body: JSON.stringify(assignment.key), signal,
+          })),
+        renew: async (lifetime) => (await api("renew", assignment.key, lifetime)).status,
+        complete: async (result, lifetime) => (await api("complete", { key: assignment.key, result }, lifetime)).status,
+        recordCleanup,
+      });
+      continue;
+    }
+    const status = claim?.status;
+    if (status && status < 500 && ![204, 408, 429].includes(status)) {
+      throw new Error(`Central refused Device claims (HTTP ${status})`);
+    }
+    try { await sleep(status === 204 ? 350 : 1500, undefined, { signal }); }
+    catch (error) { if (!signal.aborted) throw error; }
+  }
+}
+
+async function openProfileSandboxes(profiles, state, env, signal) {
+  const sandboxes = new Map();
+  const byLimits = new Map();
+  for (const [name, { resources }] of profiles) {
+    const key = resources && JSON.stringify([resources.cpuPercent, resources.memoryBytes, resources.maxProcesses]);
+    if (!byLimits.has(key)) {
+      const isolation = resources && await createCgroups(resources, env);
+      byLimits.set(key, await createSandbox(state, env, signal, isolation));
+    }
+    sandboxes.set(name, byLimits.get(key));
+  }
+  return sandboxes;
+}
+
+async function notifyReady(env, signal) {
+  const program = env.PIKA_DEVICE_SYSTEMD_NOTIFY;
+  if (program === undefined) return;
+  if (!isAbsolute(program) || !env.NOTIFY_SOCKET) throw new Error("Device systemd readiness requires an executable and notification socket");
+  await new Promise((resolve, reject) => {
+    execFile(program, ["--ready"], { env: { NOTIFY_SOCKET: env.NOTIFY_SOCKET }, signal, timeout: 5_000 }, (error) => {
+      if (error) reject(new Error("Device could not notify systemd readiness", { cause: error }));
+      else resolve();
+    });
+  });
+}
+
+const shutdown = new AbortController();
+const stop = () => shutdown.abort();
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+
+async function main() {
+  const config = settings(process.env);
+  await mkdir(config.state, { recursive: true, mode: 0o700 });
+  const profiles = await loadProfiles(config.profilesFile);
+  const broker = await loadModelBroker(config.state);
+  if (!broker && [...profiles.values()].some((profile) => profile.modelBroker)) {
+    throw new Error("Metered Device profiles require PIKA_DEVICE_MODEL_CONFIG_FILE");
+  }
+  const sandboxes = await openProfileSandboxes(profiles, config.state, process.env, shutdown.signal);
+  const token = await loadIdentity(config);
+  await enrollIfNeeded(config, token, shutdown.signal);
+
+  const outbox = await openCleanupOutbox({ state: config.state, origin: config.url.origin, device: config.device });
+  await notifyReady(process.env, shutdown.signal);
+  const endpoint = `/v1/devices/${config.device}/`;
+  const delivery = outbox.deliver(async (key, signal) =>
+    (await request(config.url, endpoint, token, "cleanup", key, signal)).status, shutdown.signal);
+  const workers = Array.from({ length: config.capacity }, (_, index) =>
+    work(config, `worker-${index + 1}`, profiles, sandboxes, token, broker, outbox.record, shutdown.signal));
+  const tasks = [delivery, ...workers];
+  try { await Promise.all(tasks); }
+  finally {
+    stop();
+    await Promise.allSettled(tasks);
+  }
+}
+
+try { await main(); }
+catch (error) {
+  if (error.name !== "AbortError") {
+    console.error(`pika-pi-device: ${error.message}`);
+    process.exitCode = 1;
+  }
+} finally {
+  process.removeListener("SIGINT", stop);
+  process.removeListener("SIGTERM", stop);
+}

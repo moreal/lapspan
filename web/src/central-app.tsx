@@ -1,0 +1,280 @@
+import { createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
+import { render } from "solid-js/web";
+import { TextField } from "@kobalte/core/text-field";
+import { centralClient, type CentralClient, type Issue } from "./central-api";
+import { errorMessage } from "./api";
+import { IssueReviewPanel } from "./central-review-panel";
+import { IssueImplementationPanel } from "./central-implementation-panel";
+import { ModelBudget } from "./central-budget";
+import "./styles.css";
+
+const profileRoot = "/workspace";
+const segment = (value: string) => encodeURIComponent(value);
+const projectLink = (project: string) => `${profileRoot}/${segment(project)}`;
+const issueLink = (project: string, issue: string) => `${projectLink(project)}/${segment(issue)}`;
+const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
+
+function locationRoute() {
+  try {
+    const [, , project = "", issue = ""] = window.location.pathname.split("/");
+    return { project: decodeURIComponent(project), issue: decodeURIComponent(issue) };
+  } catch { return { project: "", issue: "" }; }
+}
+
+function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+  event.preventDefault();
+  return new FormData(event.currentTarget);
+}
+
+function field(form: FormData, key: string) {
+  const value = form.get(key);
+  return typeof value === "string" ? value.trim() : "";
+}
+
+async function capture<T>(load: () => Promise<T>): Promise<{ data: T; error?: never } | { data?: never; error: string }> {
+  try { return { data: await load() }; }
+  catch (error) { return { error: errorMessage(error, "Central request failed.") }; }
+}
+
+function action() {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  return {
+    busy, error,
+    run: async (apply: () => Promise<void>) => {
+      setBusy(true);
+      setError("");
+      try { await apply(); }
+      catch (cause) { setError(errorMessage(cause, "Could not save your changes.")); }
+      finally { setBusy(false); }
+    },
+  };
+}
+
+function WorkspaceApp() {
+  const [client, setClient] = createSignal<CentralClient>();
+  const [token, setToken] = createSignal("");
+  const login = action();
+  return <Show when={client()} fallback={
+    <main class="page central-login">
+      <header class="page-heading"><h1>Central workspace</h1></header>
+      <section class="card" aria-label="Operator sign-in">
+        <form aria-label="Sign in" onSubmit={(event) => {
+          event.preventDefault();
+          void login.run(async () => {
+            const connection = centralClient(token().trim());
+            await connection.login();
+            setToken("");
+            setClient(() => connection);
+          });
+        }}>
+          <TextField class="field" required value={token()} onChange={setToken}>
+            <TextField.Label>Operator token</TextField.Label>
+            <TextField.Input class="input" type="password" autocomplete="off" />
+          </TextField>
+          <Show when={login.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+          <button class="review-action" type="submit" disabled={login.busy()}>Sign in</button>
+        </form>
+      </section>
+    </main>
+  }>{(connection) => <Workspace client={connection()} onSignOut={() => setClient(undefined)} />}</Show>;
+}
+
+function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
+  const [route, setRoute] = createSignal(locationRoute());
+  const [projectPage, setProjectPage] = createSignal("");
+  const [projects, { refetch: refreshProjects }] = createResource(projectPage,
+    (after) => capture(() => props.client.projects(after || undefined)));
+  const projectSave = action();
+
+  function navigate(path: string) {
+    window.history.pushState(null, "", path);
+    setRoute(locationRoute());
+    queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
+  }
+  const onBack = () => setRoute(locationRoute());
+  window.addEventListener("popstate", onBack);
+  onCleanup(() => window.removeEventListener("popstate", onBack));
+
+  function follow(event: MouseEvent, path: string) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    navigate(path);
+  }
+
+  return <div class="console-shell">
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <aside class="console-sidebar">
+      <a class="brand" href={profileRoot} onClick={(event) => follow(event, profileRoot)}>
+        <span class="brand-mark" aria-hidden="true">π</span>pika-pi
+      </a>
+      <nav class="workspace-nav" aria-label="Projects">
+        <div class="nav-group"><span class="nav-label">Projects</span>
+          <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
+            aria-current={route().project === project.id ? "page" : undefined}
+            onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
+          <Show when={projects()?.data?.length === 100}>
+            <button type="button" onClick={() => setProjectPage(projects()?.data?.at(-1)?.id ?? "")}>Next projects</button>
+          </Show>
+          <Show when={projectPage()}><button type="button" onClick={() => setProjectPage("")}>First page</button></Show>
+        </div>
+      </nav>
+      <button type="button" onClick={props.onSignOut}>Sign out</button>
+    </aside>
+    <main id="main-content" class="page central-workspace">
+      <Switch>
+        <Match when={!route().project}>
+          <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>
+          <Show when={projects()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+          <section class="card issue-detail" aria-label="Register a project">
+            <h2>New project</h2>
+            <form onSubmit={(event) => {
+              const form = formData(event);
+              void projectSave.run(async () => {
+                const project = await props.client.register(field(form, "id"), field(form, "name"));
+                void refreshProjects();
+                navigate(projectLink(project.id));
+              });
+            }}>
+              <label class="field">Project ID<input class="input" name="id" required pattern={idPattern} /></label>
+              <label class="field">Project name<input class="input" name="name" required maxlength={256} /></label>
+              <Show when={projectSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+              <button class="review-action" disabled={projectSave.busy()} type="submit">Register project</button>
+            </form>
+          </section>
+        </Match>
+        <Match when={route().project && !route().issue}>
+          <Show when={route().project} keyed>{(id) => <ProjectView client={props.client} project={id} onNavigate={navigate} onFollow={follow} />}</Show>
+        </Match>
+        <Match when={route().issue}>
+          <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
+            <IssueView client={props.client} project={route().project} id={route().issue} onFollow={follow} />
+          }</Show>
+        </Match>
+      </Switch>
+    </main>
+  </div>;
+}
+
+function ProjectView(props: { client: CentralClient; project: string; onNavigate: (path: string) => void; onFollow: (event: MouseEvent, path: string) => void }) {
+  const [page, setPage] = createSignal("");
+  const [issues] = createResource(page, (cursor) => capture(async () => ({
+    name: (await props.client.project(props.project)).name,
+    items: await props.client.issues(props.project, cursor || undefined),
+  })));
+  const save = action();
+  return <>
+    <header class="page-heading"><h1 tabindex={-1}>{issues()?.data?.name ?? props.project}</h1></header>
+    <section class="card issue-detail" aria-labelledby="issue-list">
+      <h2 id="issue-list">Issues</h2>
+      <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+      <ul class="central-issue-list">
+        <For each={issues()?.data?.items} fallback={<Show when={!issues.loading && !issues()?.error}><li>No issues.</li></Show>}>{(issue) =>
+          <li><a href={issueLink(props.project, issue.id)} onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>{issue.title}</a></li>
+        }</For>
+      </ul>
+      <Show when={issues()?.data?.items.length === 100}>
+        <button type="button" onClick={() => setPage(issues()?.data?.items.at(-1)?.id ?? "")}>Next issues</button>
+      </Show>
+      <Show when={page()}><button type="button" onClick={() => setPage("")}>First page</button></Show>
+      <details>
+        <summary>New issue</summary>
+        <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
+          void save.run(async () => {
+            const issue = await props.client.saveIssue(props.project, field(form, "id"), issueFields(form));
+            props.onNavigate(issueLink(props.project, issue.id));
+          });
+        }} />
+      </details>
+    </section>
+    <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} />
+  </>;
+}
+
+function issueFields(form: FormData) {
+  return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria") };
+}
+
+function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onSave: (data: FormData) => void }) {
+  return <form aria-label={props.initial ? "Edit issue" : "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
+    <Show when={!props.initial}><label class="field">Issue ID<input class="input" name="id" required pattern={idPattern} /></label></Show>
+    <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
+    <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
+    <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
+    <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
+    <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : "Create issue"}</button>
+  </form>;
+}
+
+function IssueView(props: { client: CentralClient; project: string; id: string; onFollow: (event: MouseEvent, path: string) => void }) {
+  const [issue, { refetch }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
+  const save = action();
+  const refresh = () => { void refetch(); };
+  return <>
+    <header class="page-heading">
+      <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
+      <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
+    </header>
+    <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+    <Show when={issue()?.data}>{(current) => <>
+      <section class="card issue-detail" aria-labelledby="description">
+        <h2 id="description">Description</h2>
+        <p class="central-copy">{current().description}</p>
+        <Show when={current().criteria}><h3>Completion criteria</h3><p class="central-copy">{current().criteria}</p></Show>
+        <details><summary>Edit issue</summary>
+          <IssueFields initial={current()} busy={save.busy()} error={save.error()} onSave={(form) => {
+            void save.run(async () => {
+              await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);
+              refresh();
+            });
+          }} />
+        </details>
+      </section>
+      <Discussion client={props.client} project={props.project} issue={props.id} />
+      <IssueImplementationPanel client={props.client} project={props.project} issue={current()} />
+      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} />
+    </>}</Show>
+  </>;
+}
+
+function Discussion(props: { client: CentralClient; project: string; issue: string }) {
+  const [after, setAfter] = createSignal(0);
+  const [body, setBody] = createSignal("");
+  let commentId = crypto.randomUUID();
+  const [comments, { refetch }] = createResource(after, (cursor) => capture(() => props.client.comments(props.project, props.issue, cursor)));
+  const save = action();
+  return <section class="card issue-detail central-reviews" aria-labelledby="discussion">
+    <h2 id="discussion">Discussion</h2>
+    <Show when={comments()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+    <ol class="central-discussion">
+      <For each={comments()?.data} fallback={<Show when={!comments.loading && !comments()?.error}><li>No comments.</li></Show>}>{(comment) =>
+        <li><p class="central-copy">{comment.body}</p><time datetime={comment.created_at}>{new Date(comment.created_at).toLocaleString()}</time></li>
+      }</For>
+    </ol>
+    <Show when={comments()?.data?.length === 100}>
+      <button type="button" onClick={() => setAfter(comments()?.data?.at(-1)?.cursor ?? 0)}>Next comments</button>
+    </Show>
+    <Show when={after()}><button type="button" onClick={() => setAfter(0)}>First page</button></Show>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      void save.run(async () => {
+        await props.client.comment(props.project, props.issue, commentId, body().trim());
+        setBody("");
+        commentId = crypto.randomUUID();
+        void refetch();
+      });
+    }}>
+      <TextField class="field" required disabled={save.busy()} value={body()} onChange={(value) => {
+        setBody(value);
+        commentId = crypto.randomUUID();
+      }}>
+        <TextField.Label>Comment</TextField.Label><TextField.TextArea class="input" rows={2} maxlength={16384} />
+      </TextField>
+      <Show when={save.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+      <button class="review-action" type="submit" disabled={save.busy() || !body().trim()}>Post comment</button>
+    </form>
+  </section>;
+}
+
+const root = document.getElementById("app");
+if (root) render((): JSX.Element => <WorkspaceApp />, root);

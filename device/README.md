@@ -1,0 +1,128 @@
+# Device worker daemon
+
+Run `nix build .#device` for the daemon. The [NixOS module](../nix/README.md)
+generates its Linux sandbox profiles and supplies the initial enrollment
+token through systemd. The daemon connects to Central over HTTPS, saves its
+credential under `STATE_DIRECTORY`, and requests work for each configured slot.
+
+Each profile supplies a fixed command and arguments. A Central job supplies
+the input artifact as JSON with `artifact.content_base64` and `artifact.sha256`.
+The daemon verifies the digest and accepts up to 1 MiB of decoded input. The
+runner reads the staged, read-only file at `PIKA_SANDBOX_INPUT`, works in its
+private scratch directory, and writes a single JSON object to stdout. The
+daemon accepts up to 256 KiB of stdout and sends the validated object as the
+attempt result. It interrupts the attempt when Central rejects renewal, its
+confirmed lease expires, or the profile deadline passes.
+
+The Device saves a cleanup receipt when it has evidence that an attempt's
+sandbox stopped and its working directory was removed. The receipt includes
+the original lease generation. The daemon retries delivery in the
+background after a disconnect or restart. Central preserves the first
+confirmation time when delivery is repeated.
+
+For macOS, point `PIKA_DEVICE_PROFILES_FILE` at a JSON object keyed by
+profile ID. Each entry has an `argv` array starting with an absolute command
+path, optional `runtimeDirs` and `runtimeFiles`, and optional `timeoutMs`.
+Set `PIKA_CENTRAL_URL`, `PIKA_DEVICE_ID`, and `STATE_DIRECTORY`. For first
+enrollment, set `PIKA_ENROLLMENT_TOKEN_FILE` to the file containing the grant
+token. The trusted runtime files and directories are opened in the macOS
+sandbox policy. Linux uses `runtimePathsFile` generated from the profile's
+Nix closure by the NixOS module.
+
+Linux profiles may declare `resources` with `cpuPercent`, `memoryBytes` and
+`maxProcesses`. The daemon verifies bounded profiles before enrolling or
+claiming jobs. Each bounded attempt runs in its own cgroup. Cleanup is
+reported after the group and launcher stop and the private workspace is
+removed. The NixOS module configures systemd delegation. Standalone
+deployments must provide a delegated `PIKA_CGROUP_ROOT`.
+[Device resource settings](../nix/README.md#device)
+
+On macOS, the [Lima VZ Device](../nix/README.md#macos-device-vm) provides both
+service-wide and per-attempt cgroup limits inside a Linux guest.
+
+Run `node --test device/lease.test.mjs` for lease handling. To exercise the
+real daemon, use `node device/verify.mjs <Central-origin> <admin-token-file>`
+against a temporary Central database. On Linux, supply the packaged daemon
+path in `PIKA_TEST_DEVICE`, a Nix Bash path in `PIKA_TEST_WORKER`, and Bash's
+closure list path in `PIKA_TEST_WORKER_CLOSURE`.
+Set `PIKA_TEST_DEVICE_RESOURCES=1` and run the verifier in a delegated Linux
+cgroup to check resource-limited claims and cancellation.
+
+## Pi review profiles
+
+On NixOS enable `services.pika-pi.device.piReviewProfiles = [ "orchestrator" "correctness" "tests" ];`
+and grant the selected profiles to one or more Devices in Central. These profiles use the
+pinned Pi SDK and default to the deterministic offline review model. Each
+result includes the declared Git revision, verified input digest, Pi session ID,
+tool execution and evidence. The caller supplies the revision and corresponding
+patch.
+
+When the supplied revision resolves in the submitter's Git worktree,
+`pika-pi review submit` also uploads the committed tree as a source snapshot.
+Central stores it by SHA-256. Each assigned reviewer gets a separate read-only
+copy, and metered reviewers can list and read committed files with
+`read_source`. Uncommitted changes and untracked files stay in the worktree.
+Snapshot manifests are limited to 32 MiB and use UTF-8 repository paths.
+
+Packaged NixOS review profiles include host timings for input verification,
+workspace creation and writing the read-only input file. For a standalone
+profile, set `"deviceTimings": true` to include those timings in attempt
+results. Central adds them to the review trace as children of the Device
+attempt.
+
+Set `PIKA_CENTRAL_URL` and `PIKA_ADMIN_TOKEN_FILE` when using the Central CLI.
+Submit a review once and use its stable ID to read the planner, reviewers,
+synthesis and findings. Use `device-review` for individual reviewer jobs.
+
+```sh
+pika-pi review submit my-project "$revision" changes.patch 'Check the save behavior.' review-001
+pika-pi review status review-001
+```
+
+`device/verify-review.mjs` checks the packaged CLI and Device against a temporary
+Central database. Its arguments are the Central origin, admin token file and a
+JSON file mapping `pika-pi`, `device`, `orchestrator`, `correctness`, and
+`tests` to their Nix output paths.
+
+## Metered provider
+
+On NixOS, set `services.pika-pi.device.modelConfigFile` to a JSON file and
+`modelTokenFile` to a runtime secret file. The packaged Pi review profiles
+then use the Device's model broker. A standalone Device can set
+`PIKA_DEVICE_MODEL_CONFIG_FILE`, `PIKA_DEVICE_MODEL_TOKEN_FILE`, and
+`"modelBroker": true` on the selected profile.
+
+Metered reviewers read the supplied diff and submit structured findings.
+The runtime checks each finding against the quoted line in the artifact.
+The [model observability setup](../observability/README.md) collects and
+displays latency and output speed from the Device's provider connection.
+
+For Central review workflows, the broker can replay a settled model response
+from an earlier lease generation. It matches the model configuration, call
+order, and request content. A hit replays the response through the assigned
+sandbox so the review tools can rebuild their local state. The broker skips
+a new provider call and budget reservation for that response. Review tools
+read immutable inputs and keep their intermediate state inside the sandbox.
+
+```json
+{
+  "endpoint": "https://provider.example.org/v1/chat/completions",
+  "provider": "example-provider",
+  "id": "chosen-model",
+  "version": "rates-1",
+  "contextWindow": 8192,
+  "maxTokens": 512
+}
+```
+
+Register the same provider, model, and rate version in
+[Central](../central/README.md#model-usage-and-project-budgets). The Device
+reserves the estimated input and maximum output before opening the provider
+stream. The Device process owns the HTTPS connections and reads both credentials.
+The sandbox receives the model descriptor and response bytes over standard
+input. When a reservation exceeds the available project budget, the Device
+reports `model_budget_exceeded` and releases its slot. Central holds the
+job until the required reservation can fit, then runs a fresh attempt under
+the same job ID. The Device settles the provider's reported tokens
+against the lease, and keeps pending settlement records in its state directory
+for replay before another metered request.

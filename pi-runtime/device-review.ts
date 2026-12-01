@@ -1,0 +1,62 @@
+import { createHash } from "node:crypto";
+import { isRecord } from "./review.ts";
+import { parseRequest, runSession } from "./runtime.ts";
+import { loadSourceSnapshot } from "./source-snapshot.ts";
+import type { openModelPipe } from "./model-pipe.mjs";
+
+type ModelPipe = Awaited<ReturnType<typeof openModelPipe>>;
+
+export async function runDeviceReview(
+  artifact: string | Buffer, expectedProfile: string, sdkDir?: string, modelPipe?: ModelPipe, sourceSnapshotPath?: string,
+) {
+  const { value, revision } = parseArtifact(artifact);
+  if (value.role !== "reviewer" || value.profile !== expectedProfile || typeof value.patch !== "string" || !value.patch.trim()) {
+    throw new Error("Device review requires the assigned reviewer profile and a patch");
+  }
+  const request = parseRequest(value);
+  const sha256 = value.sourceSnapshotSha256;
+  if (sha256 !== undefined && (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256))) {
+    throw new Error("Expected a lowercase source snapshot SHA-256");
+  }
+  if (sha256 !== undefined && sourceSnapshotPath === undefined) throw new Error("Device review requires a staged source snapshot");
+  if (sha256 === undefined && sourceSnapshotPath !== undefined) throw new Error("Device review received an unexpected staged source snapshot");
+  const sourceSnapshot = sha256 !== undefined && sourceSnapshotPath !== undefined
+    ? await loadSourceSnapshot(sourceSnapshotPath, sha256, revision)
+    : undefined;
+  const result = await runSession(request, { sdkDir, modelPipe, sourceSnapshot });
+  if (!result.report) throw new Error("Pi returned no Device review report");
+  const { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, report } = result;
+  return {
+    version, sessionId, piVersion, span, toolCalls, toolEvents, usage, report,
+    revision,
+    artifactSha256: createHash("sha256").update(artifact).digest("hex"),
+    ...(sourceSnapshot && { sourceSnapshotSha256: sourceSnapshot.sha256 }),
+  };
+}
+
+export async function runDeviceReviewLead(
+  artifact: string | Buffer, sdkDir?: string, modelPipe?: ModelPipe, sourceSnapshotPath?: string,
+) {
+  const { value, revision } = parseArtifact(artifact);
+  if (value.role !== "orchestrator" || (value.phase !== "plan" && value.phase !== "synthesize")) {
+    throw new Error("Device review lead requires a planning or synthesis request");
+  }
+  if (value.sourceSnapshotSha256 !== undefined || sourceSnapshotPath !== undefined) {
+    throw new Error("Device review lead received an unexpected source snapshot");
+  }
+  const result = await runSession(parseRequest(value, { allowReviewSwarm: true }), { sdkDir, modelPipe });
+  if (!result.actions?.length) throw new Error("Pi returned no review lead actions");
+  const { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, actions } = result;
+  return { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, actions, revision,
+    artifactSha256: createHash("sha256").update(artifact).digest("hex") };
+}
+
+function parseArtifact(artifact: string | Buffer) {
+  const value: unknown = JSON.parse(typeof artifact === "string"
+    ? artifact : new TextDecoder("utf-8", { fatal: true }).decode(artifact));
+  if (!isRecord(value) || value.command !== "review" || typeof value.revision !== "string" ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.revision)) {
+    throw new Error("Device review requires a full Git revision and a review request");
+  }
+  return { value, revision: value.revision };
+}

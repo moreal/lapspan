@@ -1,0 +1,323 @@
+{
+  description = "Pika Pi runtime environments and NixOS modules";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+
+  outputs = { self, nixpkgs, ... }:
+    let
+      systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
+      forSystems = nixpkgs.lib.genAttrs systems;
+      linuxSandboxEnv = pkgs: pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
+        let
+          cgroupJoin = pkgs.runCommandCC "pika-cgroup-join" { } ''
+            mkdir -p "$out/bin"
+            "$CC" -std=c17 -O2 -Wall -Wextra -Werror ${./sandbox/cgroup-join.c} -o "$out/bin/pika-cgroup-join"
+          '';
+        in {
+          PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+          PIKA_CGROUP_JOIN = "${cgroupJoin}/bin/pika-cgroup-join";
+          PIKA_SANDBOX_PROBE = "${pkgs.coreutils}/bin/true";
+          PIKA_SANDBOX_PROBE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.coreutils ]; }}/store-paths";
+        });
+      sandboxWrapperFlags = pkgs: env: pkgs.lib.escapeShellArgs (pkgs.lib.flatten (pkgs.lib.mapAttrsToList
+        (name: value: [ "--set" name value ]) env));
+      foregroundSandboxEnv = pkgs:
+        let
+          bash = if pkgs.stdenv.isDarwin then pkgs.bash.overrideAttrs (previous: {
+            configureFlags = (previous.configureFlags or []) ++ [
+              "--disable-job-control"
+              "--disable-net-redirections"
+              "ac_cv_lib_dl_dlopen=no"
+              "ac_cv_func_dlopen=no"
+              "ac_cv_func_dlclose=no"
+              "ac_cv_func_dlsym=no"
+            ];
+          }) else pkgs.bash;
+          shellPackages = [ bash ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux (
+            with pkgs; [ coreutils diffutils findutils gnugrep gnused ]
+          );
+        in {
+          PIKA_FOREGROUND_BASH = "${bash}/bin/bash";
+          PIKA_FOREGROUND_CURL = pkgs.lib.getExe pkgs.curl;
+          PIKA_FOREGROUND_SHELL_CLOSURE = "${pkgs.closureInfo { rootPaths = shellPackages; }}/store-paths";
+          PIKA_FOREGROUND_EGRESS_CLOSURE = "${pkgs.closureInfo { rootPaths = [ (pkgs.lib.getBin pkgs.curl) ]; }}/store-paths";
+        } // linuxSandboxEnv pkgs // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          PIKA_FOREGROUND_CAT = "${pkgs.coreutils}/bin/cat";
+          PIKA_FOREGROUND_SHELL_PATH = pkgs.lib.makeBinPath shellPackages;
+        };
+      definitions = {
+        orchestrator = ./nix/profiles/orchestrator.nix;
+        correctness = ./nix/profiles/correctness.nix;
+        tests = ./nix/profiles/tests.nix;
+      };
+    in {
+      nixosModules = {
+        central = { lib, pkgs, ... }: {
+          imports = [ ./nix/modules/central.nix ];
+          services.pika-pi.central.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.central;
+        };
+        project-executor = { lib, pkgs, ... }: {
+          imports = [ ./nix/modules/project-executor.nix ];
+          services.pika-pi.project-executor.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.project-executor;
+        };
+        device = { config, lib, pkgs, ... }: let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+          cfg = config.services.pika-pi.device;
+        in {
+          imports = [ ./nix/modules/device.nix ];
+          options.services.pika-pi.device.piReviewProfiles = lib.mkOption {
+            type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
+            default = [];
+            description = "Packaged Pi review profiles run by this Device.";
+          };
+          config.services.pika-pi.device = {
+            package = lib.mkDefault packages.device;
+            profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
+              argv = [ (lib.getExe packages.${profile}) "--device-review" ];
+              runtimePackages = [ packages.${profile} ];
+              modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
+              deviceTimings = true;
+            });
+          };
+        };
+      };
+
+      devShells = forSystems (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in {
+          default = pkgs.mkShell ({
+            packages = with pkgs; [ nodejs_24 yarn-berry_4 cargo rustc rustfmt clippy git sqlite ];
+          } // foregroundSandboxEnv pkgs);
+        });
+      packages = forSystems (system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          src = pkgs.lib.fileset.toSource {
+            root = ./pi-runtime;
+            fileset = pkgs.lib.fileset.unions [
+              ./pi-runtime/config.ts
+              ./pi-runtime/delegation.ts
+              ./pi-runtime/sessions.ts
+              ./pi-runtime/runtime.ts
+              ./pi-runtime/telemetry.ts
+              ./pi-runtime/model-requests.ts
+              ./pi-runtime/model-budget.ts
+              ./pi-runtime/model-pipe.mjs
+              ./pi-runtime/central-client.mjs
+              ./pi-runtime/review.ts
+              ./pi-runtime/device-review.ts
+              ./pi-runtime/source-snapshot.ts
+              ./pi-runtime/roles.toml
+              ./pi-runtime/package.json
+              ./pi-runtime/yarn.lock
+              ./pi-runtime/.yarnrc.yml
+              ./pi-runtime/skills
+            ];
+          };
+          package = builtins.fromJSON (builtins.readFile ./pi-runtime/package.json);
+          yarn = pkgs.yarn-berry_4-fetcher;
+          yarnOfflineCache = yarn.fetchYarnBerryDeps {
+            yarnLock = ./pi-runtime/yarn.lock;
+            hash = "sha256-RHjMmweaL33UU0Y0xHlN3NXwzus8MujkSlp9NDxulRE=";
+          };
+          runtimeFor = { nodejs, piSdkVersion }:
+            assert package.dependencies."@earendil-works/pi-coding-agent" == piSdkVersion;
+            pkgs.stdenvNoCC.mkDerivation {
+              pname = "pika-pi-runtime";
+              version = "1";
+              inherit src yarnOfflineCache;
+              nativeBuildInputs = [ nodejs yarn.yarnBerryConfigHook ];
+              env.YARN_ENABLE_SCRIPTS = "0";
+              dontBuild = true;
+              installPhase = ''
+                runHook preInstall
+                mkdir -p "$out"
+                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts device-review.ts source-snapshot.ts roles.toml package.json "$out/"
+                runHook postInstall
+              '';
+            };
+          roleSettings = (builtins.fromTOML (builtins.readFile ./pi-runtime/roles.toml)).roles;
+          rolePackage = profile: definition:
+            let
+              settings = import definition { inherit pkgs; };
+              runtime = runtimeFor settings.runtime;
+              node = settings.runtime.nodejs;
+              inherit (settings) role description;
+              executable = "${node}/bin/node";
+              manifest = pkgs.writeText "pika-pi-${profile}.json" (builtins.toJSON {
+                version = 1;
+                inherit profile role executable description;
+                definitionPath = "nix/profiles/${profile}.nix";
+                definitionSource = builtins.readFile definition;
+                flakeSource = builtins.readFile ./flake.nix;
+                flakeLockSource = builtins.readFile ./flake.lock;
+                nodeVersion = node.version;
+                piSdkVersion = settings.runtime.piSdkVersion;
+                inherit system;
+                inherit (roleSettings.${role}) skills;
+                sessionTools = roleSettings.${role}.tools;
+                reviewTools = roleSettings.${role}.review_tools;
+                tools = roleSettings.${role}.tools ++ roleSettings.${role}.review_tools;
+                args = [ "--experimental-import-meta-resolve" "bin/pika-pi-runtime" ];
+                runtime = "${runtime}";
+              });
+            in pkgs.runCommand "pika-pi-${profile}" {
+              meta.mainProgram = "pika-pi-runtime";
+            } ''
+              mkdir -p "$out/bin" "$out/share/pika-pi"
+              substitute ${./nix/role-entry.mjs} "$out/bin/pika-pi-runtime" \
+                --replace-fail '@executable@' '${executable}' \
+                --replace-fail '@profile@' '${profile}' \
+                --replace-fail '@role@' '${role}' \
+                --replace-fail '@runtime@' '${runtime}'
+              chmod +x "$out/bin/pika-pi-runtime"
+              substitute ${manifest} "$out/share/pika-pi/runtime.json" \
+                --replace-fail '"bin/pika-pi-runtime"' "\"$out/bin/pika-pi-runtime\""
+            '';
+          cliSettings = import definitions.orchestrator { inherit pkgs; };
+          cliRuntime = runtimeFor cliSettings.runtime;
+          webAssets = pkgs.stdenvNoCC.mkDerivation {
+            pname = "pika-pi-web";
+            version = "1";
+            src = pkgs.lib.fileset.toSource {
+              root = ./web;
+              fileset = pkgs.lib.fileset.unions [
+                ./web/src ./web/index.html ./web/central.html ./web/vite.config.ts
+                ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
+              ];
+            };
+            yarnOfflineCache = yarn.fetchYarnBerryDeps {
+              yarnLock = ./web/yarn.lock;
+              missingHashes = ./web/missing-hashes.json;
+              hash = "sha256-+eTWE4V9yES72QdL8apgq4WqSEnUT1cWjzp5E9cLUV8=";
+            };
+            missingHashes = ./web/missing-hashes.json;
+            nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yarn-berry_4 yarn.yarnBerryConfigHook ];
+            buildPhase = ''
+              runHook preBuild
+              yarn build
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out"
+              cp -R dist/. "$out/"
+              runHook postInstall
+            '';
+          };
+          central = pkgs.rustPlatform.buildRustPackage {
+            pname = "pika-pi-central";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./central/Cargo.toml
+                ./central/Cargo.lock
+                ./central/migrations
+                ./central/src
+                ./central/tests
+                ./queue/Cargo.toml
+                ./queue/migrations
+                ./queue/src
+              ];
+            };
+            cargoRoot = "central";
+            buildAndTestSubdir = "central";
+            cargoLock.lockFile = ./central/Cargo.lock;
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            postInstall = ''
+              wrapProgram "$out/bin/pika-pi-central" --set-default PIKA_CENTRAL_WEB_ROOT ${webAssets}
+            '';
+            meta.mainProgram = "pika-pi-central";
+          };
+          deviceDelegated = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ./nix/device-delegated.sh);
+          device = pkgs.runCommand "pika-pi-device" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "pika-pi-device";
+          } ''
+            mkdir -p "$out/bin" "$out/lib/pika-pi/device" "$out/lib/pika-pi/sandbox" "$out/lib/pika-pi/pi-runtime"
+            ln -s ${deviceDelegated} "$out/bin/pika-pi-device-delegated"
+            cp ${./device/daemon.mjs} "$out/lib/pika-pi/device/daemon.mjs"
+            cp ${./device/cleanup-outbox.mjs} "$out/lib/pika-pi/device/cleanup-outbox.mjs"
+            cp ${./device/model-broker.mjs} "$out/lib/pika-pi/device/model-broker.mjs"
+            cp ${./device/lease.mjs} "$out/lib/pika-pi/device/lease.mjs"
+            cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
+            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
+            cp ${./pi-runtime/telemetry.ts} "$out/lib/pika-pi/pi-runtime/telemetry.ts"
+            cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
+            cp ${./sandbox/launch.mjs} "$out/lib/pika-pi/sandbox/launch.mjs"
+            cp ${./sandbox/inputs.mjs} "$out/lib/pika-pi/sandbox/inputs.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-device" \
+              --add-flags "$out/lib/pika-pi/device/daemon.mjs" \
+              --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
+              ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap"} \
+              ${sandboxWrapperFlags pkgs (removeAttrs (linuxSandboxEnv pkgs) [ "PIKA_BWRAP" ])}
+          '';
+          limaDeviceRuntime = modelBroker:
+            let
+              roles = builtins.mapAttrs rolePackage definitions;
+              profiles = pkgs.writeText "pika-pi-lima-profiles.json" (builtins.toJSON
+                (builtins.mapAttrs (_: role: {
+                  argv = [ (pkgs.lib.getExe role) "--device-review" ];
+                  inherit modelBroker;
+                  deviceTimings = true;
+                  timeoutMs = 120000;
+                  runtimePathsFile = "${pkgs.closureInfo { rootPaths = [ role ]; }}/store-paths";
+                  resources = {
+                    cpuPercent = 100;
+                    memoryBytes = 536870912;
+                    maxProcesses = 64;
+                  };
+                }) roles));
+              name = "pika-pi-lima-device-runtime" + pkgs.lib.optionalString modelBroker "-metered";
+            in pkgs.runCommand name { meta.mainProgram = "pika-pi-device"; } ''
+              mkdir -p "$out/bin" "$out/share/pika-pi"
+              ln -s ${device}/bin/pika-pi-device "$out/bin/pika-pi-device"
+              ln -s ${device}/bin/pika-pi-device-delegated "$out/bin/pika-pi-device-delegated"
+              ln -s ${profiles} "$out/share/pika-pi/profiles.json"
+            '';
+          project-executor = pkgs.runCommand "pika-pi-project-executor" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "pika-pi-project-executor";
+          } ''
+            mkdir -p "$out/bin" "$out/lib/pika-pi/device"
+            cp ${./device/project-executor.mjs} "$out/lib/pika-pi/device/project-executor.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-project-executor" \
+              --add-flags "$out/lib/pika-pi/device/project-executor.mjs" \
+              --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+          '';
+          cli = pkgs.runCommand "pika-pi-cli" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "pika-pi";
+          } ''
+            mkdir -p "$out/bin" "$out/lib/pika-pi/cli" "$out/lib/pika-pi/device" "$out/lib/pika-pi/sandbox"
+            cp ${./cli/pika-pi.mjs} "$out/lib/pika-pi/cli/pika-pi.mjs"
+            cp ${./cli/central-review.mjs} "$out/lib/pika-pi/cli/central-review.mjs"
+            cp ${./cli/review-snapshot.mjs} "$out/lib/pika-pi/cli/review-snapshot.mjs"
+            cp ${./cli/foreground.mjs} "$out/lib/pika-pi/cli/foreground.mjs"
+            cp ${./cli/foreground-egress.mjs} "$out/lib/pika-pi/cli/foreground-egress.mjs"
+            cp ${./cli/foreground-shell.mjs} "$out/lib/pika-pi/cli/foreground-shell.mjs"
+            cp ${./cli/foreground-webfetch.mjs} "$out/lib/pika-pi/cli/foreground-webfetch.mjs"
+            cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
+            cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
+            cp ${./sandbox/launch.mjs} "$out/lib/pika-pi/sandbox/launch.mjs"
+            cp ${./sandbox/inputs.mjs} "$out/lib/pika-pi/sandbox/inputs.mjs"
+            ln -s ${cliRuntime} "$out/lib/pika-pi/pi-runtime"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi" \
+              --add-flags "--experimental-import-meta-resolve $out/lib/pika-pi/cli/pika-pi.mjs" \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]} \
+              ${sandboxWrapperFlags pkgs (foregroundSandboxEnv pkgs)}
+          '';
+        in {
+          default = rolePackage "orchestrator" definitions.orchestrator;
+          pika-pi = cli;
+          inherit central device project-executor;
+          web = webAssets;
+        }
+          // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+            lima-device-runtime = limaDeviceRuntime false;
+            lima-device-runtime-metered = limaDeviceRuntime true;
+          }
+          // builtins.mapAttrs rolePackage definitions);
+    };
+}

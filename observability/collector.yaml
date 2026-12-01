@@ -1,0 +1,42 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  batch:
+    timeout: 1s
+  transform/cli_delta_processing_order:
+    error_mode: propagate
+    metric_statements:
+      - context: datapoint
+        conditions:
+          - metric.aggregation_temporality == 1 and scope.name == "pika-pi.runtime"
+        statements:
+          - set(start_time_unix_nano, 0)
+          - set(time, Now())
+  transform/model_source:
+    error_mode: propagate
+    metric_statements:
+      - context: datapoint
+        conditions:
+          - metric.name == "gen_ai.client.operation.duration" or metric.name == "pika.model.time_to_first_output" or metric.name == "pika.model.output_tokens_per_second"
+        statements:
+          - set(attributes["pika.telemetry.source"], "device") where scope.name == "pika-pi.device"
+          - set(attributes["pika.telemetry.source"], "cli") where scope.name == "pika-pi.runtime"
+  deltatocumulative:
+    max_stale: 15m
+
+exporters:
+  prometheus:
+    endpoint: 127.0.0.1:9464
+    metric_expiration: 15m
+    translation_strategy: UnderscoreEscapingWithoutSuffixes
+
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch, transform/model_source, transform/cli_delta_processing_order, deltatocumulative]
+      exporters: [prometheus]

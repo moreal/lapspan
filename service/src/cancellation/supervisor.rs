@@ -1,0 +1,385 @@
+use super::{Cancellation, Outcome, VerificationOutcome};
+use std::env;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::mem::MaybeUninit;
+use std::net::Shutdown;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::{
+    net::UnixStream,
+    process::{CommandExt, ExitStatusExt},
+};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAX_INPUT: usize = 64 * 1024 * 1024;
+const POLL_DELAY: Duration = Duration::from_millis(25);
+const STOP_GRACE: Duration = Duration::from_secs(2);
+const STREAM_CONTROL: RawFd = 4;
+
+fn supervisor_command(worker: &Command, fence: &Path, verification: bool) -> Outcome<Command> {
+    let mut supervisor = Command::new(env::current_exe()?);
+    supervisor.arg("__supervise");
+    if verification {
+        supervisor.arg("--verification").env_clear();
+    }
+    supervisor
+        .arg(fence)
+        .arg(worker.get_program())
+        .args(worker.get_args())
+        .process_group(0);
+    if let Some(directory) = worker.get_current_dir() {
+        supervisor.current_dir(directory);
+    }
+    for (key, value) in worker.get_envs() {
+        match value {
+            Some(value) => {
+                supervisor.env(key, value);
+            }
+            None => {
+                supervisor.env_remove(key);
+            }
+        }
+    }
+    Ok(supervisor)
+}
+
+pub(super) fn verification(
+    cancellation: &Cancellation,
+    worker: &Command,
+    fence: &Path,
+    timeout: Duration,
+) -> Outcome<VerificationOutcome> {
+    let (control, supervisor_input) = UnixStream::pair()?;
+    let started = Instant::now();
+    let mut child = supervisor_command(worker, fence, true)?
+        .stdin(Stdio::from(OwnedFd::from(supervisor_input)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    loop {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if cancellation.check().is_err() || remaining.is_zero() {
+            let _ = control.shutdown(Shutdown::Write);
+            child.wait()?;
+            cancellation.check()?;
+            return Ok(VerificationOutcome::TimedOut);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                cancellation.check()?;
+                return Ok(if status.success() {
+                    VerificationOutcome::Passed
+                } else {
+                    VerificationOutcome::Failed
+                });
+            }
+            Ok(None) => thread::sleep(remaining.min(POLL_DELAY)),
+            Err(error) => {
+                let _ = control.shutdown(Shutdown::Write);
+                child.wait()?;
+                return Err(error.into());
+            }
+        }
+    }
+}
+
+pub(super) fn command(
+    cancellation: &Cancellation,
+    worker: &Command,
+    fence: &Path,
+    input: &[u8],
+) -> Outcome<String> {
+    if input.len() > MAX_INPUT {
+        return Err("Worker input exceeds 64 MiB".into());
+    }
+    let (control, supervisor_input) = UnixStream::pair()?;
+    let mut sender = control.try_clone()?;
+    let mut supervisor = supervisor_command(worker, fence, false)?;
+    supervisor
+        .stdin(Stdio::from(OwnedFd::from(supervisor_input)))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let mut child = supervisor.spawn()?;
+    drop(supervisor);
+    let mut stdout = child.stdout.take().ok_or("missing supervisor stdout")?;
+    thread::scope(|scope| -> Outcome<String> {
+        let writer = scope.spawn(move || -> io::Result<()> {
+            sender.write_all(&(input.len() as u64).to_be_bytes())?;
+            sender.write_all(input)
+        });
+        let reader = scope.spawn(move || {
+            let mut output = Vec::new();
+            stdout.read_to_end(&mut output)?;
+            Ok::<_, io::Error>(output)
+        });
+        let result = loop {
+            if cancellation.check().is_err() {
+                let _ = control.shutdown(Shutdown::Write);
+                break child.wait();
+            }
+            match child.try_wait() {
+                Ok(None) => thread::sleep(POLL_DELAY),
+                Ok(Some(status)) => break Ok(status),
+                Err(error) => {
+                    let _ = control.shutdown(Shutdown::Write);
+                    child.wait()?;
+                    break Err(error);
+                }
+            }
+        };
+        let _ = control.shutdown(Shutdown::Write);
+        let written = writer
+            .join()
+            .map_err(|_| "supervisor input writer stopped")?;
+        let output = reader
+            .join()
+            .map_err(|_| "supervisor output reader stopped")??;
+        cancellation.check()?;
+        let status = result?;
+        if !status.success() {
+            return Err(format!(
+                "{} exited with {status}: {}",
+                worker.get_program().to_string_lossy(),
+                String::from_utf8_lossy(&output)
+            )
+            .into());
+        }
+        written?;
+        Ok(String::from_utf8(output)?)
+    })
+}
+
+pub fn supervise(args: &[OsString]) -> Outcome<()> {
+    let (verification, args) = match args {
+        [mode, rest @ ..] if mode == "--verification" => (true, rest),
+        _ => (false, args),
+    };
+    let (stream, args) = match args {
+        [mode, rest @ ..] if mode == "--stream" => (true, rest),
+        _ => (false, args),
+    };
+    let [fence, program, arguments @ ..] = args else {
+        return Err("Missing worker supervision arguments".into());
+    };
+    let lock = File::open(fence)?;
+    lock.lock_shared()?;
+    adopt_orphans()?;
+    let mut worker = Command::new(program);
+    worker
+        .args(arguments)
+        .process_group(0)
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    if verification {
+        let control = io::stdin().as_raw_fd();
+        prepare_control(control)?;
+        require_owner(control)?;
+        let mut child = worker.stdin(Stdio::null()).spawn()?;
+        let status = watch_worker(&mut child, control, Duration::ZERO)?;
+        return stream_status(status);
+    }
+    if stream {
+        prepare_control(STREAM_CONTROL)?;
+        require_owner(STREAM_CONTROL)?;
+        let mut child = worker.stdin(Stdio::inherit()).spawn()?;
+        let status = watch_worker(&mut child, STREAM_CONTROL, Duration::ZERO)?;
+        return stream_status(status);
+    }
+
+    let input = io::stdin();
+    let mut size = [0; 8];
+    input.lock().read_exact(&mut size)?;
+    let size = usize::try_from(u64::from_be_bytes(size))?;
+    if size > MAX_INPUT {
+        return Err("Worker input exceeds 64 MiB".into());
+    }
+    let mut request = vec![0; size];
+    input.lock().read_exact(&mut request)?;
+    let control = input.as_raw_fd();
+    prepare_control(control)?;
+    require_owner(control)?;
+    let mut child = worker
+        .env("PIKA_LOCAL_WORKER_SUPERVISOR", env::current_exe()?)
+        .env("PIKA_LOCAL_WORKER_FENCE", fence)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("missing worker stdin")?;
+    let status = thread::scope(|scope| -> Outcome<ExitStatus> {
+        let writer = scope.spawn(move || stdin.write_all(&request));
+        let status = watch_worker(&mut child, control, STOP_GRACE)?;
+        if status.success() {
+            writer.join().map_err(|_| "worker input writer stopped")??;
+        }
+        Ok(status)
+    })?;
+    if !status.success() {
+        return Err(format!("Worker exited with {status}").into());
+    }
+    Ok(())
+}
+
+fn stream_status(status: ExitStatus) -> Outcome<()> {
+    if status.success() {
+        return Ok(());
+    }
+    if let Some(signal) = status.signal() {
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::raise(signal);
+        }
+        std::process::exit(128 + signal);
+    }
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn prepare_control(control: RawFd) -> io::Result<()> {
+    let status_flags = unsafe { libc::fcntl(control, libc::F_GETFL) };
+    if status_flags < 0
+        || unsafe { libc::fcntl(control, libc::F_SETFL, status_flags | libc::O_NONBLOCK) } < 0
+        || unsafe { libc::fcntl(control, libc::F_SETFD, libc::FD_CLOEXEC) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn require_owner(control: RawFd) -> Outcome<()> {
+    if owner_connected(control)? {
+        Ok(())
+    } else {
+        Err("Worker owner disconnected before launch".into())
+    }
+}
+
+fn owner_connected(control: RawFd) -> io::Result<bool> {
+    let mut frame = [0u8];
+    loop {
+        let read = unsafe { libc::read(control, frame.as_mut_ptr().cast(), frame.len()) };
+        if read >= 0 {
+            return Ok(false);
+        }
+        let error = io::Error::last_os_error();
+        match error.kind() {
+            io::ErrorKind::WouldBlock => return Ok(true),
+            io::ErrorKind::Interrupted => {}
+            _ => return Err(error),
+        }
+    }
+}
+
+fn observe_exit(pid: libc::pid_t) -> io::Result<bool> {
+    loop {
+        let mut status = MaybeUninit::<libc::siginfo_t>::zeroed();
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                status.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if result == 0 {
+            return Ok(unsafe { status.assume_init().si_pid() } == pid);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+fn watch_worker(child: &mut Child, control: RawFd, grace: Duration) -> io::Result<ExitStatus> {
+    let pid = child.id() as libc::pid_t;
+    let mut disconnected_at = None;
+    let observed = loop {
+        match observe_exit(pid) {
+            Ok(true) => break Ok(()),
+            Ok(false) => {}
+            Err(error) => break Err(error),
+        }
+        if let Some(disconnected_at) = disconnected_at {
+            if Instant::elapsed(&disconnected_at) >= grace {
+                break Ok(());
+            }
+        } else if !owner_connected(control).unwrap_or(false) {
+            disconnected_at = Some(Instant::now());
+            signal_group(pid, libc::SIGTERM);
+        }
+        thread::sleep(POLL_DELAY);
+    };
+    signal_group(pid, libc::SIGKILL);
+    let _ = child.kill();
+    let status = child.wait()?;
+    while group_exists(pid)? {
+        reap_orphans(pid)?;
+        thread::sleep(POLL_DELAY);
+    }
+    observed?;
+    Ok(status)
+}
+
+fn signal_group(pid: libc::pid_t, signal: libc::c_int) {
+    unsafe { libc::kill(-pid, signal) };
+}
+
+fn group_exists(pid: libc::pid_t) -> io::Result<bool> {
+    if unsafe { libc::kill(-pid, 0) } == 0 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(error),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn adopt_orphans() -> io::Result<()> {
+    let result = unsafe {
+        libc::prctl(
+            libc::PR_SET_CHILD_SUBREAPER,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn adopt_orphans() -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn reap_orphans(pid: libc::pid_t) -> io::Result<()> {
+    loop {
+        let status = unsafe { libc::waitpid(-pid, std::ptr::null_mut(), libc::WNOHANG) };
+        if status == 0 {
+            return Ok(());
+        }
+        if status < 0 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ECHILD) => return Ok(()),
+                Some(libc::EINTR) => {}
+                _ => return Err(error),
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reap_orphans(_: libc::pid_t) -> io::Result<()> {
+    Ok(())
+}
