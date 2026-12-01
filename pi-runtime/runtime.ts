@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import type { DeviceGroupPlanTurn } from "./group-plan.ts";
 import { createReviewTurn, hasNamedReviewFields, isRecord, parseReview } from "./review.ts";
 import { observeModelRequests, type ModelRequestRecord } from "./model-requests.ts";
 import { modelBudget, reconcileModelBudget } from "./model-budget.ts";
@@ -206,6 +207,7 @@ type ResolvedSessionOptions = {
   budgetRunId?: string;
   delegatedBudgetDirectories?: () => Promise<string[]>;
   modelPipe?: DeviceModelPipe;
+  deviceGroupPlan?: DeviceGroupPlanTurn;
   reviewSession?: ReviewSessionPersistence;
   signal?: AbortSignal;
   traceParent?: TraceContext;
@@ -228,6 +230,10 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
     const { openTools, signal } = options;
     signal?.throwIfAborted();
     if (options.persistence && !openTools) throw new Error("Foreground sessions require sandboxed tools");
+    if (options.deviceGroupPlan && (request.role !== "orchestrator" || request.review || !options.modelPipe ||
+        openTools || options.artifactPath || options.persistence || options.profile || options.sourceSnapshot || options.reviewSession)) {
+      throw new Error("Group planning requires a metered Device orchestrator with only the planning tool");
+    }
     const lead = request.review?.role === "orchestrator" ? request.review : undefined;
     const reviewPhase = lead?.phase;
     if (options.reviewSession && (openTools || options.persistence || !options.modelPipe ||
@@ -458,6 +464,7 @@ async function runSessionTurn(
   const { sdk, piAi, events, Type, sdkEntry } = pi;
   const { skillName, tools, reviewTools } = await readRole(request.role);
   const review = request.review;
+  const groupPlan = options.deviceGroupPlan;
   const sourceSnapshot = options.sourceSnapshot;
   const pipe = options.modelPipe;
   const fixture = !pipe && options.modelSource !== "provider";
@@ -473,12 +480,12 @@ async function runSessionTurn(
   if (customReviewTools.some((tool) => !reviewTools.includes(tool.name))) {
     throw new Error("Review tools are missing from the role policy");
   }
-  const selected = options.profile?.skills ?? [{
+  const selected = groupPlan ? [] : options.profile?.skills ?? [{
     name: skillName,
     path: join(import.meta.dirname, "skills", skillName, "SKILL.md"),
   }];
   const sandboxTools = foreground?.policy.tools ?? ["read"];
-  const canRead = !foreground || sandboxTools.includes("read");
+  const canRead = !groupPlan && (!foreground || sandboxTools.includes("read"));
   const scratch = options.artifactPath ? process.cwd() : tmpdir();
   const cwd = await mkdtemp(join(scratch, "pika-pi-"));
   try {
@@ -529,9 +536,10 @@ async function runSessionTurn(
       getPrompts: () => ({ prompts: [], diagnostics: [] }),
       getThemes: () => ({ themes: [], diagnostics: [] }),
       getAgentsFiles: () => ({ agentsFiles: [] }),
-      getSystemPrompt: () => pipe ? "You are a Pi review agent. Use the assigned review tools and supplied artifacts." : undefined,
+      getSystemPrompt: () => groupPlan ? "You are the implementation group planner. Use the assigned planning tool only."
+        : pipe ? "You are a Pi review agent. Use the assigned review tools and supplied artifacts." : undefined,
       getSystemPromptSource: () => undefined,
-      getAppendSystemPrompt: () => [options.profile?.instructions, turn?.instructions, skillSummary]
+      getAppendSystemPrompt: () => [options.profile?.instructions, turn?.instructions, groupPlan?.instructions, skillSummary]
         .filter((instructions): instructions is string => Boolean(instructions)),
       getAppendSystemPromptSources: () => [],
       extendResources: () => {},
@@ -592,7 +600,8 @@ async function runSessionTurn(
     const webTools = foreground && fetchWeb && !review && sandboxTools.includes("webfetch") &&
       foreground.policy.network === "allowlisted" && foreground.policy.webOrigins.length > 0
       ? [foregroundWebFetchTool(pi, fetchWeb.bind(foreground.tools), foreground.policy.webOrigins, options.signal)] : [];
-    const customTools = [...customReviewTools, ...dispatchTools, ...bashTools, ...webTools];
+    const customTools = groupPlan ? [groupPlan.tool(Type, sdk.defineTool)]
+      : [...customReviewTools, ...dispatchTools, ...bashTools, ...webTools];
     const visibleSkills: string[] = fixture ? [] : selected.map(({ name }) => name);
     const enabledTools = [...(canRead ? tools : []), ...customTools.map((tool) => tool.name)];
     const visibleTools: string[] = fixture ? [] : enabledTools;
@@ -742,7 +751,7 @@ async function runSessionTurn(
       if (event.type === "tool_execution_start") {
         const parent = event.parentToolCallId ? pendingTools.get(event.parentToolCallId) : undefined;
         pendingTools.set(event.toolCallId, {
-          request: sourceSnapshot || event.toolName === "ask" ? null : capturePayload(event.args),
+          request: groupPlan || sourceSnapshot || event.toolName === "ask" ? null : capturePayload(event.args),
           timing: startSpan(turnSpan.span.traceId, parent?.timing.span.spanId ?? turnSpan.span.spanId),
         });
       } else if (event.type === "tool_execution_end") {
@@ -751,7 +760,7 @@ async function runSessionTurn(
         if (pending) {
           const span = pending.timing.finish();
           telemetry?.recordTool(span, event.toolName, !event.isError);
-          let response = event.toolName === "ask" || (sourceSnapshot && event.isError) ? null : event.result;
+          let response = groupPlan || event.toolName === "ask" || (sourceSnapshot && event.isError) ? null : event.result;
           if (event.toolName === "read_source" || (event.toolName === "read_patch" && !event.isError)) {
             response = !event.isError && isRecord(event.result) ? { details: event.result.details } : null;
           }

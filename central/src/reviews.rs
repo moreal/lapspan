@@ -26,6 +26,7 @@ pub(super) mod sessions;
 mod swarm;
 pub(super) mod tasks;
 mod trace;
+pub(super) mod transcript;
 mod waits;
 
 use evidence::ChangedLines;
@@ -232,6 +233,15 @@ impl Reviews {
             (25, include_str!("../migrations/025_review_dispatches.sql")),
             (26, include_str!("../migrations/026_review_sessions.sql")),
             (27, include_str!("../migrations/027_review_waits.sql")),
+            (
+                28,
+                include_str!("../migrations/028_implementation_task_dependencies.sql"),
+            ),
+            (29, include_str!("../migrations/029_review_transcripts.sql")),
+            (
+                30,
+                include_str!("../migrations/030_implementation_group_plans.sql"),
+            ),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -794,6 +804,9 @@ impl Request {
         }
         if schedule.durable_waits && profile == "orchestrator" {
             required_capabilities.push(waits::CAPABILITY.into());
+        }
+        if schedule.record_worker_transcripts && PROFILES.contains(&profile) {
+            required_capabilities.push(transcript::CAPABILITY.into());
         }
         Job {
             id: child_id(&self.id, stage),
@@ -1611,6 +1624,11 @@ async fn review_detail<Q: Queue>(
     let mut cleanup_unconfirmed = false;
     let schedule = schedule.map(|value| value.0).unwrap_or_default();
     let stage_order: Vec<_> = review_stages(&schedule, round, wake_round).collect();
+    let available_transcripts = if schedule.record_worker_transcripts && report_verdicts.is_some() {
+        transcript::available(central.reviews.pool(), id).await?
+    } else {
+        Default::default()
+    };
     for stage in &stage_order {
         if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
             if cancelled {
@@ -1631,6 +1649,20 @@ async fn review_detail<Q: Queue>(
             {
                 detail["reportVerdict"] = json!(verdict);
             }
+            if let Some((attempt, session_id)) = transcript::published_attempt(&job)
+                && available_transcripts
+                    .iter()
+                    .any(|(slot, generation, session)| {
+                        slot == stage
+                            && *generation == attempt.key.generation
+                            && session == session_id
+                    })
+                && let Some(last) = detail["attempts"]
+                    .as_array_mut()
+                    .and_then(|attempts| attempts.last_mut())
+            {
+                last["transcriptAvailable"] = json!(true);
+            }
             stages.insert(stage.clone(), detail);
         }
     }
@@ -1649,11 +1681,13 @@ async fn review_detail<Q: Queue>(
         "criteria":progress.0["authored"],"effectiveCriteria":progress.0["effective"],"criterionResults":progress.0["results"],
         "waitingOn":progress.0["waitingOn"],
     });
+    if task_view || snapshot.is_some() {
+        result["sourceSnapshotSha256"] = json!(snapshot);
+    }
     if task_view {
         tasks::add_fields(&mut result)?;
         let task = task.map(|task| task.0).unwrap_or_default();
         result["constraints"] = json!(task.constraints);
-        result["sourceSnapshotSha256"] = json!(snapshot);
     }
     Ok(result)
 }

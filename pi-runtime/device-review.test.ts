@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { runDeviceReview, runDeviceReviewLead } from "./device-review.ts";
-import type { ReviewSessionSnapshot } from "./review-session.ts";
+import { projectReviewTranscript, type ReviewSessionSnapshot, type ReviewTranscriptArchive } from "./review-session.ts";
 import { parseRequest } from "./runtime.ts";
 import { loadSourceSnapshot } from "./source-snapshot.ts";
 
@@ -125,6 +125,53 @@ test("the Device provider reads the declared diff and authors the findings", asy
     evidence: [{ file: finding.file, line: finding.line, evidence: finding.evidence }],
     findings: [finding],
   });
+});
+
+test("the Device reviewer records a private conversation only after a valid report", async () => {
+  const saved: ReviewTranscriptArchive[] = [];
+  const reply = "Private reviewer response.";
+  const pipe = reviewModel((messages) => {
+    const results = messages.filter(({ role }) => role === "tool");
+    if (results.length === 0) return { name: "read_patch", arguments: {} };
+    if (results.length === 1) return { name: "submit_review", arguments: { findings: [] } };
+  }, reply);
+  const result = await runDeviceReview(JSON.stringify(request), "correctness", undefined, {
+    ...pipe,
+    async saveReviewTranscript(value) { saved.push(value); },
+  });
+  assert.deepEqual(saved, [{
+    sessionId: result.sessionId,
+    transcript: {
+      version: 1,
+      messages: [{ role: "user", text: request.prompt }, { role: "assistant", text: reply }],
+    },
+  }]);
+  assert.equal(JSON.stringify(result).includes(reply), false);
+  await assert.rejects(runDeviceReview(JSON.stringify(request), "correctness", undefined, {
+    ...reviewModel(() => undefined, reply),
+    async saveReviewTranscript() { assert.fail("Pi returned no report"); },
+  }), /did not submit a review report/);
+});
+
+test("a bounded reviewer transcript preserves the opening request and recent plain text", () => {
+  const oldReply = { role: "assistant", text: "옛".repeat(24_000) } satisfies ReviewTranscriptArchive["transcript"]["messages"][number];
+  const oldReplies = Array.from({ length: 256 }, () => oldReply);
+  const { transcript } = projectReviewTranscript({
+    sessionId: "12345678-1234-4234-abcd-123456789abc",
+    messages: [
+      { role: "user", text: request.prompt }, ...oldReplies,
+      { role: "assistant", text: "tool metadata", toolCallId: "call_read" },
+      { role: "tool", text: "source file contents" },
+      { role: "assistant", text: "Recent reply." },
+    ],
+  });
+  assert.equal(transcript.truncated, true);
+  assert.deepEqual(transcript.messages[0], { role: "user", text: request.prompt });
+  assert.deepEqual(transcript.messages.at(-1), { role: "assistant", text: "Recent reply." });
+  assert.ok(Buffer.byteLength(JSON.stringify(transcript)) <= 128 * 1024);
+  assert.ok(transcript.messages.every(({ text }) =>
+    !text.includes("tool metadata") && !text.includes("source file contents") && !text.includes("\uFFFD") &&
+    Buffer.byteLength(text) <= 24 * 1024));
 });
 
 test("the Device reviewer accepts an empty provider report after rejecting an unsupported finding", async () => {

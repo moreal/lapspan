@@ -6,6 +6,10 @@ const maxRequests = 64;
 const chunkSize = 16 * 1024;
 const maxReviewSessionBytes = 512 * 1024;
 const maxReviewSessionEncodedBytes = 4 * Math.ceil(maxReviewSessionBytes / 3);
+export const maxReviewTranscriptBytes = 128 * 1024;
+export const maxReviewTranscriptMessages = 256;
+export const maxReviewTranscriptTextBytes = 24 * 1024;
+const sessionIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export async function* readFrames(stream, limit = maxFrame) {
   let segments = [];
@@ -48,7 +52,7 @@ export function reviewSessionPayload(value) {
   if (!object(value)) throw new Error("Invalid review session");
   const { sessionId, bodyBase64, sha256 } = value;
   if (typeof sessionId !== "string" ||
-      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
+      !sessionIdPattern.test(sessionId) ||
       typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
       typeof bodyBase64 !== "string" || bodyBase64.length > maxReviewSessionEncodedBytes) {
     throw new Error("Invalid review session");
@@ -59,6 +63,23 @@ export function reviewSessionPayload(value) {
     throw new Error("Invalid review session payload");
   }
   return { sessionId, bodyBase64, sha256 };
+}
+
+function reviewTranscriptPayload(value) {
+  const { sessionId, transcript } = value;
+  if (typeof sessionId !== "string" || !sessionIdPattern.test(sessionId) ||
+      !object(transcript) || transcript.version !== 1 ||
+      Object.keys(transcript).length !== (transcript.truncated === true ? 3 : 2) ||
+      (transcript.truncated !== undefined && transcript.truncated !== true) ||
+      !Array.isArray(transcript.messages) || !transcript.messages.length ||
+      transcript.messages.length > maxReviewTranscriptMessages ||
+      transcript.messages.some((message) => !object(message) || Object.keys(message).length !== 2 ||
+        (message.role !== "user" && message.role !== "assistant") || typeof message.text !== "string" ||
+        !message.text.trim() || message.text.includes("\0") || Buffer.byteLength(message.text) > maxReviewTranscriptTextBytes) ||
+      Buffer.byteLength(JSON.stringify(transcript)) > maxReviewTranscriptBytes) {
+    throw new Error("Invalid review transcript payload");
+  }
+  return { sessionId, transcript };
 }
 
 export async function openModelPipe(input = process.stdin, output = process.stdout) {
@@ -76,6 +97,10 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
     throw new Error("Invalid model pipe descriptor");
   }
   const reviewSession = hello.reviewSession == null ? hello.reviewSession : reviewSessionPayload(hello.reviewSession);
+  const recordTranscript = hello.reviewTranscript === true;
+  if (hello.reviewTranscript !== undefined && (!recordTranscript || reviewSession !== undefined)) {
+    throw new Error("Invalid review transcript mode");
+  }
   let pending = false;
   let broken = false;
   let saved = false;
@@ -140,14 +165,12 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       throw error;
     }
   };
-  const saveReviewSession = reviewSession === undefined ? undefined : async (snapshot) => {
-    if (broken || pending || saved) throw new Error("Unsupported review session save");
+  async function savePrivate(frame, acknowledgement, label) {
+    if (broken || pending || saved) throw new Error(`Unsupported ${label} save`);
     pending = true;
     try {
-      const { sessionId, bodyBase64, sha256 } = snapshot;
-      await writeFrame(output, { kind: "review_session_save", sessionId, bodyBase64, sha256 });
-      const frame = await next();
-      if (frame.kind !== "review_session_saved") throw new Error("Invalid review session acknowledgement");
+      await writeFrame(output, frame);
+      if ((await next()).kind !== acknowledgement) throw new Error(`Invalid ${label} acknowledgement`);
       saved = true;
     } catch (error) {
       broken = true;
@@ -155,21 +178,35 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
     } finally {
       pending = false;
     }
-  };
+  }
   return {
     model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens },
     fetch, close: () => input.destroy(),
-    ...(reviewSession !== undefined && { reviewSession, saveReviewSession }),
+    ...(reviewSession !== undefined && {
+      reviewSession,
+      saveReviewSession: (snapshot) => savePrivate(
+        { kind: "review_session_save", ...reviewSessionPayload(snapshot) }, "review_session_saved", "review session",
+      ),
+    }),
+    ...(recordTranscript && {
+      saveReviewTranscript: (archive) => savePrivate(
+        { kind: "review_transcript_save", ...reviewTranscriptPayload(archive) }, "review_transcript_saved", "review transcript",
+      ),
+    }),
   };
 }
 
 export async function exchangeModelFrames(child, model, signal, outputLimit, onBudgetDenied) {
   const session = model.reviewSession;
+  const transcript = model.reviewTranscript;
+  if (session && transcript) throw new Error("Conflicting review persistence modes");
   signal.throwIfAborted();
   const reviewSession = session && await session.load(signal);
   signal.throwIfAborted();
-  await writeFrame(child.stdin, { kind: "hello", model: model.descriptor, ...(session && { reviewSession }) });
+  await writeFrame(child.stdin, { kind: "hello", model: model.descriptor,
+    ...(session && { reviewSession }), ...(transcript && { reviewTranscript: true }) });
   let result;
+  let commandFailed = false;
   let count = 0;
   let savedSessionId;
   for await (const frame of readFrames(child.stdout)) {
@@ -187,11 +224,31 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
       savedSessionId = snapshot.sessionId;
       continue;
     }
+    if (frame.kind === "review_transcript_save") {
+      if (!transcript || savedSessionId) throw new Error("Invalid review transcript save");
+      signal.throwIfAborted();
+      const archive = reviewTranscriptPayload(frame);
+      await transcript.save(archive, signal);
+      signal.throwIfAborted();
+      await writeFrame(child.stdin, { kind: "review_transcript_saved" });
+      savedSessionId = archive.sessionId;
+      continue;
+    }
     if (frame.kind !== "model") {
+      if (transcript && frame.version === 1 && frame.ok === false && frame.kind === undefined) {
+        commandFailed = true;
+        result = "";
+        continue;
+      }
       if ((session && (!savedSessionId || frame.sessionId !== savedSessionId ||
           Object.hasOwn(frame, "reviewSession") || Object.hasOwn(frame, "bodyBase64"))) ||
           (typeof frame.kind === "string" && frame.kind.startsWith("review_session_"))) {
         throw new Error("Invalid review session result");
+      }
+      if ((transcript && (!savedSessionId || frame.sessionId !== savedSessionId)) ||
+          Object.hasOwn(frame, "reviewTranscript") || Object.hasOwn(frame, "transcript") ||
+          (typeof frame.kind === "string" && frame.kind.startsWith("review_transcript_"))) {
+        throw new Error("Invalid review transcript result");
       }
       result = JSON.stringify(frame);
       if (Buffer.byteLength(result) > outputLimit) throw new Error("Model pipe result exceeds its limit");
@@ -215,5 +272,5 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
     await writeFrame(child.stdin, { kind: "end" });
     if (response.status === 402) break;
   }
-  return { stdout: result ?? "" };
+  return { stdout: result ?? "", ...(commandFailed && { commandFailed: true }) };
 }

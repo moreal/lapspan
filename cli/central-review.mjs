@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { centralClient as client } from "../pi-runtime/central-client.mjs";
-import { reviewSnapshot } from "./review-snapshot.mjs";
+import { committedRevisionSnapshot } from "./review-snapshot.mjs";
 
 export const deviceReviewUsage = `  pika-pi device-review submit <project> <correctness|tests> <revision> <patch-path|-> <job-id>
   pika-pi device-review status <job-id>
   pika-pi device-review events <job-id> [after-cursor]
   pika-pi device-review cancel <job-id>`;
 
-export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>]
+export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path> | --patch-only=true]
   pika-pi review status <review-id>
   pika-pi review cancel <review-id>`;
 
@@ -24,6 +24,7 @@ export const workspaceUsage = `  pika-pi project list [after-id]
 const maxArtifact = 1024 * 1024;
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
 const centralIdentifier = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/;
+const fullRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
 export function reviewWorkflowOption(value) {
   if (value === undefined) return {};
@@ -50,11 +51,16 @@ async function readPatch(path) {
   return patch;
 }
 
-export async function reviewInput(request, project, revision, path, env) {
+export async function reviewInput(request, project, revision, path, { checkout, patchOnly } = {}) {
+  if (typeof project !== "string" || !centralIdentifier.test(project)) throw new Error("Expected a project identifier");
+  if (typeof revision !== "string" || !fullRevision.test(revision)) throw new Error("Expected a full Git revision");
+  if (checkout !== undefined && patchOnly) throw new Error("Choose --checkout=<path> or --patch-only=true.");
   const patch = await readPatch(path);
-  const snapshot = await reviewSnapshot(revision, env);
-  if (!snapshot) return { revision, patch };
-  if (!centralIdentifier.test(project)) throw new Error("Expected a project identifier");
+  if (patchOnly) return { revision, patch };
+  const snapshot = await committedRevisionSnapshot(checkout ?? process.cwd(), revision);
+  if (!snapshot) {
+    throw new Error("The review revision must be a local Git commit. Use --checkout=<path> to select its checkout or --patch-only=true for a patch-only review.");
+  }
   const sourceSnapshotSha256 = createHash("sha256").update(snapshot).digest("hex");
   const projectPath = `/v1/projects/${encodeURIComponent(project)}`;
   await request.putJsonBytes(`${projectPath}/review-snapshots/${sourceSnapshotSha256}`, snapshot);
@@ -65,7 +71,7 @@ export async function deviceReview([command, ...args], env = process.env) {
   if (command === "submit" && args.length === 5) {
     const [project, profile, revision, path, id] = args;
     if (!identifier.test(project) || !identifier.test(id) || !["correctness", "tests"].includes(profile) ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) {
+        !fullRevision.test(revision)) {
       throw new Error("Expected a project, review profile, full Git revision and job ID");
     }
     const patch = await readPatch(path);
@@ -101,21 +107,31 @@ export async function deviceReview([command, ...args], env = process.env) {
 
 export async function reviewWorkflow([command, ...args], env = process.env) {
   if (command === "submit") {
-    const workflowFlag = args.at(-1);
-    const workflow = workflowFlag?.startsWith("--workflow=")
-      ? reviewWorkflowOption(args.pop().slice("--workflow=".length))
-      : {};
-    const [project, revision, path, prompt, id, issueId] = args;
-    if ((args.length !== 5 && args.length !== 6) || !identifier.test(id) ||
+    const [project, revision, path, prompt, id, ...flags] = args;
+    const issueId = flags[0] !== undefined && !flags[0].startsWith("--") ? flags.shift() : undefined;
+    if (id === undefined || !identifier.test(id) ||
         (issueId !== undefined && !centralIdentifier.test(issueId))) throw new Error(reviewUsage);
+    let workflow, checkout, patchOnly;
+    for (const flag of flags) {
+      if (flag.startsWith("--workflow=") && workflow === undefined) {
+        const value = flag.slice("--workflow=".length);
+        workflow = reviewWorkflowOption(value).workflow;
+      } else if (flag.startsWith("--checkout=") && checkout === undefined && flag.slice("--checkout=".length).trim()) {
+        checkout = flag.slice("--checkout=".length);
+      } else if (flag === "--patch-only=true" && patchOnly === undefined) {
+        patchOnly = true;
+      } else {
+        throw new Error(reviewUsage);
+      }
+    }
     const { reviewSubmissionTrace } = await import("../pi-runtime/telemetry.ts");
     const trace = reviewSubmissionTrace(id, env);
     let outcome = "failed";
     try {
       const request = await client(env);
-      const input = await reviewInput(request, project, revision, path, env);
+      const input = await reviewInput(request, project, revision, path, { checkout, patchOnly });
       const submitted = await request("/v1/reviews", "POST",
-        { id, project, ...input, prompt, issueId, ...workflow }, trace.traceparent);
+        { id, project, ...input, prompt, issueId, workflow }, trace.traceparent);
       outcome = "succeeded";
       return submitted;
     } finally {

@@ -51,6 +51,11 @@ macOS. Profiles also advertise `model.broker` when configured and `limit.cpu`,
 A metered profile can enable `review.session` with `"reviewSession": true`.
 For a runtime that handles durable review waits, also set `"reviewWait": true`
 to advertise `review.wait`.
+A metered reviewer can set `"reviewTranscript": true` to advertise
+`review.transcript`. When Central requests that capability, the Device saves
+the user's instructions and the reviewer's plain-text replies for the active
+lease before reporting success. Tool activity remains in the review attempt
+metadata.
 
 Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
 additional runtime tools. In NixOS the array is

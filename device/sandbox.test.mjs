@@ -79,6 +79,16 @@ test("runtime checkpoint profiles opt in without sharing the model broker pipe",
   assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "runtime.checkpoint"]);
 });
 
+test("implementation group planning is advertised only by a metered profile", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  const argv = [defaultExecutable];
+  await writeFile(path, JSON.stringify({ orchestrator: { argv, implementationGroupPlan: true } }));
+  await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: orchestrator/);
+  await writeFile(path, JSON.stringify({ orchestrator: { argv, implementationGroupPlan: true, modelBroker: true } }));
+  const profile = (await loadProfiles(path, "darwin")).get("orchestrator");
+  assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "model.broker", "implementation.group.plan"]);
+});
+
 test("review session and wait capabilities require the model broker and count toward the capability budget", async (context) => {
   const path = join(await temporary(context), "profiles.json");
   const argv = [defaultExecutable];
@@ -106,6 +116,27 @@ test("review session and wait capabilities require the model broker and count to
   const profile = (await loadProfiles(path, "darwin")).get("orchestrator");
   assert.deepEqual(profileCapabilities(profile, "darwin"),
     ["sandbox.seatbelt", "model.broker", "review.session", "review.wait", ...capabilities]);
+});
+
+test("review transcript profiles require a metered reviewer and reserve room for their capability", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  const argv = [defaultExecutable];
+  for (const overrides of [
+    { reviewTranscript: true },
+    { modelBroker: true, reviewTranscript: 1 },
+    { modelBroker: true, reviewTranscript: true, reviewSession: true },
+  ]) {
+    await writeFile(path, JSON.stringify({ correctness: { argv, ...overrides } }));
+    await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: correctness/);
+  }
+  const capabilities = Array.from({ length: 30 }, (_, index) => `toolchain.${index}`);
+  const profile = { argv, modelBroker: true, reviewTranscript: true, capabilities };
+  await writeFile(path, JSON.stringify({ correctness: profile }));
+  await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile capabilities: correctness/);
+  capabilities.pop();
+  await writeFile(path, JSON.stringify({ correctness: profile }));
+  assert.deepEqual(profileCapabilities((await loadProfiles(path, "darwin")).get("correctness"), "darwin"),
+    ["sandbox.seatbelt", "model.broker", "review.transcript", ...capabilities]);
 });
 
 test("Device rejects profile commands that cannot be executed", async (context) => {

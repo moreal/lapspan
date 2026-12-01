@@ -120,7 +120,7 @@ async function validateProjectGit(cwd, signal, requireGit = false) {
     GIT_NO_LAZY_FETCH: "1",
     GIT_ALLOW_PROTOCOL: "",
   };
-  const options = { cwd, env, signal, requireGit };
+  const options = { cwd: await realpath(cwd), env, signal, requireGit };
   const [checkout, selectedDirectory, selectedCommon] = await Promise.all([
     probe(["--show-toplevel"], options),
     probe(["--absolute-git-dir"], options),

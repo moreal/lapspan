@@ -114,7 +114,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
       <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
       <Show when={review.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={review.data()}>{(current) => <>
-        <ReviewDetails review={current()} busy={busy()}
+        <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript}
           onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
           onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))} />
         <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -133,6 +133,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           const revision = data.get("revision");
           const prompt = data.get("prompt");
           const workflow = data.get("workflow");
+          const snapshot = data.get("sourceSnapshot");
           if (!(file instanceof File) || file.size === 0 || file.size > 512 * 1024 ||
               typeof revision !== "string" || typeof prompt !== "string") {
             throw new Error("Choose a Git patch of up to 512 KiB and enter a revision and instructions.");
@@ -140,13 +141,21 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           if (typeof workflow !== "string" || workflows.loading || !workflows()?.names?.includes(workflow)) {
             throw new Error("Choose an available review workflow.");
           }
+          const sourceSnapshotSha256 = typeof snapshot === "string" ? snapshot.trim() : "";
+          if (sourceSnapshotSha256 && !/^[a-f0-9]{64}$/.test(sourceSnapshotSha256)) {
+            throw new Error("Enter the 64-digit SHA-256 of a registered source snapshot.");
+          }
           const project = props.project;
           const issueId = props.issue;
           const outcome = prompt.trim();
           const criteria = reviewCriteria(data);
           const acceptance = criteria.length ? { criteria } : {};
           const patch = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-          const input = { revision: revision.trim(), patch, ...(workflow !== defaultWorkflow && { workflow }) };
+          const input = {
+            revision: revision.trim(), patch,
+            ...(workflow !== defaultWorkflow && { workflow }),
+            ...(sourceSnapshotSha256 && { sourceSnapshotSha256 }),
+          };
           const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input, ...acceptance });
           const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input, ...acceptance });
           task.acknowledge();
@@ -171,6 +180,8 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
         </Show>
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
         <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain" required /></label>
+        <label class="field">Registered source snapshot (SHA-256)<input name="sourceSnapshot" class="input"
+          pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false} /></label>
         <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required maxlength={8192} /></label>
         <ReviewCriteriaField disabled={busy()} />
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>

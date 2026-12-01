@@ -56,7 +56,7 @@ async function taskGroup(context, routes = {}) {
     return { stdout, stderr, status };
   }
 
-  return { run, requests };
+  return { run, requests, directory };
 }
 
 const group = {
@@ -87,16 +87,33 @@ test("group submit rejects ambiguous targets and local group actions before cont
     ["--target=one:issue-1", "--target=one:issue-2"],
     ["--target=one", "--target=two:"],
     ["--target=one:issue:extra", "--target=two"],
+    ["--targets=-"],
+    ["--targets=targets.json", "--target=one", "--target=two"],
+    ["--target=one", "--target=two", "--planning-project=other"],
     Array.from({ length: 9 }, (_, index) => `--target=project-${index}`),
   ];
   for (const targets of cases) {
     const result = await run(["submit", "-", "example", ...targets], "Shared outcome");
     assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, /targets|project identifier/);
+    assert.match(result.stderr, /targets|project identifier/i);
   }
   const local = await run(["status", "group-example"], "", false);
   assert.equal(local.status, 1, local.stderr);
   assert.deepEqual(requests, []);
+});
+
+test("Central group submit passes through project-specific instructions and dependencies", async (context) => {
+  const { run, requests, directory } = await taskGroup(context, { "POST /v1/task-groups": group });
+  const targetsPath = join(directory, "targets.json");
+  const targets = [
+    { project: "two", outcome: "Update consumer", criteria: ["Uses new schema"], dependsOn: ["one"] },
+    { project: "one", issueId: "issue-1", outcome: "Publish schema", constraints: ["Keep old clients working"] },
+  ];
+  await writeFile(targetsPath, JSON.stringify(targets));
+
+  const result = await run(["submit", "-", "example", `--targets=${targetsPath}`, "--planning-project=one"], "Shared outcome");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(requests[0].body, { requestId: "example", outcome: "Shared outcome", targets, planningProject: "one" });
 });
 
 test("Central group status and cancel report the aggregate and the child tasks", async (context) => {

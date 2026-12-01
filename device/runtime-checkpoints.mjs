@@ -11,6 +11,7 @@ const formatPattern = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const sha256Pattern = /^[0-9a-f]{64}$/;
 export const reviewSessionCapability = "review.session";
 export const reviewWaitCapability = "review.wait";
+export const reviewTranscriptCapability = "review.transcript";
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -116,6 +117,11 @@ export function reviewSessionClient(url, token, key) {
     },
     save: (snapshot, signal) => request("PUT", snapshot, signal),
   };
+}
+
+export function reviewTranscriptClient(url, token, key) {
+  const request = checkpointRequest(url, token, key, 204);
+  return { save: (archive, signal) => request("PUT", archive, signal) };
 }
 
 export async function exchangeCheckpointFrames(child, checkpoint, signal, outputLimit, onRecovered) {

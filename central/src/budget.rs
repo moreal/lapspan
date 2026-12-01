@@ -562,6 +562,14 @@ async fn device_reserve<Q: Queue>(
         reviews::review_job_run(&mut tx, &project, &owner.key.job)
             .await?
             .ok_or(ApiError::Unauthorized)?
+    } else if owner
+        .key
+        .job
+        .starts_with(crate::implementation_tasks::group_plan::JOB_PREFIX)
+    {
+        crate::implementation_tasks::group_plan::job_run(&mut tx, &project, &owner.key.job)
+            .await?
+            .ok_or(ApiError::Unauthorized)?
     } else {
         owner.key.job.clone()
     };
@@ -797,7 +805,17 @@ async fn device_settle<Q>(
     )
     .await?;
     if let Some(call) = call {
-        central.reviews.export_model_call(project, call, owner.key);
+        if owner
+            .key
+            .job
+            .starts_with(crate::implementation_tasks::group_plan::JOB_PREFIX)
+        {
+            crate::implementation_tasks::group_plan::export_model_call(
+                &central, project, call, owner.key,
+            );
+        } else {
+            central.reviews.export_model_call(project, call, owner.key);
+        }
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

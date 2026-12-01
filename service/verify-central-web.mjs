@@ -48,6 +48,7 @@ for (let attempt = 0; attempt < 100; attempt++) {
 }
 assert.equal(review.phase, "completed", JSON.stringify(review));
 assert.equal(review.issueId, first.id);
+assert.match(review.sourceSnapshotSha256, /^[0-9a-f]{64}$/);
 assert.deepEqual(review.criteria, criteria);
 assert.deepEqual(Object.keys(review.stages).sort(), ["correctness", "plan", "synthesis", "tests"]);
 assert.ok(review.findings.some(({ file, line, severity }) => file && line > 0 && severity === "warning"));

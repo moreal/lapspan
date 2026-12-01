@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub(super) mod attempts;
+mod dependencies;
+pub(crate) mod group_plan;
 pub(crate) mod groups;
 mod remote_reviews;
 pub(super) mod trace;
@@ -668,7 +670,14 @@ async fn poll<Q: Queue + Clone>(
          LEFT JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE project=$1 AND executor_id=$2 AND task.state IN ('queued','running','waiting')
              AND (execution_slot OR (dispatched AND (task.state='waiting' OR review.id IS NOT NULL))
-                  OR ($3 AND NOT dispatched))
+                  OR ($3 AND NOT dispatched AND NOT EXISTS (
+                      SELECT 1 FROM pika_implementation_task_dependencies dependency
+                      JOIN pika_implementation_tasks prerequisite
+                        ON prerequisite.group_id=dependency.group_id
+                        AND prerequisite.project=dependency.prerequisite_project
+                      WHERE dependency.group_id=task.group_id AND dependency.project=task.project
+                        AND prerequisite.state<>'succeeded'
+                  )))
          ORDER BY (action->>'kind' IS NOT DISTINCT FROM 'cancel') DESC, last_polled_at NULLS FIRST,
                   task.created_at, task.id
          LIMIT 8 FOR UPDATE OF task SKIP LOCKED",

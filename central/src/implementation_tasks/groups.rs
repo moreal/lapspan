@@ -9,11 +9,11 @@ use axum::{
 use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::types::Json as DbJson;
+use sqlx::{Postgres, Transaction, types::Json as DbJson};
 
 use super::{
-    GroupMembership, ImplementationRequest, cancel_in, cancellable, local_identifier, lock_task,
-    reply, submit_in, trace, validate_instructions,
+    GroupMembership, ImplementationRequest, cancel_in, cancellable, group_plan, local_identifier,
+    lock_task, reply, submit_in, trace, validate_instructions,
 };
 use crate::{ApiError, Central, Reply, WorkspaceAccess, check_identifier, reviews::TraceParent};
 
@@ -22,21 +22,31 @@ const MAX_TARGETS: usize = 8;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Request {
+pub(super) struct Request {
     request_id: String,
-    outcome: String,
-    targets: Vec<Target>,
+    pub(super) outcome: String,
+    pub(super) targets: Vec<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) planning_project: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Target {
-    project: String,
-    issue_id: Option<String>,
+pub(super) struct Target {
+    pub(super) project: String,
+    pub(super) issue_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) constraints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) depends_on: Vec<String>,
 }
 
 impl Request {
-    fn validate(&self, access: WorkspaceAccess) -> Result<(), ApiError> {
+    pub(super) fn validate(&self, access: WorkspaceAccess) -> Result<(), ApiError> {
         if !local_identifier(&self.request_id, 64) {
             return Err(ApiError::Invalid("invalid task group request identifier"));
         }
@@ -58,6 +68,49 @@ impl Request {
                 return Err(ApiError::Invalid(
                     "a task group must target distinct projects",
                 ));
+            }
+            validate_instructions(
+                target.outcome.as_deref().unwrap_or(&self.outcome),
+                &target.constraints,
+                &target.criteria,
+            )?;
+        }
+        for target in &self.targets {
+            let mut dependencies = BTreeSet::new();
+            for prerequisite in &target.depends_on {
+                if prerequisite == &target.project
+                    || !projects.contains(prerequisite)
+                    || !dependencies.insert(prerequisite)
+                {
+                    return Err(ApiError::Invalid(
+                        "a task can depend only on distinct other projects in its group",
+                    ));
+                }
+            }
+        }
+        if self
+            .planning_project
+            .as_ref()
+            .is_some_and(|project| !projects.contains(project))
+        {
+            return Err(ApiError::Invalid(
+                "the planner project must be one of the group targets",
+            ));
+        }
+        let mut ordered = BTreeSet::new();
+        while ordered.len() < projects.len() {
+            let count = ordered.len();
+            for target in &self.targets {
+                if target
+                    .depends_on
+                    .iter()
+                    .all(|project| ordered.contains(project))
+                {
+                    ordered.insert(&target.project);
+                }
+            }
+            if ordered.len() == count {
+                return Err(ApiError::Invalid("task group dependencies must be acyclic"));
             }
         }
         Ok(())
@@ -94,31 +147,27 @@ async fn submit<Q>(
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(trace_id) = trace_id {
-        for (position, target) in (0..).zip(request.targets) {
-            let request_id = sqlx::query_scalar::<_, String>(
-                "SELECT 'group-' || replace(gen_random_uuid()::text,'-','')",
-            )
-            .fetch_one(&mut *tx)
-            .await?;
-            submit_in(
+        if let Some(project) = request.planning_project.as_deref() {
+            group_plan::stage(
                 &central,
-                access,
-                ImplementationRequest {
-                    request_id,
-                    project: target.project,
-                    issue_id: target.issue_id,
-                    outcome: request.outcome.clone(),
-                    constraints: Vec::new(),
-                    criteria: Vec::new(),
-                    input_artifacts: Default::default(),
-                },
-                upstream.as_ref(),
-                Some(GroupMembership {
-                    id: &id,
-                    position,
-                    trace_id: &trace_id,
-                }),
                 &mut tx,
+                &id,
+                &trace_id,
+                upstream.as_ref(),
+                access,
+                project,
+                &request,
+            )
+            .await?;
+        } else {
+            create_children(
+                &central,
+                &mut tx,
+                &id,
+                &trace_id,
+                upstream.as_ref(),
+                access,
+                request,
             )
             .await?;
         }
@@ -139,6 +188,63 @@ async fn submit<Q>(
     }
     tx.commit().await?;
     reply(StatusCode::ACCEPTED, load(&central, access, &id).await?)
+}
+
+pub(super) async fn create_children<Q>(
+    central: &Central<Q>,
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    trace_id: &str,
+    upstream: Option<&TraceParent>,
+    access: WorkspaceAccess,
+    request: Request,
+) -> Result<(), ApiError> {
+    let mut projects = Vec::new();
+    let mut prerequisites = Vec::new();
+    for (position, target) in (0..).zip(request.targets) {
+        for prerequisite in target.depends_on {
+            projects.push(target.project.clone());
+            prerequisites.push(prerequisite);
+        }
+        let request_id = sqlx::query_scalar::<_, String>(
+            "SELECT 'group-' || replace(gen_random_uuid()::text,'-','')",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        submit_in(
+            central,
+            access,
+            ImplementationRequest {
+                request_id,
+                project: target.project,
+                issue_id: target.issue_id,
+                outcome: target.outcome.unwrap_or_else(|| request.outcome.clone()),
+                constraints: target.constraints,
+                criteria: target.criteria,
+                input_artifacts: Default::default(),
+            },
+            upstream,
+            Some(GroupMembership {
+                id,
+                position,
+                trace_id,
+            }),
+            tx,
+        )
+        .await?;
+    }
+    if !projects.is_empty() {
+        sqlx::query(
+            "INSERT INTO pika_implementation_task_dependencies(group_id,project,prerequisite_project)
+             SELECT $1,project,prerequisite FROM unnest($2::text[],$3::text[]) edge(project,prerequisite)",
+        )
+        .bind(id)
+        .bind(projects)
+        .bind(prerequisites)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 async fn load<Q>(
@@ -196,7 +302,7 @@ async fn events<Q>(
         return Err(ApiError::Invalid("expected a non-negative event cursor"));
     }
     let DbJson(page) = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT jsonb_build_object('state',state,'phase',state,'events',COALESCE((
+        "SELECT jsonb_build_object('state',state,'phase',document->>'phase','events',COALESCE((
             SELECT jsonb_agg(event || jsonb_build_object('cursor',cursor,'taskId',task_id,
                 'project',project,'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint) ORDER BY cursor)
             FROM (SELECT events.*,task.project FROM pika_implementation_tasks task
@@ -214,7 +320,7 @@ async fn events<Q>(
     reply(StatusCode::OK, page)
 }
 
-async fn cancel<Q>(
+async fn cancel<Q: Queue>(
     State(central): State<Central<Q>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -222,6 +328,11 @@ async fn cancel<Q>(
     let access = central.workspace_access(&headers)?;
     load(&central, access, &id).await?;
     let mut tx = central.reviews.pool().begin().await?;
+    if let Some(cancelled) = group_plan::cancel(&central, &mut tx, &id).await? {
+        tx.commit().await?;
+        cancelled.export(&central, &id).await;
+        return reply(StatusCode::ACCEPTED, load(&central, access, &id).await?);
+    }
     let ids = sqlx::query_scalar::<_, String>(
         "SELECT id FROM pika_implementation_tasks WHERE group_id=$1 ORDER BY id",
     )

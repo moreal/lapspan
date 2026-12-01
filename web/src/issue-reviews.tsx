@@ -1,8 +1,9 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { DataTable, StatusLabel } from "./data-table";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
+import { ReviewConversationPanel, type LoadReviewConversation, type ReviewAttemptRef, type ReviewConversation } from "./review-conversation";
 import { TaskAnswerForm } from "./task-answer-form";
 
 export const labels: Record<string, string> = {
@@ -80,6 +81,7 @@ interface ReviewAttempt {
   expires_at_ms?: number | null;
   resumed_at_ms?: number | null;
   cleanup_confirmed_at_ms?: number | null;
+  transcriptAvailable?: true;
 }
 
 interface ReviewStage {
@@ -145,9 +147,23 @@ function reviewAttempt(value: unknown): value is ReviewAttempt {
     (value.key.job === undefined || typeof value.key.job === "string") &&
     (value.key.generation === undefined || (typeof value.key.generation === "number" &&
       Number.isSafeInteger(value.key.generation) && value.key.generation > 0)) &&
+    (value.transcriptAvailable === undefined ||
+      (value.transcriptAvailable === true && value.key.generation !== undefined)) &&
     (value.state === undefined || typeof value.state === "string") &&
     timestamp(value.started_at_ms) && timestamp(value.finished_at_ms) && timestamp(value.expires_at_ms) &&
     timestamp(value.resumed_at_ms) && timestamp(value.cleanup_confirmed_at_ms);
+}
+
+export function reviewConversation(value: unknown): value is ReviewConversation {
+  const encoder = new TextEncoder();
+  return record(value) && typeof value.sessionId === "string" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value.sessionId) &&
+    record(value.transcript) && value.transcript.version === 1 && Array.isArray(value.transcript.messages) &&
+    (value.transcript.truncated === undefined || value.transcript.truncated === true) &&
+    value.transcript.messages.length > 0 && value.transcript.messages.length <= 256 &&
+    value.transcript.messages.every((message: unknown) =>
+      record(message) && (message.role === "user" || message.role === "assistant") &&
+      typeof message.text === "string" && message.text.length > 0 && encoder.encode(message.text).length <= 24 * 1024);
 }
 
 function stage(value: unknown): value is ReviewStage {
@@ -196,7 +212,9 @@ export function detail(value: unknown): value is ReviewDetail {
 }
 
 async function request(path: string, options?: RequestInit): Promise<unknown> {
-  const response = await fetch(path, { ...options, signal: AbortSignal.timeout(10_000) });
+  const timeout = AbortSignal.timeout(10_000);
+  const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const response = await fetch(path, { ...options, signal });
   const value: unknown = await response.json();
   if (!response.ok) throw new Error(record(value) && typeof value.error === "string"
     ? value.error : "Could not load Central reviews.");
@@ -218,6 +236,12 @@ export function IssueReviews(props: { issueId: string }) {
   const [requestId, setRequestId] = createSignal<string>();
   const [actionError, setActionError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const loadTranscript: LoadReviewConversation = async (id, { stage, generation }, signal) => {
+    const path = `${base()}/${encodeURIComponent(id)}/transcripts/${encodeURIComponent(stage)}/${generation}`;
+    const value = await request(path, { cache: "no-store", signal });
+    if (!reviewConversation(value)) throw new Error("Central returned an unexpected review conversation.");
+    return value;
+  };
   const [history, { refetch: refreshHistory }] = createResource(base, async (path) => {
     try {
       const value = await request(path);
@@ -349,7 +373,7 @@ export function IssueReviews(props: { issueId: string }) {
           <Show when={selectedReview()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
           <Show when={selectedReview()?.review}>{(current) =>
             <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void cancel(id)}
-              onAnswer={(id, questionId, response) => void answer(id, questionId, response)} />
+              onAnswer={(id, questionId, response) => void answer(id, questionId, response)} loadTranscript={loadTranscript} />
           }</Show>
         </Show>
       </section>
@@ -386,16 +410,23 @@ function reviewStateLabel(state: string) {
   return Object.hasOwn(labels, state) ? labels[state] : state;
 }
 
-function ReviewAttemptHistory(props: { review: ReviewDetail }) {
+function ReviewAttemptHistory(props: { reviewId: string; review: ReviewDetail; loadTranscript?: LoadReviewConversation }) {
+  const conversationId = createUniqueId();
+  let summaryElement: HTMLElement | undefined;
+  const [selected, setSelected] = createSignal<{ attempt: ReviewAttemptRef; opener: HTMLButtonElement }>();
   const attempts = () => [...new Set([
     ...(props.review.stageOrder ?? defaultStageOrder), ...Object.keys(props.review.stages),
   ])].flatMap(stage => reviewStage(props.review, stage)?.attempts.map(attempt => ({ stage, attempt })) ?? []);
   return (
     <Show when={attempts().length}>
-      <details class="review-attempt-history">
-        <summary>Attempt history ({attempts().length})</summary>
+      <details class="review-attempt-history" onToggle={(event) => {
+        if (!event.currentTarget.open) setSelected(undefined);
+      }}>
+        <summary ref={summaryElement}>Attempt history ({attempts().length})</summary>
         <DataTable label="Review attempt history" columns={attemptColumns}>
           <For each={attempts()}>{({ stage, attempt }) => {
+            const generation = attempt.transcriptAvailable && props.loadTranscript ? attempt.key.generation : undefined;
+            const expanded = () => selected()?.attempt.stage === stage && selected()?.attempt.generation === generation;
             const times = [
               { label: "Started", value: attempt.started_at_ms },
               { label: "Lease deadline", value: attempt.expires_at_ms },
@@ -408,6 +439,14 @@ function ReviewAttemptHistory(props: { review: ReviewDetail }) {
               <th scope="row">
                 <span>{attempt.key.generation == null ? "—" : `#${attempt.key.generation}`}</span>
                 <Show when={attempt.key.job}>{(job) => <code class="review-attempt-job">{job()}</code>}</Show>
+                <Show when={generation}>{(available) =>
+                  <button type="button" aria-expanded={expanded()} aria-controls={expanded() ? conversationId : undefined}
+                    aria-label={`Conversation for ${reviewStageLabel(stage)} attempt #${available()}`}
+                    onClick={(event) => {
+                      if (expanded()) setSelected(undefined);
+                      else setSelected({ attempt: { stage, generation: available() }, opener: event.currentTarget });
+                    }}>Conversation</button>
+                }</Show>
               </th>
               <td><Show when={attempt.state} fallback="—">{(state) =>
                 <StatusLabel phase={state()} label={reviewStateLabel(state())} />
@@ -424,6 +463,18 @@ function ReviewAttemptHistory(props: { review: ReviewDetail }) {
             </tr>;
           }}</For>
         </DataTable>
+        <Show when={props.loadTranscript}>{(load) =>
+          <Show when={selected()} keyed>{({ attempt, opener }) =>
+            <ReviewConversationPanel id={conversationId}
+              heading={`Conversation · ${reviewStageLabel(attempt.stage)} attempt #${attempt.generation}`}
+              load={(signal) => load()(props.reviewId, attempt, signal)}
+              close={() => {
+                setSelected(undefined);
+                if (opener.isConnected) opener.focus();
+                else summaryElement?.focus();
+              }} />
+          }</Show>
+        }</Show>
       </details>
     </Show>
   );
@@ -455,6 +506,7 @@ export function ReviewDetails(props: {
   busy: boolean;
   onCancel: (id: string) => void;
   onAnswer: (id: string, questionId: string, answer: string) => void;
+  loadTranscript?: LoadReviewConversation;
 }) {
   const current = () => props.review;
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
@@ -496,7 +548,9 @@ export function ReviewDetails(props: {
           </li>;
         }}</For>
       </ul>
-      <ReviewAttemptHistory review={current()} />
+      <Show when={current().id} keyed>{(reviewId) =>
+        <ReviewAttemptHistory reviewId={reviewId} review={current()} loadTranscript={props.loadTranscript} />
+      }</Show>
       <Show when={current().id} keyed>{(reviewId) =>
         <Show when={current().phase === "waiting" && current().question?.id} keyed>{(questionId) => <>
           <h4 class="central-copy">{current().question?.question}</h4>

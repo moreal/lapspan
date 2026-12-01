@@ -2,7 +2,12 @@ use super::{Cancellation, Outcome, digest, operator, project_key, root, string};
 use crate::cancellation::{OutputLimitExceeded, WorkerExit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{env, path::PathBuf, process::Command, time::Duration};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 
 const SNAPSHOT_LIMIT: usize = 32 * 1024 * 1024;
 const CONTEXT_LIMIT: usize = 64 * 1024;
@@ -98,32 +103,53 @@ impl Receipt {
 }
 
 pub(super) fn executable() -> Outcome<PathBuf> {
-    let executable = env::var_os("PIKA_REVIEW_SNAPSHOT_EXECUTABLE")
-        .map(PathBuf::from)
-        .ok_or("Remote review requires PIKA_REVIEW_SNAPSHOT_EXECUTABLE.")?;
+    configured_executable()?
+        .ok_or_else(|| "Remote review requires PIKA_REVIEW_SNAPSHOT_EXECUTABLE.".into())
+}
+
+pub(crate) fn configured_executable() -> Outcome<Option<PathBuf>> {
+    let Some(executable) = env::var_os("PIKA_REVIEW_SNAPSHOT_EXECUTABLE").map(PathBuf::from) else {
+        return Ok(None);
+    };
     if !executable.is_absolute() || !executable.is_file() {
         return Err(
             "PIKA_REVIEW_SNAPSHOT_EXECUTABLE must name an absolute executable path.".into(),
         );
     }
-    Ok(executable)
+    Ok(Some(executable))
+}
+
+pub(crate) fn is_full_revision(revision: &str) -> bool {
+    matches!(revision.len(), 40 | 64)
+        && revision
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn snapshot(run: &Value, cancellation: &Cancellation) -> Outcome<String> {
     let workspace = root()?;
     let revision = string(run, "revision")?;
-    if !matches!(revision.len(), 40 | 64)
-        || !revision
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    if !is_full_revision(&revision)
         || run["projectKey"] != project_key(&workspace)?
         || run["patchSha256"] != digest(&string(run, "resultDiff")?)
         || !operator::saved_swarm(run)?.is_some_and(|plan| plan.remote_review)
     {
         return Err("The requested snapshot does not match the saved candidate.".into());
     }
-    let mut process = Command::new(executable()?);
-    process.arg(&workspace).arg(&revision);
+    export_workspace(&executable()?, &workspace, &revision, cancellation)
+}
+
+pub(crate) fn export_workspace(
+    executable: &Path,
+    workspace: &Path,
+    revision: &str,
+    cancellation: &Cancellation,
+) -> Outcome<String> {
+    if !is_full_revision(revision) {
+        return Err(RevisionUnavailable.into());
+    }
+    let mut process = Command::new(executable);
+    process.arg(workspace).arg(revision);
     let snapshot = cancellation
         .bounded_output(process, SNAPSHOT_LIMIT, Duration::from_secs(30))
         .map_err(|error| {

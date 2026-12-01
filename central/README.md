@@ -173,9 +173,13 @@ The event feed records workflow phase changes with persistent cursors. Task
 detail includes individual worker attempts, findings, source references, and
 the trace ID. During planning, use the planner attempt to see lease activity.
 
-An optional `sourceSnapshotSha256` binds a review request to a previously
-uploaded snapshot for its project and Git revision. Central attaches the
-snapshot to each reviewer job and verifies the digest in its result.
+`sourceSnapshotSha256` binds a review request to a previously uploaded
+snapshot for its project and Git revision. Central attaches the snapshot to
+each reviewer job and verifies the digest in its result.
+
+The CLI submits that snapshot by default. Run from the Git checkout containing
+the revision or provide `--checkout=<path>`. Use `--patch-only=true` for reviews
+where only the patch is available.
 
 A source manifest contains `version` (1), `revision` (the full Git commit
 ID), and `files`. Each entry has a repository-relative UTF-8 `path` and a Git
@@ -292,6 +296,26 @@ reports the final state after cleanup. Local-only implementation tasks and
 Device reviews have separate execution limits. Answer Central tasks through
 Central so their execution can wait for a slot.
 
+### Project task groups
+
+Submit two to eight distinct projects through `/v1/task-groups` or the
+workspace's task groups screen. Each target can supply its own outcome,
+constraints, acceptance criteria, and `dependsOn` project IDs. Central
+dispatches a target after every prerequisite succeeds. Independent targets
+share the normal execution limits. A failed or cancelled prerequisite closes
+its undispatched dependants and records their terminal events.
+
+Set `planningProject` to an explicitly listed project to let the Pi planner
+create a plan. A Device with `implementation.group.plan` must have an
+orchestrator lease for that project. The planner receives the group outcome,
+approved target IDs, and instructions supplied in the request. Central
+validates the plan and publishes the child tasks in one transaction. A failed
+or cancelled planner produces no child tasks.
+
+The CLI accepts repeatable `--target=<project[:issue]>` values or a JSON array
+of targets from `--targets=<path>`. Add `--planning-project=<project>` to use
+the Pi planner.
+
 ## Workflow traces
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`
@@ -336,6 +360,16 @@ streams go through a fresh provider call on the next attempt.
 Reassignment starts a new sandbox and replays matching responses in call
 order. The new attempt's `pika.model.recovery` span links to the producing
 attempts without exporting request or response content.
+
+## Reviewer conversations
+
+Set `recordWorkerTranscripts = true` in the workflow catalog to archive the
+plain-text conversation of a reviewer whose report is accepted. Matching
+Device profiles advertise `review.transcript`. Open the conversation from
+the review attempt history. The separately authorized response is scoped
+to the review, worker slot, and generation. Issue-linked operators and
+administrators can access it. Tool payloads and hidden reasoning stay out
+of the archive. Trace exports carry only timing, state, role, and identifiers.
 
 ## Device runtime checkpoints
 

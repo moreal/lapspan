@@ -60,6 +60,17 @@ def next_call(payload):
     history = [text(message) for message in messages[:user_index] if message["role"] == "assistant"]
     results = [text(message) for message in messages[user_index + 1:] if message["role"] == "tool"]
     step = len(results)
+    if "plan_group" in tools:
+        assert "Publish a schema and update its consumer." in user
+        assert all(project in user for project in ("consumer", "fixture"))
+        assert "Maintain existing schema compatibility." in user
+        if step == 0:
+            return "plan_group", {"targets": [
+                {"project": "consumer", "outcome": "Update the schema consumer.", "dependsOn": ["fixture"]},
+                {"project": "fixture", "outcome": "Publish the compatible schema."},
+            ]}
+        assert step == 1
+        return "Project plan recorded."
     if "swarm" in tools:
         assert user.startswith("Review pika-pi patch admission.") and step <= 1
         if "Operator clarifications for this review" not in user:

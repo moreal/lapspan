@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { text } from "node:stream/consumers";
 import { runDeviceReview, runDeviceReviewLead } from "@runtime@/device-review.ts";
+import { runDeviceGroupPlan } from "@runtime@/group-plan.ts";
 import { parseRequest, runSession } from "@runtime@/runtime.ts";
 import { openModelPipe } from "@runtime@/model-pipe.mjs";
 
@@ -35,6 +36,10 @@ async function main() {
     const sourceSnapshot = process.env.PIKA_SANDBOX_SOURCE_SNAPSHOT;
     const pipe = artifactPath === "--model-broker" ? await openModelPipe() : undefined;
     try {
+      if (role === "orchestrator" && JSON.parse(artifact)?.command === "implementation-group-plan") {
+        if (sourceSnapshot !== undefined) throw new Error("Device group planning accepts no source snapshot");
+        return await runDeviceGroupPlan(artifact, { sdkDir, modelPipe: pipe });
+      }
       return await (role === "orchestrator"
         ? runDeviceReviewLead(artifact, sdkDir, pipe, sourceSnapshot)
         : runDeviceReview(artifact, profile, sdkDir, pipe, sourceSnapshot));

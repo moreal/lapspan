@@ -5,7 +5,8 @@ import {
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
 import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
-import { detail, isReviewIdentifier, isTaskQuestion, record, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
+import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
+import type { LoadReviewConversation } from "./review-conversation";
 
 export interface Project { id: string; name: string }
 interface DeviceWorker {
@@ -39,7 +40,7 @@ interface TaskSubmission {
   outcome: string;
 }
 interface ReviewTaskRequest extends TaskSubmission {
-  review: { revision: string; patch: string; workflow?: string };
+  review: { revision: string; patch: string; workflow?: string; sourceSnapshotSha256?: string };
   criteria?: string[];
 }
 interface ImplementationTaskRequest extends TaskSubmission {
@@ -60,21 +61,43 @@ export interface ImplementationTask {
   budgetHold?: BudgetHold | null;
 }
 
-interface TaskGroupTarget extends Pick<ImplementationTask, "id" | "phase" | "state" | "cancelRequested"> {
+interface TaskGroupTarget extends Pick<ImplementationTask, "phase" | "state" | "cancelRequested"> {
+  id: string | null;
   project: string;
   issueId: string | null;
+  outcome?: string;
+  constraints?: string[];
+  criteria?: string[];
+  dependsOn?: string[];
+}
+
+const planningStates = ["pending", "applied", "failed", "cancelled"] as const;
+
+interface TaskGroupPlanning {
+  project: string;
+  state: (typeof planningStates)[number];
+  error?: string | null;
 }
 
 export interface TaskGroup extends Pick<ImplementationTask, "id" | "outcome" | "phase" | "state" | "cancelRequested"> {
   kind: "implementation-group";
   targets: TaskGroupTarget[];
   cancellable: boolean;
+  planning?: TaskGroupPlanning;
+}
+
+export interface TaskGroupTargetRequest extends Pick<TaskSubmission, "project" | "issueId"> {
+  outcome?: string;
+  constraints?: string[];
+  criteria?: string[];
+  dependsOn?: string[];
 }
 
 interface TaskGroupRequest {
   requestId: string;
   outcome: string;
-  targets: { project: string; issueId: string }[];
+  targets: TaskGroupTargetRequest[];
+  planningProject?: string;
 }
 
 const implementationRoles = ["operator", "implementation", "correctness", "tests"] as const;
@@ -175,15 +198,25 @@ const isImplementationTask = (value: unknown): value is ImplementationTask =>
   (value.budgetHold == null || (value.state === "waiting" && value.question == null && isBudgetHold(value.budgetHold)));
 
 const isTaskGroupTarget = (value: unknown): value is TaskGroupTarget =>
-  record(value) && typeof value.id === "string" && typeof value.project === "string" &&
+  record(value) && (typeof value.id === "string" || value.id === null) && typeof value.project === "string" &&
   (typeof value.issueId === "string" || value.issueId === null) && typeof value.phase === "string" &&
+  (value.outcome === undefined || typeof value.outcome === "string") &&
+  (value.constraints === undefined || (Array.isArray(value.constraints) && value.constraints.every((entry) => typeof entry === "string"))) &&
+  (value.criteria === undefined || (Array.isArray(value.criteria) && value.criteria.every((entry) => typeof entry === "string"))) &&
+  (value.dependsOn === undefined || (Array.isArray(value.dependsOn) && value.dependsOn.every(isReviewIdentifier))) &&
   taskStates.some((state) => state === value.state) && (value.cancelRequested == null || typeof value.cancelRequested === "boolean");
+
+const isTaskGroupPlanning = (value: unknown): value is TaskGroupPlanning =>
+  record(value) && isReviewIdentifier(value.project) && planningStates.some((state) => state === value.state) &&
+  (value.error == null || typeof value.error === "string");
 
 const isTaskGroup = (value: unknown): value is TaskGroup =>
   record(value) && value.kind === "implementation-group" && typeof value.id === "string" &&
   typeof value.outcome === "string" && typeof value.phase === "string" && typeof value.cancellable === "boolean" &&
   taskStates.some((state) => state === value.state) && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
-  Array.isArray(value.targets) && value.targets.length >= 2 && value.targets.length <= 8 && value.targets.every(isTaskGroupTarget);
+  (value.planning === undefined || isTaskGroupPlanning(value.planning)) &&
+  Array.isArray(value.targets) && value.targets.length >= 2 && value.targets.length <= 8 &&
+  value.targets.every(isTaskGroupTarget);
 
 const isTaskVerification = (value: unknown): value is VerificationReport =>
   record(value) && Array.isArray(value.requiredChecks) && value.requiredChecks.every((check) => typeof check === "string") &&
@@ -355,6 +388,8 @@ export function centralClient(token: string) {
   const taskGroupsPath = "/v1/task-groups";
   const taskGroupPath = (id: string) => `${taskGroupsPath}/${encodeURIComponent(id)}`;
   const after = (id?: string | number) => id === undefined ? "" : `?after=${encodeURIComponent(id)}`;
+  const reviewTranscript: LoadReviewConversation = async (id, { stage, generation }, signal) =>
+    decode(await request(`/v1/reviews/${encodeURIComponent(id)}/transcripts/${encodeURIComponent(stage)}/${generation}`, "GET", undefined, signal), reviewConversation);
 
   async function taskPage<T>(kind: "implementation" | "review", project: string, issue: string,
     check: (value: unknown) => value is T, cursor?: string): Promise<TaskPage<T>> {
@@ -401,6 +436,7 @@ export function centralClient(token: string) {
     answerReview: async (id: string, questionId: string, answer: string) =>
       decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), detail),
     cancelReview: async (id: string) => decode(await request(`${taskPath(id)}/cancel`, "POST"), detail),
+    reviewTranscript,
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
     verificationArtifact: async (id: string, artifact: VerificationArtifactReference, signal: AbortSignal) => {

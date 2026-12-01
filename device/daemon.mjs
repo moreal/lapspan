@@ -8,7 +8,7 @@ import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
 import { createSandbox, loadProfiles, profileCapabilities, validCapabilities } from "./sandbox.mjs";
 import { loadModelBroker } from "./model-broker.mjs";
-import { reviewSessionCapability, reviewSessionClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
+import { reviewSessionCapability, reviewSessionClient, reviewTranscriptCapability, reviewTranscriptClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
@@ -209,6 +209,10 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
         if (assignment.job.required_capabilities?.includes(reviewSessionCapability)) {
           if (!model || !sandbox.profile.reviewSession) throw new Error("Device profile cannot resume a review session");
           model = { ...model, reviewSession: reviewSessionClient(new URL(endpoint + "review-sessions", config.url), token, key) };
+        }
+        if (assignment.job.required_capabilities?.includes(reviewTranscriptCapability)) {
+          if (!model || !sandbox.profile.reviewTranscript) throw new Error("Device profile cannot record a review transcript");
+          model = { ...model, reviewTranscript: reviewTranscriptClient(new URL(endpoint + "review-transcripts", config.url), token, key) };
         }
         if (sandbox.profile.runtimeCheckpoint && assignment.job.required_capabilities?.includes("runtime.checkpoint")) {
           checkpoint = runtimeCheckpointClient(new URL(endpoint + "runtime-checkpoints", config.url), token, key);

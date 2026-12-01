@@ -1145,6 +1145,10 @@ fn router(web: Arc<Web>) -> Router {
             "/api/issues/{issue}/central-reviews/{id}/answer",
             post(central::answer),
         )
+        .route(
+            "/api/issues/{issue}/central-reviews/{id}/transcripts/{stage}/{generation}",
+            get(central::transcript),
+        )
         .route("/api/run-cancellations/{id}", post(cancel_run))
         .route("/api/run-answers/{id}", post(answer_run))
         .route("/api/run-events/{id}", get(run_events))

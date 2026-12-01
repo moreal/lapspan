@@ -5875,6 +5875,660 @@ async fn task_group_submits_atomically_and_replays_scoped_child_events() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_restart() {
+    const GROUPS: &str = "/v1/task-groups";
+    const PROJECTS: [(&str, &str); 4] = [
+        ("dependency-release", GRANT),
+        ("dependency-api", DEVICE),
+        ("dependency-worker", OTHER),
+        ("dependency-schema", REPLACEMENT),
+    ];
+    let executor = json!({"executorId":"solver","localInstance":"1".repeat(32)});
+    let assignments = async |app: &Router, target: usize| {
+        let (project, token) = PROJECTS[target];
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            executor.clone(),
+            StatusCode::OK,
+        )
+        .await["tasks"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let observe = async |app: &Router,
+                         group: &Value,
+                         target: usize,
+                         after: i64,
+                         observation: Value,
+                         status: StatusCode| {
+        let (project, token) = PROJECTS[target];
+        let id = group["targets"][target]["id"].as_str().unwrap();
+        let mut body = executor.clone();
+        let mut event = observation.clone();
+        event["cursor"] = json!(after + 1);
+        body["after"] = json!(after);
+        body["events"] = json!([event]);
+        body["observation"] = observation;
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/{project}/{id}/sync"),
+            token,
+            body,
+            status,
+        )
+        .await;
+    };
+    let committed = || {
+        json!({
+            "phase":"completed","state":"succeeded","commitSha":"d".repeat(40),
+        })
+    };
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = Value::Object(
+        PROJECTS
+            .into_iter()
+            .map(|(project, token)| {
+                (
+                    project.to_owned(),
+                    json!({"executorId":"solver","token":token}),
+                )
+            })
+            .collect(),
+    )
+    .to_string();
+    let connect = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .with_implementation_concurrency(2)
+            .unwrap()
+    };
+    let service = connect().await;
+    let app = service.router();
+    for (project, _) in PROJECTS {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let request = json!({
+        "requestId":"dependency-order",
+        "outcome":"Roll out the next schema version.",
+        "targets":[
+            {"project":PROJECTS[0].0,"dependsOn":[PROJECTS[1].0,PROJECTS[2].0]},
+            {"project":PROJECTS[1].0,"outcome":"Expose the versioned endpoint.","dependsOn":[PROJECTS[3].0]},
+            {"project":PROJECTS[2].0,"outcome":"Update consumer decoding.","dependsOn":[PROJECTS[3].0]},
+            {"project":PROJECTS[3].0,"outcome":"Publish the versioned schema.",
+             "constraints":["Retain the previous version."],"criteria":["Both versions validate."]},
+        ],
+    });
+    let path = format!("{GROUPS}/group-dependency-order");
+    for (target, dependencies) in [
+        (3, json!([PROJECTS[0].0])),
+        (1, json!(["outside-group"])),
+        (2, json!([PROJECTS[2].0])),
+        (0, json!([PROJECTS[1].0, PROJECTS[1].0])),
+    ] {
+        let mut invalid = request.clone();
+        invalid["targets"][target]["dependsOn"] = dependencies;
+        call(
+            &app,
+            "POST",
+            GROUPS,
+            ADMIN,
+            invalid,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        call(
+            &app,
+            "GET",
+            &path,
+            ADMIN,
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+    let group = call(
+        &app,
+        "POST",
+        GROUPS,
+        ADMIN,
+        request.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(group["targets"][0]["outcome"], request["outcome"]);
+    for target in 0..PROJECTS.len() {
+        assert_eq!(group["targets"][target]["project"], PROJECTS[target].0);
+        if target > 0 {
+            assert_eq!(
+                group["targets"][target]["outcome"],
+                request["targets"][target]["outcome"]
+            );
+        }
+    }
+    assert_eq!(
+        group["targets"][0]["dependsOn"],
+        request["targets"][0]["dependsOn"]
+    );
+    assert_eq!(group["targets"][3]["dependsOn"], json!([]));
+    for target in 0..3 {
+        assert!(assignments(&app, target).await.is_empty());
+    }
+    let schema = assignments(&app, 3).await;
+    assert_eq!(schema.len(), 1);
+    assert_eq!(schema[0]["id"], group["targets"][3]["id"]);
+    for field in ["outcome", "constraints", "criteria"] {
+        assert_eq!(
+            schema[0]["localRequest"][field],
+            request["targets"][3][field]
+        );
+    }
+    observe(
+        &app,
+        &group,
+        3,
+        0,
+        json!({"phase":"delegated","state":"running"}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    observe(
+        &app,
+        &group,
+        3,
+        1,
+        json!({"phase":"completed","state":"succeeded"}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    drop(app);
+    drop(service);
+    let service = connect().await;
+    let app = service.router();
+    assert!(assignments(&app, 1).await.is_empty());
+    assert!(assignments(&app, 2).await.is_empty());
+    let mut changed = request.clone();
+    changed["targets"][0]["dependsOn"] = json!([PROJECTS[2].0]);
+    call(&app, "POST", GROUPS, ADMIN, changed, StatusCode::CONFLICT).await;
+    observe(&app, &group, 3, 1, committed(), StatusCode::NO_CONTENT).await;
+    let (api, worker) = tokio::join!(assignments(&app, 1), assignments(&app, 2));
+    for (branch, assignment) in [(1, api), (2, worker)] {
+        assert_eq!(assignment.len(), 1);
+        assert_eq!(assignment[0]["id"], group["targets"][branch]["id"]);
+        assert_eq!(
+            assignment[0]["localRequest"]["outcome"],
+            request["targets"][branch]["outcome"]
+        );
+    }
+    observe(&app, &group, 1, 0, committed(), StatusCode::NO_CONTENT).await;
+    assert!(assignments(&app, 0).await.is_empty());
+    observe(&app, &group, 2, 0, committed(), StatusCode::NO_CONTENT).await;
+    let release = assignments(&app, 0).await;
+    assert_eq!(release.len(), 1);
+    assert_eq!(release[0]["id"], group["targets"][0]["id"]);
+    observe(&app, &group, 0, 0, committed(), StatusCode::NO_CONTENT).await;
+    assert_eq!(
+        call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await["state"],
+        "succeeded"
+    );
+
+    let mut failure_request = request;
+    failure_request["requestId"] = json!("dependency-failure");
+    let failed = call(
+        &app,
+        "POST",
+        GROUPS,
+        ADMIN,
+        failure_request,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(
+        assignments(&app, 3).await[0]["id"],
+        failed["targets"][3]["id"]
+    );
+    observe(
+        &app,
+        &failed,
+        3,
+        0,
+        json!({"phase":"failed","state":"failed","error":"Schema verification failed."}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    drop(app);
+    drop(service);
+    let service = connect().await;
+    let app = service.router();
+    for target in 0..3 {
+        assert!(assignments(&app, target).await.is_empty());
+    }
+    for _ in 0..PROJECTS.len() {
+        service.advance_implementation_dependencies().await.unwrap();
+    }
+    let path = format!("{GROUPS}/group-dependency-failure");
+    let group = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(group["state"], "failed");
+    let events = call(
+        &app,
+        "GET",
+        &format!("{path}/events"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    for target in 0..3 {
+        assert!(assignments(&app, target).await.is_empty());
+        assert_eq!(group["targets"][target]["state"], "failed");
+        let id = group["targets"][target]["id"].as_str().unwrap();
+        let group_events = events["events"].as_array().unwrap();
+        let terminal_events = group_events
+            .iter()
+            .filter(|event| event["taskId"] == id && event["state"] == "failed")
+            .count();
+        assert_eq!(terminal_events, 1);
+        let task = call(
+            &app,
+            "GET",
+            &format!("/v1/tasks/{id}"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(task["error"], "A prerequisite task did not succeed.");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    const GROUPS: &str = "/v1/task-groups";
+    const API: &str = "planner-api";
+    const WEB: &str = "planner-web";
+    const DB: &str = "planner-db";
+    const FOREIGN: &str = "planner-foreign";
+    const PLAN_CAPABILITIES: [&str; 2] = ["implementation.group.plan", "model.broker"];
+    const EXPLICIT_OUTCOME: &str = "Keep existing integrations working.";
+    const RETAINED_CONSTRAINT: &str = "Retain support for the current protocol.";
+    const RETAINED_CRITERION: &str = "Existing clients continue to pass.";
+    const SOURCE_MARKER: &str = "unshared planning issue description";
+    const DEVICE_ID: &str = "group-planner";
+    const FOREIGN_DEVICE_ID: &str = "foreign-group-planner";
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-group-planner-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("central.html"), "<title>Task groups</title>").unwrap();
+    let config = json!({
+        API:{"executorId":"solver","token":GRANT},
+        WEB:{"executorId":"solver","token":REPLACEMENT},
+        DB:{"executorId":"solver","token":"f".repeat(64)},
+    })
+    .to_string();
+    let connect = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_workspace_ui(&assets, OTHER)
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+    };
+    let service = connect().await;
+    let app = service.router();
+    for (project, issue) in [
+        (API, "api-issue"),
+        (WEB, "web-issue"),
+        (DB, "db-issue"),
+        (FOREIGN, "foreign-issue"),
+    ] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}/issues/{issue}"),
+            ADMIN,
+            json!({"title":issue,"description":SOURCE_MARKER,"criteria":""}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    for (device, project, token, enrollment) in [
+        (DEVICE_ID, API, DEVICE, "1".repeat(64)),
+        (FOREIGN_DEVICE_ID, FOREIGN, &"2".repeat(64), "3".repeat(64)),
+    ] {
+        call(
+            &app, "PUT", &format!("/v1/admin/devices/{device}"), ADMIN,
+            json!({"enrollment_token":enrollment,"projects":[project],"profiles":["orchestrator"],"capacity":1}),
+            StatusCode::CREATED,
+        ).await;
+        call(
+            &app,
+            "POST",
+            &format!("/v1/devices/{device}/enroll"),
+            &enrollment,
+            json!({"credential":token}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let submit = async |app: &Router, request: Value, status| {
+        call(app, "POST", GROUPS, OTHER, request, status).await
+    };
+    let claim = async |app: &Router, device: &str, token: &str, capabilities: &[&str], status| {
+        call(
+            app,
+            "POST",
+            &format!("/v1/devices/{device}/claim"),
+            token,
+            json!({"worker":"planner","profiles":["orchestrator"],"capacity":1,
+                "profile_capabilities":{"orchestrator":capabilities}}),
+            status,
+        )
+        .await
+    };
+    let finish = async |app: &Router, lease: &Value, plan: Value, status| {
+        call(
+            app,
+            "POST",
+            &format!("/v1/devices/{DEVICE_ID}/complete"),
+            DEVICE,
+            json!({"key":lease["key"],"result":{"state":"succeeded","output":{
+                "artifactSha256":lease["job"]["input"]["artifact"]["sha256"],"plan":plan,
+            }}}),
+            status,
+        )
+        .await;
+    };
+    let group_status = async |app: &Router, id: &str| {
+        call(
+            app,
+            "GET",
+            &format!("{GROUPS}/{id}"),
+            OTHER,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let poll = async |app: &Router, project: &str, token: &str| {
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            json!({"executorId":"solver","localInstance":"5".repeat(32)}),
+            StatusCode::OK,
+        )
+        .await["tasks"]
+            .clone()
+    };
+    let no_children = |group: &Value| {
+        assert_eq!(group["targets"].as_array().unwrap().len(), 3);
+        assert!(
+            group["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|target| target["id"].is_null()),
+            "{group}"
+        );
+    };
+
+    let request = json!({
+        "requestId":"planner-success",
+        "outcome":"Change the wire contract across all three projects.",
+        "planningProject":API,
+        "targets":[
+            {"project":API,"issueId":"api-issue","outcome":EXPLICIT_OUTCOME,
+             "constraints":[RETAINED_CONSTRAINT],"criteria":[RETAINED_CRITERION]},
+            {"project":WEB,"issueId":"web-issue","dependsOn":[API]},
+            {"project":DB,"issueId":"db-issue"},
+        ],
+    });
+    let mut wrong_project = request.clone();
+    wrong_project["planningProject"] = json!(FOREIGN);
+    submit(&app, wrong_project, StatusCode::BAD_REQUEST).await;
+    let mut wrong_issue = request.clone();
+    wrong_issue["targets"][1]["issueId"] = json!("foreign-issue");
+    submit(&app, wrong_issue, StatusCode::NOT_FOUND).await;
+    let group = submit(&app, request.clone(), StatusCode::ACCEPTED).await;
+    assert_eq!(group["phase"], "planning");
+    assert_eq!(group["planning"]["project"], API);
+    assert_eq!(group["planning"]["state"], "pending");
+    let job = format!(
+        "implementation-group-plan-{}",
+        group["id"].as_str().unwrap()
+    );
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        ADMIN,
+        json!({"id":job,"project":API,"profile":"orchestrator","input":{},"max_attempts":1}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    no_children(&group);
+    assert_eq!(poll(&app, API, GRANT).await, json!([]));
+    assert_eq!(poll(&app, DB, &"f".repeat(64)).await, json!([]));
+
+    let replica = connect().await;
+    tokio::try_join!(
+        service.advance_implementation_group_plans(),
+        replica.advance_implementation_group_plans()
+    )
+    .unwrap();
+    drop(app);
+    drop(service);
+    drop(replica);
+    let service = connect().await;
+    let app = service.router();
+    service.advance_implementation_group_plans().await.unwrap();
+    assert_eq!(
+        submit(&app, request.clone(), StatusCode::ACCEPTED).await,
+        group
+    );
+    call(
+        &app,
+        "POST",
+        &format!("/v1/jobs/{job}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let queued = call(
+        &app,
+        "GET",
+        &format!("/v1/jobs/{job}/events"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let [queued] = queued.as_array().unwrap().as_slice() else {
+        panic!("expected one group planner publication: {queued}");
+    };
+    assert_eq!(queued["kind"], "queued");
+    claim(&app, DEVICE_ID, DEVICE, &[], StatusCode::NO_CONTENT).await;
+    claim(
+        &app,
+        DEVICE_ID,
+        DEVICE,
+        &["model.broker"],
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    claim(
+        &app,
+        FOREIGN_DEVICE_ID,
+        &"2".repeat(64),
+        &PLAN_CAPABILITIES,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let lease = claim(&app, DEVICE_ID, DEVICE, &PLAN_CAPABILITIES, StatusCode::OK).await;
+    assert_eq!(lease["job"]["id"], job);
+    assert_eq!(lease["job"]["project"], API);
+    assert_eq!(
+        lease["job"]["required_capabilities"],
+        json!(PLAN_CAPABILITIES)
+    );
+    let body = STANDARD
+        .decode(
+            lease["job"]["input"]["artifact"]["content_base64"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let data: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(data["prompt"], request["outcome"]);
+    let allowed = data["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target["project"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(allowed, std::collections::BTreeSet::from([API, WEB, DB]));
+    assert!(!data.to_string().contains(SOURCE_MARKER));
+    assert!(!data.to_string().contains("api-issue"));
+    assert!(!data.to_string().contains(FOREIGN));
+    no_children(&group_status(&app, "group-planner-success").await);
+
+    let plan = json!({
+        "targets":[
+            {"project":API,"outcome":"Add the next version of the API.","dependsOn":[DB],
+                "constraints":["Publish both protocol versions."],"criteria":["New clients pass."]},
+            {"project":WEB,"outcome":"Switch the client to the new wire contract."},
+            {"project":DB,"outcome":"Publish the compatible schema."},
+        ],
+    });
+    finish(&app, &lease, plan.clone(), StatusCode::NO_CONTENT).await;
+    no_children(&group_status(&app, "group-planner-success").await);
+    drop(app);
+    drop(service);
+    let service = connect().await;
+    let app = service.router();
+    service.advance_implementation_group_plans().await.unwrap();
+    let applied = group_status(&app, "group-planner-success").await;
+    service.advance_implementation_group_plans().await.unwrap();
+    assert_eq!(group_status(&app, "group-planner-success").await, applied);
+    assert_eq!(applied["planning"]["state"], "applied");
+    for index in 0..3 {
+        let target = &applied["targets"][index];
+        assert_eq!(target["issueId"], request["targets"][index]["issueId"]);
+        assert_eq!(target["outcome"], plan["targets"][index]["outcome"]);
+        assert!(target["id"].is_string(), "{target}");
+    }
+    let api = &applied["targets"][0];
+    for required in [
+        RETAINED_CONSTRAINT,
+        EXPLICIT_OUTCOME,
+        "Publish both protocol versions.",
+    ] {
+        assert!(
+            api["constraints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|constraint| { constraint.as_str().unwrap().contains(required) }),
+            "{api}"
+        );
+    }
+    assert!(
+        api["criteria"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(RETAINED_CRITERION))
+    );
+    assert_eq!(api["dependsOn"], json!([DB]));
+    assert_eq!(applied["targets"][1]["dependsOn"], json!([API]));
+    assert_eq!(poll(&app, API, GRANT).await, json!([]));
+    assert_eq!(poll(&app, WEB, REPLACEMENT).await, json!([]));
+    assert_eq!(
+        poll(&app, DB, &"f".repeat(64)).await[0]["id"],
+        applied["targets"][2]["id"]
+    );
+
+    let mut foreign = plan.clone();
+    foreign["targets"][0]["project"] = json!(FOREIGN);
+    let mut cycle = plan.clone();
+    cycle["targets"][0]["dependsOn"] = json!([WEB]);
+    let mut forged_issue = plan.clone();
+    forged_issue["targets"][0]["issueId"] = json!("foreign-issue");
+    for (request_id, plan) in [
+        ("planner-foreign-result", foreign),
+        ("planner-cycle-result", cycle),
+        ("planner-forged-issue", forged_issue),
+        ("planner-malformed-result", json!({"targets":[]})),
+    ] {
+        let mut operation = request.clone();
+        operation["requestId"] = json!(request_id);
+        let added = submit(&app, operation, StatusCode::ACCEPTED).await;
+        service.advance_implementation_group_plans().await.unwrap();
+        let lease = claim(&app, DEVICE_ID, DEVICE, &PLAN_CAPABILITIES, StatusCode::OK).await;
+        finish(&app, &lease, plan, StatusCode::NO_CONTENT).await;
+        service.advance_implementation_group_plans().await.unwrap();
+        let rejected = group_status(&app, added["id"].as_str().unwrap()).await;
+        assert_eq!(rejected["planning"]["state"], "failed", "{rejected}");
+        assert_eq!(rejected["state"], "failed");
+        no_children(&rejected);
+    }
+
+    let mut operation = request;
+    operation["requestId"] = json!("planner-cancel");
+    let added = submit(&app, operation, StatusCode::ACCEPTED).await;
+    service.advance_implementation_group_plans().await.unwrap();
+    let lease = claim(&app, DEVICE_ID, DEVICE, &PLAN_CAPABILITIES, StatusCode::OK).await;
+    let cancel_id = added["id"].as_str().unwrap();
+    let cancelled = call(
+        &app,
+        "POST",
+        &format!("{GROUPS}/{cancel_id}/cancel"),
+        OTHER,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(cancelled["planning"]["state"], "cancelled");
+    finish(&app, &lease, plan, StatusCode::CONFLICT).await;
+    service.advance_implementation_group_plans().await.unwrap();
+    assert_eq!(group_status(&app, cancel_id).await, cancelled);
+    no_children(&cancelled);
+    std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn task_group_replay_orders_concurrent_child_event_commits() {
     async fn blocked_by(db: &sqlx::PgPool, blocker: i32) -> i32 {
         tokio::time::timeout(Duration::from_secs(5), async {

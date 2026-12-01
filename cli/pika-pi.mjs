@@ -30,11 +30,11 @@ const usage = `Usage:
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
   pika-pi task operator-session <project>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> --patch=<path|-> [--workflow=<name>]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> --patch=<path|-> [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
-  pika-pi task --central group submit <markdown-path|-> <request-id> --target=<project[:issue]> ...
+  pika-pi task --central group submit <markdown-path|-> <request-id> (--target=<project[:issue]> ... | --targets=<json-path|->) [--planning-project=<project>]
   pika-pi task --central group status <group-id>
   pika-pi task --central group watch <group-id> [after-cursor]
   pika-pi task --central group cancel <group-id>
@@ -183,30 +183,45 @@ function validateImplementationRequestId(requestId) {
 
 const workspaceIdentifier = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/;
 
+async function groupTargets({ targetsPath, targetSpecs = [] }, outcomePath) {
+  if (targetsPath !== undefined && (targetSpecs.length || (targetsPath === "-" && outcomePath === "-"))) {
+    throw new Error("Supply targets once and use standard input for either the outcome or the targets.");
+  }
+  const targets = targetsPath === undefined ? targetSpecs.map((target) => {
+    const [project, issueId, extra] = target.split(":");
+    if (extra !== undefined) throw new Error("Expected a project identifier with an optional ':issue' suffix.");
+    return { project, issueId };
+  }) : JSON.parse(await readMarkdown(targetsPath));
+  if (!Array.isArray(targets) || targets.length < 2 || targets.length > 8) {
+    throw new Error("Expected between two and eight project targets.");
+  }
+  for (const target of targets) {
+    if (!target || typeof target.project !== "string" || !workspaceIdentifier.test(target.project) ||
+        (target.issueId != null && (typeof target.issueId !== "string" || !workspaceIdentifier.test(target.issueId)))) {
+      throw new Error("Expected each target to have a project identifier and an optional issue identifier.");
+    }
+  }
+  if (new Set(targets.map(({ project }) => project)).size !== targets.length) {
+    throw new Error("Expected distinct project targets.");
+  }
+  return targets;
+}
+
 async function taskGroup(send, [action, ...args]) {
   const groups = "/v1/task-groups";
   if (action === "submit" && args.length >= 2) {
     const [path, requestId, ...flags] = args;
     validateImplementationRequestId(requestId);
-    const { targetSpecs = [] } = taskOptions(flags, {}, { target: "targetSpecs" });
-    if (targetSpecs.length < 2 || targetSpecs.length > 8) {
-      throw new Error("Expected between two and eight project targets.");
-    }
-    const targets = targetSpecs.map((target) => {
-      const [project, issueId, extra] = target.split(":");
-      if (extra !== undefined || !workspaceIdentifier.test(project) ||
-          (issueId !== undefined && !workspaceIdentifier.test(issueId))) {
-        throw new Error("Expected each target to be a project identifier with an optional ':issue' suffix.");
-      }
-      return { project, issueId };
-    });
-    if (new Set(targets.map(({ project }) => project)).size !== targets.length) {
-      throw new Error("Expected distinct project targets.");
+    const { planningProject, ...targetOptions } = taskOptions(flags,
+      { targets: "targetsPath", "planning-project": "planningProject" }, { target: "targetSpecs" });
+    const targets = await groupTargets(targetOptions, path);
+    if (planningProject !== undefined && !targets.some(({ project }) => project === planningProject)) {
+      throw new Error("The planning project must be one of the task group targets.");
     }
     const outcome = await readMarkdown(path);
     if (!outcome.trim()) throw new Error("Expected a nonempty task outcome.");
     await submitWithTrace("implementation", `group-${requestId}`, (traceparent) =>
-      send(groups, "POST", { requestId, outcome, targets }, traceparent));
+      send(groups, "POST", { requestId, outcome, targets, planningProject }, traceparent));
     return;
   }
 
@@ -262,11 +277,14 @@ async function task(inputs) {
   const tasks = "/v1/tasks";
   if (action === "submit" && args.length >= 3) {
     const [project, path, requestId, ...flags] = args;
-    const single = remote ? { issue: "issueId", revision: "revision", patch: "patchPath", workflow: "workflow" } : { issue: "issueId" };
-    const { revision, patchPath, workflow, inputPaths = [], ...options } = taskOptions(flags, single,
+    const single = remote
+      ? { issue: "issueId", revision: "revision", patch: "patchPath", workflow: "workflow", checkout: "checkout", "patch-only": "patchOnly" }
+      : { issue: "issueId" };
+    const { revision, patchPath, workflow, checkout, patchOnly, inputPaths = [], ...options } = taskOptions(flags, single,
       { constraint: "constraints", criterion: "criteria", input: "inputPaths" });
     if (Boolean(revision) !== Boolean(patchPath) || (path === "-" && patchPath === "-") ||
-        (workflow !== undefined && !revision)) throw new Error(usage);
+        (!revision && [workflow, checkout, patchOnly].some((flag) => flag !== undefined)) ||
+        (patchOnly !== undefined && (patchOnly !== "true" || checkout !== undefined))) throw new Error(usage);
     if (revision && inputPaths.length) throw new Error("Input files are supported for implementation tasks.");
     const reviewOptions = reviewWorkflowOption(workflow);
     if (revision && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Expected a full Git revision");
@@ -275,7 +293,7 @@ async function task(inputs) {
     const input = { requestId, project, outcome, ...options };
     if (revision && patchPath) {
       await submitWithTrace("review", `task-${requestId}`, async (traceparent) => {
-        const review = await reviewInput(send, project, revision, patchPath, process.env);
+        const review = await reviewInput(send, project, revision, patchPath, { checkout, patchOnly: patchOnly === "true" });
         return send(tasks, "POST", { ...input, review: { ...review, ...reviewOptions } }, traceparent);
       });
     } else {

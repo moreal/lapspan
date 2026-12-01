@@ -49,6 +49,12 @@ pub(super) struct Schedule {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub durable_waits: bool,
+    #[serde(
+        default,
+        rename = "recordWorkerTranscripts",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub record_worker_transcripts: bool,
 }
 
 impl Default for Schedule {
@@ -62,6 +68,7 @@ impl Default for Schedule {
             required_capabilities: Vec::new(),
             resume_session: false,
             durable_waits: false,
+            record_worker_transcripts: false,
         }
     }
 }
@@ -145,6 +152,8 @@ struct Definition {
     resume_session: bool,
     #[serde(default, rename = "durableWaits")]
     durable_waits: bool,
+    #[serde(default, rename = "recordWorkerTranscripts")]
+    record_worker_transcripts: bool,
 }
 
 #[derive(Deserialize)]
@@ -209,15 +218,17 @@ impl Catalog {
                 if definition.durable_waits && !definition.resume_session {
                     return Err(problem("durableWaits requires resumeSession"));
                 }
-                if definition.required_capabilities.len()
-                    + usize::from(definition.resume_session)
-                    + usize::from(definition.durable_waits)
-                    > 32
+                let reserved_capabilities = (usize::from(definition.resume_session)
+                    + usize::from(definition.durable_waits))
+                .max(usize::from(definition.record_worker_transcripts));
+                if definition.required_capabilities.len() + reserved_capabilities > 32
                     || definition.required_capabilities.iter().any(|capability| {
                         !valid_capability(capability)
                             || matches!(
                                 capability.as_str(),
-                                super::sessions::CAPABILITY | super::waits::CAPABILITY
+                                super::sessions::CAPABILITY
+                                    | super::waits::CAPABILITY
+                                    | super::transcript::CAPABILITY
                             )
                             || !capabilities.insert(capability)
                     })
@@ -254,6 +265,7 @@ impl Catalog {
                     required_capabilities: definition.required_capabilities,
                     resume_session: definition.resume_session,
                     durable_waits: definition.durable_waits,
+                    record_worker_transcripts: definition.record_worker_transcripts,
                 };
                 Ok((name, Workflow { schedule, projects }))
             })

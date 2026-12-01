@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { exchangeModelFrames, openModelPipe, readFrames, writeFrame } from "../pi-runtime/model-pipe.mjs";
 import { work } from "./daemon.mjs";
 import { LeaseInterrupted } from "./lease.mjs";
-import { reviewSessionClient } from "./runtime-checkpoints.mjs";
+import { reviewSessionClient, reviewTranscriptClient } from "./runtime-checkpoints.mjs";
 import { createSandbox, profileCapabilities } from "./sandbox.mjs";
 
 const sessionId = "12345678-1234-4234-abcd-123456789abc";
@@ -150,6 +150,120 @@ test("Device rejects interrupted, invalid, or unauthorized checkpoint responses 
   const cancelled = AbortSignal.abort();
   await assert.rejects(transport.load(cancelled), { name: "AbortError" });
   assert.equal(fetch.mock.callCount(), 6);
+});
+
+test("a reviewer model pipe accepts one private transcript and releases only its ordinary result", async (context) => {
+  const child = { stdin: new PassThrough(), stdout: new PassThrough() };
+  context.after(() => { child.stdin.destroy(); child.stdout.destroy(); });
+  const archive = {
+    sessionId, transcript: { version: 1, messages: [{ role: "assistant", text: "Private response" }] },
+  };
+  const saved = [];
+  const exchange = exchangeModelFrames(child, {
+    descriptor, reviewTranscript: { async save(value) { saved.push(value); } },
+  }, AbortSignal.timeout(5_000), 1024, () => {});
+  const pipe = await openModelPipe(child.stdin, child.stdout);
+  assert.equal(pipe.reviewSession, undefined);
+  assert.equal(pipe.saveReviewSession, undefined);
+  await pipe.saveReviewTranscript(archive);
+  await assert.rejects(pipe.saveReviewTranscript(archive), /Unsupported review transcript save/);
+  const result = { sessionId, report: {} };
+  await writeFrame(child.stdout, result);
+  child.stdout.end();
+  assert.deepEqual(await exchange, { stdout: JSON.stringify(result) });
+  assert.deepEqual(saved, [archive]);
+});
+
+test("a reviewer model pipe rejects unauthorized, malformed, missing, or public transcript frames", async () => {
+  const transcript = { version: 1, messages: [{ role: "assistant", text: "Private response" }] };
+  const saved = { kind: "review_transcript_save", sessionId, transcript };
+  const result = { sessionId, report: {} };
+  for (const [frames, enabled, writes] of [
+    [[saved], false, 0],
+    [[result], true, 0],
+    [[{ ...result, transcript }], false, 0],
+    [[{ ...saved, transcript: { ...transcript, messages: [{ role: "system", text: "hidden" }] } }], true, 0],
+    [[{ ...saved, transcript: { ...transcript, messages: [{ role: "assistant", text: "a".repeat(24 * 1024 + 1) }] } }], true, 0],
+    [[saved, saved], true, 1],
+    [[saved, { ...result, sessionId: "unrelated" }], true, 1],
+    [[saved, { ...result, transcript }], true, 1],
+  ]) {
+    const stdin = new PassThrough().resume();
+    const stdout = Readable.from(frames.map((frame) => Buffer.from(JSON.stringify(frame) + "\n")));
+    let actual = 0;
+    const reviewTranscript = enabled ? { async save() { actual++; } } : undefined;
+    await assert.rejects(exchangeModelFrames({ stdin, stdout }, { descriptor, reviewTranscript },
+      AbortSignal.timeout(5_000), 1024, () => {}), /review transcript/);
+    stdin.destroy();
+    assert.equal(actual, writes);
+  }
+});
+
+test("an unsuccessful reviewer publishes neither a transcript nor private error text", async () => {
+  const stdin = new PassThrough().resume();
+  const stdout = Readable.from([Buffer.from(JSON.stringify({
+    version: 1, ok: false, error: { code: "RUNTIME_ERROR", message: "Private tool or model error" },
+  }) + "\n")]);
+  const output = await exchangeModelFrames({ stdin, stdout }, {
+    descriptor, reviewTranscript: { async save() { assert.fail("Unsuccessful reviewer saved a conversation"); } },
+  }, AbortSignal.timeout(5_000), 1024, () => {});
+  stdin.destroy();
+  assert.deepEqual(output, { stdout: "", commandFailed: true });
+});
+
+test("the Device writes a private transcript for its lease and retries the same payload after lost acknowledgement", async (context) => {
+  const endpoint = new URL("/v1/devices/second/review-transcripts", config.url);
+  const archive = { sessionId, transcript: { version: 1, messages: [{ role: "user", text: "Review." }] } };
+  const calls = [];
+  context.mock.method(globalThis, "fetch", (url, init) => {
+    assert.equal(url.href, endpoint.href);
+    assert.equal(init.method, "PUT");
+    assert.equal(init.headers.authorization, "Bearer fixture-token");
+    calls.push(JSON.parse(init.body));
+    if (calls.length === 1) throw new TypeError("Lost receipt");
+    return new Response(null, { status: 204 });
+  });
+  await reviewTranscriptClient(endpoint, "fixture-token", key).save(archive, AbortSignal.timeout(5_000));
+  assert.deepEqual(calls, [{ key, ...archive }, { key, ...archive }]);
+});
+
+test("the Device enables transcript writes only for reviewer assignments requiring its capability", async (context) => {
+  const key = { job: "review-correctness", generation: 1, device: config.device, worker: "reviewer" };
+  const archive = { sessionId, transcript: { version: 1, messages: [{ role: "user", text: "Review." }] } };
+  const profile = { modelBroker: true, reviewTranscript: true };
+  const capabilities = profileCapabilities(profile, "linux");
+  const result = { state: "succeeded", output: { sessionId } };
+  let record;
+  let shutdown;
+  let requests;
+  const execute = async (_profile, _input, signal, model, confirmCleanup) => {
+    assert.equal(model.reviewSession, undefined);
+    if (record) await model.reviewTranscript.save(archive, signal);
+    else assert.equal(model.reviewTranscript, undefined);
+    confirmCleanup();
+    return result;
+  };
+  context.mock.method(globalThis, "fetch", (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    requests.push([route, init.method, JSON.parse(init.body)]);
+    if (route === "claim") return Response.json({ key, lease_for_ms: 30_000, job: {
+      id: key.job, project: "pika", profile: "correctness", required_capabilities: record ? ["review.transcript"] : [],
+    } });
+    if (route === "complete") shutdown.abort();
+    return new Response(null, { status: 204 });
+  });
+  for (record of [false, true]) {
+    shutdown = new AbortController();
+    requests = [];
+    await work(config, key.worker, new Map([["correctness", { profile, capabilities, execute }]]), "fixture-token",
+      { forLease: () => ({ descriptor }) }, async () => {}, AbortSignal.any([shutdown.signal, AbortSignal.timeout(1_000)]));
+    assert.deepEqual(requests, [
+      ["claim", "POST", { worker: key.worker, profiles: ["correctness"], capacity: 1,
+        profile_capabilities: { correctness: ["sandbox.bubblewrap", "model.broker", "review.transcript"] } }],
+      ...(record ? [["review-transcripts", "PUT", { key, ...archive }]] : []),
+      ["complete", "POST", { key, result }],
+    ]);
+  }
 });
 
 test("Device attaches the private review session transport only to leases requiring the capability", async (context) => {

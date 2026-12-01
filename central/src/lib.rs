@@ -185,6 +185,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .merge(model_checkpoints::routes::<Q>())
             .merge(runtime_checkpoints::routes::<Q>())
             .merge(reviews::sessions::routes::<Q>())
+            .merge(reviews::transcript::routes::<Q>())
             .with_state(self.clone())
     }
 
@@ -202,6 +203,12 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
 
     pub async fn prune_review_sessions(&self) -> Result<(), sqlx::Error> {
         reviews::sessions::prune(self.reviews.pool()).await
+    }
+
+    pub async fn advance_implementation_group_plans(&self) -> Result<(), &'static str> {
+        implementation_tasks::group_plan::advance(self)
+            .await
+            .map_err(|_| "could not advance implementation group plans")
     }
 
     pub async fn advance_reviews(&self) -> Result<(), &'static str> {
@@ -540,6 +547,14 @@ async fn submit<Q: Queue + Clone>(
     if job.id.starts_with(reviews::CHILD_PREFIX) {
         return Err(ApiError::Invalid("job ID is reserved for review workflows"));
     }
+    if job
+        .id
+        .starts_with(implementation_tasks::group_plan::JOB_PREFIX)
+    {
+        return Err(ApiError::Invalid(
+            "job ID is reserved for implementation group planning",
+        ));
+    }
     check_identifier(&job.project)?;
     check_identifier(&job.profile)?;
     if !(1..=32).contains(&job.max_attempts) {
@@ -592,6 +607,11 @@ async fn cancel<Q: Queue + Clone>(
     check_identifier(&job)?;
     if job.starts_with(reviews::CHILD_PREFIX) {
         return Err(ApiError::Invalid("cancel the parent review workflow"));
+    }
+    if job.starts_with(implementation_tasks::group_plan::JOB_PREFIX) {
+        return Err(ApiError::Invalid(
+            "cancel the parent implementation task group",
+        ));
     }
     if !central.queue.cancel(&job).await? {
         use pika_pi_queue::JobState;

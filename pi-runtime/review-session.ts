@@ -1,12 +1,19 @@
 import { createHash } from "node:crypto";
 import type { FileEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { openModelPipe } from "./model-pipe.mjs";
+import { maxReviewTranscriptBytes, maxReviewTranscriptMessages, maxReviewTranscriptTextBytes } from "./model-pipe.mjs";
 import { isRecord } from "./review.ts";
 
 export type ReviewSessionSnapshot = { sessionId: string; bodyBase64: string; sha256: string };
+type TranscriptMessage = { role: "user" | "assistant"; text: string };
+export type ReviewTranscriptArchive = {
+  sessionId: string;
+  transcript: { version: 1; messages: TranscriptMessage[]; truncated?: true };
+};
 export type DeviceModelPipe = Pick<Awaited<ReturnType<typeof openModelPipe>>, "model" | "fetch" | "close"> & {
   reviewSession?: ReviewSessionSnapshot | null;
   saveReviewSession?(snapshot: ReviewSessionSnapshot): Promise<void>;
+  saveReviewTranscript?(archive: ReviewTranscriptArchive): Promise<void>;
 };
 
 export type ReviewSessionPersistence = {
@@ -64,4 +71,51 @@ export function encodeReviewSession(manager: Pick<SessionManager, "getHeader" | 
   const bytes = Buffer.from(JSON.stringify({ version: 1, entries: [header, ...manager.getEntries()] }));
   if (bytes.length > maxBytes) throw new Error("Device review session exceeds the checkpoint size limit");
   return { sessionId: header.id, bodyBase64: bytes.toString("base64"), sha256: digest(bytes) };
+}
+
+function boundedTranscriptText(value: string): string {
+  if (Buffer.byteLength(JSON.stringify(value)) <= maxReviewTranscriptTextBytes) return value;
+  const bytes = Buffer.from(value);
+  let end = Math.min(bytes.length, maxReviewTranscriptTextBytes - 3);
+  for (;;) {
+    while ((bytes[end] & 0xc0) === 0x80) end--;
+    const prefix = bytes.subarray(0, end).toString("utf8") + "…";
+    if (Buffer.byteLength(JSON.stringify(prefix)) <= maxReviewTranscriptTextBytes) return prefix;
+    end = Math.floor(end / 2);
+  }
+}
+
+export function projectReviewTranscript(
+  result: { sessionId: string; messages: readonly { role: "user" | "assistant" | "tool"; text: string; toolCallId?: string }[] },
+): ReviewTranscriptArchive {
+  let truncated = false;
+  const messages = result.messages.flatMap((message): TranscriptMessage[] => {
+    if (message.role === "tool" || message.toolCallId !== undefined) return [];
+    const normalized = message.text.toWellFormed().replaceAll("\0", "").trim();
+    const text = boundedTranscriptText(normalized);
+    truncated ||= text !== normalized;
+    return text ? [{ role: message.role, text }] : [];
+  });
+  const firstUser = messages.findIndex((message) => message.role === "user");
+  const first = firstUser < 0 ? undefined : messages[firstUser];
+  let size = Buffer.byteLength('{"version":1,"messages":[],"truncated":true}');
+  if (first) size += Buffer.byteLength(JSON.stringify(first)) + 1;
+  const retained: TranscriptMessage[] = [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (index === firstUser) continue;
+    const message = messages[index];
+    const bytes = Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (size + bytes > maxReviewTranscriptBytes || retained.length + Number(first !== undefined) >= maxReviewTranscriptMessages) {
+      truncated = true;
+      break;
+    }
+    size += bytes;
+    retained.push(message);
+  }
+  const transcript: ReviewTranscriptArchive["transcript"] = {
+    version: 1,
+    messages: [...(first ? [first] : []), ...retained.reverse()],
+    ...(truncated && { truncated: true }),
+  };
+  return { sessionId: result.sessionId, transcript };
 }

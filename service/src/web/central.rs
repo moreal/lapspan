@@ -1,20 +1,32 @@
 use super::{Web, error_response, json_response};
-use crate::{Outcome, project, valid_id};
+use crate::{
+    Cancellation, Outcome,
+    cancellation::OutputLimitExceeded,
+    implementation::{digest, remote_review},
+    project, valid_id,
+};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
     response::Response,
 };
-use reqwest::{Client, Method, Url, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, Url, header::CONTENT_TYPE, redirect::Policy};
 use serde_json::{Value, json};
-use std::{env, fs, sync::Arc, time::Duration};
+use std::{env, fs, path::PathBuf, sync::Arc, time::Duration};
+
+enum ReviewSource {
+    Snapshot(PathBuf),
+    PatchOnly,
+    Unavailable,
+}
 
 pub(super) struct Central {
     client: Client,
     origin: Url,
     project: String,
     token: String,
+    source: ReviewSource,
 }
 
 impl Central {
@@ -52,11 +64,23 @@ impl Central {
             .timeout(Duration::from_secs(8))
             .redirect(Policy::none())
             .build()?;
+        let source = match remote_review::configured_executable() {
+            Ok(Some(path)) => ReviewSource::Snapshot(path),
+            Ok(None) if env::var("PIKA_CENTRAL_WEB_ALLOW_PATCH_ONLY").as_deref() == Ok("1") => {
+                ReviewSource::PatchOnly
+            }
+            Ok(None) => ReviewSource::Unavailable,
+            Err(error) => {
+                eprintln!("configure local review baseline: {error}");
+                ReviewSource::Unavailable
+            }
+        };
         Ok(Some(Self {
             client,
             origin,
             project,
             token,
+            source,
         }))
     }
 
@@ -85,6 +109,25 @@ impl Central {
             Some(value) => request.json(&value),
             None => request,
         };
+        let response = self.checked_request(request).await?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| error_response(502, "Central returned an invalid review response."))?;
+        let value = if status == StatusCode::ACCEPTED && bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| error_response(502, "Central returned an invalid review response."))?
+        };
+        Ok((status, value))
+    }
+
+    async fn checked_request(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<reqwest::Response, Response> {
         let response = request
             .bearer_auth(&self.token)
             .send()
@@ -109,17 +152,24 @@ impl Central {
                 "Central could not process the review request.",
             ));
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| error_response(502, "Central returned an invalid review response."))?;
-        let value = if status == StatusCode::ACCEPTED && bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| error_response(502, "Central returned an invalid review response."))?
-        };
-        Ok((status, value))
+        Ok(response)
+    }
+
+    async fn upload_snapshot(&self, snapshot: String) -> Result<String, Response> {
+        let sha256 = digest(&snapshot);
+        let path = format!("/v1/projects/{}/review-snapshots/{sha256}", self.project);
+        let url = self
+            .origin
+            .join(&path)
+            .expect("valid Central snapshot path");
+        self.checked_request(
+            self.client
+                .put(url)
+                .header(CONTENT_TYPE, "application/json")
+                .body(snapshot),
+        )
+        .await?;
+        Ok(sha256)
     }
 
     async fn import_issue(&self, id: &str, issue: &Value) -> Result<(), Response> {
@@ -212,31 +262,93 @@ pub(super) async fn submit(
         Err(response) if response.status() == StatusCode::NOT_FOUND => {}
         Err(response) => return response,
     }
-    let snapshot =
-        tokio::task::spawn_blocking(|| project::snapshot().map_err(|error| error.to_string()))
-            .await;
-    let Ok(Ok((revision, patch))) = snapshot else {
-        return error_response(
-            409,
-            "Could not capture a Git patch from the configured project.",
-        );
+    let app = web.app.clone();
+    let captured = tokio::task::spawn_blocking(move || {
+        let cancellation = Cancellation::for_service(app.worker_fence.clone());
+        let central = app.central.as_ref().expect("configured Central");
+        capture_review(&central.source, &cancellation)
+    })
+    .await;
+    let input = match captured {
+        Ok(Ok(input)) => input,
+        Ok(Err(response)) => return response,
+        Err(error) => {
+            eprintln!("capture local review: {error}");
+            return error_response(500, "Could not capture the project review.");
+        }
     };
-    let revision = revision.strip_prefix("commit:").unwrap_or(&revision);
-    if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return error_response(
-            409,
-            "The project requires a baseline Git commit before starting a Central review.",
-        );
-    }
     if let Err(response) = central.import_issue(&issue, &local).await {
         return response;
     }
-    let payload = json!({"id":id,"project":central.project,"issueId":issue,"prompt":prompt,"revision":revision,"patch":patch,"criteria":criteria});
+    let mut payload = json!({"id":id,"project":central.project,"issueId":issue,"prompt":prompt,
+        "revision":input.revision,"patch":input.patch,"criteria":criteria});
+    if let Some(snapshot) = input.snapshot {
+        match central.upload_snapshot(snapshot).await {
+            Ok(sha256) => payload["sourceSnapshotSha256"] = json!(sha256),
+            Err(response) => return response,
+        }
+    }
     match central.request("/v1/reviews", Some(payload)).await {
         Ok((status, result)) => json_response(status.as_u16(), result),
         Err(response) => response,
     }
+}
+
+struct ReviewInput {
+    revision: String,
+    patch: String,
+    snapshot: Option<String>,
+}
+
+fn capture_review(
+    source: &ReviewSource,
+    cancellation: &Cancellation,
+) -> Result<ReviewInput, Response> {
+    if matches!(source, ReviewSource::Unavailable) {
+        return Err(error_response(
+            503,
+            "Configure the project service's review snapshot executable before submitting a review.",
+        ));
+    }
+    let project::Capture {
+        root,
+        revision,
+        patch,
+    } = project::capture().map_err(|error| {
+        eprintln!("capture local review patch: {error}");
+        error_response(
+            409,
+            "Could not capture a Git patch from the configured project.",
+        )
+    })?;
+    let revision = revision.strip_prefix("commit:").unwrap_or(&revision);
+    if !remote_review::is_full_revision(revision) {
+        return Err(error_response(
+            409,
+            "The project requires a baseline Git commit before starting a Central review.",
+        ));
+    }
+    let snapshot = if let ReviewSource::Snapshot(executable) = source {
+        let snapshot = remote_review::export_workspace(executable, &root, revision, cancellation)
+            .map_err(|error| {
+            if error.is::<OutputLimitExceeded>() {
+                return error_response(413, "The project review snapshot exceeds 32 MiB.");
+            }
+            if error.is::<remote_review::RevisionUnavailable>() {
+                return error_response(409, "The project review baseline is unavailable.");
+            }
+            eprintln!("export local review baseline: {error}");
+            error_response(500, "Could not export the project review baseline.")
+        })?;
+        Some(snapshot)
+    } else {
+        None
+    };
+    Ok(ReviewInput {
+        revision: revision.to_owned(),
+        patch,
+        snapshot,
+    })
 }
 
 fn review_criteria(body: &Value) -> Option<Vec<&str>> {
@@ -291,6 +403,33 @@ pub(super) async fn detail(
 ) -> Response {
     match load(&web, &issue, &id).await {
         Ok(review) => json_response(200, review),
+        Err(response) => response,
+    }
+}
+
+pub(super) async fn transcript(
+    State(web): State<Arc<Web>>,
+    Path((issue, id, stage, generation)): Path<(String, String, String, i32)>,
+) -> Response {
+    if generation < 1
+        || matches!(stage.as_str(), "" | "." | "..")
+        || stage.len() > 128
+        || !stage
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return error_response(404, "Review conversation not found.");
+    }
+    if let Err(response) = load(&web, &issue, &id).await {
+        return response;
+    }
+    let central = web.app.central.as_ref().expect("configured Central");
+    let path = format!("/v1/reviews/{id}/transcripts/{stage}/{generation}");
+    match central.request(&path, None).await {
+        Ok((status, transcript)) => json_response(status.as_u16(), transcript),
+        Err(response) if response.status() == StatusCode::NOT_FOUND => {
+            error_response(404, "Review conversation not found.")
+        }
         Err(response) => response,
     }
 }

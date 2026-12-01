@@ -629,6 +629,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .review-attempt-times dt { color: var(--muted); }
 .review-attempt-times dd { margin: 0; }
 .review-attempt-job { display: block; font-weight: 400; }
+.review-conversation-heading { flex-wrap: wrap; }
 
 .review-criteria { padding-inline-start: 1.25rem; }
 .review-criteria > li + li { border-top: 1px solid var(--line); margin-block-start: .65rem; padding-block-start: .65rem; }
@@ -684,6 +685,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .task-group-list li > div { min-inline-size: 0; overflow-wrap: anywhere; }
 .task-group-list small { display: block; color: var(--muted); }
 .task-group-status p { margin: 0; }
+.task-group-planning p { margin-block: .35rem; }
 .task-group-form form { display: grid; gap: .65rem; }
 .task-group-target {
   display: grid;
@@ -696,6 +698,18 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 }
 .task-group-target .field { margin: 0; }
 .task-group-target > button { justify-self: start; }
+.task-group-instructions, .task-group-prerequisites { grid-column: 1 / -1; }
+.task-group-instructions > .field { margin-block-start: .5rem; }
+.task-group-prerequisites {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem 1rem;
+  min-inline-size: 0;
+  padding: 0;
+  border: 0;
+}
+.task-group-prerequisites label { display: inline-flex; align-items: center; gap: .35rem; overflow-wrap: anywhere; }
+.task-group-target-outcome { margin-block: .35rem 0; }
 
 .central-budget {
   margin-block-start: 1rem;

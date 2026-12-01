@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isRecord } from "./review.ts";
 import { parseRequest, runSession } from "./runtime.ts";
 import { loadSourceSnapshot } from "./source-snapshot.ts";
-import type { DeviceModelPipe } from "./review-session.ts";
+import { projectReviewTranscript, type DeviceModelPipe } from "./review-session.ts";
 
 export async function runDeviceReview(
   artifact: string | Buffer, expectedProfile: string, sdkDir?: string, modelPipe?: DeviceModelPipe, sourceSnapshotPath?: string,
@@ -26,6 +26,7 @@ export async function runDeviceReview(
     : undefined;
   const result = await runSession(request, { sdkDir, modelPipe, sourceSnapshot });
   if (!result.report) throw new Error("Pi returned no Device review report");
+  if (modelPipe?.saveReviewTranscript) await modelPipe.saveReviewTranscript(projectReviewTranscript(result));
   const { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, report } = result;
   return {
     version, sessionId, piVersion, span, toolCalls, toolEvents, usage, report,
@@ -38,6 +39,7 @@ export async function runDeviceReview(
 export async function runDeviceReviewLead(
   artifact: string | Buffer, sdkDir?: string, modelPipe?: DeviceModelPipe, sourceSnapshotPath?: string,
 ) {
+  if (modelPipe?.saveReviewTranscript) throw new Error("Device review leads cannot use reviewer transcript transport");
   const { value, revision } = parseArtifact(artifact);
   if (value.role !== "orchestrator" || (value.phase !== "plan" && value.phase !== "wake" && value.phase !== "synthesize")) {
     throw new Error("Device review lead requires a coordinator plan, wake, or synthesis request");

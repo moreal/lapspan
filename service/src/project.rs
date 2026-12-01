@@ -19,9 +19,26 @@ const DIFF_OPTIONS: &[&str] = &[
 ];
 
 pub(crate) fn snapshot() -> Outcome<(String, String)> {
+    let captured = capture()?;
+    Ok((captured.revision, captured.patch))
+}
+
+pub(crate) struct Capture {
+    pub root: PathBuf,
+    pub revision: String,
+    pub patch: String,
+}
+
+pub(crate) fn capture() -> Outcome<Capture> {
     let root = env::var_os("PIKA_PROJECT_ROOT").ok_or("PIKA_PROJECT_ROOT is not configured")?;
+    let root = PathBuf::from(root).canonicalize()?;
     let bootstrap = env::var_os("PIKA_BOOTSTRAP_SOURCE").map(PathBuf::from);
-    snapshot_project(Path::new(&root), bootstrap.as_deref())
+    let (revision, patch) = snapshot_project(&root, bootstrap.as_deref())?;
+    Ok(Capture {
+        root,
+        revision,
+        patch,
+    })
 }
 
 fn snapshot_project(root: &Path, bootstrap: Option<&Path>) -> Outcome<(String, String)> {

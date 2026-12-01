@@ -84,6 +84,12 @@ async fn main() -> Result<(), Failure> {
                     if let Err(error) = queue.advance_reviews().await {
                         eprintln!("pika-pi-central {error}");
                     }
+                    if let Err(error) = queue.advance_implementation_group_plans().await {
+                        eprintln!("pika-pi-central {error}");
+                    }
+                    if let Err(error) = queue.advance_implementation_dependencies().await {
+                        eprintln!("pika-pi-central {error}");
+                    }
                 }
                 _ = prune.tick() => {
                     if queue.prune_model_checkpoints().await.is_err() {

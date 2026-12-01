@@ -9,8 +9,12 @@
     let
       reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" (builtins.replaceStrings
         [ "[workflows.release-check]\n" ]
-        [ "[workflows.release-check]\nresumeSession = true\ndurableWaits = true\n" ]
+        [ "[workflows.release-check]\nresumeSession = true\ndurableWaits = true\nrecordWorkerTranscripts = true\n" ]
         (builtins.readFile ../review-swarms.example.toml));
+      executors = pkgs.writeText "pika-pi-test-executors.json" (builtins.toJSON {
+        fixture = { executorId = "producer"; token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; };
+        consumer = { executorId = "consumer"; token = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"; };
+      });
       tls = pkgs.runCommand "pika-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -42,6 +46,7 @@
         databaseUrlFile = "/run/pika-test-database";
         adminTokenFile = "/run/pika-test-admin";
         reviewSwarmConfigFile = "${reviewCatalog}";
+        implementationExecutorsFile = "/run/pika-test-executors.json";
       };
       systemd.services.pika-pi-central.environment = {
         PIKA_LEASE_MS = "120000";
@@ -77,6 +82,7 @@
       systemd.tmpfiles.rules = [
         "f /run/pika-test-database 0600 root root - postgresql://pika@127.0.0.1/pika?sslmode=disable"
         "f /run/pika-test-admin 0600 root root - 1111111111111111111111111111111111111111111111111111111111111111"
+        "C /run/pika-test-executors.json 0600 root root - ${executors}"
       ];
     };
 
@@ -448,6 +454,7 @@
             if name in briefs:
                 worker_sessions.add(output["sessionId"])
                 assert stage["reportVerdict"] == "accepted", stage
+                assert attempt["transcriptAvailable"] is True and "transcript" not in output, attempt
                 brief = briefs[name]
                 assert all(brief[field] for field in ("scope", "evidence", "verification")), brief
                 job = json.loads(central.succeed(request("/v1/jobs/" + stage["id"])))["job"]
@@ -461,6 +468,16 @@
                 lead_sessions.add(output["sessionId"])
         assert len(lead_sessions) == 1, lead_sessions
         assert len(worker_sessions) == 2 and lead_sessions.isdisjoint(worker_sessions), worker_sessions
+        regression_attempt = result["stages"]["regression-coverage"]["attempts"][0]
+        transcript_path = "/v1/reviews/" + run + "/transcripts/regression-coverage/" + str(
+            regression_attempt["key"]["generation"]
+        )
+        transcript = json.loads(central.succeed(request(transcript_path)))
+        assert transcript["sessionId"] == regression_attempt["output"]["sessionId"], transcript
+        assert any(
+            message["role"] == "user" and answer in message["text"] and briefs["regression-coverage"]["scope"] in message["text"]
+            for message in transcript["transcript"]["messages"]
+        ), transcript
         report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=" + run)))
         assert report["run"] == run and int(report["budget"]["reservedNanoUsd"]) > 0, report
         assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report
@@ -521,5 +538,37 @@
         assert span_by_id[wake_span["parentSpanId"]]["parentSpanId"] == planned["spanId"]
         synthesis_span = find_span("pika.device.attempt", "synthesis")
         assert synthesis_span["parentSpanId"] == wake_span["spanId"], synthesis_span
+
+    with subtest("Use the packaged Pi planner to decompose a scoped project group"):
+        central.succeed(request("/v1/projects/consumer", "PUT", {"name": "Dependent project"}))
+        submitted = json.loads(central.succeed(request("/v1/task-groups", "POST", {
+            "requestId": "vm-plan",
+            "outcome": "Publish a schema and update its consumer.",
+            "planningProject": "fixture",
+            "targets": [
+                {"project": "consumer"},
+                {"project": "fixture", "constraints": ["Maintain existing schema compatibility."]},
+            ],
+        })))
+        assert submitted["planning"] == {"project": "fixture", "state": "pending"}, submitted
+        assert all(target["id"] is None for target in submitted["targets"]), submitted
+        planner_detail = request("/v1/task-groups/" + submitted["id"])
+
+        def group_planned(last):
+            code, body = central.execute(planner_detail)
+            if code != 0:
+                return False
+            detail = json.loads(body)
+            if last or detail["planning"]["state"] == "failed":
+                log.info("Group planning status: " + body)
+            return detail["planning"]["state"] == "applied"
+
+        retry(group_planned, timeout_seconds=180)
+        planned = json.loads(central.succeed(planner_detail))
+        [consumer, producer] = planned["targets"]
+        assert consumer["outcome"] == "Update the schema consumer." and consumer["dependsOn"] == ["fixture"], planned
+        assert producer["outcome"] == "Publish the compatible schema.", planned
+        assert producer["constraints"] == ["Maintain existing schema compatibility."], planned
+        assert all(target["id"].startswith("implementation-") for target in planned["targets"]), planned
   '';
 }

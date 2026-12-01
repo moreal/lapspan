@@ -366,7 +366,12 @@ temporary checkout and a deterministic runner.
 Set `PIKA_CENTRAL_URL` to the Central HTTPS origin, `PIKA_CENTRAL_PROJECT` to the
 registered project ID and `PIKA_ADMIN_TOKEN_FILE` to a file readable by the
 service. The issue page then offers **Start Central review**. The local service
-captures the configured project's Git patch and submits it with the issue ID.
+captures the configured project's Git patch and its committed baseline and submits
+them with the issue ID. The NixOS project-service module configures the snapshot
+helper by default. For a manually started service, set `PIKA_REVIEW_SNAPSHOT_EXECUTABLE`
+to the absolute path of `pika-pi-review-snapshot` from the CLI package.
+Set `PIKA_CENTRAL_WEB_ALLOW_PATCH_ONLY=1` on a service with no snapshot helper
+to explicitly enable patch-only submissions.
 The issue shows its review history, stage attempts and findings. The browser
 uses the local service and the Central credential stays on the server.
 On first review submission, the service registers the project and issue in
