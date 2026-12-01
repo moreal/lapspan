@@ -233,7 +233,12 @@ function ImplementationResult(props: { run: Run; error: string }) {
       <Show when={props.run.implementationVerification?.requiredChecks.length ? props.run.implementationVerification : undefined}>
         {(verification) => <section class="card" aria-labelledby="implementation-verification">
           <div class="card-header"><h2 id="implementation-verification">Required verification</h2></div>
-          <VerificationResults verification={verification()} finished={isTerminal(props.run.phase)} heading="h3" />
+          <VerificationResults
+            verification={verification()}
+            finished={isTerminal(props.run.phase)}
+            heading="h3"
+            artifactBase={`/v1/tasks/${encodeURIComponent(props.run.id)}/verification-artifacts`}
+          />
         </section>}
       </Show>
       <Show when={props.run.resultDiff}>{(patch) =>

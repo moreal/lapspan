@@ -1,9 +1,12 @@
 use super::{
     App, ResponseError, Submission, Web, answer_run, cancel_run, error_response, json_request_body,
-    json_response, run_events, run_status, submit_request,
+    json_response, run_events, run_status, stored_run, submit_request,
 };
 use crate::{Cancellation, Outcome, unix_ms, valid_id};
-use crate::{cancellation::OutputLimitExceeded, implementation::remote_review};
+use crate::{
+    cancellation::OutputLimitExceeded,
+    implementation::{digest, remote_review, verification::VERIFICATION_ARTIFACT_LIMIT},
+};
 use axum::{
     Extension, Router,
     extract::{Path, Request, State},
@@ -18,6 +21,7 @@ use std::{collections::BTreeMap, env, sync::Arc};
 use subtle::ConstantTimeEq;
 
 const MAX_INSTRUCTIONS: usize = 16_384;
+const VERIFICATION_ARTIFACT_NOT_FOUND: ResponseError = (404, "Verification artifact not found.");
 const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
 const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
 const FIELDS: [&str; 7] = [
@@ -51,6 +55,10 @@ pub(super) fn routes() -> Router<Arc<Web>> {
         )
         .route("/v1/tasks/{id}", get(run_status))
         .route("/v1/tasks/{id}/events", get(run_events))
+        .route(
+            "/v1/tasks/{id}/verification-artifacts/{sha256}",
+            get(verification_artifact),
+        )
         .route("/v1/tasks/{id}/answer", post(answer_run))
         .route("/v1/tasks/{id}/cancel", post(cancel_run))
         .route(
@@ -62,6 +70,10 @@ pub(super) fn routes() -> Router<Arc<Web>> {
             get(executor_identity),
         )
         .route("/internal/project-tasks/{id}", get(project_task))
+        .route(
+            "/internal/project-tasks/{id}/verification-artifacts/{sha256}",
+            get(project_verification_artifact),
+        )
         .route(
             "/internal/project-tasks/{id}/review-snapshot",
             get(review_snapshot),
@@ -130,6 +142,74 @@ async fn operator_session(State(web): State<Arc<Web>>, Path(project): Path<Strin
         }
     })
     .await
+}
+
+async fn verification_artifact(
+    State(web): State<Arc<Web>>,
+    Path((id, sha256)): Path<(String, String)>,
+) -> Response {
+    web.blocking(move |web| {
+        match stored_run(web, &id)
+            .and_then(|run| load_verification_artifact(&web.app, &run, &id, &sha256))
+        {
+            Ok(artifact) => json_response(200, artifact),
+            Err((status, message)) => error_response(status, message),
+        }
+    })
+    .await
+}
+
+async fn project_verification_artifact(
+    State(web): State<Arc<Web>>,
+    Path((id, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    web.blocking(move |web| {
+        match protected_project_task(&web.app, &id, resume_token(&headers))
+            .and_then(|run| load_verification_artifact(&web.app, &run, &id, &sha256))
+        {
+            Ok(artifact) => json_response(200, artifact),
+            Err((status, message)) => error_response(status, message),
+        }
+    })
+    .await
+}
+
+fn load_verification_artifact(
+    app: &App,
+    run: &Value,
+    id: &str,
+    sha256: &str,
+) -> Result<Value, ResponseError> {
+    if sha256.len() != 64 || !lower_hex(sha256) || run["kind"] != "implementation" {
+        return Err(VERIFICATION_ARTIFACT_NOT_FOUND);
+    }
+    let reference = run["implementationVerification"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|check| {
+            matches!(
+                check["status"].as_str(),
+                Some("passed" | "failed" | "timed_out")
+            ) && check["artifact"]["sha256"] == sha256
+        })
+        .ok_or(VERIFICATION_ARTIFACT_NOT_FOUND)?;
+    let invalid = (500, "Stored verification artifact is invalid.");
+    let size = reference["artifact"]["sizeBytes"]
+        .as_u64()
+        .filter(|size| (1..=VERIFICATION_ARTIFACT_LIMIT as u64).contains(size))
+        .ok_or(invalid)?;
+    let artifact = app
+        .database
+        .verification_artifact(id, sha256)
+        .map_err(|_| (500, "Could not load verification artifact."))?
+        .ok_or(VERIFICATION_ARTIFACT_NOT_FOUND)?;
+    let bytes = artifact.to_string();
+    if bytes.len() as u64 != size || digest(&bytes) != sha256 {
+        return Err(invalid);
+    }
+    Ok(artifact)
 }
 
 fn state(phase: &Value) -> Option<&'static str> {

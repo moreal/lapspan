@@ -1,5 +1,6 @@
 use super::{
-    Cancellation, Outcome, OutputLimitExceeded, VerificationOutcome, WorkerExit, WorkerTimeout,
+    Cancellation, Outcome, OutputLimitExceeded, VerificationExecution, VerificationOutcome,
+    WorkerExit, WorkerTimeout,
 };
 use std::env;
 use std::ffi::OsString;
@@ -18,6 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_INPUT: usize = 64 * 1024 * 1024;
+const VERIFICATION_STREAM_LIMIT: usize = 16 * 1024;
 const POLL_DELAY: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const STREAM_CONTROL: RawFd = 4;
@@ -52,44 +54,130 @@ fn supervisor_command(worker: &Command, fence: &Path, mode: Option<&str>) -> Out
     Ok(supervisor)
 }
 
+struct VerificationStream {
+    reader: UnixStream,
+    bytes: Vec<u8>,
+    truncated: bool,
+    closed: bool,
+}
+
+impl VerificationStream {
+    fn pair() -> io::Result<(Self, Stdio)> {
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        Ok((
+            Self {
+                reader,
+                bytes: Vec::new(),
+                truncated: false,
+                closed: false,
+            },
+            Stdio::from(OwnedFd::from(writer)),
+        ))
+    }
+
+    fn drain(&mut self) -> io::Result<bool> {
+        if self.closed {
+            return Ok(false);
+        }
+        let mut buffer = [0u8; 8192];
+        match self.reader.read(&mut buffer) {
+            Ok(0) => {
+                self.closed = true;
+                Ok(false)
+            }
+            Ok(length) => {
+                let retained = length.min(VERIFICATION_STREAM_LIMIT - self.bytes.len());
+                self.bytes.extend_from_slice(&buffer[..retained]);
+                self.truncated |= retained < length;
+                Ok(true)
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        while !self.truncated && self.drain()? {}
+        Ok(())
+    }
+
+    fn poll_fd(&self) -> libc::pollfd {
+        libc::pollfd {
+            fd: if self.closed {
+                -1
+            } else {
+                self.reader.as_raw_fd()
+            },
+            events: libc::POLLIN,
+            revents: 0,
+        }
+    }
+}
+
+fn wait_for_verification_output(
+    stdout: &VerificationStream,
+    stderr: &VerificationStream,
+    remaining: Duration,
+) -> io::Result<()> {
+    let mut streams = [stdout.poll_fd(), stderr.poll_fd()];
+    let timeout = remaining.min(POLL_DELAY).as_millis().max(1) as libc::c_int;
+    if unsafe { libc::poll(streams.as_mut_ptr(), streams.len() as libc::nfds_t, timeout) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verification(
     cancellation: &Cancellation,
     worker: &Command,
     fence: &Path,
     timeout: Duration,
-) -> Outcome<VerificationOutcome> {
+) -> Outcome<VerificationExecution> {
     let (control, supervisor_input) = UnixStream::pair()?;
+    let (mut stdout, worker_stdout) = VerificationStream::pair()?;
+    let (mut stderr, worker_stderr) = VerificationStream::pair()?;
     let started = Instant::now();
     let mut child = supervisor_command(worker, fence, Some("--verification"))?
         .stdin(Stdio::from(OwnedFd::from(supervisor_input)))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(worker_stdout)
+        .stderr(worker_stderr)
         .spawn()?;
-    loop {
+    let result: io::Result<VerificationOutcome> = (|| loop {
         let remaining = timeout.saturating_sub(started.elapsed());
         if cancellation.check().is_err() || remaining.is_zero() {
-            let _ = control.shutdown(Shutdown::Write);
-            child.wait()?;
-            cancellation.check()?;
             return Ok(VerificationOutcome::TimedOut);
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                cancellation.check()?;
-                return Ok(if status.success() {
-                    VerificationOutcome::Passed
-                } else {
-                    VerificationOutcome::Failed
-                });
-            }
-            Ok(None) => thread::sleep(remaining.min(POLL_DELAY)),
-            Err(error) => {
-                let _ = control.shutdown(Shutdown::Write);
-                child.wait()?;
-                return Err(error.into());
-            }
+        if let Some(status) = child.try_wait()? {
+            return Ok(if status.success() {
+                VerificationOutcome::Passed
+            } else {
+                VerificationOutcome::Failed
+            });
         }
-    }
+        let received_stdout = stdout.drain()?;
+        let received_stderr = stderr.drain()?;
+        if !received_stdout && !received_stderr {
+            wait_for_verification_output(&stdout, &stderr, remaining)?;
+        }
+    })();
+    let _ = control.shutdown(Shutdown::Write);
+    child.wait()?;
+    cancellation.check()?;
+    let outcome = result?;
+    stdout.finish()?;
+    stderr.finish()?;
+    Ok(VerificationExecution {
+        outcome,
+        stdout: stdout.bytes,
+        stderr: stderr.bytes,
+        stdout_truncated: stdout.truncated,
+        stderr_truncated: stderr.truncated,
+    })
 }
 
 pub(crate) type OutputObserver<'a> = &'a mut (dyn FnMut(&[u8]) + Send);

@@ -13,6 +13,14 @@ pub trait Store: Send + Sync {
     fn run(&self, id: &str) -> Outcome<Option<Value>>;
     fn insert_run(&self, id: &str, run: &Value) -> Outcome<bool>;
     fn save_run(&self, id: &str, previous_phase: &str, run: &Value) -> Outcome<()>;
+    fn save_verification(
+        &self,
+        id: &str,
+        run: &Value,
+        sha256: &str,
+        artifact: &Value,
+    ) -> Outcome<()>;
+    fn verification_artifact(&self, id: &str, sha256: &str) -> Outcome<Option<Value>>;
     fn begin_implementation_attempt(
         &self,
         id: &str,
@@ -179,6 +187,72 @@ impl Store for SqliteStore {
             return Err("run changed while processing phase".into());
         }
         Ok(())
+    }
+
+    fn save_verification(
+        &self,
+        id: &str,
+        run: &Value,
+        sha256: &str,
+        artifact: &Value,
+    ) -> Outcome<()> {
+        let check = run["implementationVerification"]["checks"]
+            .as_array()
+            .and_then(|checks| checks.last())
+            .ok_or("Missing verification attempt")?;
+        if run["phase"] != "delegated"
+            || run["kind"] != "implementation"
+            || check["artifact"]["sha256"] != sha256
+            || !matches!(
+                check["status"].as_str(),
+                Some("passed" | "failed" | "timed_out")
+            )
+        {
+            return Err("Invalid verification artifact reference".into());
+        }
+        let attempt = [
+            "id",
+            "attempt",
+            "startedAtMs",
+            "revision",
+            "resultTree",
+            "patchSha256",
+        ]
+        .map(|key| {
+            format!(
+                "json_quote(json_extract(document,'{LAST_CHECK}.{key}'))={}",
+                literal(&check[key].to_string())
+            )
+        })
+        .join(" AND ");
+        let id = literal(id);
+        let sha256 = literal(sha256);
+        let document = literal(&run.to_string());
+        let artifact = literal(&artifact.to_string());
+        let changes = self.query(&format!(
+            "BEGIN IMMEDIATE;
+             UPDATE runs SET document={document} WHERE id={id}
+               AND json_extract(document,'$.kind')='implementation'
+               AND json_extract(document,'$.phase')='delegated'
+               AND json_extract(document,'{LAST_CHECK}.status')='running'
+               AND {attempt};
+             INSERT INTO verification_artifacts(run_id, sha256, document)
+             SELECT {id}, {sha256}, {artifact} WHERE changes()=1;
+             SELECT changes();
+             COMMIT;"
+        ))?;
+        if changes.trim() != "1" {
+            return Err("Run no longer accepts this verification result".into());
+        }
+        Ok(())
+    }
+
+    fn verification_artifact(&self, id: &str, sha256: &str) -> Outcome<Option<Value>> {
+        self.document(&format!(
+            "SELECT document FROM verification_artifacts WHERE run_id={} AND sha256={};",
+            literal(id),
+            literal(sha256)
+        ))
     }
 
     fn begin_implementation_attempt(
@@ -462,6 +536,12 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
              cursor INTEGER PRIMARY KEY REFERENCES run_events(cursor) ON DELETE CASCADE,
              evidence TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS verification_artifacts(
+             run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+             sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*'),
+             document TEXT NOT NULL CHECK(json_valid(document)),
+             PRIMARY KEY(run_id, sha256)
+         );
          CREATE TABLE IF NOT EXISTS implementation_attempts(
              session_id TEXT PRIMARY KEY,
              run_id TEXT NOT NULL REFERENCES runs(id),
@@ -570,6 +650,75 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn verification_artifacts_survive_reopen_and_require_a_live_attempt() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-verification-artifact-store-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let running = json!({"kind":"implementation","phase":"delegated",
+        "implementationVerification":{"checks":[{
+            "id":"proof","attempt":1,"startedAtMs":9,"status":"running",
+            "revision":"base","resultTree":"tree","patchSha256":"patch"
+        }]}});
+        for id in ["accepted", "cancelled"] {
+            assert!(database.insert_run(id, &running).unwrap());
+        }
+        let artifact = json!({"version":1,"stdout":"Private 'proof' result"});
+        let digest = crate::implementation::digest(&artifact.to_string());
+        let mut finished = running.clone();
+        let check = &mut finished["implementationVerification"]["checks"][0];
+        check["status"] = json!("passed");
+        check["durationMs"] = json!(10);
+        check["artifact"] = json!({"sha256":digest});
+        let mut stale = finished.clone();
+        stale["implementationVerification"]["checks"][0]["attempt"] = json!(2);
+        assert!(
+            database
+                .save_verification("accepted", &stale, &digest, &artifact)
+                .is_err()
+        );
+        assert!(
+            database
+                .verification_artifact("accepted", &digest)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(database.load_run("accepted").unwrap(), running);
+        assert!(database.cancel_run("cancelled", 10).unwrap().is_some());
+        assert!(
+            database
+                .save_verification("cancelled", &finished, &digest, &artifact)
+                .is_err()
+        );
+        database
+            .save_verification("accepted", &finished, &digest, &artifact)
+            .unwrap();
+        drop(database);
+
+        let database = SqliteStore::open(path.clone()).unwrap();
+        assert_eq!(
+            database.verification_artifact("accepted", &digest).unwrap(),
+            Some(artifact)
+        );
+        assert!(
+            database
+                .verification_artifact("cancelled", &digest)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(database.load_run("accepted").unwrap(), finished);
+        assert_eq!(
+            database.load_run("cancelled").unwrap()["phase"],
+            "cancelled"
+        );
+        let events = database.run_events("accepted", 0).unwrap().unwrap();
+        assert!(!events.to_string().contains("Private"));
+        drop(database);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn a_remote_review_releases_only_its_pending_candidate() {

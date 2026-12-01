@@ -48,6 +48,14 @@ pub enum VerificationOutcome {
     TimedOut,
 }
 
+pub struct VerificationExecution {
+    pub outcome: VerificationOutcome,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
 #[derive(Default)]
 pub struct Cancellation {
     cancelled: AtomicBool,
@@ -77,7 +85,7 @@ impl Cancellation {
         &self,
         process: Command,
         timeout: Duration,
-    ) -> Outcome<VerificationOutcome> {
+    ) -> Outcome<VerificationExecution> {
         self.check()?;
         let fence = self
             .worker_fence

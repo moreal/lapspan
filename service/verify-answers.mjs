@@ -327,6 +327,7 @@ function assertCheckEvidence(task, required, expected) {
     assert.ok(Number.isSafeInteger(check.startedAtMs) && check.startedAtMs > 0);
     if (["running", "interrupted"].includes(check.status)) {
       assert.equal(check.durationMs, undefined);
+      assert.equal(check.artifact, undefined);
     }
     else {
       assert.ok(Number.isSafeInteger(check.durationMs) && check.durationMs >= 0);
@@ -340,6 +341,23 @@ function assertCheckEvidence(task, required, expected) {
 function submitCheckTask(requestId, outcome) {
   const { id } = JSON.parse(cli(["submit", "colors", "-", requestId], outcome));
   return `/v1/tasks/${id}`;
+}
+
+async function verificationArtifact(task, check) {
+  const { artifact, ...record } = check;
+  assert.match(artifact?.sha256 ?? "", /^[a-f0-9]{64}$/);
+  const path = `/v1/tasks/${task.id}/verification-artifacts/${artifact.sha256}`;
+  const response = await fetch(base + path);
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal(bytes.length, artifact.sizeBytes);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), artifact.sha256);
+  const document = JSON.parse(bytes);
+  assert.equal(document.version, 1);
+  assert.equal(document.taskId, task.id);
+  assert.deepEqual(document.check, record);
+  assert.equal(document.policy.sha256, task.implementationVerification.policySha256);
+  return document;
 }
 
 function waitForCheckTask(path) {
@@ -615,12 +633,33 @@ try {
   } else {
     await stop();
     const requiredStyle = styleCheck("navy", runtime);
+    requiredStyle.argv[2] = [
+      'printf "private stdout marker\\n%032768d" 0',
+      'printf "private stderr marker\\n" >&2',
+      requiredStyle.argv[2],
+    ].join("\n");
+    requiredStyle.proof = {
+      assumptions: ["The checkout fixture supplies a stylesheet."],
+      properties: ["The requested foreground colour is navy."],
+    };
     await start("colors", [requiredStyle]);
     const failingPath = submitCheckTask("reject-unverified-style", "Propose a rejected stylesheet.");
     const rejected = await waitForCheckTask(failingPath);
     assert.equal(rejected.state, "failed");
     assert.deepEqual(rejected.implementationReviews.map(({ approved }) => approved), [true, true]);
     assertCheckEvidence(rejected, ["styles"], [["styles", "failed", 1]]);
+    const failedCheck = rejected.implementationVerification.checks[0];
+    const failureEvidence = await verificationArtifact(rejected, failedCheck);
+    assert.deepEqual(failureEvidence.policy.definition.checks[0].proof, requiredStyle.proof);
+    assert.deepEqual(failureEvidence.execution.stderr,
+      { encoding: "utf-8", data: "private stderr marker\n", truncated: false });
+    assert.equal(failureEvidence.execution.stdout.encoding, "utf-8");
+    assert.equal(failureEvidence.execution.stdout.data.length, 16 * 1024);
+    assert.match(failureEvidence.execution.stdout.data, /^private stdout marker\n/);
+    assert.equal(failureEvidence.execution.stdout.truncated, true);
+    assert.deepEqual(JSON.parse(cli(["verification-artifact", rejected.id, failedCheck.artifact.sha256])), failureEvidence);
+    assert.ok(!JSON.stringify(rejected).includes("private stdout marker"));
+    assert.ok(!JSON.stringify(watchEvents(rejected)).includes("private stderr marker"));
     assertCheckEvents(rejected, watchEvents(rejected), [["styles", "running", 1, "running"], ["styles", "failed", 1, "running"]]);
     assert.equal(git("rev-parse", "HEAD"), recovered.commitSha);
     assert.equal(git("status", "--porcelain"), "");
@@ -629,6 +668,8 @@ try {
     const verified = await waitForCheckTask(passingPath);
     assert.equal(verified.state, "succeeded", verified.error);
     assertCheckEvidence(verified, ["styles"], [["styles", "passed", 1]]);
+    await verificationArtifact(verified, verified.implementationVerification.checks[0]);
+    await request(`${passingPath}/verification-artifacts/${failedCheck.artifact.sha256}`, 404);
     assertCheckEvents(verified, watchEvents(verified), [["styles", "running", 1, "running"], ["styles", "passed", 1, "running"]]);
     assert.equal(verified.implementationVerification.policySha256, rejected.implementationVerification.policySha256);
     assert.equal(verified.commitSha, git("rev-parse", "HEAD"));
@@ -639,6 +680,7 @@ try {
     await stop();
     const restartChecks = [styleCheck("cyan", runtime), restartCheck(runtime)];
     await start("colors", restartChecks);
+    assert.deepEqual(await verificationArtifact(rejected, failedCheck), failureEvidence);
     const checkingPath = submitCheckTask("resume-required-check", "Propose a stylesheet for resumed checks.");
     const checking = await waitForRunningCheck(checkingPath);
     assertCheckEvidence(checking, ["styles", "delay"], [["styles", "passed", 1], ["delay", "running", 1]]);
@@ -673,6 +715,8 @@ try {
     const timedOut = await waitForCheckTask(timeoutPath);
     assert.equal(timedOut.state, "failed");
     assertCheckEvidence(timedOut, ["deadline"], [["deadline", "timed_out", 1]]);
+    const deadlineEvidence = await verificationArtifact(timedOut, timedOut.implementationVerification.checks[0]);
+    assert.equal(deadlineEvidence.policy.definition.checks[0].timeoutMs, 150);
     assertCheckEvents(timedOut, watchEvents(timedOut), [["deadline", "running", 1, "running"], ["deadline", "timed_out", 1, "running"]]);
     assert.equal(git("rev-parse", "HEAD"), checked.commitSha);
     assert.equal(git("status", "--porcelain"), "");
@@ -730,11 +774,15 @@ try {
     console.log("PASS a changed checker policy after restart preserved the interrupted attempt and blocked application");
 
     await stop();
-    await start("colors", [styleCheck("cyan", runtime, "\r")]);
+    const attributesCheck = styleCheck("cyan", runtime, "\r");
+    attributesCheck.argv[2] = 'printf "\\000\\377" >&2\n' + attributesCheck.argv[2];
+    await start("colors", [attributesCheck]);
     const attrsPath = submitCheckTask("verify-checked-out-attributes", "Propose checkout line endings.");
     const attributes = await waitForCheckTask(attrsPath);
     assert.equal(attributes.state, "succeeded", attributes.error);
     assertCheckEvidence(attributes, ["styles"], [["styles", "passed", 1]]);
+    const attributesEvidence = await verificationArtifact(attributes, attributes.implementationVerification.checks[0]);
+    assert.deepEqual(attributesEvidence.execution.stderr, { encoding: "base64", data: "AP8=", truncated: false });
     assert.equal(git("rev-parse", "HEAD"), attributes.commitSha);
     assert.equal(git("diff-tree", "--no-commit-id", "--name-only", "-r", attributes.commitSha), ".gitattributes");
     assert.equal(git("show", "HEAD:theme.css"), "body { color: cyan; }");

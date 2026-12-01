@@ -12,6 +12,7 @@ const verificationLabels = {
 } satisfies Record<VerificationStatus, { phase: string; label: string }>;
 
 const milliseconds = new Intl.NumberFormat(undefined, { style: "unit", unit: "millisecond" });
+const bytes = new Intl.NumberFormat(undefined, { style: "unit", unit: "byte" });
 
 function elapsedDuration(duration: number | null | undefined) {
   return duration == null ? undefined : milliseconds.format(duration);
@@ -21,7 +22,12 @@ function checkLabel(status: string) {
   return isVerificationStatus(status) ? verificationLabels[status] : { phase: "unknown", label: status };
 }
 
-export function VerificationResults(props: { verification: VerificationReport; finished: boolean; heading: "h3" | "h4" }) {
+export function VerificationResults(props: {
+  verification: VerificationReport;
+  finished: boolean;
+  heading: "h3" | "h4";
+  artifactBase?: string;
+}) {
   const pending = () => props.verification.requiredChecks.filter((id) =>
     !props.verification.checks.some((check) => check.id === id));
   return (
@@ -32,11 +38,25 @@ export function VerificationResults(props: { verification: VerificationReport; f
             <Dynamic component={props.heading} class="implementation-summary">{check().id}</Dynamic>
             <StatusLabel {...checkLabel(check().status)} />
           </div>
-          <Show when={check().attempt != null || check().durationMs != null}>
+          <Show when={check().attempt != null || check().durationMs != null || props.artifactBase && check().artifact}>
             <dl class="metadata">
               <Show when={check().attempt}>{(attempt) => <><dt>Attempt</dt><dd>{attempt()}</dd></>}</Show>
               <Show when={elapsedDuration(check().durationMs)}>
                 {(duration) => <><dt>Duration</dt><dd>{duration()}</dd></>}
+              </Show>
+              <Show when={props.artifactBase ? check().artifact : undefined}>
+                {(artifact) => <>
+                  <dt>Evidence</dt>
+                  <dd>
+                    <a
+                      href={`${props.artifactBase}/${artifact().sha256}`}
+                      download={`verification-${artifact().sha256}.json`}
+                    >
+                      Download verification artifact
+                    </a>
+                    {" "}{bytes.format(artifact().sizeBytes)}
+                  </dd>
+                </>}
               </Show>
             </dl>
           </Show>

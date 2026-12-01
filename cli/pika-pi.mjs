@@ -25,6 +25,7 @@ const usage = `Usage:
   pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]...
   pika-pi task list [--project=<id>] [--state=<state>]
   pika-pi task status <id>
+  pika-pi task verification-artifact <id> <sha256>
   pika-pi task watch <id> [after-cursor]
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
@@ -178,6 +179,16 @@ function validateImplementationRequestId(requestId) {
 async function task(inputs) {
   const remote = inputs[0] === "--central";
   const [action, ...args] = remote ? inputs.slice(1) : inputs;
+  if (action === "verification-artifact") {
+    if (remote || args.length !== 2) throw new Error(usage);
+    const [id, sha256] = args;
+    if (!id.length || id.length > 100 || /[^A-Za-z0-9-]/.test(id) ||
+        sha256.length !== 64 || /[^a-f0-9]/.test(sha256)) {
+      throw new Error("Expected a task identifier and a lowercase SHA-256 digest.");
+    }
+    print(await request(`/v1/tasks/${id}/verification-artifacts/${sha256}`));
+    return;
+  }
   if (action === "operator-session") {
     const [project] = args;
     if (remote || args.length !== 1) throw new Error(usage);

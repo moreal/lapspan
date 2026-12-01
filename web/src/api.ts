@@ -54,6 +54,11 @@ export interface Session {
 const verificationStatuses = ["running", "passed", "failed", "timed_out", "interrupted"] as const;
 export type VerificationStatus = (typeof verificationStatuses)[number];
 
+interface VerificationArtifactReference {
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface VerificationEvidence {
   id: string;
   status: string;
@@ -62,6 +67,7 @@ export interface VerificationEvidence {
   revision?: string | null;
   resultTree?: string | null;
   patchSha256?: string | null;
+  artifact?: VerificationArtifactReference;
 }
 
 interface VerificationCheck extends VerificationEvidence {
@@ -227,7 +233,13 @@ export function isVerificationEvidence(value: unknown): value is VerificationEvi
     (value.durationMs == null || isCount(value.durationMs)) &&
     (value.revision == null || typeof value.revision === "string") &&
     (value.resultTree == null || typeof value.resultTree === "string") &&
-    (value.patchSha256 == null || typeof value.patchSha256 === "string");
+    (value.patchSha256 == null || typeof value.patchSha256 === "string") &&
+    (value.artifact === undefined || isVerificationArtifactReference(value.artifact));
+}
+
+function isVerificationArtifactReference(value: unknown): value is VerificationArtifactReference {
+  return isRecord(value) && typeof value.sha256 === "string" && /^[0-9a-f]{64}$/.test(value.sha256) &&
+    isCount(value.sizeBytes) && value.sizeBytes > 0 && value.sizeBytes <= 320 * 1024;
 }
 
 export function isVerificationStatus(value: string): value is VerificationStatus {

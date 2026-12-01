@@ -187,11 +187,23 @@ records the base revision, candidate tree, patch digest, duration, and outcome.
 A restart retains completed checks and retries an interrupted check in a fresh
 copy. The service binds submitted tasks to the required check configuration.
 
+Each completed attempt has a local JSON artifact containing the check result,
+the policy used, and up to 16 KiB each of standard output and standard error.
+The artifact indicates truncation and preserves binary output as Base64.
+Open the download link in the local task detail or use
+`pika-pi task verification-artifact <task-id> <sha256>`. The artifact digest
+appears on the check in task status. Task events and telemetry carry check
+metadata only.
+
+For a proof check, supply a `proof` object with `assumptions` and `properties`
+as arrays of strings. Include at least one property. An unconditional proof
+can use an empty assumptions array. Keep credentials in private runtime files.
+
 Use absolute executables. On macOS a checker runs as a single sandboxed process.
 On Linux set `PIKA_BWRAP` to the absolute Bubblewrap executable and set each
 check's `runtimePaths` to the Nix store closure for its executable and tools.
 Checks have a private home and temporary directory. Direct network access is
-disabled. Check output stays out of task results.
+disabled.
 
 ### Model gateway for Central-assigned tasks
 
