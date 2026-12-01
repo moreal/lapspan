@@ -2,25 +2,32 @@ use super::{
     App, ResponseError, Submission, Web, answer_run, cancel_run, error_response, json_request_body,
     json_response, run_events, run_status, submit_request,
 };
-use crate::{Outcome, unix_ms, valid_id};
+use crate::{Cancellation, Outcome, unix_ms, valid_id};
+use crate::{cancellation::OutputLimitExceeded, implementation::remote_review};
 use axum::{
     Extension, Router,
     extract::{Path, Request, State},
-    http::Uri,
-    response::Response,
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use pika_pi_domain::artifacts::InputArtifacts;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, sync::Arc};
+use subtle::ConstantTimeEq;
 
 const MAX_INSTRUCTIONS: usize = 16_384;
-const FIELDS: [&str; 6] = [
+const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
+const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
+const FIELDS: [&str; 7] = [
     "requestId",
     "project",
     "outcome",
     "constraints",
     "criteria",
     "issueId",
+    "inputArtifacts",
 ];
 const STATES: [&str; 6] = [
     "queued",
@@ -47,13 +54,29 @@ pub(super) fn routes() -> Router<Arc<Web>> {
         .route("/v1/tasks/{id}/answer", post(answer_run))
         .route("/v1/tasks/{id}/cancel", post(cancel_run))
         .route(
+            "/v1/projects/{project}/operator-session",
+            get(operator_session),
+        )
+        .route(
             "/internal/project-executor/identity",
             get(executor_identity),
         )
         .route("/internal/project-tasks/{id}", get(project_task))
         .route(
+            "/internal/project-tasks/{id}/review-snapshot",
+            get(review_snapshot),
+        )
+        .route(
+            "/internal/project-tasks/{id}/remote-review",
+            post(remote_review_receipt),
+        )
+        .route(
             "/internal/project-tasks/{id}/cancel-before-start",
             post(cancel_before_start),
+        )
+        .route(
+            "/internal/project-tasks/{id}/resume-budget",
+            post(resume_budget),
         )
         .layer(Extension(Contract))
 }
@@ -81,6 +104,34 @@ async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
     )
 }
 
+async fn operator_session(State(web): State<Arc<Web>>, Path(project): Path<String>) -> Response {
+    if project != web.app.project {
+        return error_response(404, "Project not found.");
+    }
+    web.blocking(move |web| {
+        let project_key = match crate::implementation::current_project_key() {
+            Ok(key) => key,
+            Err(error) => {
+                eprintln!("project checkout: {error}");
+                return error_response(404, "Project operator session is unavailable.");
+            }
+        };
+        let session = || -> Outcome<Value> {
+            let id = web.app.operator_session_id(&project_key)?;
+            let turns = web.app.database.operator_turns(&id)?;
+            Ok(json!({"id":id,"project":project,"turns":turns}))
+        };
+        match session() {
+            Ok(session) => json_response(200, session),
+            Err(error) => {
+                eprintln!("load operator session: {error}");
+                error_response(500, "Could not load project operator session.")
+            }
+        }
+    })
+    .await
+}
+
 fn state(phase: &Value) -> Option<&'static str> {
     match phase.as_str()? {
         "queued" => Some("queued"),
@@ -104,7 +155,51 @@ pub(super) fn run_response(status: u16, mut run: Value, project: &str) -> Respon
     run["project"] = json!(project);
     run["state"] = json!(state);
     run["outcome"] = run["prompt"].clone();
+    public_run_response(status, run)
+}
+
+pub(super) fn public_run_response(status: u16, mut run: Value) -> Response {
+    if let Some(fields) = run.as_object_mut() {
+        fields.remove(RESUME_TOKEN_HASH);
+        fields.remove("remoteReview");
+    }
+    if run["id"]
+        .as_str()
+        .is_some_and(|id| is_central_task(id, &run))
+    {
+        run["answerViaCentral"] = json!(true);
+    }
+    if run["kind"] == "implementation" {
+        match implementation_review_plan(&run) {
+            Ok(plan) => run["implementationReviewPlan"] = plan,
+            Err((status, message)) => return error_response(status, message),
+        }
+    }
+    match project_artifact_manifest(&mut run) {
+        Ok(Some(manifest)) => run["inputArtifacts"] = manifest,
+        Ok(None) => {}
+        Err((code, message)) => return error_response(code, message),
+    }
     json_response(status, run)
+}
+
+fn implementation_review_plan(run: &Value) -> Result<Value, ResponseError> {
+    crate::implementation::review_plan(run).map_err(|_| (500, "Stored review plan is invalid."))
+}
+
+fn project_artifact_manifest(run: &mut Value) -> Result<Option<Value>, ResponseError> {
+    let input = run
+        .get_mut("taskRequest")
+        .and_then(Value::as_object_mut)
+        .and_then(|request| request.get_mut("inputArtifacts"));
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let artifacts: InputArtifacts = serde_json::from_value(input.take())
+        .map_err(|_| (500, "Stored task input artifacts are invalid."))?;
+    let manifest = json!(artifacts.manifest());
+    *input = manifest.clone();
+    Ok(Some(manifest))
 }
 
 pub(super) fn events_response(mut result: Value) -> Response {
@@ -186,6 +281,7 @@ struct TaskRequest<'a> {
     constraints: Vec<&'a str>,
     criteria: Vec<&'a str>,
     issue_id: Option<&'a str>,
+    input_artifacts: InputArtifacts,
 }
 
 fn instruction(value: &Value) -> Option<&str> {
@@ -244,6 +340,14 @@ impl<'a> TaskRequest<'a> {
                     .ok_or("Expected a valid issue ID.")
             })
             .transpose()?;
+        let input_artifacts = input
+            .get("inputArtifacts")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(
+                |_| "Expected valid input artifacts whose SHA-256 hashes match their content.",
+            )?
+            .unwrap_or_default();
         Ok(Self {
             request_id,
             project,
@@ -251,6 +355,7 @@ impl<'a> TaskRequest<'a> {
             constraints,
             criteria,
             issue_id,
+            input_artifacts,
         })
     }
 
@@ -261,6 +366,9 @@ impl<'a> TaskRequest<'a> {
         });
         if let Some(issue_id) = self.issue_id {
             request["issueId"] = json!(issue_id);
+        }
+        if !self.input_artifacts.is_empty() {
+            request["inputArtifacts"] = json!(self.input_artifacts);
         }
         request
     }
@@ -299,10 +407,82 @@ fn replay(app: &App, id: &str, request: &Value) -> Result<Option<Value>, Respons
 }
 
 fn hex_id(value: &str) -> bool {
-    value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    value.len() == 32 && lower_hex(value)
+}
+
+pub(super) struct TraceParent {
+    trace_id: String,
+    parent_id: String,
+}
+
+pub(super) fn trace_parent(headers: &HeaderMap) -> Option<TraceParent> {
+    let mut values = headers.get_all("traceparent").iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let mut fields = value.split('-');
+    let [Some("00"), Some(trace), Some(parent), Some(flags)] =
+        [fields.next(), fields.next(), fields.next(), fields.next()]
+    else {
+        return None;
+    };
+    let parent_valid =
+        parent.len() == 16 && parent.bytes().any(|byte| byte != b'0') && lower_hex(parent);
+    (fields.next().is_none()
+        && hex_id(trace)
+        && trace.bytes().any(|byte| byte != b'0')
+        && parent_valid
+        && flags.len() == 2
+        && lower_hex(flags))
+    .then(|| TraceParent {
+        trace_id: trace.to_owned(),
+        parent_id: parent.to_owned(),
+    })
+}
+
+fn lower_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(super) fn resume_token(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all(PROJECT_RESUME_TOKEN_HEADER).iter();
+    let value = values.next()?.to_str().ok()?;
+    (values.next().is_none() && value.len() == 64 && lower_hex(value)).then_some(value)
+}
+
+fn resume_token_hash(token: Option<&str>) -> Result<String, ResponseError> {
+    let token = token.ok_or((
+        409,
+        "Central task requires the project executor's resume token.",
+    ))?;
+    Ok(format!("{:x}", Sha256::digest(token.as_bytes())))
+}
+
+pub(super) fn verify_resume_token(run: &Value, token: Option<&str>) -> Result<(), ResponseError> {
+    let Some(expected) = run.get(RESUME_TOKEN_HASH) else {
+        return Ok(());
+    };
+    let supplied = resume_token_hash(token)?;
+    if expected
+        .as_str()
+        .is_some_and(|expected| expected.as_bytes().ct_eq(supplied.as_bytes()).into())
+    {
+        return Ok(());
+    }
+    Err((409, "Project resume token does not match this task."))
+}
+
+pub(super) fn set_trace(app: &App, run: &mut Value, parent: Option<&TraceParent>) -> Outcome<()> {
+    if let Some(parent) = parent {
+        run["traceId"] = json!(parent.trace_id);
+        run["traceParentSpanId"] = json!(parent.parent_id);
+    } else {
+        run["traceId"] = json!(app.database.new_id()?);
+    }
+    Ok(())
 }
 
 fn central_request_id(id: &str) -> Option<&str> {
@@ -310,19 +490,44 @@ fn central_request_id(id: &str) -> Option<&str> {
     hex_id(request_id.strip_prefix("central-")?).then_some(request_id)
 }
 
-fn project_task_response(app: &App, mut run: Value) -> Response {
+pub(super) fn is_central_task(id: &str, run: &Value) -> bool {
+    run["kind"] == "implementation"
+        && central_request_id(id)
+            .is_some_and(|request_id| run["taskRequest"]["requestId"] == request_id)
+}
+
+fn project_task_response(app: &App, mut run: Value, token: Option<&str>) -> Response {
+    if let Err((status, error)) = verify_resume_token(&run, token) {
+        return error_response(status, error);
+    }
     let Some(state) = state(&run["phase"]) else {
         return error_response(500, "Stored run has an unknown phase.");
     };
     let cleanup_pending = if state == "cancelled" {
+        let Some(id) = run["id"].as_str() else {
+            return error_response(500, "Invalid task ID.");
+        };
+        let Ok(exporting) = app
+            .snapshot_exports
+            .lock()
+            .map(|exports| exports.contains_key(id))
+        else {
+            return error_response(500, "Could not confirm task cleanup.");
+        };
         let Ok(active) = app.active_run.lock() else {
             return error_response(500, "Could not confirm task cleanup.");
         };
-        active
-            .as_ref()
-            .is_some_and(|(id, _)| run["id"].as_str() == Some(id.as_str()))
+        exporting
+            || active
+                .as_ref()
+                .is_some_and(|(active_id, _)| active_id == id)
     } else {
         false
+    };
+    let resume_protected = run.get(RESUME_TOKEN_HASH).is_some();
+    let plan = match implementation_review_plan(&run) {
+        Ok(plan) => plan,
+        Err((status, message)) => return error_response(status, message),
     };
     let Some(fields) = run.as_object_mut() else {
         return error_response(500, "Stored run is invalid.");
@@ -334,6 +539,7 @@ fn project_task_response(app: &App, mut run: Value) -> Response {
                 | "taskRequest"
                 | "phase"
                 | "question"
+                | "budgetHold"
                 | "answers"
                 | "commitSha"
                 | "revision"
@@ -341,33 +547,241 @@ fn project_task_response(app: &App, mut run: Value) -> Response {
                 | "patchSha256"
                 | "resultDiff"
                 | "implementationReviews"
+                | "operatorSessionId"
+                | "traceId"
+                | "implementationSpans"
                 | "implementationVerification"
+                | "remoteReview"
                 | "error"
                 | "startedAtMs"
                 | "finishedAtMs"
+                | "applicationStartedAtMs"
         )
     });
     run["state"] = json!(state);
     run["cleanupPending"] = json!(cleanup_pending);
+    run["implementationReviewPlan"] = plan;
+    if resume_protected {
+        run["resumeProtected"] = json!(true);
+    }
+    if let Err((status, message)) = project_artifact_manifest(&mut run) {
+        return error_response(status, message);
+    }
     json_response(200, run)
 }
 
-async fn project_task(State(web): State<Arc<Web>>, Path(id): Path<String>) -> Response {
-    let Some(request_id) = central_request_id(&id).map(str::to_owned) else {
+async fn project_task(
+    State(web): State<Arc<Web>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if central_request_id(&id).is_none() {
         return error_response(400, "Expected a Central task ID.");
-    };
+    }
     web.blocking(move |web| match web.app.database.run(&id) {
-        Ok(Some(run))
-            if run["project"] == web.app.project
-                && run["kind"] == "implementation"
-                && run["taskRequest"]["requestId"] == request_id =>
-        {
-            project_task_response(&web.app, run)
+        Ok(Some(run)) if run["project"] == web.app.project && is_central_task(&id, &run) => {
+            project_task_response(&web.app, run, resume_token(&headers))
         }
         Ok(_) => error_response(404, "Task not found."),
         Err(error) => {
             eprintln!("load Central task: {error}");
             error_response(500, "Could not load task.")
+        }
+    })
+    .await
+}
+
+fn protected_project_task(
+    app: &App,
+    id: &str,
+    token: Option<&str>,
+) -> Result<Value, ResponseError> {
+    if central_request_id(id).is_none() {
+        return Err((404, "Task not found."));
+    }
+    let run = app
+        .database
+        .run(id)
+        .map_err(|error| {
+            eprintln!("load protected project task: {error}");
+            (500, "Could not load protected project task.")
+        })?
+        .filter(|run| run["project"] == app.project && is_central_task(id, run))
+        .ok_or((404, "Task not found."))?;
+    if !run[RESUME_TOKEN_HASH].is_string() {
+        return Err((409, "Expected a protected Central task."));
+    }
+    verify_resume_token(&run, token)?;
+    Ok(run)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ResumeBudget {
+    hold_id: String,
+}
+
+async fn resume_budget(
+    State(web): State<Arc<Web>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    axum::Json(request): axum::Json<ResumeBudget>,
+) -> Response {
+    if !hex_id(&request.hold_id) {
+        return error_response(400, "Invalid budget hold ID.");
+    }
+    let token = resume_token(&headers).map(str::to_owned);
+    web.blocking(move |web| {
+        if let Err((status, error)) = protected_project_task(&web.app, &id, token.as_deref()) {
+            return error_response(status, error);
+        }
+        match web.app.database.resume_budget(&id, &request.hold_id) {
+            Ok(true) => {
+                let _ = web.wake.send(());
+                StatusCode::ACCEPTED.into_response()
+            }
+            Ok(false) => error_response(409, "This task is no longer waiting on that budget hold."),
+            Err(error) => {
+                eprintln!("resume budget hold: {error}");
+                error_response(500, "Could not resume the task.")
+            }
+        }
+    })
+    .await
+}
+
+fn awaiting_remote_review(run: &Value) -> bool {
+    run["phase"] == "delegated" && run["remoteReview"]["state"] == "pending"
+}
+
+struct SnapshotExport<'a> {
+    app: &'a App,
+    id: &'a str,
+    cancellation: Arc<Cancellation>,
+}
+
+impl Drop for SnapshotExport<'_> {
+    fn drop(&mut self) {
+        self.app
+            .snapshot_exports
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(self.id);
+    }
+}
+
+fn start_snapshot_export<'a>(
+    app: &'a App,
+    id: &'a str,
+    token: Option<&str>,
+) -> Result<(Value, SnapshotExport<'a>), ResponseError> {
+    let run = protected_project_task(app, id, token)?;
+    if !awaiting_remote_review(&run) {
+        return Err((409, "The task is not waiting for remote review."));
+    }
+    let mut exports = app
+        .snapshot_exports
+        .lock()
+        .map_err(|_| (500, "Could not start the remote review snapshot."))?;
+    if exports.contains_key(id) {
+        return Err((409, "The task already has an active snapshot export."));
+    }
+    let run = protected_project_task(app, id, token)?;
+    if !awaiting_remote_review(&run) {
+        return Err((409, "The task is not waiting for remote review."));
+    }
+    let cancellation = Arc::new(Cancellation::for_service(app.worker_fence.clone()));
+    exports.insert(id.to_owned(), cancellation.clone());
+    Ok((
+        run,
+        SnapshotExport {
+            app,
+            id,
+            cancellation,
+        },
+    ))
+}
+
+async fn review_snapshot(
+    State(web): State<Arc<Web>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    web.nonexclusive_blocking(move |web| {
+        let token = resume_token(&headers);
+        let (run, export) = match start_snapshot_export(&web.app, &id, token) {
+            Ok(export) => export,
+            Err((status, message)) => return error_response(status, message),
+        };
+        let snapshot = remote_review::snapshot(&run, &export.cancellation);
+        match protected_project_task(&web.app, &id, token) {
+            Ok(current) if awaiting_remote_review(&current) => {}
+            Ok(_) => return error_response(409, "The task is not waiting for remote review."),
+            Err((status, message)) => return error_response(status, message),
+        }
+        match snapshot {
+            Ok(snapshot) => {
+                ([(header::CONTENT_TYPE, "application/json")], snapshot).into_response()
+            }
+            Err(error) if error.is::<OutputLimitExceeded>() => {
+                error_response(413, "The remote review snapshot exceeds 32 MiB.")
+            }
+            Err(error) if error.is::<remote_review::RevisionUnavailable>() => {
+                error_response(400, "The saved review revision is unavailable.")
+            }
+            Err(error) => {
+                eprintln!("produce remote review snapshot: {error}");
+                error_response(500, "Could not produce the remote review snapshot.")
+            }
+        }
+    })
+    .await
+}
+
+async fn remote_review_receipt(
+    State(web): State<Arc<Web>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let token = resume_token(request.headers()).map(str::to_owned);
+    let body = match json_request_body(request).await {
+        Ok(body) => body,
+        Err((status, message)) => return error_response(status, message),
+    };
+    let receipt = match serde_json::from_slice::<remote_review::Receipt>(&body)
+        .ok()
+        .and_then(|receipt| receipt.document().ok())
+    {
+        Some(receipt) => receipt,
+        None => return error_response(400, "Invalid remote review receipt."),
+    };
+    web.blocking(move |web| {
+        let load = || protected_project_task(&web.app, &id, token.as_deref());
+        let run = match load() {
+            Ok(run) => run,
+            Err((status, message)) => return error_response(status, message),
+        };
+        if run["phase"] == "delegated" && run["remoteReview"]["state"] == "pending" {
+            match web.app.database.receive_remote_review(&id, &receipt) {
+                Ok(true) => {
+                    let _ = web.wake.send(());
+                    return StatusCode::NO_CONTENT.into_response();
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("save remote review receipt: {error}");
+                    return error_response(500, "Could not save the remote review receipt.");
+                }
+            }
+        }
+        match load() {
+            Ok(current)
+                if current["phase"] != "cancelled" && current["remoteReview"] == receipt =>
+            {
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(_) => error_response(409, "The task cannot accept this remote review receipt."),
+            Err((status, message)) => error_response(status, message),
         }
     })
     .await
@@ -381,14 +795,16 @@ async fn cancel_before_start(
     let Some(request_id) = central_request_id(&id).map(str::to_owned) else {
         return error_response(400, "Expected a Central task ID.");
     };
+    let parent = trace_parent(request.headers());
+    let token = resume_token(request.headers()).map(str::to_owned);
     let body = match json_request_body(request).await {
         Ok(body) => body,
         Err((status, error)) => return error_response(status, error),
     };
     web.blocking(move |web| {
-        let result = record_cancellation(&web.app, &id, &request_id, &body);
+        let result = record_cancellation(&web.app, &id, &request_id, &body, parent.as_ref());
         match result {
-            Ok(run) => project_task_response(&web.app, run),
+            Ok(run) => project_task_response(&web.app, run, token.as_deref()),
             Err((status, error)) => error_response(status, error),
         }
     })
@@ -400,6 +816,7 @@ fn record_cancellation(
     id: &str,
     central_request_id: &str,
     body: &[u8],
+    parent: Option<&TraceParent>,
 ) -> Result<Value, ResponseError> {
     let input = serde_json::from_slice::<Value>(body)
         .map_err(|_| (400, "Expected a JSON task request."))?;
@@ -414,10 +831,11 @@ fn record_cancellation(
         return Err((404, "Project not found."));
     }
     let now = unix_ms().map_err(|_| (500, "Could not record task cancellation."))?;
-    let run = json!({
+    let mut run = json!({
         "id":id,"kind":"implementation","project":request.project,"prompt":request.outcome,
         "phase":"cancelled","submittedAtMs":now,"finishedAtMs":now,"taskRequest":request.document()
     });
+    set_trace(app, &mut run, parent).map_err(|_| (500, "Could not allocate task trace."))?;
     match app.database.insert_run(id, &run) {
         Ok(true) => Ok(run),
         Ok(false) => {
@@ -430,7 +848,13 @@ fn record_cancellation(
     }
 }
 
-pub(super) fn submit(web: &Web, body: &[u8]) -> Response {
+pub(super) fn submit(
+    web: &Web,
+    body: &[u8],
+    parent: Option<&TraceParent>,
+    fenced: bool,
+    token: Option<&str>,
+) -> Response {
     let app = &web.app;
     let input = match serde_json::from_slice::<Value>(body) {
         Ok(input) => input,
@@ -444,30 +868,52 @@ pub(super) fn submit(web: &Web, body: &[u8]) -> Response {
         return error_response(404, "Project not found.");
     }
     let id = format!("task-{}", request.request_id);
+    let central = central_request_id(&id).is_some();
+    if central && !fenced {
+        return error_response(409, "Central task admission requires the project executor.");
+    }
     let document = request.document();
     match replay(app, &id, &document) {
         Ok(None) => {}
-        Ok(Some(run)) => return run_response(200, run, &app.project),
+        Ok(Some(run)) => return replay_response(app, run, token),
         Err((status, error)) => return error_response(status, error),
     }
+    let token_hash = if central {
+        match resume_token_hash(token) {
+            Ok(hash) => Some(hash),
+            Err((status, error)) => return error_response(status, error),
+        }
+    } else {
+        None
+    };
     let requirements = match request.requirements(app) {
         Ok(requirements) => requirements,
         Err((status, error)) => return error_response(status, error),
     };
-    let mut run = match app.implementation_run(&id, request.issue_id, request.outcome, requirements)
-    {
+    let mut run = match app.implementation_run(
+        &id,
+        request.issue_id,
+        request.outcome,
+        requirements,
+        central,
+    ) {
         Ok(run) => run,
         Err(error) => return error_response(400, &error.to_string()),
     };
-    run["project"] = json!(request.project);
     run["taskRequest"] = document;
+    if let Some(hash) = token_hash {
+        run[RESUME_TOKEN_HASH] = json!(hash);
+    }
+    if set_trace(app, &mut run, parent).is_err() {
+        return error_response(500, "Could not allocate task trace.");
+    }
     match app.database.insert_run(&id, &run) {
         Ok(true) => {
             let _ = web.wake.send(());
             run_response(202, run, &app.project)
         }
         Ok(false) => match replay(app, &id, &run["taskRequest"]) {
-            Ok(Some(run)) => run_response(200, run, &app.project),
+            Ok(Some(run)) => replay_response(app, run, token),
             Err((status, error)) => error_response(status, error),
             Ok(None) => error_response(500, "Could not find the persisted task."),
         },
@@ -475,5 +921,12 @@ pub(super) fn submit(web: &Web, body: &[u8]) -> Response {
             eprintln!("save task: {error}");
             error_response(500, "Could not save task.")
         }
+    }
+}
+
+fn replay_response(app: &App, run: Value, token: Option<&str>) -> Response {
+    match verify_resume_token(&run, token) {
+        Ok(()) => run_response(200, run, &app.project),
+        Err((status, error)) => error_response(status, error),
     }
 }

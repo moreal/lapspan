@@ -1,0 +1,199 @@
+{ config, lib, pkgs, utils, ... }:
+let
+  cfg = config.services.pika-pi.project-service;
+  stateDirectory = "pika-pi-project";
+  statePath = "/var/lib/${stateDirectory}";
+  separate = left: right: left != right
+    && !(lib.hasPrefix "${left}/" right)
+    && !(lib.hasPrefix "${right}/" left);
+  runtimePath = value: lib.hasPrefix "/" value
+    && lib.all (part: !builtins.elem part [ "" "." ".." ]) (lib.splitString "/" (lib.removePrefix "/" value))
+    && separate value "/nix/store"
+    && separate value statePath;
+  writablePath = value: lib.replaceStrings [ "%" ] [ "%%" ] (builtins.toJSON value);
+in
+{
+  options.services.pika-pi.project-service = {
+    enable = lib.mkEnableOption "the pika-pi local project service";
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "Package containing bin/pika-pi-service.";
+    };
+    webPackage = lib.mkOption {
+      type = lib.types.package;
+      description = "Package containing the local service web assets.";
+    };
+    snapshotExecutable = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      description = "Absolute path to the committed revision snapshot command.";
+    };
+    user = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      description = "Existing unprivileged user that owns the checkout and Codex home.";
+    };
+    project = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9._-]{1,128}";
+      description = "Project ID registered in Central.";
+    };
+    port = lib.mkOption {
+      type = lib.types.ints.between 1 65535;
+      default = 8765;
+      description = "Fixed loopback HTTP port for the local task API.";
+    };
+    checkout = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      description = "Absolute runtime path to the project Git checkout.";
+    };
+    codexHome = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      description = "Absolute runtime path to a private directory with the service user's Codex authentication.";
+    };
+    codexExecutable = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      description = "Absolute path to an authenticated Codex CLI 0.172.0 or later.";
+    };
+    profilesFile = lib.mkOption {
+      type = lib.types.nonEmptyStr;
+      default = "${pkgs.writeText "pika-pi-project-profiles.json" "{}"}";
+      description = "JSON profiles for the local patch review interface.";
+    };
+    modelGateway = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = {
+          configFile = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "Absolute path to the trusted Responses gateway settings.";
+          };
+          executorTokenFile = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "Runtime file containing the assigned Central executor credential.";
+          };
+          upstreamTokenFile = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "Runtime file containing the upstream Responses provider credential.";
+          };
+        };
+      });
+      default = null;
+      description = "Required model gateway for implementation tasks assigned by Central.";
+    };
+    resources = {
+      cpuPercent = lib.mkOption {
+        type = lib.types.ints.between 1 100000;
+        default = 200;
+        description = "Combined service CPU limit as a percentage of one logical CPU.";
+      };
+      memoryBytes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 4 * 1024 * 1024 * 1024;
+        description = "Combined service memory limit in bytes. Swap is disabled for this unit.";
+      };
+      maxTasks = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 256;
+        description = "Combined limit on threads and processes in the service cgroup.";
+      };
+      agentTimeoutMs = lib.mkOption {
+        type = lib.types.ints.between 1 86400000;
+        default = 1800000;
+        description = "Time limit per operator, implementation, or local review agent in milliseconds.";
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.user != "root" && (config.users.users.${cfg.user}.uid or null) != 0;
+        message = "services.pika-pi.project-service.user must be an unprivileged user.";
+      }
+      {
+        assertion = runtimePath cfg.checkout && runtimePath cfg.codexHome
+          && separate cfg.checkout cfg.codexHome;
+        message = "The pika-pi project checkout and Codex home must be separate absolute runtime directories.";
+      }
+      {
+        assertion = lib.all (lib.hasPrefix "/") [ cfg.codexExecutable cfg.snapshotExecutable cfg.profilesFile ];
+        message = "The pika-pi executables and profile configuration must use absolute paths.";
+      }
+      {
+        assertion = cfg.modelGateway == null || (
+          lib.hasPrefix "/" cfg.modelGateway.configFile
+          && runtimePath cfg.modelGateway.executorTokenFile
+          && runtimePath cfg.modelGateway.upstreamTokenFile
+        );
+        message = "The model gateway requires an absolute settings file and runtime credential files outside the Nix store.";
+      }
+    ];
+
+    systemd.services.pika-pi-project-service = {
+      description = "pika-pi local project service";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      path = [ pkgs.bubblewrap ];
+
+      environment = {
+        CODEX_HOME = cfg.codexHome;
+        PIKA_PROJECT_ID = cfg.project;
+        PIKA_PROJECT_ROOT = cfg.checkout;
+        PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
+        PIKA_IMPLEMENTATION_MODEL = "gpt-6.2-sol";
+        PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
+        PIKA_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
+        PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+      } // lib.optionalAttrs (cfg.modelGateway != null) {
+        PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
+        PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
+        PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
+      };
+
+      preStart = ''
+        group=$(${lib.getExe pkgs.gnused} -n 's/^0:://p' /proc/self/cgroup)
+        [[ $group == /* && $group != / ]]
+        root=/sys/fs/cgroup$group
+        read -r quota period < "$root/cpu.max"
+        read -r memory < "$root/memory.max"
+        read -r swap < "$root/memory.swap.max"
+        read -r tasks < "$root/pids.max"
+        if ! [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ && $memory =~ ^[0-9]+$ && $tasks =~ ^[0-9]+$ && $swap == 0 ]] ||
+           ! (( quota > 0 && period > 0 && quota * 100 <= period * ${toString cfg.resources.cpuPercent}
+                && memory > 0 && memory <= ${toString cfg.resources.memoryBytes}
+                && tasks > 0 && tasks <= ${toString cfg.resources.maxTasks} )); then
+          echo 'pika-pi project cgroup limits are unavailable' >&2
+          exit 1
+        fi
+      '';
+
+      serviceConfig = {
+        ExecStart = utils.escapeSystemdExecArgs [
+          "${cfg.package}/bin/pika-pi-service"
+          "serve" "127.0.0.1:${toString cfg.port}"
+          statePath cfg.webPackage cfg.profilesFile
+        ];
+        User = cfg.user;
+        StateDirectory = stateDirectory;
+        StateDirectoryMode = "0700";
+        CPUQuota = "${toString cfg.resources.cpuPercent}%";
+        MemoryMax = cfg.resources.memoryBytes;
+        MemorySwapMax = 0;
+        TasksMax = cfg.resources.maxTasks;
+        KillMode = "control-group";
+        OOMPolicy = "continue";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectControlGroups = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = map writablePath [ cfg.checkout cfg.codexHome ];
+        Restart = "on-failure";
+        RestartSec = "5s";
+        UMask = "0077";
+      } // lib.optionalAttrs (cfg.modelGateway != null) {
+        LoadCredential = [
+          "model-executor-token:${cfg.modelGateway.executorTokenFile}"
+          "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}"
+        ];
+      };
+    };
+  };
+}

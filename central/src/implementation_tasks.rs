@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json, Router,
@@ -15,7 +15,12 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     ApiError, Central, Reply, StartupError, WorkspaceAccess, bearer, check_identifier, digest,
+    reviews::TraceParent,
 };
+
+pub(super) mod attempts;
+mod remote_reviews;
+pub(super) mod trace;
 
 pub(crate) const ID_PREFIX: &str = "implementation-";
 const MAX_INSTRUCTIONS: usize = 16_384;
@@ -27,6 +32,7 @@ pub(crate) struct Executors(BTreeMap<String, Executor>);
 struct Executor {
     id: String,
     credential: [u8; 32],
+    remote_review_workflows: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +40,8 @@ struct Executor {
 struct ConfiguredExecutor {
     executor_id: String,
     token: String,
+    #[serde(default)]
+    remote_review_workflows: BTreeSet<String>,
 }
 
 impl Executors {
@@ -52,6 +60,13 @@ impl Executors {
             }
             let credential =
                 digest(&record.token).ok_or("Invalid implementation executor token")?;
+            if !record
+                .remote_review_workflows
+                .iter()
+                .all(|name| reviewer_assignment_id(name))
+            {
+                return Err("Invalid implementation executor remote review workflow name".into());
+            }
             if central.privileged(&credential)
                 || executors
                     .values()
@@ -64,20 +79,26 @@ impl Executors {
                 Executor {
                     id: record.executor_id,
                     credential,
+                    remote_review_workflows: record.remote_review_workflows,
                 },
             );
         }
         Ok(Self(executors))
     }
 
-    fn authorize(&self, project: &str, id: &str, headers: &HeaderMap) -> Result<(), ApiError> {
+    pub(super) fn authorize(
+        &self,
+        project: &str,
+        id: &str,
+        headers: &HeaderMap,
+    ) -> Result<[u8; 32], ApiError> {
         let credential = bearer(headers)?;
         if self
             .0
             .get(project)
             .is_some_and(|entry| entry.id == id && bool::from(entry.credential.ct_eq(&credential)))
         {
-            Ok(())
+            Ok(credential)
         } else {
             Err(ApiError::Unauthorized)
         }
@@ -91,6 +112,7 @@ pub(crate) struct ImplementationRequest {
     pub outcome: String,
     pub constraints: Vec<String>,
     pub criteria: Vec<String>,
+    pub input_artifacts: pika_pi_domain::artifacts::InputArtifacts,
 }
 
 fn local_identifier(text: &str, limit: usize) -> bool {
@@ -115,6 +137,40 @@ fn state_for(phase: &str) -> Option<&'static str> {
         "cancelled" => Some("cancelled"),
         _ => None,
     }
+}
+
+fn budget_hold(value: &Value) -> Result<(&str, i64), ApiError> {
+    let id = value["id"].as_str().filter(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    });
+    let amount = value["requiredNanoUsd"].as_str().and_then(|value| {
+        let amount: i64 = value.parse().ok()?;
+        (amount >= 0 && amount.to_string() == value).then_some(amount)
+    });
+    match (id, amount, value.as_object()) {
+        (Some(id), Some(amount), Some(fields)) if fields.len() == 2 => Ok((id, amount)),
+        _ => Err(ApiError::Invalid("invalid implementation budget hold")),
+    }
+}
+
+async fn available_budget(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+) -> Result<Option<i64>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT CASE WHEN budget_nano_usd IS NOT NULL THEN
+            GREATEST(-1, budget_nano_usd - COALESCE((
+                SELECT SUM(COALESCE(cost_nano_usd,reserved_nano_usd))
+                FROM pika_model_requests WHERE project = $1
+            ), 0))::bigint END
+         FROM pika_projects WHERE id = $1",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 fn validate_instructions(
@@ -173,8 +229,11 @@ pub(crate) async fn submit<Q>(
     }
     validate_instructions(&request.outcome, &request.constraints, &request.criteria)?;
     let id = format!("{ID_PREFIX}{}", request.request_id);
-    let document = json!({"requestId":request.request_id,"project":request.project,"issueId":request.issue_id,
+    let mut document = json!({"requestId":request.request_id,"project":request.project,"issueId":request.issue_id,
         "outcome":request.outcome,"constraints":request.constraints,"criteria":request.criteria});
+    if !request.input_artifacts.is_empty() {
+        document["inputArtifacts"] = json!(request.input_artifacts.manifest());
+    }
     let pool = central.reviews.pool();
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 317))")
@@ -239,14 +298,24 @@ pub(crate) async fn submit<Q>(
         }
     }
     validate_instructions(&request.outcome, &constraints, &criteria)?;
-    let local_key: String =
-        sqlx::query_scalar("SELECT 'central-' || replace(gen_random_uuid()::text, '-', '')")
-            .fetch_one(&mut *tx)
-            .await?;
-    let local = json!({"requestId":local_key,"project":request.project,"outcome":request.outcome,"constraints":constraints,"criteria":criteria});
-    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements) VALUES($1,$2,$3,$4,$5,$6,$7)")
+    let (local_key, trace_seed): (String, String) = sqlx::query_as(
+        "SELECT 'central-' || replace(gen_random_uuid()::text, '-', ''),
+                replace(gen_random_uuid()::text, '-', '')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let upstream = TraceParent::from_headers(headers);
+    let trace_id = upstream
+        .as_ref()
+        .map_or(&trace_seed, |context| &context.trace);
+    let mut local = json!({"requestId":local_key,"project":request.project,"outcome":request.outcome,"constraints":constraints,"criteria":criteria});
+    if !request.input_artifacts.is_empty() {
+        local["inputArtifacts"] = json!(request.input_artifacts);
+    }
+    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(&id).bind(&request.project).bind(&request.issue_id).bind(&executor.id).bind(DbJson(document)).bind(DbJson(local))
-        .bind(issue.map(DbJson)).execute(&mut *tx).await?;
+        .bind(issue.map(DbJson)).bind(trace_id).bind(upstream.as_ref().map(TraceParent::header))
+        .execute(&mut *tx).await?;
     append_event(&mut tx, &id, json!({"phase":"queued","state":"queued"})).await?;
     tx.commit().await?;
     reply(StatusCode::ACCEPTED, load(pool, access, &id).await?)
@@ -259,10 +328,13 @@ fn reply(status: StatusCode, document: Value) -> Reply {
 async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT observation || jsonb_build_object('id',id,'project',project,'issueId',issue_id,'kind','implementation',
-         'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'state',state,'phase',phase,
+         'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'inputArtifacts',request->'inputArtifacts','state',state,'phase',phase,'traceId',trace_id,
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
+         || COALESCE((SELECT jsonb_build_object('remoteReview',jsonb_build_object('id', review.id, 'phase', review.phase))
+         FROM pika_implementation_remote_reviews link JOIN pika_review_workflows review ON review.id=link.review_id
+         WHERE link.task_id=pika_implementation_tasks.id),'{}'::jsonb)
          FROM pika_implementation_tasks WHERE id=$1 AND (NOT $2 OR issue_id IS NOT NULL)")
         .bind(id).bind(access == WorkspaceAccess::Operator).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?.0)
 }
@@ -315,7 +387,10 @@ async fn lock_task(
 ) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT jsonb_build_object('project',project,'executorId',executor_id,'state',state,'phase',phase,'action',action,
-         'cancelRequested',cancel_requested,'dispatched',dispatched,'after',local_cursor,'observation',observation)
+         'cancelRequested',cancel_requested,'dispatched',dispatched,'executionSlot',execution_slot,'after',local_cursor,'observation',observation,
+         'traceId',trace_id,'localRequestId',local_request->>'requestId','issueId',issue_id,
+         'instructions',jsonb_build_object('outcome',local_request->'outcome','constraints',local_request->'constraints','criteria',local_request->'criteria'),
+         'upstreamTraceparent',upstream_traceparent)
          FROM pika_implementation_tasks WHERE id=$1 AND (NOT $2 OR issue_id IS NOT NULL) FOR UPDATE")
         .bind(id).bind(restricted).fetch_optional(&mut **tx).await?.ok_or(ApiError::NotFound)?.0)
 }
@@ -393,6 +468,7 @@ pub(crate) async fn cancel<Q>(central: &Central<Q>, headers: &HeaderMap, id: &st
     let pool = central.reviews.pool();
     let mut tx = pool.begin().await?;
     let task = lock_task(&mut tx, id, access == WorkspaceAccess::Operator).await?;
+    let mut cancelled_now = false;
     if task["cancelRequested"] != true {
         if task["phase"] == "reviewed" || terminal(task["state"].as_str().ok_or(ApiError::Storage)?)
         {
@@ -403,6 +479,7 @@ pub(crate) async fn cancel<Q>(central: &Central<Q>, headers: &HeaderMap, id: &st
             sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,action=$2,last_polled_at=NULL WHERE id=$1")
                 .bind(id).bind(DbJson(action)).execute(&mut *tx).await?;
             append_event(&mut tx, id, json!({"kind":"cancellation_requested","phase":task["phase"],"state":task["state"]})).await?;
+            remote_reviews::cancel_in(&mut tx, id).await?;
         } else {
             sqlx::query("UPDATE pika_implementation_tasks SET cancel_requested=true,phase='cancelled',state='cancelled' WHERE id=$1")
                 .bind(id).execute(&mut *tx).await?;
@@ -412,9 +489,13 @@ pub(crate) async fn cancel<Q>(central: &Central<Q>, headers: &HeaderMap, id: &st
                 json!({"phase":"cancelled","state":"cancelled"}),
             )
             .await?;
+            cancelled_now = true;
         }
     }
     tx.commit().await?;
+    if cancelled_now {
+        trace::export(central, id);
+    }
     reply(StatusCode::ACCEPTED, load(pool, access, id).await?)
 }
 
@@ -425,6 +506,14 @@ pub(crate) fn executor_routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>
             "/v1/project-executor/{project}/{id}/sync",
             post(sync::<Q>).layer(DefaultBodyLimit::max(6 * 1024 * 1024)),
         )
+        .route(
+            "/v1/project-executor/{project}/{id}/remote-review",
+            axum::routing::get(remote_reviews::status::<Q>)
+                .put(remote_reviews::submit::<Q>)
+                .layer(DefaultBodyLimit::max(
+                    crate::review_snapshots::MAX_SNAPSHOT_BYTES,
+                )),
+        )
 }
 
 #[derive(Deserialize)]
@@ -434,7 +523,7 @@ struct Poll {
     local_instance: String,
 }
 
-async fn bind_instance(
+pub(super) async fn bind_instance(
     pool: &PgPool,
     project: &str,
     executor: &str,
@@ -484,17 +573,80 @@ async fn poll<Q: Queue + Clone>(
         true,
     )
     .await?;
-    let DbJson(tasks) = sqlx::query_scalar::<_, DbJson<Vec<Value>>>(
-        "WITH selected AS (
-             SELECT id FROM pika_implementation_tasks WHERE project=$1 AND executor_id=$2 AND state IN ('queued','running','waiting')
-             ORDER BY last_polled_at NULLS FIRST,created_at,id LIMIT 8 FOR UPDATE SKIP LOCKED
-         ), claimed AS (
-             UPDATE pika_implementation_tasks SET dispatched=true,last_polled_at=clock_timestamp()
-             FROM selected WHERE pika_implementation_tasks.id=selected.id
-             RETURNING pika_implementation_tasks.id,local_request,local_cursor,action
-         ) SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id',id,'localRequest',local_request,
-           'after',local_cursor,'action',action))),'[]'::jsonb) FROM claimed")
-        .bind(project).bind(input.executor_id).fetch_one(central.reviews.pool()).await?;
+    let (mut tx, occupied, total_remaining) = central.execution_admission().await?;
+    let mut remaining = (i64::from(central.implementation_concurrency) - occupied)
+        .max(0)
+        .min(total_remaining);
+    let candidates = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT jsonb_strip_nulls(jsonb_build_object('id',task.id,'localRequest',local_request,
+            'after',local_cursor,'action',action,'traceId',trace_id,'upstream',task.upstream_traceparent,'resumeToken',resume_token,
+            'budgetHold',CASE WHEN task.state='waiting' AND NOT cancel_requested THEN task.observation->'budgetHold' END,
+            'hasSlot',execution_slot,
+            'needsSlot',NOT execution_slot AND NOT cancel_requested
+                AND (NOT dispatched OR action->>'kind' IS NOT DISTINCT FROM 'answer'
+                     OR COALESCE(task.phase='delegated' AND task.state='running' AND review.phase=ANY($4),false)),
+            'observeOnlyAllowed',dispatched AND (task.state='waiting' OR review.id IS NOT NULL)))
+         FROM pika_implementation_tasks task
+         LEFT JOIN pika_implementation_remote_reviews link ON link.task_id=task.id
+         LEFT JOIN pika_review_workflows review ON review.id=link.review_id
+         WHERE project=$1 AND executor_id=$2 AND task.state IN ('queued','running','waiting')
+             AND (execution_slot OR (dispatched AND (task.state='waiting' OR review.id IS NOT NULL))
+                  OR ($3 AND NOT dispatched))
+         ORDER BY (action->>'kind' IS NOT DISTINCT FROM 'cancel') DESC, last_polled_at NULLS FIRST,
+                  task.created_at, task.id
+         LIMIT 8 FOR UPDATE OF task SKIP LOCKED",
+    ).bind(&project).bind(input.executor_id).bind(remaining > 0)
+        .bind(&remote_reviews::TERMINAL_PHASES[..]).fetch_all(&mut *tx).await?;
+    let mut tasks = Vec::with_capacity(candidates.len());
+    let mut budget = None;
+    for DbJson(mut task) in candidates {
+        let fields = task.as_object_mut().ok_or(ApiError::Storage)?;
+        let mut needs_slot = fields
+            .remove("needsSlot")
+            .and_then(|value| value.as_bool())
+            .ok_or(ApiError::Storage)?;
+        let has_slot = fields.remove("hasSlot") == Some(Value::Bool(true));
+        let hold = fields.remove("budgetHold");
+        let mut resume = None;
+        if let Some(hold) = &hold {
+            let (hold_id, required) = budget_hold(hold)?;
+            if has_slot {
+                resume = Some(hold_id);
+            } else if remaining > 0 && !fields.contains_key("action") {
+                if budget.is_none() {
+                    budget = Some(available_budget(&mut tx, &project).await?);
+                }
+                if budget.flatten().is_none_or(|balance| balance >= required) {
+                    needs_slot = true;
+                    resume = Some(hold_id);
+                    if let Some(Some(balance)) = &mut budget {
+                        *balance -= required;
+                    }
+                }
+            }
+        }
+        let observe_only_allowed = fields
+            .remove("observeOnlyAllowed")
+            .and_then(|value| value.as_bool())
+            .ok_or(ApiError::Storage)?;
+        let acquire = needs_slot && remaining > 0;
+        if needs_slot && !acquire {
+            if !observe_only_allowed {
+                continue;
+            }
+            fields.remove("action");
+        }
+        if let Some(hold_id) = resume.filter(|_| has_slot || acquire) {
+            fields.insert("resumeBudget".into(), json!(hold_id));
+        }
+        let id = task["id"].as_str().ok_or(ApiError::Storage)?;
+        sqlx::query("UPDATE pika_implementation_tasks SET dispatched=true,execution_slot=execution_slot OR $2,last_polled_at=clock_timestamp() WHERE id=$1")
+            .bind(id).bind(acquire).execute(&mut *tx).await?;
+        remaining -= i64::from(acquire);
+        trace::attach_assignment(&mut task)?;
+        tasks.push(task);
+    }
+    tx.commit().await?;
     reply(StatusCode::OK, json!({"tasks":tasks}))
 }
 
@@ -552,6 +704,135 @@ fn bounded_objects(value: &Value, fields: &[&str]) -> Result<Value, ApiError> {
         .map(Value::Array)
 }
 
+fn reviewer_assignment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn lowercase_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn implementation_review_plan(value: &Value) -> Result<Value, ApiError> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    let invalid = || ApiError::Invalid("invalid implementation review plan");
+    let name = value["name"]
+        .as_str()
+        .filter(|name| reviewer_assignment_id(name))
+        .ok_or_else(invalid)?;
+    let slots = value["slots"]
+        .as_array()
+        .filter(|slots| (2..=8).contains(&slots.len()))
+        .ok_or_else(invalid)?;
+    let concurrency = value["concurrency"]
+        .as_u64()
+        .filter(|limit| (1..=slots.len() as u64).contains(limit))
+        .ok_or_else(invalid)?;
+    let mut ids = BTreeSet::new();
+    let mut roles = BTreeSet::new();
+    let roster = slots
+        .iter()
+        .map(|slot| {
+            let id = slot["id"]
+                .as_str()
+                .filter(|id| reviewer_assignment_id(id) && ids.insert(*id))
+                .ok_or_else(invalid)?;
+            let role = slot["role"]
+                .as_str()
+                .filter(|role| matches!(*role, "correctness" | "tests"))
+                .ok_or_else(invalid)?;
+            roles.insert(role);
+            Ok(json!({"id":id,"role":role}))
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    if roles.len() != 2 {
+        return Err(invalid());
+    }
+    Ok(json!({"name":name,"concurrency":concurrency,"slots":roster}))
+}
+
+fn reviews_match_plan(reviews: &Value, plan: &Value) -> bool {
+    let reviews = reviews.as_array().into_iter().flatten();
+    if plan.is_null() {
+        return reviews
+            .into_iter()
+            .all(|review| review.get("workflow").is_none());
+    }
+    let mut remaining = plan["slots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|slot| Some((slot["id"].as_str()?, &slot["role"])))
+        .collect::<BTreeMap<_, _>>();
+    let mut sessions = BTreeSet::new();
+    reviews.into_iter().all(|review| {
+        review["workflow"] == plan["name"]
+            && review["slot"]
+                .as_str()
+                .and_then(|id| remaining.remove(id))
+                .is_some_and(|role| *role == review["focus"])
+            && review["sessionId"]
+                .as_str()
+                .is_some_and(|id| sessions.insert(id))
+    })
+}
+
+fn implementation_reviews(value: &Value, task: &Value) -> Result<Value, ApiError> {
+    let rows = value
+        .as_array()
+        .ok_or(ApiError::Invalid("expected implementation review evidence"))?;
+    let request_id = task["localRequestId"].as_str().ok_or(ApiError::Storage)?;
+    rows.iter()
+        .map(|review| {
+            let focus = review["focus"]
+                .as_str()
+                .filter(|focus| matches!(*focus, "correctness" | "tests"));
+            let hash = review["patchSha256"]
+                .as_str()
+                .is_some_and(|hash| lowercase_hex(hash, 64));
+            let Some(focus) = focus.filter(|_| {
+                hash && review["approved"].is_boolean()
+                    && review["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.len() <= MAX_INSTRUCTIONS)
+            }) else {
+                return Err(ApiError::Invalid("invalid implementation review evidence"));
+            };
+            let mut fields = vec!["focus", "approved", "reason", "patchSha256"];
+            if review.get("workflow").is_some()
+                || review.get("slot").is_some()
+                || review.get("sessionId").is_some()
+            {
+                let prefix = format!("task-{request_id}-{focus}-");
+                if !["workflow", "slot"]
+                    .iter()
+                    .all(|key| review[*key].as_str().is_some_and(reviewer_assignment_id))
+                    || !review["sessionId"]
+                        .as_str()
+                        .and_then(|id| id.strip_prefix(&prefix))
+                        .is_some_and(|suffix| lowercase_hex(suffix, 32))
+                {
+                    return Err(ApiError::Invalid(
+                        "invalid implementation review assignment",
+                    ));
+                }
+                fields.extend(["workflow", "slot", "sessionId"]);
+            }
+            Ok(sanitize(review, &fields))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
 fn phase_state(value: &Value) -> Result<(&str, &str), ApiError> {
     let phase = value["phase"]
         .as_str()
@@ -596,6 +877,14 @@ async fn sync<Q: Queue + Clone>(
         return Err(ApiError::Invalid("invalid executor event page"));
     }
     let (phase, state) = phase_state(&input.observation)?;
+    if let Some(hold) = input.observation.get("budgetHold") {
+        if state != "waiting" || input.observation.get("question").is_some() {
+            return Err(ApiError::Invalid(
+                "budget holds require a task waiting for budget",
+            ));
+        }
+        budget_hold(hold)?;
+    }
     let mut cursor = input.after;
     let mut last = None;
     let mut page = Vec::new();
@@ -608,6 +897,17 @@ async fn sync<Q: Queue + Clone>(
             return Err(ApiError::Invalid("event follows terminal state"));
         }
         last = Some(phase_state(event)?);
+        if event["kind"] == "implementation_attempt" {
+            if last != Some(("delegated", "running")) {
+                return Err(ApiError::Invalid(
+                    "implementation attempt must belong to delegated work",
+                ));
+            }
+            page.push(json!({
+                "phase":"delegated","state":"running","kind":"implementation_attempt",
+            }));
+            continue;
+        }
         let mut projected = sanitize(
             event,
             &[
@@ -653,17 +953,75 @@ async fn sync<Q: Queue + Clone>(
     {
         return Err(ApiError::NotFound);
     }
+    let remote_review_linked = remote_reviews::exists(&mut tx, &id).await?;
     let old_state = task["state"].as_str().ok_or(ApiError::Storage)?;
     if terminal(old_state) || task["after"] != input.after {
         return Ok(StatusCode::CONFLICT.into_response());
     }
+    if task["executionSlot"] != true {
+        let linked_pending = remote_review_linked
+            && old_state == "running"
+            && task["phase"] == "delegated"
+            && remote_reviews::quiescent_pending(&task["observation"]);
+        let observing_link = linked_pending
+            && task["cancelRequested"] != true
+            && (phase, state) == ("delegated", "running")
+            && page.is_empty()
+            && input.action_id.is_none()
+            && remote_reviews::quiescent_pending(&input.observation);
+        let observing_question = (old_state, state) == ("waiting", "waiting")
+            && page.is_empty()
+            && input.action_id.is_none()
+            && (task["observation"]["budgetHold"].is_null()
+                || input.observation["question"].is_null())
+            && input
+                .observation
+                .get("budgetHold")
+                .is_none_or(|hold| task["observation"]["budgetHold"] == *hold);
+        let cancelling = state == "cancelled"
+            && (task["cancelRequested"] == true || old_state == "waiting" || linked_pending)
+            && page.iter().all(|event| {
+                event["state"] == "cancelled"
+                    && event.get("verification").is_none()
+                    && event.get("resultsCompleted").is_none()
+                    && event.get("resultsFailed").is_none()
+            });
+        if input.rejected
+            || !(observing_link || observing_question || cancelling)
+            || remote_reviews::has_local_review_activity(&input.observation)
+        {
+            return Err(ApiError::Conflict);
+        }
+    }
     if page.is_empty() && !input.rejected && (task["phase"] != phase || task["state"] != state) {
         return Err(ApiError::Invalid("state change requires an executor event"));
+    }
+    for (event, projected) in input.events.iter().zip(&mut page) {
+        if projected["kind"] == "implementation_attempt" {
+            let request_id = task["localRequestId"].as_str().ok_or(ApiError::Storage)?;
+            projected["attempt"] = attempts::project(&event["attempt"], request_id)?;
+        }
+    }
+    if terminal(state) {
+        if state != "succeeded" {
+            remote_reviews::cancel_in(&mut tx, &id).await?;
+        }
+        if remote_reviews::active(&mut tx, &id).await? {
+            tx.commit().await?;
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+        if state == "succeeded"
+            && (remote_review_linked || task["observation"]["remoteReviewRequested"] == true)
+            && !remote_reviews::completed(&mut tx, &id).await?
+        {
+            return Err(ApiError::Conflict);
+        }
     }
     let mut observation = sanitize(
         &input.observation,
         &[
             "question",
+            "budgetHold",
             "commitSha",
             "revision",
             "resultTree",
@@ -676,6 +1034,17 @@ async fn sync<Q: Queue + Clone>(
             "finishedAtMs",
         ],
     );
+    if matches!(state, "succeeded" | "failed")
+        && let Some((started, _)) = trace::application_times(&input.observation)
+    {
+        observation["applicationStartedAtMs"] = json!(started);
+    }
+    if let Some(requested) = input.observation.get("remoteReviewRequested") {
+        if *requested != true || state != "running" || phase != "delegated" {
+            return Err(ApiError::Invalid("invalid remote review request state"));
+        }
+        observation["remoteReviewRequested"] = requested.clone();
+    }
     if state == "waiting" {
         if let Some(question) = input.observation.get("question") {
             observation["question"] = bounded_object(question, &["id", "question", "reason"])?;
@@ -686,9 +1055,48 @@ async fn sync<Q: Queue + Clone>(
             .ok_or(ApiError::Storage)?
             .remove("question");
     }
+    let previous = &task["observation"];
+    if let Some(plan) = input.observation.get("implementationReviewPlan") {
+        let plan = implementation_review_plan(plan)?;
+        if (plan.is_null() || plan != previous["implementationReviewPlan"])
+            && !reviews_match_plan(&previous["implementationReviews"], &plan)
+        {
+            return Err(ApiError::Invalid(
+                "implementation review plan does not match recorded review evidence",
+            ));
+        }
+        observation["implementationReviewPlan"] = plan;
+    }
+    if remote_review_linked
+        && [
+            "revision",
+            "resultTree",
+            "resultDiff",
+            "patchSha256",
+            "implementationReviewPlan",
+        ]
+        .iter()
+        .any(|name| {
+            observation
+                .get(name)
+                .is_some_and(|value| *value != previous[*name])
+        })
+    {
+        return Err(ApiError::Conflict);
+    }
     if let Some(reviews) = input.observation.get("implementationReviews") {
-        observation["implementationReviews"] =
-            bounded_objects(reviews, &["focus", "approved", "reason", "patchSha256"])?;
+        let reviews = implementation_reviews(reviews, &task)?;
+        let effective_plan = observation.get("implementationReviewPlan").or_else(|| {
+            previous
+                .get("implementationReviewPlan")
+                .filter(|plan| !plan.is_null())
+        });
+        if effective_plan.is_some_and(|plan| !reviews_match_plan(&reviews, plan)) {
+            return Err(ApiError::Invalid(
+                "implementation review evidence does not match the review plan",
+            ));
+        }
+        observation["implementationReviews"] = reviews;
     }
     if let Some(verification) = input.observation.get("implementationVerification") {
         let mut projected = bounded_object(verification, &["policySha256", "requiredChecks"])?;
@@ -701,6 +1109,24 @@ async fn sync<Q: Queue + Clone>(
         projected["checks"] = bounded_objects(&verification["checks"], CHECK_FIELDS)?;
         observation["implementationVerification"] = projected;
     }
+    if let Some(spans) = trace::accepted_spans(&task, &input.observation) {
+        observation["implementationSpans"] = spans;
+    }
+    if let Some(session) = input.observation["operatorSessionId"]
+        .as_str()
+        .filter(|id| {
+            id.strip_prefix("operator-").is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+        })
+        && (task["observation"]["operatorSessionId"].is_null()
+            || task["observation"]["operatorSessionId"] == session)
+    {
+        observation["operatorSessionId"] = json!(session);
+    }
     if input.rejected {
         page.push(json!({"phase":"failed","state":"failed","error":observation["error"]}));
     }
@@ -711,19 +1137,42 @@ async fn sync<Q: Queue + Clone>(
         .action_id
         .as_deref()
         .is_some_and(|id| task["action"]["id"] == id);
+    let previous_hold = &task["observation"]["budgetHold"];
+    let next_hold = &observation["budgetHold"];
+    if !next_hold.is_null() && previous_hold["id"] == next_hold["id"] && previous_hold != next_hold
+    {
+        return Err(ApiError::Conflict);
+    }
+    let same_budget_wait = !previous_hold.is_null()
+        && observation["question"].is_null()
+        && (next_hold.is_null() || previous_hold["id"] == next_hold["id"]);
+    let release_slot = terminal(state)
+        || (state == "waiting"
+            && input.observation["resumeProtected"] == true
+            && task["cancelRequested"] != true
+            && !same_budget_wait
+            && (task["action"]["kind"] != "answer" || acknowledged));
     sqlx::query(
         "UPDATE pika_implementation_tasks SET phase=$2,state=$3,local_cursor=$4,
-         observation=(CASE WHEN $3='waiting' THEN observation ELSE observation-'question' END) || $5,
-         action=CASE WHEN $6 THEN NULL ELSE action END WHERE id=$1",
+         observation=(CASE WHEN $3<>'waiting' THEN observation-'question'-'budgetHold'
+             WHEN $5::jsonb ? 'budgetHold' THEN observation-'question'
+             WHEN $5::jsonb ? 'question' THEN observation-'budgetHold'
+             ELSE observation END) || $5,
+         action=CASE WHEN $6 THEN NULL ELSE action END,
+         execution_slot=execution_slot AND NOT $7 WHERE id=$1",
     )
-    .bind(id)
+    .bind(&id)
     .bind(phase)
     .bind(state)
     .bind(cursor)
     .bind(DbJson(observation))
     .bind(acknowledged || terminal(state))
+    .bind(release_slot)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if terminal(state) {
+        trace::export(&central, &id);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

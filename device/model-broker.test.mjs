@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +52,7 @@ test("Device host reserves before the provider and durably settles streamed usag
   const remote = createServer(async (request, response) => {
     events.push({ event: "provider", auth: request.headers.authorization, body: JSON.parse(await text(request)) });
     response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write('data: {"choices":[{"delta":{"content":"private output"}}]}\n\n');
     response.write('data: {"usage":{"prompt_tokens":30,');
     response.end('"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":5}}}\n\ndata: [DONE]\n\n');
   });
@@ -70,17 +71,19 @@ test("Device host reserves before the provider and durably settles streamed usag
   const endpoint = `http://127.0.0.1:${remote.address().port}/v1/chat/completions`;
   await writeFile(config, JSON.stringify({ endpoint, id: "model", provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "not-a-real-provider-token", { mode: 0o600 });
-  const broker = await loadModelBroker(directory, {
+  const env = {
     PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token, PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
-  });
+  };
+  const broker = await loadModelBroker(directory, env);
   let blocked = true;
   let failSettlement = false;
-  const bridge = broker.forLease({ job: { project: "pika" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } },
-    async (path, body) => {
-      const event = path.split("/").at(-1);
-      events.push({ event, path, body });
-      return event === "reservation" ? (blocked ? 402 : 204) : (failSettlement ? 503 : 204);
-    });
+  const assignment = { job: { project: "pika" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } };
+  async function put(path, body) {
+    const event = path.split("/").at(-1);
+    events.push({ event, path, body });
+    return event === "reservation" ? (blocked ? 402 : 204) : (failSettlement ? 503 : 204);
+  }
+  const bridge = broker.forLease(assignment, put);
   const signal = new AbortController().signal;
   const payload = { model: "model", messages: [{ role: "user", content: "Review." }], max_tokens: 100, n: 4 };
   assert.equal((await bridge.request(payload, signal)).status, 402);
@@ -88,21 +91,43 @@ test("Device host reserves before the provider and durably settles streamed usag
   blocked = false;
   failSettlement = true;
   events.length = 0;
+  const before = Date.now();
   const response = await bridge.request(payload, signal);
   await assert.rejects(response.text(), /Central did not accept model settlement/);
   assert.deepEqual(events.map(({ event }) => event), ["reservation", "provider", "settlement"]);
   assert.equal(events[1].auth, "Bearer not-a-real-provider-token");
   assert.equal(events[1].body.n, undefined);
   assert.deepEqual(events[2].body.usage, { input: 25, output: 7, cacheRead: 5, cacheWrite: 0 });
-  const old = events[2].path;
-  assert.equal((await readdir(join(directory, "model-settlements"))).length, 1);
+  const original = events[2];
+  const { telemetry } = original.body;
+  assertModelTelemetry(telemetry, "succeeded", before, true);
+  const journal = join(directory, "model-settlements");
+  const journals = await readdir(journal);
+  assert.equal(journals.length, 1);
+  const pending = JSON.parse(await readFile(join(journal, journals[0]), "utf8"));
+  assert.deepEqual(pending.telemetry, telemetry);
   failSettlement = false;
   events.length = 0;
-  assert.match(await (await bridge.request(payload, signal)).text(), /\[DONE\]/);
-  assert.deepEqual(events.map(({ event }) => event), ["settlement", "reservation", "provider", "settlement"]);
-  assert.equal(events[0].path, old);
-  assert.deepEqual(await readdir(join(directory, "model-settlements")), []);
+  const restarted = await loadModelBroker(directory, env);
+  await restarted.flush(put);
+  assert.deepEqual(events, [original]);
+  assert.deepEqual(await readdir(journal), []);
+
+  delete pending.telemetry;
+  await writeFile(join(journal, journals[0]), JSON.stringify(pending));
+  events.length = 0;
+  await restarted.flush(put);
+  assert.deepEqual(events, [{ ...original, body: { key: original.body.key, usage: original.body.usage } }]);
+  assert.deepEqual(await readdir(journal), []);
 });
+
+function assertModelTelemetry(telemetry, outcome, before, hasFirstOutput) {
+  const { startedAtMs, durationMs, firstOutputMs } = telemetry;
+  assert.deepEqual(telemetry, { startedAtMs, durationMs, outcome, ...(hasFirstOutput ? { firstOutputMs } : {}) });
+  assert.ok(Number.isSafeInteger(startedAtMs) && startedAtMs >= before && startedAtMs <= Date.now());
+  assert.ok(Number.isFinite(durationMs) && durationMs >= 0);
+  if (hasFirstOutput) assert.ok(Number.isFinite(firstOutputMs) && firstOutputMs >= 0 && firstOutputMs <= durationMs);
+}
 
 test("Device exports timing for observed provider output without blocking settlement", async (t) => {
   const reports = [];
@@ -221,8 +246,8 @@ async function checkpointBroker(t, endpoint = "https://fixture.invalid/v1/chat/c
   return loadModelBroker(directory, { PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token });
 }
 
-function reviewAssignment(generation, device) {
-  const id = "review-workflow-" + "a".repeat(64) + "correctness";
+function reviewAssignment(generation, device, slot = "correctness") {
+  const id = "review-workflow-" + "a".repeat(64) + slot;
   return { job: { id, project: "pika", profile: "correctness" }, key: { job: id, generation, device, worker: "worker" } };
 }
 
@@ -251,7 +276,37 @@ function providerStream(...chunks) {
   }), { headers: { "content-type": "text/event-stream" } });
 }
 
-test("reassigned review replays a fully settled model response from another Device", async (t) => {
+test("failed and cancelled provider calls settle their timed outcome", async (t) => {
+  const cancellation = new AbortController();
+  const provider = t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    if (signal !== cancellation.signal) return new Response("private provider error", { status: 503 });
+    cancellation.abort();
+    throw cancellation.signal.reason;
+  });
+  const broker = await checkpointBroker(t);
+  const assignment = reviewAssignment(1, "device");
+  const settlements = [];
+  const bridge = broker.forLease(assignment, async (path, body, signal) => {
+    if (path.endsWith("/settlement")) {
+      assert.equal(signal.aborted, false);
+      settlements.push(body);
+    }
+    return 204;
+  });
+
+  const before = Date.now();
+  assert.equal((await bridge.request(checkpointPrompt, AbortSignal.timeout(5_000))).status, 502);
+  assert.equal((await bridge.request(checkpointPrompt, cancellation.signal)).status, 502);
+  assert.equal(provider.mock.callCount(), 2);
+  assert.equal(settlements.length, 2);
+  for (const [index, outcome] of ["failed", "cancelled"].entries()) {
+    const { telemetry } = settlements[index];
+    assert.deepEqual(settlements[index], { key: assignment.key, usage: null, telemetry });
+    assertModelTelemetry(telemetry, outcome, before, false);
+  }
+});
+
+test("reassigned review slot replays a fully settled model response from another Device", async (t) => {
   const events = [];
   const saved = Promise.withResolvers();
   const acknowledge = Promise.withResolvers();
@@ -259,6 +314,8 @@ test("reassigned review replays a fully settled model response from another Devi
     events.push("provider");
     return providerStream(delta, terminal);
   });
+  const firstAssignment = reviewAssignment(1, "first-device", "behavior");
+  const before = Date.now();
   let checkpoint;
   let checkpointPath;
   async function write(path, body) {
@@ -270,12 +327,13 @@ test("reassigned review replays a fully settled model response from another Devi
     if (path.endsWith("/settlement")) {
       events.push("settlement");
       assert.deepEqual(body.usage, { input: 30, output: 7, cacheRead: 0, cacheWrite: 0 });
+      assertModelTelemetry(body.telemetry, "succeeded", before, true);
       return 204;
     }
     events.push("checkpoint");
     assert.match(path, /^model-checkpoints\/[a-f0-9]{64}$/);
     assert.equal(path, checkpointPath);
-    assert.deepEqual(body.key, reviewAssignment(1, "first-device").key);
+    assert.deepEqual(body.key, firstAssignment.key);
     assert.match(body.modelRequestId, /^[a-f0-9-]{36}$/);
     checkpoint = { generation: body.key.generation, bodyBase64: body.bodyBase64 };
     saved.resolve();
@@ -288,7 +346,7 @@ test("reassigned review replays a fully settled model response from another Devi
     assert.equal(path, checkpointPath);
     return key.generation === 1 ? { status: 404 } : { status: 200, body: checkpoint };
   }
-  const first = (await checkpointBroker(t)).forLease(reviewAssignment(1, "first-device"), write, read);
+  const first = (await checkpointBroker(t)).forLease(firstAssignment, write, read);
   const signal = AbortSignal.timeout(5_000);
   const response = await first.request(checkpointPrompt, signal);
   const reader = response.body.getReader();
@@ -308,7 +366,7 @@ test("reassigned review replays a fully settled model response from another Devi
   }
   assert.equal(first.recovery(), undefined);
 
-  const second = (await checkpointBroker(t)).forLease(reviewAssignment(2, "replacement"), write, read);
+  const second = (await checkpointBroker(t)).forLease(reviewAssignment(2, "replacement", "behavior"), write, read);
   const replay = await second.request({ messages: [{ content: "Review.", role: "user" }], model: "model" }, signal);
   assert.equal(replay.headers.get("content-type"), "text/event-stream");
   assert.equal(await replay.text(), delta + terminal);

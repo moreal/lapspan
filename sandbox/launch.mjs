@@ -71,10 +71,13 @@ function parseArgs(args) {
   if (!command || !isAbsolute(command)) {
     throw new Error("Expected -- followed by an absolute executable path");
   }
-  if (Boolean(options.shell) !== Boolean(options.ownerFd)) {
+  if (options.shell && !options.ownerFd) {
     throw new Error("Shell mode requires owner file descriptor 4");
   }
-  if (options.shell && !options.cleanup) throw new Error("Shell mode requires cleanup file descriptor 3");
+  if (options.ownerFd && !options.cleanup) {
+    const mode = options.shell ? "Shell mode" : "Device owner";
+    throw new Error(`${mode} requires cleanup file descriptor 3`);
+  }
   return { ...options, command, commandArgs };
 }
 
@@ -227,10 +230,17 @@ async function execute(command, commandArgs, work, policy, inputs, sdkDir, { tim
   }
 }
 
+function watchOwner(onLost) {
+  const owner = new Socket({ fd: 4, readable: true, writable: false });
+  owner.on("data", onLost);
+  owner.on("end", onLost);
+  owner.on("error", onLost);
+  return owner;
+}
+
 function watchShellOwner(shutdown) {
   try { process.kill(-process.pid, 0); }
   catch { throw new Error("Shell launcher must own its process group"); }
-  const owner = new Socket({ fd: 4, readable: true, writable: false });
   const killGroup = () => process.kill(-process.pid, "SIGKILL");
   let deadline;
   let notify;
@@ -241,9 +251,7 @@ function watchShellOwner(shutdown) {
     shutdown.abort(143);
     notify();
   };
-  owner.on("data", abort);
-  owner.on("end", abort);
-  owner.on("error", abort);
+  watchOwner(abort);
   return async (status) => {
     try {
       if (!deadline) writeSync(3, `1:${status}\n`);
@@ -272,16 +280,23 @@ async function main(args, shutdown) {
   if (process.platform !== "darwin") throw new Error("macOS sandbox is unavailable on this host");
   const options = parseArgs(args);
   const finishShell = options.shell ? watchShellOwner(shutdown) : undefined;
+  let ownerLost = false;
+  const owner = options.ownerFd && !options.shell ? watchOwner(() => {
+    ownerLost = true;
+    shutdown.abort(143);
+  }) : undefined;
   let status;
   try {
     status = await launch(options, shutdown.signal);
+    if (!finishShell && options.cleanup && !ownerLost) writeSync(3, "1");
   } catch (error) {
     if (!finishShell) throw error;
     console.error(`pika sandbox: ${error.message}`);
     status = 1;
+  } finally {
+    owner?.destroy();
   }
   if (finishShell) return finishShell(status);
-  if (options.cleanup) writeSync(3, "1");
   return status;
 }
 

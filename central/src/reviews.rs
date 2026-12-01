@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -5,25 +7,26 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, Queue};
+use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::telemetry::TraceSender;
 use crate::{
     ApiError, Central, Reply, StartupError, WorkspaceAccess, check_identifier, review_snapshots,
 };
 
+mod evidence;
 mod swarm;
 pub(super) mod tasks;
 mod trace;
 
-use swarm::{PlanProtocol, REVIEW_WORKFLOW, ReviewSwarm, Schedule};
+use evidence::ChangedLines;
+use swarm::{Catalog, PlanProtocol, REVIEW_WORKFLOW, Schedule};
 
 const PROFILES: [&str; 2] = ["correctness", "tests"];
-const STAGES: [&str; 4] = ["plan", "correctness", "tests", "synthesis"];
 const ACTIVE: [&str; 4] = ["planning", "reviewing", "synthesizing", "cancelling"];
 const CLEANUP_GRACE_MS: i64 = 2_000;
 pub const CHILD_PREFIX: &str = "review-workflow-";
@@ -32,7 +35,7 @@ pub const CHILD_PREFIX: &str = "review-workflow-";
 pub struct Reviews {
     pool: PgPool,
     trace_sender: Option<TraceSender>,
-    swarm: ReviewSwarm,
+    swarm: Catalog,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -42,6 +45,8 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "issueId")]
     issue_id: Option<String>,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -68,7 +73,7 @@ enum PlanAction {
 enum NamedPlanAction {
     Swarm {
         workflow: String,
-        workers: [PlanWorker; 2],
+        workers: Vec<PlanWorker>,
     },
 }
 
@@ -77,6 +82,31 @@ enum NamedPlanAction {
 struct PlanWorker {
     slot: String,
     scope: String,
+    evidence: Option<String>,
+    verification: Option<String>,
+}
+
+impl PlanWorker {
+    fn instructions(self, protocol: PlanProtocol) -> Option<(String, String)> {
+        let Self {
+            slot,
+            scope,
+            evidence,
+            verification,
+        } = self;
+        let prompt = match (protocol, evidence, verification) {
+            (PlanProtocol::Named, None, None) => scope,
+            (PlanProtocol::NamedBrief, Some(evidence), Some(verification))
+                if valid_brief(&[&scope, &evidence, &verification]) =>
+            {
+                format!(
+                    "{scope}\n\nEvidence to return: {evidence}\nVerification procedure: {verification}"
+                )
+            }
+            _ => return None,
+        };
+        Some((slot, prompt))
+    }
 }
 
 #[derive(Clone, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -88,6 +118,16 @@ struct Finding {
     severity: String,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReportVerdict {
+    Accepted,
+    InvalidReport,
+    UnsupportedCitation,
+}
+
+type ReportVerdicts = BTreeMap<String, ReportVerdict>;
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SynthesisAction {
@@ -95,7 +135,9 @@ enum SynthesisAction {
 }
 
 const PLAN_ERROR: &str = "Planner did not return two valid review assignments and a wait action";
-const SWARM_PLAN_ERROR: &str = "Planner did not request the review swarm with both valid slots";
+const SWARM_PLAN_ERROR: &str =
+    "Planner did not request the assigned review workflow with a valid brief for every slot";
+const NO_VALID_REPORT: &str = "No reviewer returned a valid report";
 const SYNTHESIS_ERROR: &str =
     "Synthesis did not match the findings supported by the review reports";
 
@@ -133,6 +175,34 @@ impl Reviews {
                 13,
                 include_str!("../migrations/013_implementation_tasks.sql"),
             ),
+            (
+                14,
+                include_str!("../migrations/014_implementation_trace_context.sql"),
+            ),
+            (
+                15,
+                include_str!("../migrations/015_implementation_concurrency.sql"),
+            ),
+            (
+                16,
+                include_str!("../migrations/016_implementation_remote_review.sql"),
+            ),
+            (
+                17,
+                include_str!("../migrations/017_model_trace_observations.sql"),
+            ),
+            (
+                18,
+                include_str!("../migrations/018_remote_review_execution_handoff.sql"),
+            ),
+            (
+                19,
+                include_str!("../migrations/019_runtime_checkpoints.sql"),
+            ),
+            (
+                20,
+                include_str!("../migrations/020_review_report_verdicts.sql"),
+            ),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -150,12 +220,12 @@ impl Reviews {
         Ok(Self {
             pool,
             trace_sender: None,
-            swarm: ReviewSwarm::default(),
+            swarm: Catalog::default(),
         })
     }
 
     pub fn set_swarm(&mut self, config: &str) -> Result<(), StartupError> {
-        self.swarm = ReviewSwarm::parse(config)?;
+        self.swarm = Catalog::parse(config)?;
         Ok(())
     }
 
@@ -163,21 +233,72 @@ impl Reviews {
         self.trace_sender = sender;
     }
 
+    pub(crate) fn trace_sender(&self) -> Option<&TraceSender> {
+        self.trace_sender.as_ref()
+    }
+
+    pub(super) fn export_model_call(
+        &self,
+        project: String,
+        call: crate::budget::ModelCall,
+        key: LeaseKey,
+    ) {
+        let Some(sender) = self.trace_sender.clone() else {
+            return;
+        };
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            let row = sqlx::query_as::<_, (Option<String>, Option<DbJson<Schedule>>)>(
+                "SELECT upstream_traceparent, swarm_schedule FROM pika_review_workflows
+                 WHERE id = $1 AND request->>'project' = $2",
+            )
+            .bind(&call.run)
+            .bind(&project)
+            .fetch_optional(&pool)
+            .await;
+            let Ok(Some((upstream, schedule))) = row else {
+                return;
+            };
+            let upstream = upstream.as_deref().and_then(TraceParent::parse);
+            let schedule = schedule.map(|value| value.0).unwrap_or_default();
+            if let Some(span) =
+                trace::model_call(&project, &call, &key, &schedule, upstream.as_ref())
+            {
+                let _ = sender.try_send(json!([span]));
+            }
+        });
+    }
+
     pub fn pool(&self) -> &PgPool {
         &self.pool
     }
 
     async fn submit(&self, request: &Request) -> Result<bool, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let inserted = self.submit_in(&mut tx, request).await?;
+        tx.commit().await?;
+        Ok(inserted)
+    }
+
+    pub(crate) async fn submit_in(
+        &self,
+        db: &mut PgConnection,
+        request: &Request,
+    ) -> Result<bool, ApiError> {
         request.validate()?;
         if let Some(sha256) = &request.source_snapshot_sha256 {
             review_snapshots::require_snapshot(
-                &self.pool,
+                &mut *db,
                 &request.project,
                 &request.revision,
                 sha256,
             )
             .await?;
         }
+        let schedule = self.swarm.schedule(
+            request.workflow.as_deref().unwrap_or(REVIEW_WORKFLOW),
+            &request.project,
+        );
         let inserted = sqlx::query(
             "INSERT INTO pika_review_workflows (id, request, upstream_traceparent, swarm_schedule)
              SELECT $1, $2, $3, $4 WHERE $5 ON CONFLICT DO NOTHING",
@@ -185,9 +306,9 @@ impl Reviews {
         .bind(&request.id)
         .bind(DbJson(request))
         .bind(request.upstream.as_ref().map(TraceParent::header))
-        .bind(DbJson(&self.swarm.schedule))
-        .bind(self.swarm.allows(&request.project))
-        .execute(&self.pool)
+        .bind(schedule.map(DbJson))
+        .bind(schedule.is_some())
+        .execute(&mut *db)
         .await
         .map_err(|error| {
             if error
@@ -207,7 +328,7 @@ impl Reviews {
                 sqlx::query_scalar("SELECT request = $2 FROM pika_review_workflows WHERE id = $1")
                     .bind(&request.id)
                     .bind(DbJson(request))
-                    .fetch_optional(&self.pool)
+                    .fetch_optional(&mut *db)
                     .await?;
             match same {
                 Some(true) => {}
@@ -246,17 +367,36 @@ impl Reviews {
             request.upstream = upstream.as_deref().and_then(TraceParent::parse);
             let schedule = schedule.map(|value| value.0).unwrap_or_default();
             let transition = if phase == "cancelling" {
-                revoke_stage_jobs(queue, id).await?;
-                let waiting = waiting_for_cleanup(&mut tx, queue, id).await?;
-                (if waiting { "cancelling" } else { "cancelled" }, None, None)
+                revoke_stage_jobs(queue, id, &schedule).await?;
+                let waiting = waiting_for_cleanup(&mut tx, queue, id, &schedule).await?;
+                (
+                    if waiting { "cancelling" } else { "cancelled" },
+                    None,
+                    None,
+                    None,
+                )
             } else {
                 match request.advance(queue, &phase, &schedule).await? {
-                    Decision::Pending => (phase.as_str(), None, None),
-                    Decision::Next(next) => (next, None, None),
-                    Decision::Failed(message) => ("failed", None, Some(message)),
+                    Decision::Pending => (phase.as_str(), None, None, None),
+                    Decision::Next(next) => (next, None, None, None),
+                    Decision::Failed(message) => ("failed", None, Some(message), None),
+                    Decision::ReportsChecked {
+                        verdicts,
+                        has_reports,
+                    } => (
+                        if has_reports {
+                            "synthesizing"
+                        } else {
+                            "failed"
+                        },
+                        None,
+                        (!has_reports).then_some(NO_VALID_REPORT),
+                        Some(DbJson(verdicts)),
+                    ),
                     Decision::Done { partial, findings } => (
                         if partial { "partial" } else { "completed" },
                         Some(DbJson(findings)),
+                        None,
                         None,
                     ),
                 }
@@ -264,53 +404,52 @@ impl Reviews {
             let final_phase = transition.0;
             let finished = save(&mut tx, id, transition).await?;
             if self.trace_sender.is_some() && !ACTIVE.contains(&final_phase) {
-                terminal = Some((
-                    request,
-                    schedule.plan_protocol,
-                    final_phase.to_owned(),
-                    created,
-                    finished,
-                ));
+                terminal = Some((request, schedule, final_phase.to_owned(), created, finished));
             }
         }
         tx.commit().await?;
-        if let (Some(sender), Some((request, protocol, phase, created, finished))) =
+        if let (Some(sender), Some((request, schedule, phase, created, finished))) =
             (&self.trace_sender, terminal)
             && let Ok(spans) =
-                trace::review(queue, &request, protocol, &phase, created, finished).await
+                trace::review(queue, &request, &schedule, &phase, created, finished).await
         {
             let _ = sender.try_send(spans);
         }
         Ok(())
     }
 
-    async fn cancel(&self, id: &str) -> Result<(), ApiError> {
-        let phase = sqlx::query_scalar::<_, String>(
+    async fn cancel(&self, id: &str) -> Result<Option<Schedule>, ApiError> {
+        let schedule = sqlx::query_scalar::<_, Option<DbJson<Schedule>>>(
             "UPDATE pika_review_workflows SET phase = 'cancelling', checked_at = '-infinity'
-             WHERE id = $1 AND phase = ANY($2) RETURNING phase",
+             WHERE id = $1 AND phase = ANY($2) RETURNING swarm_schedule",
         )
         .bind(id)
         .bind(&ACTIVE[..])
         .fetch_optional(&self.pool)
         .await?;
-        if phase.is_none() {
-            let phase = sqlx::query_scalar::<_, String>(
-                "SELECT phase FROM pika_review_workflows WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(ApiError::NotFound)?;
-            if phase != "cancelled" {
-                return Err(ApiError::Conflict);
-            }
+        if let Some(schedule) = schedule {
+            return Ok(Some(schedule.map(|value| value.0).unwrap_or_default()));
         }
-        Ok(())
+        let phase = sqlx::query_scalar::<_, String>(
+            "SELECT phase FROM pika_review_workflows WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        if phase != "cancelled" {
+            return Err(ApiError::Conflict);
+        }
+        Ok(None)
     }
 }
 
-async fn revoke_stage_jobs<Q: Queue>(queue: &Q, id: &str) -> Result<(), ApiError> {
-    for stage in STAGES {
+async fn revoke_stage_jobs<Q: Queue>(
+    queue: &Q,
+    id: &str,
+    schedule: &Schedule,
+) -> Result<(), ApiError> {
+    for stage in schedule.stages() {
         queue.cancel(&child_id(id, stage)).await?;
     }
     Ok(())
@@ -320,13 +459,14 @@ async fn waiting_for_cleanup<Q: Queue>(
     tx: &mut Transaction<'_, Postgres>,
     queue: &Q,
     id: &str,
+    schedule: &Schedule,
 ) -> Result<bool, ApiError> {
     let now = sqlx::query_scalar::<_, i64>(
         "SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint",
     )
     .fetch_one(&mut **tx)
     .await?;
-    for stage in STAGES {
+    for stage in schedule.stages() {
         if let Some(job) = queue.inspect(&child_id(id, stage)).await?
             && job.attempts.iter().any(|attempt| {
                 attempt.state == AttemptState::Cancelled
@@ -344,23 +484,40 @@ async fn waiting_for_cleanup<Q: Queue>(
     Ok(false)
 }
 
-type Transition<'a> = (&'a str, Option<DbJson<Vec<Finding>>>, Option<&'static str>);
+type Transition<'a> = (
+    &'a str,
+    Option<DbJson<Vec<Finding>>>,
+    Option<&'static str>,
+    Option<DbJson<ReportVerdicts>>,
+);
 
 async fn save(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
-    (phase, findings, error): Transition<'_>,
+    (phase, findings, error, verdicts): Transition<'_>,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
-        "UPDATE pika_review_workflows SET phase=$2, findings=$3, error=$4, checked_at=clock_timestamp() WHERE id=$1
+        "UPDATE pika_review_workflows SET phase=$2, findings=$3, error=$4,
+         report_verdicts=COALESCE($5, report_verdicts), checked_at=clock_timestamp() WHERE id=$1
          RETURNING (extract(epoch FROM checked_at) * 1000)::bigint",
-    ).bind(id).bind(phase).bind(findings).bind(error).fetch_one(&mut **tx).await
+    )
+    .bind(id)
+    .bind(phase)
+    .bind(findings)
+    .bind(error)
+    .bind(verdicts)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 enum Decision {
     Pending,
     Next(&'static str),
     Failed(&'static str),
+    ReportsChecked {
+        verdicts: ReportVerdicts,
+        has_reports: bool,
+    },
     Done {
         partial: bool,
         findings: Vec<Finding>,
@@ -368,6 +525,31 @@ enum Decision {
 }
 
 impl Request {
+    pub(super) fn implementation_review(
+        id: String,
+        project: String,
+        issue_id: Option<String>,
+        revision: String,
+        workflow: String,
+        source_snapshot_sha256: String,
+        patch: String,
+        instructions: Value,
+        upstream: TraceParent,
+    ) -> Result<Self, ApiError> {
+        Ok(Self {
+            id,
+            project,
+            issue_id,
+            revision,
+            workflow: Some(workflow),
+            source_snapshot_sha256: Some(source_snapshot_sha256),
+            patch,
+            prompt: "Review the linked implementation candidate.".into(),
+            task: Some(serde_json::from_value(instructions).map_err(|_| ApiError::Storage)?),
+            upstream: Some(upstream),
+        })
+    }
+
     fn trace_id(&self) -> String {
         workflow_trace_id(&self.id, self.upstream.as_ref())
     }
@@ -382,6 +564,9 @@ impl Request {
         if let Some(issue) = &self.issue_id {
             check_identifier(issue)?;
         }
+        if let Some(workflow) = &self.workflow {
+            check_identifier(workflow)?;
+        }
         if !review_snapshots::is_full_revision(&self.revision)
             || self.prompt.trim().is_empty()
             || self.prompt.len() > 8_192
@@ -395,7 +580,7 @@ impl Request {
         Ok(())
     }
 
-    fn job(&self, stage: &str, profile: &str, mut value: Value) -> Job {
+    fn job(&self, schedule: &Schedule, stage: &str, profile: &str, mut value: Value) -> Job {
         value["revision"] = json!(self.revision);
         value["version"] = json!(1);
         value["command"] = json!("review");
@@ -427,6 +612,7 @@ impl Request {
             id: child_id(&self.id, stage),
             project: self.project.clone(),
             profile: profile.into(),
+            required_capabilities: schedule.required_capabilities.clone(),
             input,
             max_attempts: 3,
         }
@@ -439,14 +625,21 @@ impl Request {
         schedule: &Schedule,
     ) -> Result<Decision, ApiError> {
         let plan_protocol = schedule.plan_protocol;
-        let prompt = &self.prompt;
+        let instructions = self.task.as_ref().map(tasks::Instructions::render);
+        let prompt = instructions.as_deref().unwrap_or(&self.prompt);
         if phase == "planning" {
             let mut input = json!({"role":"orchestrator","phase":"plan","prompt":prompt});
-            if matches!(plan_protocol, PlanProtocol::Named) {
-                input["workflow"] = json!(REVIEW_WORKFLOW);
+            if !matches!(plan_protocol, PlanProtocol::Legacy) {
+                input["workflow"] = json!(schedule.name);
+                if schedule.uses_slots() {
+                    input["workers"] = json!(schedule.assignments());
+                }
+                if matches!(plan_protocol, PlanProtocol::NamedBrief) {
+                    input["structuredBriefs"] = json!(true);
+                }
             }
             queue
-                .submit(&self.job("plan", "orchestrator", input))
+                .submit(&self.job(schedule, "plan", "orchestrator", input))
                 .await?;
         }
         let Some(plan) = finished(queue, &self.id, "plan").await? else {
@@ -454,18 +647,18 @@ impl Request {
         };
         let Some((plan, scopes)) = self
             .output(&plan)
-            .and_then(|plan| planned_scopes(plan, plan_protocol).map(|scopes| (plan, scopes)))
+            .and_then(|plan| planned_scopes(plan, schedule).map(|scopes| (plan, scopes)))
         else {
             return Ok(Decision::Failed(match plan_protocol {
                 PlanProtocol::Legacy => PLAN_ERROR,
-                PlanProtocol::Named => SWARM_PLAN_ERROR,
+                PlanProtocol::Named | PlanProtocol::NamedBrief => SWARM_PLAN_ERROR,
             }));
         };
 
-        let workers = [
-            queue.inspect(&child_id(&self.id, PROFILES[0])).await?,
-            queue.inspect(&child_id(&self.id, PROFILES[1])).await?,
-        ];
+        let mut workers = Vec::with_capacity(schedule.workers.len());
+        for slot in &schedule.workers {
+            workers.push(queue.inspect(&child_id(&self.id, slot)).await?);
+        }
         if matches!(phase, "planning" | "reviewing") {
             let active = workers
                 .iter()
@@ -473,31 +666,29 @@ impl Request {
                 .filter(|worker| !is_finished(worker))
                 .count();
             let mut available = schedule.concurrency.saturating_sub(active);
-            for profile in &schedule.workers {
+            for (slot, job) in schedule.workers.iter().zip(&workers) {
                 if available == 0 {
                     break;
                 }
-                if workers
-                    .iter()
-                    .flatten()
-                    .any(|job| job.job.profile == *profile)
-                {
+                if job.is_some() {
                     continue;
                 }
-                let (_, scope) = scopes
+                let profile = schedule.agent(slot);
+                let (_, worker_instructions) = scopes
                     .iter()
-                    .find(|(name, _)| name == profile)
+                    .find(|(name, _)| name == slot)
                     .ok_or(ApiError::Storage)?;
-                let parent = delegation_span(plan, plan_protocol, profile)
+                let parent = delegation_span(plan, plan_protocol, slot)
                     .map(|span| &span["spanId"])
                     .unwrap_or(&plan["span"]["spanId"]);
                 queue
                     .submit(&self.job(
-                        profile,
+                        schedule,
+                        slot,
                         profile,
                         json!({
                             "role":"reviewer","profile":profile,"patch":self.patch,
-                            "prompt":format!("{prompt}\n\n{scope}"),"parentSpanId":parent,
+                            "prompt":format!("{prompt}\n\n{worker_instructions}"),"parentSpanId":parent,
                         }),
                     ))
                     .await?;
@@ -508,34 +699,72 @@ impl Request {
             return Ok(Decision::Next("reviewing"));
         }
 
+        let Some(mut slots) = schedule
+            .workers
+            .iter()
+            .zip(workers)
+            .map(|(slot, worker)| worker.filter(is_finished).map(|worker| (slot, worker)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(Decision::Pending);
+        };
+        if !schedule.uses_slots() {
+            slots.sort_by_key(|(slot, _)| slot.as_str());
+        }
+        let changed = matches!(plan_protocol, PlanProtocol::NamedBrief)
+            .then(|| ChangedLines::from_patch(&self.patch));
         let mut reports = Vec::new();
         let mut failures = Vec::new();
-        for (profile, worker) in PROFILES.into_iter().zip(workers) {
-            let Some(worker) = worker.filter(is_finished) else {
-                return Ok(Decision::Pending);
-            };
-            let report = self
-                .output(&worker)
-                .map(|output| &output["report"])
-                .filter(|report| {
-                    report["profile"] == profile
-                        && findings(report).is_some()
-                        && report["evidence"].is_array()
-                });
-            match report {
-                Some(report) => reports.push(report.clone()),
-                None => failures.push(profile),
+        let mut verdicts = ReportVerdicts::new();
+        for (slot, worker) in slots {
+            if worker.state != JobState::Succeeded {
+                failures.push(slot);
+                continue;
+            }
+            match self.review_report(&worker, schedule.agent(slot), changed.as_ref()) {
+                Ok(report) => {
+                    let mut report = report.clone();
+                    if schedule.uses_slots() {
+                        report["slot"] = json!(slot);
+                    }
+                    reports.push(report);
+                    verdicts.insert(slot.clone(), ReportVerdict::Accepted);
+                }
+                Err(verdict) => {
+                    failures.push(slot);
+                    verdicts.insert(slot.clone(), verdict);
+                }
             }
         }
         if reports.is_empty() {
-            return Ok(Decision::Failed("Neither reviewer returned a valid report"));
+            return Ok(if phase == "reviewing" {
+                Decision::ReportsChecked {
+                    verdicts,
+                    has_reports: false,
+                }
+            } else {
+                Decision::Failed(NO_VALID_REPORT)
+            });
         }
         if phase == "reviewing" {
-            queue.submit(&self.job("synthesis", "orchestrator", json!({
+            let mut input = json!({
                 "role":"orchestrator","phase":"synthesize","prompt":prompt,
-                "reports":reports,"failedProfiles":failures,"parentSpanId":plan["span"]["spanId"],
-            }))).await?;
-            return Ok(Decision::Next("synthesizing"));
+                "reports":reports,"parentSpanId":plan["span"]["spanId"],
+            });
+            if schedule.uses_slots() {
+                input["workflow"] = json!(schedule.name);
+                input["workers"] = json!(schedule.assignments());
+                input["failedSlots"] = json!(failures);
+            } else {
+                input["failedProfiles"] = json!(failures);
+            }
+            queue
+                .submit(&self.job(schedule, "synthesis", "orchestrator", input))
+                .await?;
+            return Ok(Decision::ReportsChecked {
+                verdicts,
+                has_reports: true,
+            });
         }
 
         let Some(synthesis) = finished(queue, &self.id, "synthesis").await? else {
@@ -566,6 +795,24 @@ impl Request {
             partial: !failures.is_empty(),
             findings: final_findings.clone(),
         })
+    }
+
+    fn review_report<'a>(
+        &self,
+        worker: &'a JobSnapshot,
+        profile: &str,
+        changed: Option<&ChangedLines<'_>>,
+    ) -> Result<&'a Value, ReportVerdict> {
+        let report = self
+            .output(worker)
+            .map(|output| &output["report"])
+            .filter(|report| report["profile"] == profile && report["evidence"].is_array())
+            .ok_or(ReportVerdict::InvalidReport)?;
+        let findings = findings(report).ok_or(ReportVerdict::InvalidReport)?;
+        if changed.is_some_and(|changed| !changed.supports(&report["evidence"], &findings)) {
+            return Err(ReportVerdict::UnsupportedCitation);
+        }
+        Ok(report)
     }
 
     fn output<'a>(&self, snapshot: &'a JobSnapshot) -> Option<&'a Value> {
@@ -612,14 +859,14 @@ fn lower_hex(byte: u8) -> bool {
     byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
 }
 
-struct TraceParent {
-    trace: String,
-    parent: String,
-    flags: u8,
+pub(super) struct TraceParent {
+    pub(super) trace: String,
+    pub(super) parent: String,
+    pub(super) flags: u8,
 }
 
 impl TraceParent {
-    fn parse(header: &str) -> Option<Self> {
+    pub(super) fn parse(header: &str) -> Option<Self> {
         let mut fields = header.split('-');
         let (Some("00"), Some(trace), Some(parent), Some(flags), None) = (
             fields.next(),
@@ -644,11 +891,11 @@ impl TraceParent {
         })
     }
 
-    fn header(&self) -> String {
+    pub(super) fn header(&self) -> String {
         format!("00-{}-{}-{:02x}", self.trace, self.parent, self.flags)
     }
 
-    fn from_headers(headers: &HeaderMap) -> Option<Self> {
+    pub(super) fn from_headers(headers: &HeaderMap) -> Option<Self> {
         let mut values = headers.get_all("traceparent").iter();
         let value = values.next()?.to_str().ok()?;
         if values.next().is_some() {
@@ -658,9 +905,14 @@ impl TraceParent {
     }
 }
 
-fn planned_scopes(plan: &Value, protocol: PlanProtocol) -> Option<[(String, String); 2]> {
+fn valid_brief(fields: &[&str]) -> bool {
+    fields.iter().all(|field| !field.trim().is_empty())
+        && fields.iter().map(|field| field.len()).sum::<usize>() <= 4_000
+}
+
+fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<Vec<(String, String)>> {
     let actions = &plan["actions"];
-    let scopes = match protocol {
+    let scopes = match schedule.plan_protocol {
         PlanProtocol::Legacy => {
             let [
                 PlanAction::Delegate {
@@ -676,20 +928,27 @@ fn planned_scopes(plan: &Value, protocol: PlanProtocol) -> Option<[(String, Stri
             else {
                 return None;
             };
-            [(first, first_scope), (second, second_scope)]
+            vec![(first, first_scope), (second, second_scope)]
         }
-        PlanProtocol::Named => {
+        PlanProtocol::Named | PlanProtocol::NamedBrief => {
             let [NamedPlanAction::Swarm { workflow, workers }] =
                 <[NamedPlanAction; 1]>::deserialize(actions).ok()?;
-            if workflow != REVIEW_WORKFLOW {
+            if workflow != schedule.name {
                 return None;
             }
-            workers.map(|worker| (worker.slot, worker.scope))
+            workers
+                .into_iter()
+                .map(|worker| worker.instructions(schedule.plan_protocol))
+                .collect::<Option<Vec<_>>>()?
         }
     };
-    (scopes[0].0 != scopes[1].0
-        && scopes.iter().all(|(profile, scope)| {
-            PROFILES.contains(&profile.as_str()) && !scope.trim().is_empty() && scope.len() <= 4_000
+    let mut seen = std::collections::HashSet::new();
+    (scopes.len() == schedule.workers.len()
+        && scopes.iter().all(|(slot, instructions)| {
+            schedule.workers.contains(slot)
+                && seen.insert(slot)
+                && (matches!(schedule.plan_protocol, PlanProtocol::NamedBrief)
+                    || valid_brief(&[instructions]))
         }))
     .then_some(scopes)
 }
@@ -707,7 +966,7 @@ fn delegation_span<'a>(
                 PlanProtocol::Legacy => {
                     tool["name"] == "delegate" && tool["request"]["profile"] == profile
                 }
-                PlanProtocol::Named => tool["name"] == "swarm",
+                PlanProtocol::Named | PlanProtocol::NamedBrief => tool["name"] == "swarm",
             };
             matches_tool
                 && tool["ok"] == true
@@ -743,11 +1002,17 @@ pub(super) async fn review_job_run(
     else {
         return Ok(None);
     };
-    if !STAGES.contains(&stage) {
-        return Ok(None);
-    }
-    sqlx::query_scalar("SELECT id FROM pika_review_workflows WHERE encode(sha256(id::bytea),'hex') = $1 AND request->>'project' = $2")
-        .bind(digest).bind(project).fetch_optional(&mut **tx).await
+    let row = sqlx::query_as::<_, (String, Option<DbJson<Schedule>>)>(
+        "SELECT id, swarm_schedule FROM pika_review_workflows WHERE encode(sha256(id::bytea),'hex') = $1 AND request->>'project' = $2",
+    ).bind(digest).bind(project).fetch_optional(&mut **tx).await?;
+    Ok(row.and_then(|(id, schedule)| {
+        schedule
+            .map(|value| value.0)
+            .unwrap_or_default()
+            .stages()
+            .any(|valid| valid == stage)
+            .then_some(id)
+    }))
 }
 
 async fn finished<Q: Queue>(
@@ -825,6 +1090,18 @@ pub async fn get<Q: Queue + Clone>(
     Ok(Json(review_detail(&central, &headers, &id, false).await?).into_response())
 }
 
+pub(super) async fn workflows<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    crate::workspace::require_project(central.reviews.pool(), &project).await?;
+    let workflows: Vec<_> = central.reviews.swarm.names(&project).collect();
+    Ok(Json(json!({"workflows":workflows})).into_response())
+}
+
 async fn review_detail<Q: Queue>(
     central: &Central<Q>,
     headers: &HeaderMap,
@@ -845,6 +1122,7 @@ async fn review_detail<Q: Queue>(
         schedule,
         task,
         snapshot,
+        report_verdicts,
     ) = sqlx::query_as::<
         _,
         (
@@ -859,12 +1137,13 @@ async fn review_detail<Q: Queue>(
             Option<DbJson<Schedule>>,
             Option<DbJson<tasks::Instructions>>,
             Option<String>,
+            Option<DbJson<ReportVerdicts>>,
         ),
     >(
         "SELECT request->>'project', request->>'issueId', request->>'revision',
                 COALESCE(request->'task'->>'outcome', request->>'prompt'),
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
-                request->>'sourceSnapshotSha256' FROM pika_review_workflows WHERE id = $1",
+                request->>'sourceSnapshotSha256', report_verdicts FROM pika_review_workflows WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(central.reviews.pool())
@@ -878,8 +1157,8 @@ async fn review_detail<Q: Queue>(
     let mut cleanup_required = false;
     let mut cleanup_unconfirmed = false;
     let schedule = schedule.map(|value| value.0).unwrap_or_default();
-    let stage_order = schedule.stages();
-    for stage in stage_order {
+    let stage_order: Vec<_> = schedule.stages().collect();
+    for &stage in &stage_order {
         if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
             if cancelled {
                 for attempt in &job.attempts {
@@ -892,10 +1171,14 @@ async fn review_detail<Q: Queue>(
                     }
                 }
             }
-            stages.insert(
-                stage.into(),
-                json!({"id":job.job.id,"state":job.state,"attempts":job.attempts}),
-            );
+            let mut detail = json!({"id":job.job.id,"profile":job.job.profile,"state":job.state,"attempts":job.attempts});
+            if let Some(verdict) = report_verdicts
+                .as_ref()
+                .and_then(|verdicts| verdicts.0.get(stage))
+            {
+                detail["reportVerdict"] = json!(verdict);
+            }
+            stages.insert(stage.into(), detail);
         }
     }
     let cancellation_cleanup = cancelled.then_some(if cleanup_unconfirmed {
@@ -906,7 +1189,7 @@ async fn review_detail<Q: Queue>(
         "not_required"
     });
     let mut result = json!({
-        "id":id,"project":project,"issueId":issue,"revision":revision,"prompt":prompt,
+        "id":id,"project":project,"issueId":issue,"revision":revision,"prompt":prompt,"workflow":schedule.name,
         "traceId":workflow_trace_id(id, upstream.as_deref().and_then(TraceParent::parse).as_ref()),"phase":phase,
         "findings":findings.map(|value|value.0),"error":error,"stages":stages,"stageOrder":stage_order,
         "cancellationCleanup":cancellation_cleanup,
@@ -974,8 +1257,10 @@ async fn cancel_review<Q: Queue>(
     id: &str,
 ) -> Result<(), ApiError> {
     authorize_review(central, headers, id).await?;
-    central.reviews.cancel(id).await?;
-    revoke_stage_jobs(&central.queue, id).await
+    if let Some(schedule) = central.reviews.cancel(id).await? {
+        revoke_stage_jobs(&central.queue, id, &schedule).await?;
+    }
+    Ok(())
 }
 
 async fn authorize_review<Q>(
@@ -1004,4 +1289,79 @@ async fn require_review_issue(
     issue: Option<&str>,
 ) -> Result<(), ApiError> {
     crate::workspace::require_issue(pool, project, issue.ok_or(ApiError::NotFound)?).await
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+
+    #[test]
+    fn persisted_named_plans_still_schedule_scope_only_workers() {
+        let mut schedule: Schedule = serde_json::from_value(json!({
+            "workers": ["correctness", "tests"], "concurrency": 1, "plan_protocol": "named",
+        }))
+        .unwrap();
+        let plan = json!({"actions":[{"type":"swarm","workflow":"review","workers":[
+            {"slot":"correctness","scope":"Check behavior."},
+            {"slot":"tests","scope":"Check coverage."}
+        ]}]});
+        assert_eq!(
+            planned_scopes(&plan, &schedule),
+            Some(vec![
+                ("correctness".into(), "Check behavior.".into()),
+                ("tests".into(), "Check coverage.".into()),
+            ])
+        );
+        schedule.plan_protocol = PlanProtocol::NamedBrief;
+        assert!(planned_scopes(&plan, &schedule).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PIKA_CENTRAL_TEST_DATABASE"]
+    async fn a_review_can_use_a_snapshot_in_the_same_transaction() {
+        let database = std::env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+        let reviews = Reviews::connect(&database).await.unwrap();
+        let mut tx = reviews.pool().begin().await.unwrap();
+        let id: String = sqlx::query_scalar("SELECT gen_random_uuid()::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let revision = "a".repeat(40);
+        let content =
+            serde_json::to_vec(&json!({"version":1,"revision":revision,"files":[]})).unwrap();
+        let digest = hex::encode(Sha256::digest(&content));
+        let snapshot = review_snapshots::ValidatedSnapshot::new(&digest, &content).unwrap();
+        let request = Request {
+            project: id.clone(),
+            id: id.clone(),
+            revision: revision.clone(),
+            source_snapshot_sha256: Some(digest.clone()),
+            issue_id: None,
+            workflow: None,
+            patch: "diff --git a/file b/file\n".into(),
+            prompt: "Review the fixture.".into(),
+            task: None,
+            upstream: None,
+        };
+        assert!(
+            review_snapshots::store(&mut tx, &id, &snapshot)
+                .await
+                .unwrap()
+        );
+        assert!(reviews.submit_in(&mut tx, &request).await.unwrap());
+        assert!(!reviews.submit_in(&mut tx, &request).await.unwrap());
+        tx.rollback().await.unwrap();
+
+        assert!(matches!(
+            review_snapshots::require_snapshot(reviews.pool(), &id, &revision, &digest).await,
+            Err(ApiError::NotFound)
+        ));
+        let submitted: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pika_review_workflows WHERE id = $1)")
+                .bind(id)
+                .fetch_one(reviews.pool())
+                .await
+                .unwrap();
+        assert!(!submitted);
+    }
 }

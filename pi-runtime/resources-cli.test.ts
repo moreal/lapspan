@@ -20,22 +20,37 @@ async function fixture(context: TestContext) {
   await writeFile(brief, "Read the selected skill.");
   const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_")));
-  async function run(root?: string) {
+  async function run(root?: string, limaHome = join(directory, "missing-lima")) {
     const result = await promisify(execFile)(command, ["run", "--fixture", "reader", brief], {
       cwd: directory, timeout: 20_000,
-      env: { ...environment, PIKA_USER_CONFIG_FILE: operator, PIKA_SESSIONS_DIR: sessions, PIKA_CGROUP_ROOT: root },
+      env: {
+        ...environment, PIKA_USER_CONFIG_FILE: operator, PIKA_SESSIONS_DIR: sessions,
+        PIKA_CGROUP_ROOT: root, PIKA_FOREGROUND_LIMA_HOME: limaHome,
+      },
     });
     return JSON.parse(result.stdout);
   }
   return { run, sessions };
 }
 
-test("a requested resource policy fails before conversation when no cgroup is delegated", async (context) => {
+test("a requested resource policy fails before conversation when its backend is unavailable", async (context) => {
   const { run, sessions } = await fixture(context);
-  await assert.rejects(run(), /cgroup|PIKA_CGROUP_ROOT/i);
+  await assert.rejects(run(), /cgroup|PIKA_CGROUP_ROOT|foreground Lima/i);
   const [id] = await readdir(sessions);
   assert.ok(id);
   assert.deepEqual(await readdir(join(sessions, id)), ["profile.json"]);
+});
+
+test("a Lima cgroup applies a resource policy to the real macOS CLI read tool", {
+  skip: process.platform !== "darwin" || process.env.PIKA_TEST_LIMA_RESOURCES !== "1",
+}, async (context) => {
+  const { run } = await fixture(context);
+  const limaHome = process.env.PIKA_FOREGROUND_LIMA_HOME;
+  assert.ok(limaHome);
+  const result = await run(undefined, limaHome);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.toolCalls, [{ name: "read", ok: true }]);
+  assert.match(result.reply, /CGROUP_READ_MARKER/);
 });
 
 test("a delegated Linux cgroup applies a resource policy to the real CLI read tool", {

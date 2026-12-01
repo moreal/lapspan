@@ -8,7 +8,7 @@ export const deviceReviewUsage = `  pika-pi device-review submit <project> <corr
   pika-pi device-review events <job-id> [after-cursor]
   pika-pi device-review cancel <job-id>`;
 
-export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id]
+export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>]
   pika-pi review status <review-id>
   pika-pi review cancel <review-id>`;
 
@@ -23,6 +23,15 @@ export const workspaceUsage = `  pika-pi project list [after-id]
 
 const maxArtifact = 1024 * 1024;
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
+const centralIdentifier = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/;
+
+export function reviewWorkflowOption(value) {
+  if (value === undefined) return {};
+  if (!centralIdentifier.test(value)) {
+    throw new Error("Expected a review workflow name containing only letters, digits, '.', '_' or '-'.");
+  }
+  return { workflow: value };
+}
 
 async function readInput(path) {
   const chunks = [];
@@ -45,7 +54,7 @@ export async function reviewInput(request, project, revision, path, env) {
   const patch = await readPatch(path);
   const snapshot = await reviewSnapshot(revision, env);
   if (!snapshot) return { revision, patch };
-  if (!/^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/.test(project)) throw new Error("Expected a project identifier");
+  if (!centralIdentifier.test(project)) throw new Error("Expected a project identifier");
   const sourceSnapshotSha256 = createHash("sha256").update(snapshot).digest("hex");
   const projectPath = `/v1/projects/${encodeURIComponent(project)}`;
   await request.putJsonBytes(`${projectPath}/review-snapshots/${sourceSnapshotSha256}`, snapshot);
@@ -91,9 +100,14 @@ export async function deviceReview([command, ...args], env = process.env) {
 }
 
 export async function reviewWorkflow([command, ...args], env = process.env) {
-  if (command === "submit" && (args.length === 5 || args.length === 6)) {
+  if (command === "submit") {
+    const workflowFlag = args.at(-1);
+    const workflow = workflowFlag?.startsWith("--workflow=")
+      ? reviewWorkflowOption(args.pop().slice("--workflow=".length))
+      : {};
     const [project, revision, path, prompt, id, issueId] = args;
-    if (!identifier.test(id)) throw new Error(reviewUsage);
+    if ((args.length !== 5 && args.length !== 6) || !identifier.test(id) ||
+        (issueId !== undefined && !centralIdentifier.test(issueId))) throw new Error(reviewUsage);
     const { reviewSubmissionTrace } = await import("../pi-runtime/telemetry.ts");
     const trace = reviewSubmissionTrace(id, env);
     let outcome = "failed";
@@ -101,7 +115,7 @@ export async function reviewWorkflow([command, ...args], env = process.env) {
       const request = await client(env);
       const input = await reviewInput(request, project, revision, path, env);
       const submitted = await request("/v1/reviews", "POST",
-        { id, project, ...input, prompt, issueId }, trace.traceparent);
+        { id, project, ...input, prompt, issueId, ...workflow }, trace.traceparent);
       outcome = "succeeded";
       return submitted;
     } finally {

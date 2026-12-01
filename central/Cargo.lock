@@ -944,6 +944,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "percent-encoding",
+ "pika-pi-domain",
  "pika-pi-queue",
  "reqwest",
  "serde",
@@ -954,6 +955,14 @@ dependencies = [
  "tokio",
  "toml",
  "tower",
+]
+
+[[package]]
+name = "pika-pi-domain"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]

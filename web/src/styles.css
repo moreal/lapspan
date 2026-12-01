@@ -598,6 +598,38 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   gap: 0.15rem;
 }
 
+.central-progress {
+  list-style: none;
+  padding: 0;
+  margin-block: .5rem;
+}
+
+.central-progress li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .25rem .75rem;
+  padding-block: .5rem;
+}
+
+.central-progress li + li { border-top: 1px solid var(--line); }
+.central-progress time { margin-inline-start: auto; color: var(--muted); }
+.central-progress-session { min-inline-size: 0; }
+.central-progress-session[open] { flex-basis: 100%; order: 1; }
+.central-progress-session .metadata { margin: .25rem 0 0; padding: 0; }
+.central-workspace .central-progress-session > summary { margin-block: 0; }
+
+.review-attempt-times {
+  display: grid;
+  grid-template-columns: auto max-content;
+  gap: .2rem .6rem;
+  margin: 0;
+}
+
+.review-attempt-times dt { color: var(--muted); }
+.review-attempt-times dd { margin: 0; }
+.review-attempt-job { display: block; font-weight: 400; }
+
 .central-login {
   max-width: 30rem;
 }

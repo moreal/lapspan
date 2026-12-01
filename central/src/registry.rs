@@ -1,8 +1,17 @@
-use serde::Deserialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use axum::{
+    Json as ResponseJson,
+    extract::{Path, State},
+    http::{HeaderMap, header},
+    response::IntoResponse,
+};
+use pika_pi_queue::Queue;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, Transaction, types::Json};
+use std::collections::BTreeMap;
 use subtle::ConstantTimeEq;
 
-use crate::ApiError;
+use crate::{ApiError, Central, Reply, check_identifier, workspace};
 
 #[derive(Clone)]
 pub struct Registry {
@@ -18,7 +27,49 @@ pub struct DeviceGrant {
 
 pub struct DeviceAccess {
     pub grant: DeviceGrant,
-    _lock: Transaction<'static, Postgres>,
+    lock: Transaction<'static, Postgres>,
+}
+
+impl DeviceAccess {
+    pub async fn record_worker(
+        &mut self,
+        device: &str,
+        worker: &str,
+        profiles: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(), ApiError> {
+        sqlx::query(
+            "INSERT INTO pika_device_workers (device,worker,profile_capabilities) VALUES ($1,$2,$3)
+             ON CONFLICT (device,worker) DO UPDATE SET
+                profile_capabilities=EXCLUDED.profile_capabilities,last_seen_at=EXCLUDED.last_seen_at
+             WHERE pika_device_workers.last_seen_at <= EXCLUDED.last_seen_at",
+        )
+        .bind(device)
+        .bind(worker)
+        .bind(Json(profiles))
+        .execute(&mut *self.lock)
+        .await?;
+        sqlx::query(
+            "DELETE FROM pika_device_workers WHERE device=$1 AND worker IN (
+                SELECT worker FROM pika_device_workers WHERE device=$1
+                ORDER BY last_seen_at DESC, worker OFFSET 256
+             )",
+        )
+        .bind(device)
+        .execute(&mut *self.lock)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn renew_worker(&mut self, device: &str, worker: &str) -> Result<(), ApiError> {
+        sqlx::query("UPDATE pika_device_workers SET last_seen_at=GREATEST(last_seen_at,clock_timestamp()) WHERE device=$1 AND worker=$2")
+            .bind(device).bind(worker).execute(&mut *self.lock).await?;
+        Ok(())
+    }
+
+    pub async fn commit(self) -> Result<(), ApiError> {
+        self.lock.commit().await?;
+        Ok(())
+    }
 }
 
 impl Registry {
@@ -33,19 +84,41 @@ impl Registry {
         )
         .execute(&mut *tx)
         .await?;
-        let pending =
-            sqlx::query("INSERT INTO pika_device_migrations VALUES (1) ON CONFLICT DO NOTHING")
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
+        for (version, migration) in [
+            (1, include_str!("../migrations/001_device_registry.sql")),
+            (2, include_str!("../migrations/002_device_workers.sql")),
+        ] {
+            let pending = sqlx::query(
+                "INSERT INTO pika_device_migrations VALUES ($1) ON CONFLICT DO NOTHING",
+            )
+            .bind(version)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
                 == 1;
-        if pending {
-            sqlx::raw_sql(include_str!("../migrations/001_device_registry.sql"))
-                .execute(&mut *tx)
-                .await?;
+            if pending {
+                sqlx::raw_sql(migration).execute(&mut *tx).await?;
+            }
         }
         tx.commit().await?;
         Ok(Self { pool })
+    }
+
+    pub async fn workers(&self, device: &str) -> Result<Value, ApiError> {
+        let Json(snapshot) = sqlx::query_scalar::<_, Json<Value>>(
+            "SELECT jsonb_build_object('device',d.id,'capacity',d.capacity,
+                'enrolled', d.credential_digest IS NOT NULL AND d.revoked_at IS NULL,
+                'workers',COALESCE((SELECT jsonb_agg(jsonb_build_object('worker',worker,
+                    'profile_capabilities',profile_capabilities,
+                    'last_seen_at_ms',(extract(epoch FROM last_seen_at)*1000)::bigint) ORDER BY worker)
+                FROM pika_device_workers WHERE device=d.id),'[]'::jsonb))
+             FROM pika_device_registry d WHERE d.id=$1",
+        )
+        .bind(device)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+        Ok(snapshot)
     }
 
     pub async fn provision(
@@ -68,6 +141,10 @@ impl Registry {
             if !record_token(&mut tx, device, enrollment).await? {
                 return Err(ApiError::Conflict);
             }
+            sqlx::query("DELETE FROM pika_device_workers WHERE device=$1")
+                .bind(device)
+                .execute(&mut *tx)
+                .await?;
         } else {
             let same = sqlx::query_scalar::<_, bool>(
                 "SELECT enrollment_digest = $2 AND projects = $3 AND profiles = $4 AND capacity = $5
@@ -145,7 +222,7 @@ impl Registry {
                 profiles,
                 capacity,
             },
-            _lock: lock,
+            lock,
         })
     }
 }
@@ -158,4 +235,94 @@ async fn record_token(
     let result = sqlx::query("INSERT INTO pika_device_issued_tokens (digest, device) VALUES ($1, $2) ON CONFLICT DO NOTHING")
         .bind(digest.as_slice()).bind(device).execute(&mut **tx).await?;
     Ok(result.rows_affected() == 1)
+}
+
+const MIN_WORKER_STALENESS_MS: i64 = 3_000;
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum WorkerStatus {
+    Online,
+    Stale,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkerPresence {
+    id: String,
+    status: WorkerStatus,
+    #[serde(skip_deserializing)]
+    active: bool,
+    last_seen_at_ms: i64,
+    profile_capabilities: BTreeMap<String, Vec<String>>,
+}
+
+pub(super) async fn project_devices<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    workspace::require_project(central.reviews.pool(), &project).await?;
+    let stale_after_ms = (central.ttl.as_millis() as i64).max(MIN_WORKER_STALENESS_MS);
+    let devices = sqlx::query_as::<_, (String, i32, bool, bool, Json<Vec<WorkerPresence>>)>(
+        "SELECT d.id,d.capacity,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('id',w.worker,
+                'status',CASE WHEN d.revoked_at IS NULL
+                    AND w.last_seen_at > statement_timestamp() - $2 * interval '1 millisecond'
+                    THEN 'online' ELSE 'stale' END,
+                'lastSeenAtMs',(extract(epoch FROM w.last_seen_at)*1000)::bigint,
+                'profileCapabilities',w.profile_capabilities) ORDER BY w.worker)
+              FROM pika_device_workers w WHERE w.device=d.id),'[]'::jsonb)
+         FROM pika_device_registry d WHERE $1=ANY(d.projects) ORDER BY d.id",
+    )
+    .bind(&project)
+    .bind(stale_after_ms)
+    .fetch_all(&central.registry.pool)
+    .await?;
+    let ids: Vec<_> = devices.iter().map(|row| row.0.as_str()).collect();
+    let mut occupied = BTreeMap::<String, BTreeMap<String, bool>>::new();
+    for (device, worker, in_project) in central.queue.active_workers(&ids, &project).await? {
+        occupied
+            .entry(device)
+            .or_default()
+            .insert(worker, in_project);
+    }
+    let mut result = Vec::with_capacity(devices.len());
+    for (id, capacity, enrolled, revoked, Json(mut workers)) in devices {
+        let active = occupied.remove(&id).unwrap_or_default();
+        let mut online = 0;
+        let mut idle = 0;
+        for worker in &mut workers {
+            let lease = active.get(&worker.id);
+            worker.active = lease == Some(&true);
+            if worker.status == WorkerStatus::Online {
+                online += 1;
+                idle += i32::from(lease.is_none());
+            }
+        }
+        let status = if revoked {
+            "revoked"
+        } else if !enrolled {
+            "pending"
+        } else if online == 0 {
+            "disconnected"
+        } else {
+            "online"
+        };
+        let active_slots = active.len() as i32;
+        let available_slots = if status == "online" {
+            idle.min((capacity - active_slots).max(0))
+        } else {
+            0
+        };
+        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"activeSlots":active_slots,
+            "availableSlots":available_slots,"workers":workers}));
+    }
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        ResponseJson(serde_json::json!({"devices":result,"staleAfterMs":stale_after_ms})),
+    )
+        .into_response())
 }

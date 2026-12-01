@@ -2,6 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const retryable = (status) => status === 408 || status === 429 || status >= 500;
 
+export class LeaseInterrupted extends Error {}
+
 function isLeaseIdentifier(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 128
     && !/[^a-zA-Z0-9_.-]/.test(value) && value !== "." && value !== "..";
@@ -67,6 +69,7 @@ export async function runLease({ assignment, sentAt, shutdown, execute, renew, c
     let result;
     try { result = await execute(assignment.job, execution, () => { cleanupConfirmed = true; }); }
     catch (error) {
+      if (error instanceof LeaseInterrupted) lifetime.abort();
       if (execution.aborted) return;
       throw error;
     } finally {

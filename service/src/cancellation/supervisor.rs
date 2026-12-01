@@ -1,8 +1,10 @@
-use super::{Cancellation, Outcome, VerificationOutcome};
+use super::{
+    Cancellation, Outcome, OutputLimitExceeded, VerificationOutcome, WorkerExit, WorkerTimeout,
+};
 use std::env;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
@@ -20,11 +22,14 @@ const POLL_DELAY: Duration = Duration::from_millis(25);
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const STREAM_CONTROL: RawFd = 4;
 
-fn supervisor_command(worker: &Command, fence: &Path, verification: bool) -> Outcome<Command> {
+fn supervisor_command(worker: &Command, fence: &Path, mode: Option<&str>) -> Outcome<Command> {
     let mut supervisor = Command::new(env::current_exe()?);
     supervisor.arg("__supervise");
-    if verification {
-        supervisor.arg("--verification").env_clear();
+    if let Some(mode) = mode {
+        supervisor.arg(mode);
+        if mode != "--bounded-command" {
+            supervisor.env_clear();
+        }
     }
     supervisor
         .arg(fence)
@@ -55,7 +60,7 @@ pub(super) fn verification(
 ) -> Outcome<VerificationOutcome> {
     let (control, supervisor_input) = UnixStream::pair()?;
     let started = Instant::now();
-    let mut child = supervisor_command(worker, fence, true)?
+    let mut child = supervisor_command(worker, fence, Some("--verification"))?
         .stdin(Stdio::from(OwnedFd::from(supervisor_input)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -87,49 +92,140 @@ pub(super) fn verification(
     }
 }
 
+pub(crate) type OutputObserver<'a> = &'a mut (dyn FnMut(&[u8]) + Send);
+
+pub(super) enum CommandMode<'a> {
+    Standard,
+    Artifact {
+        limit: usize,
+        timeout: Duration,
+    },
+    Bounded {
+        limit: usize,
+        timeout: Duration,
+        observe: Option<OutputObserver<'a>>,
+    },
+}
+
 pub(super) fn command(
     cancellation: &Cancellation,
     worker: &Command,
     fence: &Path,
     input: &[u8],
+    mode: CommandMode<'_>,
 ) -> Outcome<String> {
     if input.len() > MAX_INPUT {
         return Err("Worker input exceeds 64 MiB".into());
     }
+    let artifact = matches!(mode, CommandMode::Artifact { .. });
+    let bounded = matches!(mode, CommandMode::Bounded { .. });
+    let (limits, observe) = match mode {
+        CommandMode::Standard => (None, None),
+        CommandMode::Artifact { limit, timeout } => (Some((limit, timeout)), None),
+        CommandMode::Bounded {
+            limit,
+            timeout,
+            observe,
+        } => (Some((limit, timeout)), observe),
+    };
     let (control, supervisor_input) = UnixStream::pair()?;
     let mut sender = control.try_clone()?;
-    let mut supervisor = supervisor_command(worker, fence, false)?;
+    let supervisor_mode = if bounded {
+        Some("--bounded-command")
+    } else {
+        artifact.then_some("--bounded-output")
+    };
+    let mut supervisor = supervisor_command(worker, fence, supervisor_mode)?;
+    if artifact {
+        supervisor
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default());
+    }
     supervisor
         .stdin(Stdio::from(OwnedFd::from(supervisor_input)))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(if artifact {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        });
+    let (output, interrupt_output) = if bounded {
+        let (reader, worker_output) = UnixStream::pair()?;
+        let interrupt = reader.try_clone()?;
+        supervisor.stdout(Stdio::from(OwnedFd::from(worker_output)));
+        (Some(reader), Some(interrupt))
+    } else {
+        supervisor.stdout(Stdio::piped());
+        (None, None)
+    };
     let mut child = supervisor.spawn()?;
     drop(supervisor);
-    let mut stdout = child.stdout.take().ok_or("missing supervisor stdout")?;
+    let mut stdout: Box<dyn Read + Send> = match output {
+        Some(socket) => Box::new(socket),
+        None => Box::new(child.stdout.take().ok_or("missing supervisor stdout")?),
+    };
+    let output_too_large = std::sync::atomic::AtomicBool::new(false);
     thread::scope(|scope| -> Outcome<String> {
+        let started = Instant::now();
+        let overflow = &output_too_large;
         let writer = scope.spawn(move || -> io::Result<()> {
             sender.write_all(&(input.len() as u64).to_be_bytes())?;
             sender.write_all(input)
         });
         let reader = scope.spawn(move || {
             let mut output = Vec::new();
-            stdout.read_to_end(&mut output)?;
+            if let Some((limit, _)) = limits {
+                let mut stream = stdout.take(limit as u64 + 1);
+                if let Some(observe) = observe {
+                    let mut stream = BufReader::new(stream);
+                    let mut offset = 0;
+                    while stream.read_until(b'\n', &mut output)? != 0 {
+                        if output.len() > limit {
+                            break;
+                        }
+                        observe(&output[offset..]);
+                        offset = output.len();
+                    }
+                } else {
+                    stream.read_to_end(&mut output)?;
+                }
+                overflow.store(output.len() > limit, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                stdout.read_to_end(&mut output)?;
+            }
             Ok::<_, io::Error>(output)
         });
-        let result = loop {
-            if cancellation.check().is_err() {
-                let _ = control.shutdown(Shutdown::Write);
-                break child.wait();
+        let interrupt = || {
+            let _ = control.shutdown(Shutdown::Write);
+            if let Some(output) = &interrupt_output {
+                let _ = output.shutdown(Shutdown::Read);
             }
-            match child.try_wait() {
-                Ok(None) => thread::sleep(POLL_DELAY),
-                Ok(Some(status)) => break Ok(status),
-                Err(error) => {
-                    let _ = control.shutdown(Shutdown::Write);
-                    child.wait()?;
-                    break Err(error);
+        };
+        let mut status = None;
+        let (result, timed_out) = loop {
+            let timed_out = limits.is_some_and(|(_, timeout)| started.elapsed() >= timeout);
+            if cancellation.check().is_err()
+                || timed_out
+                || output_too_large.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                interrupt();
+                break (child.wait(), timed_out);
+            }
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(waited) => status = waited,
+                    Err(error) => {
+                        interrupt();
+                        child.wait()?;
+                        break (Err(error), false);
+                    }
                 }
             }
+            if let Some(status) = status
+                && (!bounded || reader.is_finished())
+            {
+                break (Ok(status), false);
+            }
+            thread::sleep(POLL_DELAY);
         };
         let _ = control.shutdown(Shutdown::Write);
         let written = writer
@@ -140,6 +236,20 @@ pub(super) fn command(
             .map_err(|_| "supervisor output reader stopped")??;
         cancellation.check()?;
         let status = result?;
+        if let Some((limit, timeout)) = limits {
+            if output.len() > limit {
+                return Err(OutputLimitExceeded.into());
+            }
+            if artifact && started.elapsed() >= timeout {
+                return Err("Worker could not produce its output".into());
+            }
+            if timed_out {
+                return Err(WorkerTimeout.into());
+            }
+            if artifact && !status.success() {
+                return Err(WorkerExit(status).into());
+            }
+        }
         if !status.success() {
             return Err(format!(
                 "{} exited with {status}: {}",
@@ -162,6 +272,14 @@ pub fn supervise(args: &[OsString]) -> Outcome<()> {
         [mode, rest @ ..] if mode == "--stream" => (true, rest),
         _ => (false, args),
     };
+    let (bounded, args) = match args {
+        [mode, rest @ ..] if mode == "--bounded-output" => (true, rest),
+        _ => (false, args),
+    };
+    let (bounded_command, args) = match args {
+        [mode, rest @ ..] if mode == "--bounded-command" => (true, rest),
+        _ => (false, args),
+    };
     let [fence, program, arguments @ ..] = args else {
         return Err("Missing worker supervision arguments".into());
     };
@@ -179,14 +297,14 @@ pub fn supervise(args: &[OsString]) -> Outcome<()> {
         prepare_control(control)?;
         require_owner(control)?;
         let mut child = worker.stdin(Stdio::null()).spawn()?;
-        let status = watch_worker(&mut child, control, Duration::ZERO)?;
+        let status = watch_worker(&mut child, control, Duration::ZERO, false)?;
         return stream_status(status);
     }
     if stream {
         prepare_control(STREAM_CONTROL)?;
         require_owner(STREAM_CONTROL)?;
         let mut child = worker.stdin(Stdio::inherit()).spawn()?;
-        let status = watch_worker(&mut child, STREAM_CONTROL, Duration::ZERO)?;
+        let status = watch_worker(&mut child, STREAM_CONTROL, Duration::ZERO, false)?;
         return stream_status(status);
     }
 
@@ -210,12 +328,15 @@ pub fn supervise(args: &[OsString]) -> Outcome<()> {
     let mut stdin = child.stdin.take().ok_or("missing worker stdin")?;
     let status = thread::scope(|scope| -> Outcome<ExitStatus> {
         let writer = scope.spawn(move || stdin.write_all(&request));
-        let status = watch_worker(&mut child, control, STOP_GRACE)?;
+        let status = watch_worker(&mut child, control, STOP_GRACE, bounded_command)?;
         if status.success() {
             writer.join().map_err(|_| "worker input writer stopped")??;
         }
         Ok(status)
     })?;
+    if bounded {
+        return stream_status(status);
+    }
     if !status.success() {
         return Err(format!("Worker exited with {status}").into());
     }
@@ -292,7 +413,12 @@ fn observe_exit(pid: libc::pid_t) -> io::Result<bool> {
     }
 }
 
-fn watch_worker(child: &mut Child, control: RawFd, grace: Duration) -> io::Result<ExitStatus> {
+fn watch_worker(
+    child: &mut Child,
+    control: RawFd,
+    grace: Duration,
+    reap_escaped: bool,
+) -> io::Result<ExitStatus> {
     let pid = child.id() as libc::pid_t;
     let mut disconnected_at = None;
     let observed = loop {
@@ -314,12 +440,61 @@ fn watch_worker(child: &mut Child, control: RawFd, grace: Duration) -> io::Resul
     signal_group(pid, libc::SIGKILL);
     let _ = child.kill();
     let status = child.wait()?;
+    if reap_escaped && cfg!(target_os = "linux") {
+        reap_adopted_children()?;
+        observed?;
+        return Ok(status);
+    }
     while group_exists(pid)? {
         reap_orphans(pid)?;
         thread::sleep(POLL_DELAY);
     }
     observed?;
     Ok(status)
+}
+
+#[cfg(target_os = "linux")]
+fn reap_adopted_children() -> io::Result<()> {
+    loop {
+        match unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } {
+            -1 => {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ECHILD) => return Ok(()),
+                    Some(libc::EINTR) => continue,
+                    _ => return Err(error),
+                }
+            }
+            0 => {}
+            _ => continue,
+        }
+        let children = std::fs::read_to_string("/proc/thread-self/children")?;
+        for pid in children
+            .split_whitespace()
+            .filter_map(|pid| pid.parse().ok())
+            .filter(|pid| *pid > 1)
+        {
+            match observe_exit(pid) {
+                Ok(false) => {
+                    if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+                        let error = io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::ESRCH) {
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(true) => {}
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        thread::sleep(POLL_DELAY);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reap_adopted_children() -> io::Result<()> {
+    Ok(())
 }
 
 fn signal_group(pid: libc::pid_t, signal: libc::c_int) {

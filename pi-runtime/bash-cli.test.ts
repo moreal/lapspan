@@ -46,7 +46,8 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   await writeFile(join(config, "config.toml"), agents);
 
   const invocations: { tool: string; result: string }[] = [];
-  const cgroup = process.platform === "linux" && process.env.PIKA_TEST_LINUX_RESOURCES === "1";
+  const cgroup = process.platform === "linux" && process.env.PIKA_TEST_LINUX_RESOURCES === "1" ||
+    process.platform === "darwin" && process.env.PIKA_TEST_LIMA_RESOURCES === "1";
   const publicProbe = process.env.PIKA_TEST_PUBLIC_WEBFETCH === "1";
   const fetchThroughSocket = (url: string) => `curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get --data-urlencode ${shellLiteral(`url=${url}`)} http://pika/v1/fetch`;
   let networkProbe = false;
@@ -175,7 +176,7 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   assert.match(invocations[3].result, /timeout|timed out|deadline/i);
   const background = /BACKGROUND_PID=([0-9]+)/.exec(invocations[4].result);
   assert.ok(background, invocations[4].result);
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" && !cgroup) {
     assert.throws(() => process.kill(Number(background[1]), 0), { code: "ESRCH" });
   }
   assert.equal(JSON.parse(invocations[5].result).stdout.trim(), "BROKER_DENIED");

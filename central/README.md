@@ -35,11 +35,11 @@ enrollment can be retried with the same credential.
 | `PUT /v1/admin/devices/{device}` | Admin | JSON `enrollment_token`, `projects`, `profiles`, `capacity`. Returns 201 for a new grant or 204 for an identical replay. |
 | `DELETE /v1/admin/devices/{device}` | Admin | Revokes the grant and returns its active attempts to the queue if retries remain. Returns 204. |
 | `POST /v1/devices/{device}/enroll` | Enrollment | JSON `credential`. Returns 204. Re-enrollment after revocation requires a fresh grant and credential. |
-| `POST /v1/jobs` | Admin | JSON `id`, `project`, `profile`, `input`, `max_attempts`. Returns the job ID with 201 for a new job or 200 for an identical replay. |
+| `POST /v1/jobs` | Admin | JSON `id`, `project`, `profile`, `input`, `max_attempts`, and optional `required_capabilities`. Returns the job ID with 201 for a new job or 200 for an identical replay. |
 | `GET /v1/jobs/{job}` | Admin | Returns the job, state, and attempt history. |
 | `GET /v1/jobs/{job}/events?after=0` | Admin | Returns up to 1,000 events after the supplied cursor. |
 | `POST /v1/jobs/{job}/cancel` | Admin | Returns 204 for cancellation or an already cancelled job. |
-| `POST /v1/reviews` | Admin | JSON `id`, `project`, `revision`, `patch`, `prompt` and optional `issueId` and `sourceSnapshotSha256`. The snapshot must be registered for the same project and revision. Returns 201 for a new review or 200 for an identical replay. |
+| `POST /v1/reviews` | Admin | JSON `id`, `project`, `revision`, `patch`, `prompt` and optional `issueId`, `sourceSnapshotSha256`, and `workflow`. The snapshot must be registered for the same project and revision. Returns 201 for a new review or 200 for an identical replay. |
 | `GET /v1/reviews/{id}` | Admin | Returns review phase, trace ID, findings and stage attempts. |
 | `POST /v1/reviews/{id}/cancel` | Admin | Returns 202 after recording cancellation. Central cancels active child jobs and advances the review to `cancelled`. |
 | `GET /v1/projects?after={id}` | Admin | Lists projects in ID order. The cursor is optional. |
@@ -51,11 +51,29 @@ enrollment can be retried with the same credential.
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |
 | `GET /v1/projects/{project}/issues/{issue}/comments?after={cursor}` | Admin | Returns discussion entries in cursor order. |
 | `POST /v1/projects/{project}/issues/{issue}/comments` | Admin | JSON `id` and `body`. Replaying the same entry returns it without duplicating it. |
-| `POST /v1/devices/{device}/claim` | Device | JSON `worker`, `profiles`, `capacity`. Returns 200 with `job`, `key`, and `lease_for_ms`, or 204 when there is no available assignment. |
+| `GET /v1/projects/{project}/devices` | Operator or admin | Lists Devices granted to the project, worker presence, profile capabilities, and slot availability. |
+| `GET /v1/admin/devices/{device}/workers` | Admin | Returns the Device's grant capacity and enrollment status, with granted profile capabilities and last authenticated claim or lease renewal time for up to 256 recent workers. |
+| `POST /v1/devices/{device}/claim` | Device | JSON `worker`, `profiles`, `capacity`, and optional `profile_capabilities` keyed by profile ID. Returns 200 with `job`, `key`, and `lease_for_ms`, or 204 when there is no available assignment. |
 | `POST /v1/devices/{device}/renew` | Device | JSON `key` object from the claim response as the top-level body. Returns 204 or 409 when the lease is no longer valid. |
 | `POST /v1/devices/{device}/review-snapshots/{sha256}` | Device | The claim's top-level `key`. Returns the exact uploaded manifest when the live lease has the digest in its job input and the Device has access to the job's project and profile. |
 | `POST /v1/devices/{device}/complete` | Device | JSON `key` and `result` with `state` (`succeeded`, `failed`, or `blocked`) and `output`. A budget hold uses `reason: "model_budget_exceeded"` and the reservation quote as `requiredNanoUsd`. Returns 204 for acceptance or an identical replay. |
 | `POST /v1/devices/{device}/cleanup` | Device | The claim's top-level `key` after confirming the sandbox has stopped. Returns 204 for a matching cancelled or expired attempt and its replays, 409 while the lease is active, and 410 if the record cannot apply. |
+
+A worker is online when it has claimed or renewed within one configured lease
+duration, with a minimum window of three seconds for idle polling. An enrolled
+Device is disconnected when all its workers are stale. Pending and revoked grants
+have no available slots. Active slots count unexpired leases across the Device.
+Available slots count online idle workers up to the remaining Device grant
+capacity. Each worker’s active flag covers leases for the selected project.
+The project view omits job and attempt identifiers.
+
+Direct jobs accept an optional `required_capabilities` array. Central matches
+every requirement against the worker's advertisement for the job's granted
+profile. A capability advertised for another profile does not qualify. An older
+Device can still claim jobs whose requirements are empty. See the
+[Device capability labels](../device/README.md#worker-capabilities).
+Upgrade all Central replicas before submitting jobs with capability requirements.
+Capability advertisements come from trusted enrolled Devices within their grants.
 
 To run the integration test, set `PIKA_CENTRAL_TEST_DATABASE` to the URL of
 a fresh PostgreSQL database and run `cargo test --locked --manifest-path
@@ -64,17 +82,27 @@ central/Cargo.toml --test http -- --ignored` from the repository root.
 ## Review swarm
 
 The review workflow first schedules the Pi `orchestrator`, which requests the
-named `review` swarm and supplies a scope for each reviewer slot. Central
-validates the entire request before scheduling `correctness` and `tests`. The
-orchestrator synthesizes the successful reports, and Central verifies the
-submitted findings against those reports. A review with one failed worker
-can complete in phase `partial` with evidence from the successful worker.
+selected swarm and supplies the scope, evidence to return, and verification
+procedure for each reviewer slot. Central validates all three fields for every
+slot before scheduling reviewers and includes each brief in its assigned prompt.
+For new reviews, Central checks every citation against an added or removed line
+in the submitted diff. Added lines use new line numbers and removed lines use
+old line numbers. A report with an unsupported citation is excluded from
+synthesis. The orchestrator synthesizes the remaining reports, and Central
+checks that the final findings match their deduplicated union. A review can
+complete in phase `partial` with evidence from the remaining reviewers.
+Review details expose a checked worker stage's `reportVerdict` as `accepted`,
+`invalid_report`, or `unsupported_citation`. Attempt history records process
+execution separately. Central saves the verdicts when it advances to synthesis
+or fails a review with no valid reports.
 The database retains the review ID, stage IDs, outputs and cancellation state
 across Central restarts.
 
-Central can load the review swarm definition from an operator-managed TOML
-file. Set `PIKA_REVIEW_SWARM_CONFIG_FILE` for a local launch or set
-`services.pika-pi.central.reviewSwarmConfigFile` on NixOS.
+Central can load named review swarms from an operator-managed TOML catalog.
+Set `PIKA_REVIEW_SWARM_CONFIG_FILE` for a local launch or
+`services.pika-pi.central.reviewSwarmConfigFile` on NixOS. The
+[example catalog](../nix/review-swarms.example.toml) includes the default review
+and a three-slot `release-check` swarm.
 
 ```toml
 [workflows.review]
@@ -85,17 +113,30 @@ aggregation = "review-findings"
 projects = ["pika-pi"]
 ```
 
-List both supported reviewers in their scheduling order. Concurrency is
-either one or two reviewer jobs per run. An omitted `projects` field allows
-reviews in any project. An empty list rejects new reviews in every project.
-Central uses the definition it accepted at submission
-for the lifetime of each review, including after a restart. With defaults,
-both reviewers can run in parallel.
+Define each workflow under `[workflows.<name>]`. Supply one to 16 unique worker
+slots in scheduling order. Slot names start with a lowercase letter and use
+at most 40 lowercase letters, digits, and hyphens. Central reserves `plan`
+and `synthesis`. Each slot maps to a packaged `correctness` or `tests` agent,
+and several slots can use the same agent. Dispatch and Device registration
+use agent profile names. Stage history uses slot names.
+Set `concurrency` between one and the number of slots. An omitted `projects`
+field allows the workflow in any project. An empty list disables it for new
+reviews. Central stores the selected definition when it accepts a review and
+uses it through completion, including after a restart.
+Set `requiredCapabilities` to require the same labels from the planner,
+reviewers, and synthesis profiles for this workflow. This setting is saved with
+the workflow schedule.
+
+Omit the workflow when submitting to select `review`. When the catalog omits
+`[workflows.review]`, Central uses its built-in two-reviewer definition. Use
+`--workflow=release-check` to select an alternative from the CLI, or choose a
+workflow in the issue workspace. Central lists the workflows available to a
+project at `GET /v1/projects/{project}/review-workflows`.
 
 Update the Device's packaged `orchestrator` profile before upgrading Central.
 Reviews already accepted by an older Central keep their original planner
-protocol on restart. Finish or cancel reviews using the named planner before
-rolling Central back to a version that predates it.
+protocol on restart. Finish or cancel reviews with structured briefs before
+rolling Central back to a version that predates them.
 
 ## Review tasks
 
@@ -114,6 +155,10 @@ pika-pi task --central status task-review-001
 
 The CLI uses `PIKA_CENTRAL_URL` and `PIKA_ADMIN_TOKEN_FILE` and attaches an
 immutable source snapshot when it can read the submitted revision from Git.
+The snapshot uses that commit's repository root, even when the CLI runs
+from a subdirectory or the checked-out branch has advanced. The CLI package
+also provides `pika-pi-review-snapshot <checkout> <full-commit-id>` to write
+the same manifest to standard output.
 The browser submits the patch and links the task to the current issue.
 Use a registered project and a request ID unique within the Central instance.
 An identical request ID and payload return the original task. List pagination
@@ -124,14 +169,14 @@ the trace ID. During planning, use the planner attempt to see lease activity.
 
 An optional `sourceSnapshotSha256` binds a review request to a previously
 uploaded snapshot for its project and Git revision. Central attaches the
-snapshot to both reviewer jobs and verifies the digest in their results.
+snapshot to each reviewer job and verifies the digest in its result.
 
 A source manifest contains `version` (1), `revision` (the full Git commit
 ID), and `files`. Each entry has a repository-relative UTF-8 `path` and a Git
 `mode`. Modes `100644`, `100755`, and `120000` carry `contentBase64` with
 the Git blob bytes. Mode `160000` carries the referenced commit `objectId`.
-The `correctness` and `tests` jobs receive the snapshot digest and echo it in
-their review results. Requests that omit the digest support patch-only review.
+The reviewer jobs receive the snapshot digest and echo it in their review
+results. Requests that omit the digest support patch-only review.
 
 Cancelling a review revokes its active leases and prevents new assignments.
 Central waits for the affected Devices to confirm sandbox cleanup. When
@@ -146,7 +191,7 @@ An issue can own implementation tasks as well as patch reviews. Use the issue's
 Implementation panel or submit Markdown with the CLI.
 
 ```sh
-pika-pi task --central submit app instructions.md request-123 --issue=issue-7
+pika-pi task --central submit app instructions.md request-123 --issue=issue-7 --input=example.txt
 pika-pi task --central list --project=app --kind=implementation
 pika-pi task --central watch implementation-request-123 0
 ```
@@ -156,25 +201,81 @@ stores the issue requirements at submission. It returns an error when a project
 has no configured implementation executor. Existing patch reviews still use
 `--revision` and `--patch`.
 
+Add up to eight UTF-8 text files with the issue form or repeated `--input` flags.
+Inputs share a 64 KiB limit. Each input is bound to its SHA-256 digest at
+submission and sent to the configured project executor. Task detail includes
+the name, digest and byte count for each input. Reusing a request ID requires
+the same instructions and inputs.
+
+The issue detail shows the project operator session ID after the executor
+reports it. The conversation is stored by the local implementation service
+and can be inspected there with `pika-pi task operator-session PROJECT`.
+
 Set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on Central to a private JSON file that
 maps project IDs to `{ "executorId": "machine-id", "token": "64 hexadecimal characters" }`.
 Use a different token for each project. The executor makes outbound requests to
-Central and talks to the project's local service over numeric loopback. Keep the
-executor token in the connector process; the local service needs its own project,
-checkout, Codex and verification settings.
+Central and talks to the project's local service over numeric loopback. Load
+the same executor token as a private runtime credential in the project's
+[model gateway](../service/README.md#model-gateway-for-central-assigned-tasks).
 
 Central binds an executor to its first local service database identity. Preserve
 that database across restarts. A new owner needs a new executor ID and only receives
 new tasks. A task already dispatched to the prior owner stays with that owner.
 Central records cancellation requests until the local service reports what happened.
 
+To allow a project service to delegate a review to Central, add a
+`"remoteReviewWorkflows": ["review"]` array to the project's executor
+entry. Central also checks the named workflow's project grant in its review
+catalog. The implementation task links to the registered review in the issue
+and shares its trace ID. Requests with the same snapshot bytes reuse the link.
+The parent releases its execution slot when Central registers the linked review.
+Central reserves a slot again before handing the terminal result to the executor.
+Cancelling the implementation cancels the linked review and Central waits
+for the review's Device cleanup before confirming cancellation.
+
 See the [NixOS settings](../nix/README.md#project-executor) and
 [local implementation service settings](../service/README.md#implement-an-issue).
 
-## Review traces
+### Execution admission
+
+Set `PIKA_EXECUTION_CONCURRENCY` on Central to cap implementation reservations
+and Device leases together. The default is 32, and the accepted range is 1 to
+1024. Replicas sharing a database must use the same limits. A Device lease
+releases capacity when its queue attempt completes, cancels, or is reaped.
+
+### Implementation task admission
+
+Set `PIKA_IMPLEMENTATION_CONCURRENCY` on Central to limit admitted
+implementation tasks across all configured project executors. The default is
+8, and the accepted range is 1 to 1024. Run the same Central version and limit
+on replicas that share a database. Central reserves a slot before handing a task to an
+executor. The reservation survives Central restarts and executor disconnections
+until the executor reconciles the task.
+
+Central frees a slot after recording the executor's report that a task is
+waiting for an answer and protected by its assignment token. Upgrade Central,
+the Device executor, and the project service together to accept new assignments.
+Local tasks admitted before assignment tokens keep their slot until they finish.
+Central stores accepted answers immediately and reserves a slot before delivering
+each answer. A task keeps its slot while that delivery is unacknowledged.
+For a task waiting on model budget, Central releases the slot after the
+executor synchronizes the hold. Central offers to resume it once the project
+can cover the reservation quote and an execution slot is available.
+
+Implementation progress includes attempt start and finish events for the project
+operator, implementation worker, and reviewer slots. The event cursor retains
+the full history. After a local service restart, the interrupted attempt retains
+its session ID and the retry references it. Traces link the two spans when Central
+exports the finished task.
+Completed, failed, and cancelled tasks release their slots when the executor
+reports the final state after cleanup. Local-only implementation tasks and
+Device reviews have separate execution limits. Answer Central tasks through
+Central so their execution can wait for a slot.
+
+## Workflow traces
 
 Set `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`
-in the Central process environment to export traces when reviews reach a
+in the Central process environment to export traces when tasks reach a
 terminal phase. Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to supply the full
 traces URL. `OTEL_EXPORTER_OTLP_HEADERS` and
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` configure collector credentials.
@@ -190,6 +291,13 @@ Central records valid context from administrators on the first submission
 and forwards it through the queued review stages. Retrying the same review
 keeps its original context. Configure the CLI and Central to export to the
 same collector to see both sides of the submission.
+
+With CLI tracing enabled, implementation submissions send the header from
+`pika.implementation.submit`. Central allocates a trace when the request has no
+context, retains the trace ID across retries, and forwards its span context to
+the configured project executor. The trace contains queue and operator waits,
+the implementation and reviewer attempts, and timed required checks. The issue
+detail displays the trace ID.
 
 Central sends timing, state, role, and identifiers. Patches, prompts,
 findings, and tool inputs and results stay out of the trace payload.
@@ -208,6 +316,28 @@ streams go through a fresh provider call on the next attempt.
 Reassignment starts a new sandbox and replays matching responses in call
 order. The new attempt's `pika.model.recovery` span links to the producing
 attempts without exporting request or response content.
+
+## Device runtime checkpoints
+
+A direct job opts in with `"required_capabilities": ["runtime.checkpoint"]`.
+The [Device profile](../device/README.md#runtime-checkpoints) provides the
+checkpoint-aware runner. Central stores one snapshot of up to 512 KiB per job
+for 24 hours after its most recent save. Only a Device with a live lease,
+matching project and profile grants, and an explicit job requirement may
+access it. The reader receives snapshots from earlier generations only.
+
+| Method at `/v1/devices/{device}/runtime-checkpoints` | JSON request | Result |
+| --- | --- | --- |
+| `POST` | `key`, `format` | 200 with `generation`, `sequence`, `format`, `sha256`, and `bodyBase64`, or 404 if no earlier snapshot is available. |
+| `PUT` | `key`, `format`, `sequence`, `sha256`, `bodyBase64` | 204 on save or identical retry. Sequences must increase across saves and lease generations while the snapshot is retained. |
+
+Central returns 409 for a stale lease, an incompatible retained format, or a
+conflicting save. The queue preserves the job ID and input across reassignment
+and Central verifies the SHA-256 before publishing the snapshot.
+
+When OTLP export is configured, a recovered direct job emits a
+`pika.runtime.recovery` span under the restoring Device attempt and links it
+to the producing attempt. Search for the job ID in `pika.run.id`.
 
 ## Model usage and project budgets
 
@@ -240,6 +370,33 @@ If a client sends `run`, it must match that ID.
 New reservations require an active lease. The same Device credential and
 attempt key can settle its reservation after the lease ends. An administrator
 can reconcile reservations through the project settlement endpoint.
+
+### Implementation model gateway
+
+The gateway runs on the project-service host. Central prices usage and
+authorizes each request, and the gateway streams the model response directly
+between the provider and Codex. Register the exact `provider`, `model`, and
+`version` from the [gateway configuration](../service/README.md#model-gateway-for-central-assigned-tasks)
+with `PUT /v1/admin/model-rates`. Set `limitNanoUsd` for the project or choose
+`null` for an uncapped project. Uncapped projects still require a matching rate.
+
+Both gateway endpoints authenticate with the configured project executor token.
+Each body carries `executorId`, the bound `localInstance`, and `localRequestId`
+from the assignment. The gateway also sends `sessionId`, the worker attempt
+that initiated the request. Central derives the run ID from the assigned task.
+
+| Method and path | Additional fields and result |
+| --- | --- |
+| `PUT /v1/project-executor/{project}/model-requests/{id}/reservation` | `provider`, `model`, `version`, `estimate`. Returns 204 for a reservation or identical retry, 402 with `requiredNanoUsd` when over budget, or 409 when the task has no live execution slot. |
+| `PUT /v1/project-executor/{project}/model-requests/{id}/settlement` | `usage` as the four unit fields, or `null` when unknown. Optional `telemetry` records provider timing for the attempt trace. Returns 204 for a matching reservation, including after the task leaves its execution slot. |
+
+Only a confirmed reservation permits an upstream request. A budget denial
+places the task in a waiting state. The budget summary groups reservations
+and settlements under the Central implementation task ID. Responses cached
+input counts toward `cacheRead`, the remaining input counts toward `input`,
+and the gateway reports zero `cacheWrite`. If exact usage is unavailable,
+the reservation remains charged against available budget until an
+administrator reconciles it.
 
 To manage Central issues with the CLI, set `PIKA_CENTRAL_URL` and
 `PIKA_ADMIN_TOKEN_FILE`. Issue JSON contains `title`, `description` and

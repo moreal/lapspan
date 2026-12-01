@@ -65,18 +65,28 @@ function exporter(signal: Signal, env = process.env) {
   }
 }
 
-export function reviewSubmissionTrace(run: string, env = process.env) {
+function submissionTrace(name: "pika.review.submit" | "pika.implementation.submit", run: string, env: NodeJS.ProcessEnv) {
   const { span, finish } = startSpan();
   const send = env.OTEL_SDK_DISABLED?.toLowerCase() === "true" ? undefined : exporter("TRACES", env);
   return {
     traceparent: `00-${span.traceId}-${span.spanId}-${send ? "01" : "00"}`,
+    sampled: Boolean(send),
     async finish(outcome: Outcome) {
       if (!send) return;
       const resource = { attributes: attributes({ "service.name": env.OTEL_SERVICE_NAME || "pika-pi" }) };
-      const submission = otlpSpan("pika.review.submit", finish(), outcome, { "pika.run.id": run }, 3);
+      const submission = otlpSpan(name, finish(), outcome, { "pika.run.id": run }, 3);
       await send({ resourceSpans: [{ resource, scopeSpans: [{ scope, spans: [submission] }] }] });
     },
   };
+}
+
+export function reviewSubmissionTrace(run: string, env = process.env) {
+  return submissionTrace("pika.review.submit", run, env);
+}
+
+export function implementationSubmissionTrace(run: string, env = process.env) {
+  const { sampled, ...trace } = submissionTrace("pika.implementation.submit", run, env);
+  return { ...trace, traceparent: sampled ? trace.traceparent : undefined };
 }
 
 export function interactiveTrace(env = process.env) {

@@ -1,11 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { exchangeModelFrames } from "../pi-runtime/model-pipe.mjs";
 import { InputVerificationError, sourceSnapshotLimit, stageInput } from "../sandbox/inputs.mjs";
+import { LeaseInterrupted } from "./lease.mjs";
+import { exchangeCheckpointFrames } from "./runtime-checkpoints.mjs";
 
 const macLauncher = fileURLToPath(new URL("../sandbox/launch.mjs", import.meta.url));
 const artifactPath = "/input/artifact";
@@ -13,6 +16,24 @@ const snapshotPath = "/input/source-snapshot";
 const maxOutput = 256 * 1024;
 const storePath = /^\/nix\/store\/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$/;
 const resourceMaximums = { cpuPercent: 6_400, memoryBytes: Number.MAX_SAFE_INTEGER, maxProcesses: 65_535 };
+const resourceCapabilities = { cpuPercent: "limit.cpu", memoryBytes: "limit.memory", maxProcesses: "limit.processes" };
+const capabilityName = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
+const maxCapabilities = 32;
+
+export function validCapabilities(value) {
+  return Array.isArray(value) && value.length <= maxCapabilities && new Set(value).size === value.length &&
+    value.every(name => typeof name === "string" && name.length <= 64 && capabilityName.test(name));
+}
+
+export function profileCapabilities(profile, platform = process.platform) {
+  const names = [platform === "linux" ? "sandbox.bubblewrap" : "sandbox.seatbelt"];
+  if (profile.modelBroker) names.push("model.broker");
+  if (profile.runtimeCheckpoint) names.push("runtime.checkpoint");
+  for (const [limit, name] of Object.entries(resourceCapabilities)) {
+    if (profile.resources?.[limit] !== undefined) names.push(name);
+  }
+  return names.concat(profile.capabilities ?? []);
+}
 
 function stringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string" && !item.includes("\0"));
@@ -37,19 +58,28 @@ export async function loadProfiles(path, platform = process.platform) {
     throw new Error("Device profiles must be a nonempty object");
   }
   const profiles = new Map();
-  const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker", "deviceTimings", "resources"]);
+  const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker",
+    "runtimeCheckpoint", "deviceTimings", "resources", "capabilities"]);
   for (const [name, value] of Object.entries(document)) {
     const { argv, timeoutMs = 120_000, runtimePathsFile, runtimeDirs = [], runtimeFiles = [],
-      modelBroker = false, deviceTimings = false, resources } = value ?? {};
+      modelBroker = false, runtimeCheckpoint = false, deviceTimings = false, resources, capabilities = [] } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000 ||
-        typeof modelBroker !== "boolean" || typeof deviceTimings !== "boolean") {
+        typeof modelBroker !== "boolean" || typeof runtimeCheckpoint !== "boolean" ||
+        typeof deviceTimings !== "boolean" || (modelBroker && runtimeCheckpoint)) {
       throw new Error(`Invalid Device profile: ${name}`);
     }
     if (Object.keys(value).some((key) => !supported.has(key))) throw new Error(`Unsupported sandbox setting: ${name}`);
     validateResources(resources, name, platform);
-    await access(argv[0]);
+    if (!validCapabilities(capabilities) || !capabilities.every(label => label.startsWith("toolchain.")) ||
+        profileCapabilities({ modelBroker, runtimeCheckpoint, resources, capabilities }, platform).length > maxCapabilities) {
+      throw new Error(`Invalid Device profile capabilities: ${name}`);
+    }
+    const manual = capabilities.length ? { capabilities } : {};
+    const checkpoint = runtimeCheckpoint ? { runtimeCheckpoint } : {};
+    if (!(await stat(argv[0])).isFile()) throw new Error(`Device profile executable must be a file: ${name}`);
+    await access(argv[0], constants.X_OK);
     if (platform === "linux") {
       if (!stringArray(runtimeDirs) || !stringArray(runtimeFiles) || runtimeDirs.length || runtimeFiles.length ||
           typeof runtimePathsFile !== "string" || !isAbsolute(runtimePathsFile)) {
@@ -59,13 +89,13 @@ export async function loadProfiles(path, platform = process.platform) {
       if (!paths.some((path) => argv[0] === path || argv[0].startsWith(path + "/"))) {
         throw new Error(`Profile executable is outside its Nix runtime closure: ${name}`);
       }
-      profiles.set(name, { argv, timeoutMs, paths, modelBroker, deviceTimings, ...(resources && { resources }) });
+      profiles.set(name, { argv, timeoutMs, paths, modelBroker, deviceTimings, ...(resources && { resources }), ...manual, ...checkpoint });
     } else {
       if (runtimePathsFile || !stringArray(runtimeDirs) || !runtimeDirs.every(isAbsolute) ||
           !stringArray(runtimeFiles) || !runtimeFiles.every(isAbsolute)) {
         throw new Error(`Invalid macOS runtime paths: ${name}`);
       }
-      profiles.set(name, { argv, timeoutMs, runtimeDirs, runtimeFiles, modelBroker, deviceTimings });
+      profiles.set(name, { argv, timeoutMs, runtimeDirs, runtimeFiles, modelBroker, deviceTimings, ...manual, ...checkpoint });
     }
   }
   return profiles;
@@ -91,7 +121,7 @@ function linuxCommand(bwrap, profile, input, snapshot, resources) {
 }
 
 function macCommand(profile, input, snapshot) {
-  const args = [macLauncher, "--cleanup-fd", "3", "--timeout-ms", String(profile.timeoutMs)];
+  const args = [macLauncher, "--cleanup-fd", "3", "--owner-fd", "4", "--timeout-ms", String(profile.timeoutMs)];
   for (const path of profile.runtimeDirs) args.push("--runtime-dir", path);
   for (const path of profile.runtimeFiles) args.push("--runtime-file", path);
   if (input) args.push("--artifact", input.source, input.digest);
@@ -120,8 +150,8 @@ export async function createSandbox(state, env = process.env, signal = new Abort
     throw new Error("No Device sandbox is available on this host");
   }
   signal.throwIfAborted();
-  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup) {
-    const execute = (scoped) => runProcess(scoped, timeout, lifetime, probeOnly, model);
+  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup, checkpoint) {
+    const execute = (scoped) => runProcess(scoped, timeout, lifetime, probeOnly, model, checkpoint);
     return resources ? resources.run(argv, execute, lifetime, confirmScopeCleanup) : execute(argv);
   }
   const result = await launch(command(probe), probe.timeoutMs, signal, true);
@@ -133,17 +163,19 @@ export async function createSandbox(state, env = process.env, signal = new Abort
 
   const scratch = join(state, "attempts");
   await mkdir(scratch, { recursive: true, mode: 0o700 });
-  return async (profile, input, signal, model, confirmCleanup, fetchSource) => {
+  return async (profile, input, signal, model, confirmCleanup, fetchSource, checkpoint) => {
     if (profile.resources && !resources) throw new Error("Device profile requires a bounded sandbox");
     const timings = {};
-    let start = performance.now();
+    let checkpointRecovery;
+    let start = performance.timeOrigin + performance.now();
     function mark(phase) {
-      const end = performance.now();
-      timings[phase] = { startedAtMs: performance.timeOrigin + start, durationMs: end - start };
+      const end = performance.timeOrigin + performance.now();
+      timings[phase] = { startedAtMs: start, durationMs: end - start };
       start = end;
     }
     function resultWithTimings(result) {
       if (profile.deviceTimings) result.output.deviceTimings = timings;
+      if (checkpointRecovery) result.output.checkpointRecovery = checkpointRecovery;
       return result;
     }
     const bytes = decodeArtifact(input);
@@ -173,9 +205,11 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       const argv = command(invocation, { source, digest: input.artifact.sha256 }, snapshot);
       signal.throwIfAborted();
       terminated = false;
-      const result = await launch(argv, profile.timeoutMs, signal, false, model, () => { terminated = true; });
+      const result = await launch(argv, profile.timeoutMs, signal, false, model, () => { terminated = true; }, checkpoint);
       if (!resources) terminated = result.terminated;
+      checkpointRecovery = result.checkpointRecovery;
       signal.throwIfAborted();
+      if (result.interrupted) throw result.interrupted;
       if (result.budgetDenial) {
         const { requiredNanoUsd } = result.budgetDenial;
         return resultWithTimings(requiredNanoUsd === null ? failed("model_budget_exceeded") : {
@@ -189,6 +223,7 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       catch { return resultWithTimings(failed("invalid_output")); }
       if (output === null || typeof output !== "object" || Array.isArray(output)) return resultWithTimings(failed("invalid_output"));
       delete output.modelRecovery;
+      delete output.checkpointRecovery;
       const recovery = model?.recovery?.();
       if (recovery) output.modelRecovery = recovery;
       return resultWithTimings({ state: "succeeded", output });
@@ -228,11 +263,12 @@ function failed(reason) {
   return { state: "failed", output: { reason } };
 }
 
-async function runProcess([executable, ...args], timeoutMs, signal, probe = false, model) {
+async function runProcess([executable, ...args], timeoutMs, signal, probe = false, model, checkpoint) {
   const mac = process.platform === "darwin";
+  const pipeLifetime = (model || checkpoint) && new AbortController();
   const child = spawn(executable, args, {
     cwd: dirname(executable), env: { LANG: "C" }, detached: true,
-    stdio: [model ? "pipe" : "ignore", "pipe", probe ? "pipe" : "ignore", mac ? "pipe" : "ignore"],
+    stdio: [pipeLifetime ? "pipe" : "ignore", "pipe", probe ? "pipe" : "ignore", mac ? "pipe" : "ignore", mac ? "pipe" : "ignore"],
   });
   const chunks = [];
   let outputSize = 0;
@@ -241,7 +277,8 @@ async function runProcess([executable, ...args], timeoutMs, signal, probe = fals
   let reason;
   let hardStop;
   let budgetDenial;
-  const modelLifetime = model && new AbortController();
+  let checkpointRecovery;
+  let interrupted;
   function killGroup(signalName) {
     if (!child.pid) return;
     try { process.kill(-child.pid, signalName); }
@@ -250,7 +287,7 @@ async function runProcess([executable, ...args], timeoutMs, signal, probe = fals
   function stop(cause) {
     if (reason) return;
     reason = cause;
-    modelLifetime?.abort();
+    pipeLifetime?.abort();
     killGroup("SIGTERM");
     hardStop = setTimeout(() => killGroup("SIGKILL"), 500);
   }
@@ -259,16 +296,25 @@ async function runProcess([executable, ...args], timeoutMs, signal, probe = fals
   if (signal.aborted) abort();
   const timer = setTimeout(() => stop("sandbox_timeout"), timeoutMs);
   child.stdin?.on("error", () => {});
-  const modelOutput = model && exchangeModelFrames(child, model, modelLifetime.signal, maxOutput, (requiredNanoUsd) => {
+  child.stdio[4]?.on("error", () => {});
+  const exchange = model ? exchangeModelFrames(child, model, pipeLifetime.signal, maxOutput, (requiredNanoUsd) => {
     budgetDenial = { requiredNanoUsd };
-  }).then((output) => {
+  }) : checkpoint && exchangeCheckpointFrames(child, checkpoint, pipeLifetime.signal, maxOutput, (recovery) => {
+    checkpointRecovery = recovery;
+  });
+  const pipeOutput = exchange?.then((output) => {
     if (budgetDenial) stop("model_budget_exceeded");
     return output;
-  }, () => {
-    stop(budgetDenial ? "model_budget_exceeded" : "invalid_model_protocol");
+  }, (error) => {
+    if (error instanceof LeaseInterrupted) {
+      interrupted = error;
+      stop("checkpoint_transport_unavailable");
+    } else {
+      stop(budgetDenial ? "model_budget_exceeded" : checkpoint ? "invalid_checkpoint_protocol" : "invalid_model_protocol");
+    }
     return { stdout: "" };
   });
-  if (!model) child.stdout.on("data", (chunk) => {
+  if (!pipeLifetime) child.stdout.on("data", (chunk) => {
     outputSize += chunk.length;
     if (outputSize > maxOutput) stop("output_limit");
     else chunks.push(chunk);
@@ -279,23 +325,25 @@ async function runProcess([executable, ...args], timeoutMs, signal, probe = fals
     const { status, exitSignal } = await new Promise((resolve) => {
       child.once("error", () => { reason ??= "sandbox_unavailable"; });
       child.once("exit", (_status, exitSignal) => {
+        child.stdio[4]?.destroy();
         if (mac && exitSignal) {
           for (const stream of child.stdio) stream?.destroy();
         }
       });
       child.once("close", (status, exitSignal) => {
-        modelLifetime?.abort();
+        pipeLifetime?.abort();
         resolve({ status, exitSignal });
       });
     });
     const confirmedByLauncher = !exitSignal && cleanupReceipt === "1";
     const terminated = !child.pid || !mac || confirmedByLauncher;
-    const output = modelOutput && !signal.aborted ? await modelOutput : { stdout: Buffer.concat(chunks).toString("utf8") };
-    return { status, reason, stderr, budgetDenial, terminated, ...output };
+    const output = pipeOutput && !signal.aborted ? await pipeOutput : { stdout: Buffer.concat(chunks).toString("utf8") };
+    return { status, reason, stderr, budgetDenial, checkpointRecovery, interrupted, terminated, ...output };
   } finally {
     clearTimeout(timer);
     clearTimeout(hardStop);
-    modelLifetime?.abort();
+    pipeLifetime?.abort();
+    child.stdio[4]?.destroy();
     signal.removeEventListener("abort", abort);
   }
 }

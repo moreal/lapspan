@@ -17,6 +17,38 @@ function profile(agent: string, overrides: Partial<AgentProfile> = {}): AgentPro
   };
 }
 
+test("a missing verification procedure prevents the entire batch from starting", async () => {
+  const root = profile("lead", { delegates: ["worker"] });
+  const worker = profile("worker");
+  const valid = {
+    agent: "worker",
+    instructions: "Check the changed behavior.",
+    evidence: "Return the relevant source line.",
+    verification: "Compare the result to the acceptance criteria.",
+  };
+  let started = 0;
+  const { dispatch } = createDelegationScheduler({
+    resolveProfile: async () => worker,
+    async runChild() {
+      started++;
+      return "Done.";
+    },
+  });
+  await assert.rejects(dispatch({
+    profile: root, lineage: ["lead"],
+    request: { kind: "delegate", tasks: [valid, { ...valid, verification: "  " }] },
+  }), /verification/);
+  assert.equal(started, 0);
+});
+
+function brief(instructions: string) {
+  return {
+    instructions,
+    evidence: "Return the inspected input and the result.",
+    verification: "Verify the result against the task instructions.",
+  };
+}
+
 test("delegation authorizes the entire batch before opening child sessions", async (context) => {
   const cwd = await mkdtemp(join(tmpdir(), "pika-delegation-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
@@ -59,21 +91,21 @@ max_processes = 20
     resolveProfile: (request) => resolveAgent({ ...request, userConfig }),
     async runChild(run) {
       calls.push(run);
-      return run.instructions;
+      return run.brief.instructions;
     },
   });
   await assert.rejects(dispatch({
     profile: root, lineage: ["lead"],
     request: { kind: "delegate", tasks: [
-      { agent: "worker", instructions: "Review." },
-      { agent: "worker", instructions: "Also review.", skills: ["missing"] },
+      { agent: "worker", ...brief("Review.") },
+      { agent: "worker", ...brief("Also review."), skills: ["missing"] },
     ] },
   }), /Cannot resolve .* selected skills/);
   await assert.rejects(dispatch({
     profile: root, lineage: ["lead"],
     request: { kind: "delegate", tasks: [
-      { agent: "worker", instructions: "Review." },
-      { agent: "unapproved", instructions: "Also review." },
+      { agent: "worker", ...brief("Review.") },
+      { agent: "unapproved", ...brief("Also review.") },
     ] },
   }), /outside the current delegation policy/);
   assert.deepEqual(calls, []);
@@ -82,8 +114,8 @@ max_processes = 20
     profile: root, lineage: ["lead"], parentSessionId: "root-session",
     traceParent: { traceId: "trace", spanId: "parent" },
     request: { kind: "delegate", tasks: [
-      { agent: "worker", instructions: "Review with your defaults." },
-      { agent: "worker", instructions: "Review without skills.", skills: [] },
+      { agent: "worker", ...brief("Review with your defaults.") },
+      { agent: "worker", ...brief("Review without skills."), skills: [] },
     ] },
   });
   assert.equal(results.length, 2);
@@ -124,7 +156,7 @@ test("swarm enforces coordinator and ordered slots, preserving partial results",
       throw new Error("private credentials and host paths");
     },
   });
-  const workers = [{ slot: "behavior", instructions: "Find regressions." }, { slot: "coverage", instructions: "Find gaps." }];
+  const workers = [{ slot: "behavior", ...brief("Find regressions.") }, { slot: "coverage", ...brief("Find gaps.") }];
   await assert.rejects(dispatch({
     profile: profile("lead", { ...root, role: "reviewer" }), lineage: ["lead"],
     request: { kind: "swarm", workflow: "review", workers },
@@ -184,7 +216,7 @@ test("review swarms validate reports and combine unique findings in configured o
     profile: root, lineage: ["lead"],
     request: {
       kind: "swarm", workflow: "review",
-      workers: workers.map(({ slot }) => ({ slot, instructions: "Review." })).reverse(),
+      workers: workers.map(({ slot }) => ({ slot, ...brief("Review.") })).reverse(),
     },
   });
   assert.deepEqual(result.findings, [first, common, second]);
@@ -220,9 +252,9 @@ test("nested delegation fits available capacity without waiting for its own call
         }
         const child = dispatch({
           profile: run.profile, lineage: run.lineage,
-          request: { kind: "delegate", tasks: [{ agent: "leaf", instructions: "Work." }] },
+          request: { kind: "delegate", tasks: [{ agent: "leaf", ...brief("Work.") }] },
         });
-        if (run.instructions === "Full.") await assert.rejects(child, /Delegation capacity is exhausted/);
+        if (run.brief.instructions === "Full.") await assert.rejects(child, /Delegation capacity is exhausted/);
         else assert.equal((await child).results[0].state, "succeeded");
         return "worker";
       } finally {
@@ -232,14 +264,14 @@ test("nested delegation fits available capacity without waiting for its own call
   });
   const concurrent = await dispatch({
     profile: root, lineage: ["lead"],
-    request: { kind: "delegate", tasks: Array.from({ length: 8 }, () => ({ agent: "worker", instructions: "Full." })) },
+    request: { kind: "delegate", tasks: Array.from({ length: 8 }, () => ({ agent: "worker", ...brief("Full.") })) },
   });
   assert.equal(peak, 8);
   assert.equal(nestedRuns, 0);
   assert.ok(concurrent.results.every(({ state }) => state === "succeeded"));
   const available = await dispatch({
     profile: root, lineage: ["lead"],
-    request: { kind: "delegate", tasks: [{ agent: "worker", instructions: "Room." }] },
+    request: { kind: "delegate", tasks: [{ agent: "worker", ...brief("Room.") }] },
   });
   assert.equal(nestedRuns, 1);
   assert.equal(available.results[0].state, "succeeded");
@@ -255,7 +287,7 @@ test("delegation rejects another project, cycles, excessive depth, batches, and 
       return "";
     },
   });
-  const task = { agent: "worker", instructions: "Work." };
+  const task = { agent: "worker", ...brief("Work.") };
   const send = (tasks: typeof task[], lineage = ["lead"]) =>
     dispatch({ profile: root, lineage, request: { kind: "delegate", tasks } });
   await assert.rejects(send([{ ...task, agent: "lead" }]), /create a cycle/);
@@ -298,7 +330,7 @@ test("cancellation reaches active children and prevents remaining invocations", 
     profile: root, lineage: ["lead"], signal: controller.signal,
     request: {
       kind: "swarm", workflow: "review",
-      workers: ["reviewed", "active", "queued"].map((slot) => ({ slot, instructions: "Work." })),
+      workers: ["reviewed", "active", "queued"].map((slot) => ({ slot, ...brief("Work.") })),
     },
   });
   await active;

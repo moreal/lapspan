@@ -1,0 +1,166 @@
+import { createSignal, For, onCleanup, Show } from "solid-js";
+import { errorMessage } from "./api";
+import type { CentralClient, ImplementationDetail } from "./central-api";
+import { DataTable, StatusLabel } from "./data-table";
+import { ImplementationReviewRoster } from "./implementation-review-roster";
+
+type EventPage = Awaited<ReturnType<CentralClient["implementationEvents"]>>;
+type ProgressEvent = EventPage["events"][number];
+type Attempt = Extract<ProgressEvent, { kind: "implementation_attempt" }>["attempt"];
+
+const pageSize = 100;
+const roleLabels: Record<Attempt["role"], string> = {
+  operator: "Project operator",
+  implementation: "Implementation",
+  correctness: "Correctness review",
+  tests: "Test coverage review",
+};
+const attemptLabels = {
+  running: { phase: "running", label: "Running" },
+  succeeded: { phase: "completed", label: "Succeeded" },
+  failed: { phase: "failed", label: "Failed" },
+  interrupted: { phase: "cancelled", label: "Interrupted" },
+  cancelled: { phase: "cancelled", label: "Cancelled" },
+} satisfies Record<Attempt["state"], { phase: string; label: string }>;
+
+function Timestamp(props: { ms: number }) {
+  const date = () => new Date(props.ms);
+  return <time datetime={date().toISOString()}>{date().toLocaleString()}</time>;
+}
+
+function eventTimestamp(event: ProgressEvent) {
+  if (event.kind !== "implementation_attempt") return event.createdAtMs;
+  const instant = event.attempt.finishedAtMs ?? event.attempt.startedAtMs;
+  return Number.isFinite(new Date(instant).getTime()) ? instant : event.createdAtMs;
+}
+
+export function ImplementationAttempts(props: { task: ImplementationDetail }) {
+  return <>
+    <Show when={props.task.implementationReviewPlan}>{(plan) =>
+      <ImplementationReviewRoster plan={plan()} reviews={props.task.implementationReviews}
+        patchSha256={props.task.patchSha256} finished={["succeeded", "failed", "cancelled"].includes(props.task.state)} />
+    }</Show>
+    <Show when={props.task.implementationSpans?.length}>
+      <details>
+        <summary>Execution attempts ({props.task.implementationSpans?.length})</summary>
+        <DataTable label="Implementation execution attempts" columns={["Role", "Session", "Status", "Started", "Finished"]}>
+          <For each={props.task.implementationSpans}>{(attempt) =>
+            <tr>
+              <th scope="row">{roleLabels[attempt.role]}</th>
+              <td><code>{attempt.sessionId}</code></td>
+              <td><StatusLabel {...attemptLabels[attempt.state]} /></td>
+              <td><Timestamp ms={attempt.startedAtMs} /></td>
+              <td><Timestamp ms={attempt.finishedAtMs} /></td>
+            </tr>
+          }</For>
+        </DataTable>
+      </details>
+    </Show>
+    <Show when={props.task.implementationReviews?.length}>
+      <details>
+        <summary>Independent reviews ({props.task.implementationReviews?.length})</summary>
+        <div class="findings">
+          <For each={props.task.implementationReviews}>{(review) =>
+            <article class="finding">
+              <h4>{roleLabels[review.focus]} · {review.approved ? "Approved" : "Changes requested"}</h4>
+              <p class="central-copy">{review.reason}</p>
+              <dl class="metadata">
+                <Show when={review.workflow !== undefined ? review : undefined}>{(assignment) => <>
+                  <dt>Workflow</dt><dd><code>{assignment().workflow}</code></dd>
+                  <dt>Slot</dt><dd><code>{assignment().slot}</code></dd>
+                  <dt>Session ID</dt><dd><code>{assignment().sessionId}</code></dd>
+                </>}</Show>
+                <dt>Patch SHA-256</dt><dd><code>{review.patchSha256}</code></dd>
+              </dl>
+            </article>
+          }</For>
+        </div>
+      </details>
+    </Show>
+  </>;
+}
+
+function eventContent(event: ProgressEvent) {
+  switch (event.kind) {
+    case "answer_accepted": return <span>Answer accepted</span>;
+    case "cancellation_requested": return <span>Cancellation requested</span>;
+    case "review_progress": return <>
+      <span>Review progress</span>
+      <span>{event.resultsCompleted} completed · {event.resultsFailed} failed</span>
+    </>;
+    case "verification_progress": return <>
+      <span>Verification</span>
+      <span>{event.verification.id} · {event.verification.status.replaceAll("_", " ")}</span>
+    </>;
+    case "implementation_attempt": {
+      const attempt = event.attempt;
+      return <>
+        <span>{roleLabels[attempt.role]}<Show when={attempt.slotId}>{(slot) => <> · {slot()}</>}</Show></span>
+        <StatusLabel {...attemptLabels[attempt.state]} />
+        <details class="central-progress-session">
+          <summary>{attempt.state === "running" && attempt.retryOf ? "Retry details" : "Session details"}</summary>
+          <dl class="metadata">
+            <dt>Session ID</dt><dd><code>{attempt.sessionId}</code></dd>
+            <Show when={attempt.retryOf}>{(session) => <>
+              <dt>Retry of</dt><dd><code>{session()}</code></dd>
+            </>}</Show>
+          </dl>
+        </details>
+      </>;
+    }
+    default: return <span>{event.phase.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase())}</span>;
+  }
+}
+
+export function ImplementationProgress(props: { client: CentralClient; taskId: string }) {
+  const [events, setEvents] = createSignal<ProgressEvent[]>([]);
+  const [more, setMore] = createSignal(false);
+  const [finished, setFinished] = createSignal(false);
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let disposed = false;
+
+  async function load() {
+    if (disposed || loading() || finished()) return;
+    setLoading(true);
+    try {
+      const page = await props.client.implementationEvents(props.taskId, events().at(-1)?.cursor);
+      if (disposed) return;
+      setEvents((previous) => [...previous, ...page.events]);
+      setMore(page.events.length === pageSize);
+      setFinished(page.finished && !more());
+      setError("");
+    } catch (cause) {
+      if (!disposed) setError(errorMessage(cause, "Could not load implementation progress."));
+    } finally {
+      if (!disposed) setLoading(false);
+    }
+  }
+
+  void load();
+  const timer = window.setInterval(() => {
+    if (!document.hidden && !more()) void load();
+  }, 2500);
+  onCleanup(() => {
+    disposed = true;
+    window.clearInterval(timer);
+  });
+
+  return <details>
+    <summary>Progress timeline</summary>
+    <ol class="central-progress">
+      <For each={events()}>{(event) =>
+        <li>
+          {eventContent(event)}
+          <Timestamp ms={eventTimestamp(event)} />
+        </li>
+      }</For>
+    </ol>
+    <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+    <Show when={more() || error()}>
+      <button type="button" disabled={loading()} onClick={() => void load()}>
+        {loading() ? "Loading…" : error() ? "Retry loading progress" : "Load more events"}
+      </button>
+    </Show>
+  </details>;
+}

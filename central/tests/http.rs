@@ -16,6 +16,15 @@ const DEVICE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 const OTHER: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const REPLACEMENT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
+fn review_brief(slot: &str, scope: &str) -> Value {
+    json!({
+        "slot": slot,
+        "scope": scope,
+        "evidence": format!("Return the {slot} evidence."),
+        "verification": format!("Check the {slot} evidence against the patch."),
+    })
+}
+
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn model_checkpoints_are_immutable_and_follow_only_a_live_replacement_lease() {
@@ -579,8 +588,22 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
     let app = service.router();
     let project = "device-billing";
+    let observation = |id: &str| {
+        sqlx::query_scalar::<_, Option<sqlx::types::Json<Value>>>(
+            "SELECT trace_observation FROM pika_model_requests WHERE project = $1 AND id = $2",
+        )
+        .bind(project)
+        .bind(id.to_owned())
+        .fetch_one(&database)
+    };
+    let timing = || {
+        let millis = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as f64;
+        json!({"startedAtMs":millis + 0.5,"durationMs":1.25,
+               "outcome":"succeeded","firstOutputMs":0.5})
+    };
     call(
         &app,
         "PUT",
@@ -733,7 +756,9 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         StatusCode::CONFLICT,
     )
     .await;
-    let usage = json!({"key":key,"usage":{"input":0,"output":1,"cacheRead":2,"cacheWrite":1}});
+    let telemetry = timing();
+    let usage = json!({"key":key,"usage":{"input":0,"output":1,"cacheRead":2,"cacheWrite":1},
+                       "telemetry":telemetry});
     let mut wrong = usage.clone();
     wrong["key"]["generation"] = json!(2);
     call(
@@ -745,6 +770,19 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         StatusCode::NOT_FOUND,
     )
     .await;
+    assert!(observation("model-1").await.unwrap().is_none());
+    let mut unsupported = usage.clone();
+    unsupported["telemetry"]["arbitrary"] = json!("ignored");
+    call(
+        &app,
+        "PUT",
+        &settle,
+        credential,
+        unsupported,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert!(observation("model-1").await.unwrap().is_none());
     call(
         &app,
         "PUT",
@@ -754,15 +792,18 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         StatusCode::NO_CONTENT,
     )
     .await;
+    let mut replay = usage;
+    replay["telemetry"]["durationMs"] = json!(2.5);
     call(
         &app,
         "PUT",
         &settle,
         credential,
-        usage,
+        replay,
         StatusCode::NO_CONTENT,
     )
     .await;
+    assert_eq!(observation("model-1").await.unwrap().unwrap().0, telemetry);
     let summary = call(
         &app,
         "GET",
@@ -820,15 +861,19 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
     )
     .await;
     let review_settle = settle.replace("model-1", "review-model");
+    let mut invalid = timing();
+    invalid["firstOutputMs"] = json!(2.5);
     call(
         &app,
         "PUT",
         &review_settle,
         credential,
-        json!({"key":planner["key"],"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0}}),
+        json!({"key":planner["key"],"usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0},
+               "telemetry":invalid}),
         StatusCode::NO_CONTENT,
     )
     .await;
+    assert!(observation("review-model").await.unwrap().is_none());
     let summary = call(
         &app,
         "GET",
@@ -845,10 +890,109 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         "PUT",
         &pending,
         credential,
-        reservation,
+        reservation.clone(),
         StatusCode::NO_CONTENT,
     )
     .await;
+    let late_usage = json!({"input":1,"output":0,"cacheRead":0,"cacheWrite":0});
+    for state in ["expired", "cancelled"] {
+        if state == "cancelled" {
+            let replacement = call(
+                &app,
+                "POST",
+                "/v1/devices/metered-device/claim",
+                credential,
+                json!({"worker":"one","profiles":["orchestrator"],"capacity":1}),
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(replacement["key"]["job"], planner["key"]["job"]);
+            assert_ne!(
+                replacement["key"]["generation"],
+                planner["key"]["generation"]
+            );
+            reservation["key"] = replacement["key"].clone();
+        }
+        let id = format!("review-{state}");
+        let endpoint = format!("/v1/devices/metered-device/projects/{project}/model-requests/{id}");
+        call(
+            &app,
+            "PUT",
+            &format!("{endpoint}/reservation"),
+            credential,
+            reservation.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        let mut telemetry = timing();
+        telemetry["outcome"] = json!(if state == "expired" {
+            "failed"
+        } else {
+            "cancelled"
+        });
+        if state == "expired" {
+            sqlx::query(
+                "UPDATE pika_queue_attempts SET expires_at = clock_timestamp() WHERE job_id = $1",
+            )
+            .bind(planner["key"]["job"].as_str().unwrap())
+            .execute(&database)
+            .await
+            .unwrap();
+            assert_eq!(service.reap_expired().await.unwrap(), 1);
+        } else {
+            call(
+                &app,
+                "POST",
+                "/v1/reviews/billing-review/cancel",
+                ADMIN,
+                Value::Null,
+                StatusCode::ACCEPTED,
+            )
+            .await;
+            service.advance_reviews().await.unwrap();
+        }
+        let detail = call(
+            &app,
+            "GET",
+            "/v1/reviews/billing-review",
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            detail["stages"]["plan"]["attempts"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["state"],
+            state
+        );
+        call(
+            &app,
+            "PUT",
+            &format!("{endpoint}/settlement"),
+            credential,
+            json!({"key":reservation["key"],"usage":late_usage,"telemetry":telemetry}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            observation(id.as_str()).await.unwrap().unwrap().0,
+            telemetry
+        );
+    }
+    let summary = call(
+        &app,
+        "GET",
+        "/v1/projects/device-billing/budget?run=billing-review",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["usage"]["reportedRequests"], 3);
+    assert_eq!(summary["usage"]["estimatedCostNanoUsd"], "50");
     call(
         &app,
         "DELETE",
@@ -873,8 +1017,8 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
     )
     .await;
     let settlement = review_settle.replace("review-model", "review-pending");
-    let usage = json!({"input":1,"output":0,"cacheRead":0,"cacheWrite":0});
-    let report = json!({"key":planner["key"],"usage":usage});
+    let usage = late_usage;
+    let report = json!({"key":planner["key"],"usage":usage,"telemetry":timing()});
     call(
         &app,
         "PUT",
@@ -884,6 +1028,7 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         StatusCode::UNAUTHORIZED,
     )
     .await;
+    assert!(observation("review-pending").await.unwrap().is_none());
     call(
         &app,
         "PUT",
@@ -902,6 +1047,292 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         StatusCode::NO_CONTENT,
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_settlement() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "executor-ledger";
+    let foreign = "foreign-executor-ledger";
+    let executor = "solver";
+    let token = "42".repeat(32);
+    let foreign_token = "43".repeat(32);
+    let instance = "44".repeat(16);
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({
+                project: {"executorId":executor,"token":token},
+                foreign: {"executorId":executor,"token":foreign_token},
+            })
+            .to_string(),
+        )
+        .unwrap();
+    let app = service.router();
+    for name in [project, foreign] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{name}"),
+            ADMIN,
+            json!({"name":name}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let budget_path = format!("/v1/projects/{project}/budget");
+    call(
+        &app,
+        "PUT",
+        &budget_path,
+        ADMIN,
+        json!({"limitNanoUsd":70}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/model-rates",
+        ADMIN,
+        json!({
+            "provider":"executor-ledger","model":"test","version":"v1",
+            "nanoUsdPerToken":{"input":10,"output":20,"cacheRead":2,"cacheWrite":4},
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let poll_body = json!({"executorId":executor,"localInstance":instance});
+    let poll_path = format!("/v1/project-executor/{project}/poll");
+    for (path, credential) in [
+        (poll_path.clone(), &token),
+        (
+            format!("/v1/project-executor/{foreign}/poll"),
+            &foreign_token,
+        ),
+    ] {
+        assert_eq!(
+            call(
+                &app,
+                "POST",
+                &path,
+                credential,
+                poll_body.clone(),
+                StatusCode::OK
+            )
+            .await["tasks"],
+            json!([])
+        );
+    }
+    let submitted = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({
+            "project":project,"requestId":"ledger-task","outcome":"Meter implementation."
+        }),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let task_id = submitted["id"].as_str().unwrap();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    let local_id: String = sqlx::query_scalar(
+        "SELECT local_request->>'requestId' FROM pika_implementation_tasks WHERE id=$1",
+    )
+    .bind(task_id)
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    let base = format!("/v1/project-executor/{project}/model-requests");
+    let reservation_path = format!("{base}/model-call/reservation");
+    let second_path = format!("{base}/next-call/reservation");
+    let settlement_path = format!("{base}/model-call/settlement");
+    let reservation = json!({
+        "executorId":executor,"localInstance":instance,"localRequestId":local_id,
+        "provider":"executor-ledger","model":"test","version":"v1",
+        "estimate":{"input":3,"output":2,"cacheRead":0,"cacheWrite":0}
+    });
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        &token,
+        reservation.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let polled = call(
+        &app,
+        "POST",
+        &poll_path,
+        &token,
+        poll_body.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(polled["tasks"][0]["localRequest"]["requestId"], local_id);
+
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        OTHER,
+        reservation.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let mut wrong_instance = reservation.clone();
+    wrong_instance["localInstance"] = json!("bd".repeat(16));
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        &token,
+        wrong_instance,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/project-executor/{foreign}/model-requests/model-call/reservation"),
+        &foreign_token,
+        reservation.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    for _ in 0..2 {
+        call(
+            &app,
+            "PUT",
+            &reservation_path,
+            &token,
+            reservation.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let denied = call(
+        &app,
+        "PUT",
+        &second_path,
+        &token,
+        reservation.clone(),
+        StatusCode::PAYMENT_REQUIRED,
+    )
+    .await;
+    assert_eq!(denied["requiredNanoUsd"], "70");
+    let ledger: (String, Value) = sqlx::query_as(
+        "SELECT run,lease_owner FROM pika_model_requests WHERE project=$1 AND id='model-call'",
+    )
+    .bind(project)
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    assert_eq!(ledger.0, task_id);
+    assert_eq!(ledger.1["kind"], "project_executor");
+    assert_eq!(ledger.1["local_request_id"], local_id);
+    assert_eq!(ledger.1["local_instance"], instance);
+    assert!(ledger.1.get("key").is_none());
+
+    call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{task_id}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &second_path,
+        &token,
+        reservation.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let cancel = call(&app, "POST", &poll_path, &token, poll_body, StatusCode::OK).await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/project-executor/{project}/{task_id}/sync"),
+        &token,
+        json!({
+            "executorId":executor,"localInstance":instance,"after":0,
+            "observation":{"phase":"cancelled","state":"cancelled"},
+            "events":[{"cursor":1,"phase":"cancelled","state":"cancelled"}],
+            "actionId":cancel["tasks"][0]["action"]["id"],
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        &token,
+        reservation,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let mut settlement = json!({"executorId":executor,"localInstance":instance,"localRequestId":local_id,"usage":null});
+    call(
+        &app,
+        "PUT",
+        &settlement_path,
+        OTHER,
+        settlement.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &settlement_path,
+        &token,
+        settlement.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    settlement["usage"] = json!({"input":0,"output":1,"cacheRead":2,"cacheWrite":1});
+    for _ in 0..2 {
+        call(
+            &app,
+            "PUT",
+            &settlement_path,
+            &token,
+            settlement.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    settlement["usage"]["output"] = json!(2);
+    call(
+        &app,
+        "PUT",
+        &settlement_path,
+        &token,
+        settlement,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let summary = call(
+        &app,
+        "GET",
+        &format!("{budget_path}?run={task_id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["usage"]["estimatedCostNanoUsd"], "28");
+    assert_eq!(summary["budget"]["reservedNanoUsd"], "0");
 }
 
 #[tokio::test]
@@ -1338,8 +1769,8 @@ async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
         result(
             &plan,
             json!({"actions":[{"type":"swarm","workflow":"review","workers":[
-                {"slot":"correctness","scope":"Check source."},
-                {"slot":"tests","scope":"Run tests."}
+                review_brief("correctness", "Check source."),
+                review_brief("tests", "Run tests.")
             ]}]}),
         ),
         StatusCode::NO_CONTENT,
@@ -1895,7 +2326,8 @@ projects = ["swarm-project"]
     let credential = "62".repeat(32);
     let revision = "c".repeat(40);
     let request = json!({"id":"configured-swarm","project":"swarm-project","revision":revision,
-        "patch":"diff --git a/a b/a","prompt":"Review the revision."});
+        "patch":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-previous\n+example\n",
+        "prompt":"Review the revision."});
     let worker = |profile| json!({"worker":profile,"profiles":[profile],"capacity":2});
     let artifact = |assignment: &Value| -> Value {
         let content = &assignment["job"]["input"]["artifact"]["content_base64"];
@@ -1960,8 +2392,8 @@ projects = ["swarm-project"]
     )
     .await;
     let valid_plan = json!({"type":"swarm","workflow":"review","workers":[
-        {"slot":"correctness","scope":"Check correctness."},
-        {"slot":"tests","scope":"Check tests."}
+        review_brief("correctness", "Check correctness."),
+        review_brief("tests", "Check tests.")
     ]});
     let mut wrong_workflow = valid_plan.clone();
     wrong_workflow["workflow"] = json!("other");
@@ -1969,12 +2401,24 @@ projects = ["swarm-project"]
     duplicate_slot["workers"][1]["slot"] = json!("correctness");
     let mut invalid_scope = valid_plan.clone();
     invalid_scope["workers"][1]["scope"] = json!("   ");
+    let mut missing_verification = valid_plan.clone();
+    missing_verification["workers"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("verification");
+    let mut invalid_evidence = valid_plan.clone();
+    invalid_evidence["workers"][1]["evidence"] = json!("   ");
+    let mut oversized_brief = valid_plan.clone();
+    oversized_brief["workers"][1]["verification"] = json!("한".repeat(1334));
     let mut project_override = valid_plan.clone();
     project_override["project"] = json!("swarm-outside");
     for (index, actions) in [
         json!([wrong_workflow]),
         json!([duplicate_slot]),
         json!([invalid_scope]),
+        json!([missing_verification]),
+        json!([invalid_evidence]),
+        json!([oversized_brief]),
         json!([project_override]),
         json!([valid_plan.clone(), {"type":"wait"}]),
         json!([
@@ -2051,6 +2495,7 @@ projects = ["swarm-project"]
     )
     .await;
     assert_eq!(artifact(&plan)["workflow"], "review");
+    assert_eq!(artifact(&plan)["structuredBriefs"], true);
     let swarm_span = "4444444444444444";
     call(
         &app,
@@ -2088,7 +2533,7 @@ projects = ["swarm-project"]
     .await;
     assert_eq!(
         artifact(&first)["prompt"],
-        "Review the revision.\n\nCheck tests."
+        "Review the revision.\n\nCheck tests.\n\nEvidence to return: Return the tests evidence.\nVerification procedure: Check the tests evidence against the patch."
     );
     assert_eq!(artifact(&first)["parentSpanId"], swarm_span);
     call(
@@ -2220,7 +2665,7 @@ projects = ["swarm-project"]
     .await;
     assert_eq!(
         artifact(&second)["prompt"],
-        "Review the revision.\n\nCheck correctness."
+        "Review the revision.\n\nCheck correctness.\n\nEvidence to return: Return the correctness evidence.\nVerification procedure: Check the correctness evidence against the patch."
     );
     assert_eq!(artifact(&second)["parentSpanId"], swarm_span);
     let finding = json!({"file":"a","line":1,"evidence":"example","message":"Check failure.","severity":"warning"});
@@ -3497,4 +3942,3084 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
         .await;
     }
     std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = r#"
+[workflows.release-check]
+coordinator = "orchestrator"
+workers = [
+  { slot = "api", agent = "correctness" },
+  { slot = "retry", agent = "correctness" },
+  { slot = "coverage", agent = "tests" }
+]
+concurrency = 1
+aggregation = "review-findings"
+projects = ["release-project"]
+"#;
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(config)
+        .unwrap();
+    let app = service.router();
+    let revision = "c".repeat(40);
+    let request = json!({"id":"release-check-run","project":"release-project","revision":revision,
+        "patch":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+example\n",
+        "prompt":"Review the release.","workflow":"release-check"});
+    let enrollment = "c3".repeat(32);
+    let credential = "c4".repeat(32);
+    let claim = "/v1/devices/release-check-device/claim";
+    let complete = "/v1/devices/release-check-device/complete";
+    let worker = |profile| json!({"worker":profile,"profiles":[profile],"capacity":3});
+    let artifact = |assignment: &Value| -> Value {
+        let content = assignment["job"]["input"]["artifact"]["content_base64"]
+            .as_str()
+            .unwrap();
+        serde_json::from_slice(&STANDARD.decode(content).unwrap()).unwrap()
+    };
+    let output = |assignment: &Value, mut outcome: Value| {
+        outcome["revision"] = json!(revision);
+        outcome["artifactSha256"] = assignment["job"]["input"]["artifact"]["sha256"].clone();
+        outcome["sessionId"] = json!("release-check-session");
+        outcome["span"] =
+            json!({"spanId":"5555555555555555","traceId":artifact(assignment)["traceId"]});
+        json!({"key":assignment["key"],"result":{"state":"succeeded","output":outcome}})
+    };
+    for project in ["release-project", "unrelated-project"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let catalog = |project: &str| format!("/v1/projects/{project}/review-workflows");
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &catalog("release-project"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        json!({"workflows":["release-check"]}),
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &catalog("unrelated-project"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        json!({"workflows":[]}),
+    );
+    let mut forbidden = request.clone();
+    forbidden["project"] = json!("unrelated-project");
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        forbidden,
+        StatusCode::FORBIDDEN,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/devices/release-check-device",
+        ADMIN,
+        json!({"enrollment_token":enrollment,"projects":["release-project"],
+            "profiles":["orchestrator","correctness","tests"],"capacity":3}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/release-check-device/enroll",
+        &enrollment,
+        json!({"credential":credential}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        request.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+
+    let plan = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    let input = artifact(&plan);
+    assert_eq!(input["workflow"], "release-check");
+    assert_eq!(
+        input["workers"],
+        json!([
+            {"slot":"api","agent":"correctness"},{"slot":"retry","agent":"correctness"},{"slot":"coverage","agent":"tests"}
+        ])
+    );
+    let plan_actions = json!({"actions":[{
+        "type":"swarm","workflow":"release-check","workers":[
+            review_brief("coverage", "Check coverage."), review_brief("retry", "Check retry behavior."),
+            review_brief("api", "Check API compatibility.")
+        ]
+    }]});
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(&plan, plan_actions.clone()),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let first = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("correctness"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        artifact(&first)["prompt"],
+        "Review the release.\n\nCheck API compatibility.\n\nEvidence to return: Return the api evidence.\nVerification procedure: Check the api evidence against the patch."
+    );
+    call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("correctness"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    drop(app);
+    drop(service);
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &catalog("release-project"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        json!({"workflows":["review"]}),
+    );
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        request.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    let finding = json!({"file":"a","line":1,"evidence":"example","message":"Check the API.","severity":"warning"});
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(
+            &first,
+            json!({"report":{"profile":"correctness","evidence":[],"findings":[finding.clone()]}}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let second = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("correctness"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_ne!(first["job"]["id"], second["job"]["id"]);
+    assert_eq!(
+        artifact(&second)["prompt"],
+        "Review the release.\n\nCheck retry behavior.\n\nEvidence to return: Return the retry evidence.\nVerification procedure: Check the retry evidence against the patch."
+    );
+    call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("tests"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let mut unsupported_finding = finding.clone();
+    unsupported_finding["evidence"] = json!("not in the patch");
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(
+            &second,
+            json!({"report":{"profile":"correctness","evidence":[],"findings":[unsupported_finding]}}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let third = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("tests"),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(
+            &third,
+            json!({"report":{"profile":"tests","evidence":null,"findings":[]}}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let synthesis = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    let input = artifact(&synthesis);
+    assert_eq!(input["workflow"], "release-check");
+    assert_eq!(input["failedSlots"], json!(["retry", "coverage"]));
+    assert_eq!(input["reports"][0]["slot"], "api");
+    assert_eq!(input["reports"].as_array().unwrap().len(), 1);
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(
+            &synthesis,
+            json!({"actions":[{"type":"finalize","findings":[finding]}]}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let result = call(
+        &app,
+        "GET",
+        "/v1/reviews/release-check-run",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["phase"], "partial");
+    assert_eq!(result["workflow"], "release-check");
+    assert_eq!(
+        result["stageOrder"],
+        json!(["plan", "api", "retry", "coverage", "synthesis"])
+    );
+    assert_eq!(result["stages"]["retry"]["profile"], "correctness");
+    assert_eq!(result["stages"]["retry"]["state"], "succeeded");
+    assert_eq!(
+        result["stages"]["retry"]["reportVerdict"],
+        "unsupported_citation"
+    );
+    assert_eq!(result["stages"]["api"]["reportVerdict"], "accepted");
+    assert_eq!(
+        result["stages"]["coverage"]["reportVerdict"],
+        "invalid_report"
+    );
+    assert!(result["stages"]["plan"].get("reportVerdict").is_none());
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+
+    drop(app);
+    drop(service);
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(config)
+        .unwrap();
+    let app = service.router();
+    let restored = call(
+        &app,
+        "GET",
+        "/v1/reviews/release-check-run",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        restored["stages"]["retry"]["reportVerdict"],
+        "unsupported_citation"
+    );
+    let mut request = request;
+    request["id"] = json!("cancel-release-check");
+    let path = "/v1/reviews/cancel-release-check";
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        request,
+        StatusCode::CREATED,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let plan = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        complete,
+        &credential,
+        output(&plan, plan_actions),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let started = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        worker("correctness"),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(started["job"]["id"].as_str().unwrap().ends_with("api"));
+    drop(app);
+    drop(service);
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    call(
+        &app,
+        "POST",
+        &format!("{path}/cancel"),
+        ADMIN,
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let result = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(result["phase"], "cancelling");
+    assert_eq!(result["stages"]["api"]["attempts"][0]["state"], "cancelled");
+    call(
+        &app,
+        "POST",
+        "/v1/devices/release-check-device/cleanup",
+        &credential,
+        started["key"].clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let result = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(result["phase"], "cancelled");
+    assert_eq!(result["cancellationCleanup"], "confirmed");
+    assert!(result["stages"].get("retry").is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
+    use sha2::{Digest, Sha256};
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = json!({"input-project":{"executorId":"inputs","token":GRANT}});
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(&config.to_string())
+        .unwrap()
+        .router();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/input-project",
+        ADMIN,
+        json!({"name":"Inputs"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let content = "verification data α\r\n\"literal quotes\"\n";
+    let artifact = |content: &str| {
+        json!({"kind":"text","name":"input.txt",
+               "sha256":format!("{:x}",Sha256::digest(content.as_bytes())),"content":content})
+    };
+    let input = artifact(content);
+    let request = json!({"project":"input-project","requestId":"user-input-1","outcome":"Use the declared input",
+                        "inputArtifacts":[input.clone()]});
+    let manifest =
+        json!([{"kind":"text","name":"input.txt","sha256":input["sha256"],"bytes":content.len()}]);
+    let submitted = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        request.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let id = submitted["id"].as_str().unwrap();
+    assert_eq!(submitted["inputArtifacts"], manifest);
+    assert_eq!(submitted["taskRequest"]["inputArtifacts"], manifest);
+    assert!(!submitted.to_string().contains("verification data"));
+
+    let mut tampered = request.clone();
+    tampered["inputArtifacts"][0]["content"] = json!("changed bytes");
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        tampered,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let mut conflicting = request.clone();
+    conflicting["inputArtifacts"] = json!([artifact("another valid artifact")]);
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        conflicting,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for bad_artifacts in [
+        json!([input.clone(), input.clone()]),
+        json!([artifact("contains\0NUL")]),
+        json!([artifact(&"α".repeat(32_769))]),
+    ] {
+        let mut invalid = request.clone();
+        invalid["inputArtifacts"] = bad_artifacts;
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            invalid,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let mut review = request.clone();
+    review["review"] = json!({"revision":"a".repeat(40),"patch":"diff --git a/r b/r"});
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        review,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    drop(app);
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(&config.to_string())
+        .unwrap()
+        .router();
+    let replayed = call(&app, "POST", "/v1/tasks", ADMIN, request, StatusCode::OK).await;
+    assert_eq!(replayed["id"], id);
+    assert_eq!(replayed["inputArtifacts"], manifest);
+
+    let poll_body = json!({"executorId":"inputs","localInstance":"a".repeat(32)});
+    let poll = "/v1/project-executor/input-project/poll";
+    call(
+        &app,
+        "POST",
+        poll,
+        OTHER,
+        poll_body.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let assigned = call(&app, "POST", poll, GRANT, poll_body, StatusCode::OK).await;
+    assert_eq!(assigned["tasks"][0]["id"], id);
+    assert_eq!(
+        assigned["tasks"][0]["localRequest"]["inputArtifacts"],
+        json!([input])
+    );
+    let session = format!("operator-{}", "d".repeat(64));
+    let sync = format!("/v1/project-executor/input-project/{id}/sync");
+    for (after, observed) in [
+        (0, session.clone()),
+        (1, format!("operator-{}", "e".repeat(64))),
+    ] {
+        let events = if after == 0 {
+            json!([{"cursor":1,"phase":"delegated","state":"running"}])
+        } else {
+            json!([])
+        };
+        call(
+            &app,
+            "POST",
+            &sync,
+            GRANT,
+            json!({
+                "executorId":"inputs","localInstance":"a".repeat(32),"after":after,"events":events,
+                "observation":{"phase":"delegated","state":"running","operatorSessionId":observed,
+                "operatorTurns":[{"answer":"private project context"}]},
+            }),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let detail = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["operatorSessionId"], session);
+    assert!(detail.get("operatorTurns").is_none());
+    assert_eq!(
+        sqlx::query_scalar::<_, bool>("SELECT NOT (request::text LIKE '%verification data%') FROM pika_implementation_tasks WHERE id=$1")
+            .bind(id).fetch_one(&sqlx::PgPool::connect(&url).await.unwrap()).await.unwrap(),
+        true,
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_concurrency_is_shared_across_projects_and_survives_restart() {
+    struct Executor {
+        project: &'static str,
+        token: &'static str,
+        instance: String,
+    }
+
+    impl Executor {
+        async fn poll(&self, app: &Router) -> Vec<Value> {
+            call(
+                app,
+                "POST",
+                &format!("/v1/project-executor/{}/poll", self.project),
+                self.token,
+                json!({"executorId":"solver","localInstance":self.instance}),
+                StatusCode::OK,
+            )
+            .await["tasks"]
+                .as_array()
+                .unwrap()
+                .clone()
+        }
+
+        async fn sync(
+            &self,
+            app: &Router,
+            id: &str,
+            after: i64,
+            events: Value,
+            observation: Value,
+            action: Option<&Value>,
+        ) {
+            let mut body = json!({
+                "executorId":"solver","localInstance":self.instance,
+                "after":after,"events":events,"observation":observation,
+            });
+            if let Some(action) = action {
+                body["actionId"] = action["id"].clone();
+            }
+            call(
+                app,
+                "POST",
+                &format!("/v1/project-executor/{}/{id}/sync", self.project),
+                self.token,
+                body,
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        }
+
+        async fn submit(&self, app: &Router, request: &str) -> String {
+            call(
+                app,
+                "POST",
+                "/v1/tasks",
+                ADMIN,
+                json!({"project":self.project,"requestId":request,"outcome":"Implement the change."}),
+                StatusCode::ACCEPTED,
+            )
+            .await["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    }
+
+    let executors = [
+        Executor {
+            project: "concurrency-north",
+            token: GRANT,
+            instance: "1".repeat(32),
+        },
+        Executor {
+            project: "concurrency-south",
+            token: OTHER,
+            instance: "2".repeat(32),
+        },
+    ];
+    let config = json!({
+        executors[0].project: {"executorId":"solver","token":executors[0].token},
+        executors[1].project: {"executorId":"solver","token":executors[1].token},
+    })
+    .to_string();
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .with_implementation_concurrency(1)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    for executor in &executors {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{}", executor.project),
+            ADMIN,
+            json!({"name":executor.project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let ids = [
+        executors[0].submit(&app, "concurrency-task-north").await,
+        executors[1].submit(&app, "concurrency-task-south").await,
+    ];
+    let replica = open().await;
+    let (north, south) = tokio::join!(executors[0].poll(&app), executors[1].poll(&replica));
+    assert_eq!(north.len() + south.len(), 1);
+    let (winner, first_assignment) = if north.is_empty() {
+        (1, south)
+    } else {
+        (0, north)
+    };
+    let (first, second) = (&executors[winner], &executors[1 - winner]);
+    let (first_id, second_id) = (&ids[winner], &ids[1 - winner]);
+    assert_eq!(first_assignment[0]["id"], first_id.as_str());
+    let public = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{first_id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let trace = public["traceId"].as_str().unwrap();
+    assert_ne!(
+        first_assignment[0]["localRequest"]["requestId"],
+        format!("central-{trace}")
+    );
+    let resume_token = first_assignment[0]["resumeToken"].as_str().unwrap();
+    assert_eq!(resume_token.len(), 64);
+    assert!(
+        resume_token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    assert_eq!(first.poll(&app).await, first_assignment);
+
+    drop(replica);
+    drop(app);
+    let app = open().await;
+    assert_eq!(first.poll(&app).await, first_assignment);
+    assert!(second.poll(&app).await.is_empty());
+
+    let undispatched_id = second.submit(&app, "concurrency-never-dispatched").await;
+    let cancelled = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{undispatched_id}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(cancelled["state"], "cancelled");
+    assert!(second.poll(&app).await.is_empty());
+
+    let running = json!({"phase":"delegated","state":"running"});
+    let waiting = json!({
+        "phase":"waiting","state":"waiting",
+        "question":{"id":"concurrency-question","question":"Proceed?","reason":"Ask the operator."}
+    });
+    let mut protected_waiting = waiting.clone();
+    protected_waiting["resumeProtected"] = json!(true);
+    let pause_events = json!([
+        {"cursor":1,"phase":"delegated","state":"running"},
+        {"cursor":2,"phase":"waiting","state":"waiting"}
+    ]);
+    first
+        .sync(&app, first_id, 0, pause_events.clone(), waiting, None)
+        .await;
+    assert!(second.poll(&app).await.is_empty());
+    let public_waiting = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{first_id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(public_waiting["state"], "waiting");
+    assert!(public_waiting.get("resumeToken").is_none());
+    first
+        .sync(
+            &app,
+            first_id,
+            2,
+            json!([]),
+            protected_waiting.clone(),
+            None,
+        )
+        .await;
+    let local_cancel_id = first.submit(&app, "concurrency-local-cancel").await;
+    assert!(
+        first
+            .poll(&app)
+            .await
+            .iter()
+            .any(|task| task["id"] == local_cancel_id)
+    );
+    first
+        .sync(
+            &app,
+            &local_cancel_id,
+            0,
+            pause_events,
+            protected_waiting.clone(),
+            None,
+        )
+        .await;
+    let admitted = second.poll(&app).await;
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0]["id"], second_id.as_str());
+    assert_ne!(admitted[0]["resumeToken"], resume_token);
+    second
+        .sync(
+            &app,
+            second_id,
+            0,
+            json!([{"cursor":1,"phase":"delegated","state":"running"}]),
+            running.clone(),
+            None,
+        )
+        .await;
+
+    for id in [first_id, &local_cancel_id] {
+        call(
+            &app,
+            "POST",
+            &format!("/v1/tasks/{id}/answer"),
+            ADMIN,
+            json!({"questionId":"concurrency-question","answer":"Proceed."}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+    }
+    let blocked = first.poll(&app).await;
+    assert_eq!(blocked.len(), 2);
+    for id in [first_id, &local_cancel_id] {
+        assert!(
+            blocked
+                .iter()
+                .any(|task| task["id"] == id.as_str() && task["action"].is_null())
+        );
+    }
+    first
+        .sync(
+            &app,
+            &local_cancel_id,
+            2,
+            json!([{"cursor":3,"phase":"cancelled","state":"cancelled"}]),
+            json!({"phase":"cancelled","state":"cancelled"}),
+            None,
+        )
+        .await;
+    let locally_cancelled = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{local_cancel_id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(locally_cancelled["state"], "cancelled");
+    assert_eq!(locally_cancelled["answerPending"], false);
+
+    call(
+        &app,
+        "POST",
+        &format!("/v1/project-executor/{}/{first_id}/sync", first.project),
+        first.token,
+        json!({
+            "executorId":"solver","localInstance":first.instance,"after":2,
+            "events":[{"cursor":3,"phase":"delegated","state":"running"}],
+            "observation":running,
+        }),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let cancelling = call(
+        &app,
+        "POST",
+        &format!("/v1/tasks/{second_id}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(cancelling["state"], "running");
+    assert!(
+        first
+            .poll(&app)
+            .await
+            .iter()
+            .all(|task| task["action"].is_null())
+    );
+    let assigned = second.poll(&app).await;
+    assert_eq!(assigned[0]["action"]["kind"], "cancel");
+    second
+        .sync(
+            &app,
+            second_id,
+            1,
+            json!([{"cursor":2,"phase":"cancelled","state":"cancelled"}]),
+            json!({"phase":"cancelled","state":"cancelled"}),
+            Some(&assigned[0]["action"]),
+        )
+        .await;
+
+    let answer_assignment = first.poll(&app).await;
+    assert_eq!(answer_assignment.len(), 1);
+    assert_eq!(answer_assignment[0]["resumeToken"], resume_token);
+    let action = &answer_assignment[0]["action"];
+    assert_eq!(action["answer"], "Proceed.");
+    let later_id = second.submit(&app, "concurrency-later").await;
+    assert!(second.poll(&app).await.is_empty());
+
+    first
+        .sync(&app, first_id, 2, json!([]), protected_waiting, None)
+        .await;
+    assert!(second.poll(&app).await.is_empty());
+    assert_eq!(first.poll(&app).await[0]["action"], *action);
+
+    first
+        .sync(
+            &app,
+            first_id,
+            2,
+            json!([{"cursor":3,"phase":"delegated","state":"running"}]),
+            running,
+            Some(action),
+        )
+        .await;
+    assert!(second.poll(&app).await.is_empty());
+    first
+        .sync(
+            &app,
+            first_id,
+            3,
+            json!([{"cursor":4,"phase":"failed","state":"failed"}]),
+            json!({"phase":"failed","state":"failed"}),
+            None,
+        )
+        .await;
+    let later = second.poll(&app).await;
+    assert_eq!(later.len(), 1);
+    assert_eq!(later[0]["id"], later_id);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    struct Executor<'a> {
+        project: &'a str,
+        token: &'a str,
+        instance: &'a str,
+    }
+
+    impl Executor<'_> {
+        async fn assign(&self, app: &Router, request_id: &str) -> String {
+            let submitted = call(
+                app,
+                "POST",
+                "/v1/tasks",
+                ADMIN,
+                json!({"project":self.project,"requestId":request_id,"outcome":"Review the implementation."}),
+                StatusCode::ACCEPTED,
+            )
+            .await;
+            let id = submitted["id"].as_str().unwrap().to_owned();
+            let assignments = call(
+                app,
+                "POST",
+                &format!("/v1/project-executor/{}/poll", self.project),
+                self.token,
+                json!({"executorId":"solver","localInstance":self.instance}),
+                StatusCode::OK,
+            )
+            .await;
+            assert!(
+                assignments["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|task| task["id"] == id)
+            );
+            id
+        }
+
+        async fn sync(
+            &self,
+            app: &Router,
+            id: &str,
+            cursor: i64,
+            observation: Value,
+            status: StatusCode,
+        ) {
+            call(
+                app,
+                "POST",
+                &format!("/v1/project-executor/{}/{id}/sync", self.project),
+                self.token,
+                json!({"executorId":"solver","localInstance":self.instance,
+                    "after":cursor - 1,
+                    "events":[{"cursor":cursor,"phase":observation["phase"],"state":observation["state"]}],
+                    "observation":observation}),
+                status,
+            )
+            .await;
+        }
+
+        async fn review(
+            &self,
+            app: &Router,
+            id: &str,
+            executor_id: &str,
+            manifest: Option<&str>,
+            expected: StatusCode,
+        ) -> Value {
+            let method = if manifest.is_some() { "PUT" } else { "GET" };
+            let path = format!("/v1/project-executor/{}/{id}/remote-review", self.project);
+            let request = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header("authorization", format!("Bearer {}", self.token))
+                .header("content-type", "application/json")
+                .header("x-pika-executor-id", executor_id)
+                .header("x-pika-project-instance", self.instance)
+                .body(Body::from(manifest.unwrap_or_default().to_owned()))
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let actual = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(
+                actual,
+                expected,
+                "{method} {path}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            if expected.is_success() {
+                serde_json::from_slice(&bytes).unwrap()
+            } else {
+                Value::Null
+            }
+        }
+    }
+
+    let allowed = Executor {
+        project: "remote-review-project",
+        token: GRANT,
+        instance: "11111111111111111111111111111111",
+    };
+    let foreign = Executor {
+        project: "remote-review-foreign",
+        token: OTHER,
+        instance: "22222222222222222222222222222222",
+    };
+    let disabled = Executor {
+        project: "remote-review-disabled",
+        token: REPLACEMENT,
+        instance: "33333333333333333333333333333333",
+    };
+    let config = json!({
+        allowed.project: { "executorId":"solver", "token":allowed.token, "remoteReviewWorkflows":["review"] },
+        foreign.project: { "executorId":"solver", "token":foreign.token, "remoteReviewWorkflows":["review"] },
+        disabled.project: { "executorId":"solver", "token":disabled.token }
+    });
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(&config.to_string())
+        .unwrap();
+    let app = service.router();
+    for executor in [&allowed, &foreign, &disabled] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{}", executor.project),
+            ADMIN,
+            json!({"name":executor.project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let parent = allowed.assign(&app, "remote-review-parent").await;
+    let denied_parent = disabled.assign(&app, "remote-review-denied").await;
+    let unrelated_parent = foreign.assign(&app, "remote-review-other").await;
+    let revision = "a".repeat(40);
+    let snapshot = |revision: &str| {
+        json!({"version":1,"revision":revision,"files":[
+            {"path":"src/value.txt","mode":"100644","contentBase64":"MQo="}
+        ]})
+        .to_string()
+    };
+    let manifest = snapshot(&revision);
+    let patch = concat!(
+        "diff --git a/src/value.txt b/src/value.txt\n",
+        "--- a/src/value.txt\n",
+        "+++ b/src/value.txt\n",
+        "@@ -1 +1 @@\n",
+        "-1\n+2\n"
+    );
+    let observation = json!({
+        "phase":"delegated","state":"running","remoteReviewRequested":true,
+        "revision":revision,"resultTree":"b".repeat(40),"patchSha256":hex::encode(Sha256::digest(patch)),
+        "resultDiff":patch,
+        "implementationReviewPlan":{"name":"review","concurrency":2,"slots":[
+            {"id":"correctness","role":"correctness"},{"id":"tests","role":"tests"}
+        ]},
+    });
+
+    let mut no_remote_request = observation.clone();
+    no_remote_request
+        .as_object_mut()
+        .unwrap()
+        .remove("remoteReviewRequested");
+    foreign
+        .sync(
+            &app,
+            &unrelated_parent,
+            1,
+            no_remote_request,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    foreign
+        .review(
+            &app,
+            &unrelated_parent,
+            "solver",
+            Some(&manifest),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    let mut bad_digest = observation.clone();
+    bad_digest["patchSha256"] = json!("0".repeat(64));
+    foreign
+        .sync(
+            &app,
+            &unrelated_parent,
+            2,
+            bad_digest,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    foreign
+        .review(
+            &app,
+            &unrelated_parent,
+            "solver",
+            Some(&manifest),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    allowed
+        .review(
+            &app,
+            &parent,
+            "solver",
+            Some(&manifest),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    allowed
+        .sync(
+            &app,
+            &parent,
+            1,
+            observation.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let commit = "d".repeat(40);
+    call(
+        &app,
+        "POST",
+        &format!("/v1/project-executor/{}/{parent}/sync", allowed.project),
+        allowed.token,
+        json!({
+            "executorId":"solver","localInstance":allowed.instance,"after":1,
+            "events":[{"cursor":2,"phase":"completed","state":"succeeded","commitSha":commit}],
+            "observation":{"phase":"completed","state":"succeeded","commitSha":commit},
+        }),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    disabled
+        .sync(
+            &app,
+            &denied_parent,
+            1,
+            observation.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    disabled
+        .review(
+            &app,
+            &denied_parent,
+            "solver",
+            Some(&manifest),
+            StatusCode::FORBIDDEN,
+        )
+        .await;
+    Executor {
+        token: ADMIN,
+        ..allowed
+    }
+    .review(
+        &app,
+        &parent,
+        "solver",
+        Some(&manifest),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    allowed
+        .review(
+            &app,
+            &parent,
+            "different-executor",
+            Some(&manifest),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    Executor {
+        instance: foreign.instance,
+        ..allowed
+    }
+    .review(
+        &app,
+        &parent,
+        "solver",
+        Some(&manifest),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    foreign
+        .review(&app, &parent, "solver", None, StatusCode::NOT_FOUND)
+        .await;
+    allowed
+        .review(
+            &app,
+            &parent,
+            "solver",
+            Some(&snapshot(&"c".repeat(40))),
+            StatusCode::CONFLICT,
+        )
+        .await;
+
+    let child = allowed
+        .review(
+            &app,
+            &parent,
+            "solver",
+            Some(&manifest),
+            StatusCode::CREATED,
+        )
+        .await;
+    let child_id = child["id"].as_str().unwrap();
+    assert_ne!(child_id, parent);
+    assert_eq!(
+        allowed
+            .review(&app, &parent, "solver", Some(&manifest), StatusCode::OK)
+            .await,
+        child
+    );
+    assert_eq!(
+        allowed
+            .review(&app, &parent, "solver", None, StatusCode::OK)
+            .await,
+        child
+    );
+    let changed = format!("{manifest}\n");
+    allowed
+        .review(
+            &app,
+            &parent,
+            "solver",
+            Some(&changed),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    foreign
+        .review(&app, &parent, "solver", None, StatusCode::NOT_FOUND)
+        .await;
+    assert!(
+        child
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| matches!(key.as_str(), "id" | "phase" | "findings" | "error"))
+    );
+
+    let public_path = format!("/v1/tasks/{parent}");
+    let mut changed_candidate = observation.clone();
+    let changed_patch = patch.replace("+2", "+3");
+    changed_candidate["patchSha256"] = json!(hex::encode(Sha256::digest(&changed_patch)));
+    changed_candidate["resultDiff"] = json!(changed_patch);
+    changed_candidate["resultTree"] = json!("c".repeat(40));
+    let mut changed_plan = observation.clone();
+    changed_plan["implementationReviewPlan"]["name"] = json!("other-review");
+    for update in [changed_candidate, changed_plan] {
+        allowed
+            .sync(&app, &parent, 2, update, StatusCode::CONFLICT)
+            .await;
+    }
+    let detail = call(
+        &app,
+        "GET",
+        &public_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        detail["remoteReview"],
+        json!({"id":child_id,"phase":child["phase"]})
+    );
+    assert_eq!(detail["state"], "running");
+    assert!(detail["commitSha"].is_null());
+    for field in [
+        "revision",
+        "resultTree",
+        "resultDiff",
+        "patchSha256",
+        "implementationReviewPlan",
+    ] {
+        assert_eq!(detail[field], observation[field], "{field}");
+    }
+    let review = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{child_id}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["project"], allowed.project);
+    assert_eq!(review["revision"], revision);
+    assert_eq!(review["workflow"], "review");
+    assert_eq!(review["traceId"], detail["traceId"]);
+    assert_eq!(
+        review["sourceSnapshotSha256"],
+        hex::encode(Sha256::digest(manifest.as_bytes()))
+    );
+
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/devices/remote-review-device",
+        ADMIN,
+        json!({"enrollment_token":"f".repeat(64),"projects":[allowed.project],"profiles":["orchestrator"],"capacity":1}),
+        StatusCode::CREATED,
+    ).await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/remote-review-device/enroll",
+        &"f".repeat(64),
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let active = call(
+        &app,
+        "POST",
+        "/v1/devices/remote-review-device/claim",
+        DEVICE,
+        json!({"worker":"planner","profiles":["orchestrator"],"capacity":1}),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(active["key"]["job"].is_string());
+    let input: Value = serde_json::from_slice(
+        &STANDARD
+            .decode(
+                active["job"]["input"]["artifact"]["content_base64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(input["phase"], "plan");
+    assert_eq!(input["revision"], revision);
+    assert_eq!(input["traceId"], detail["traceId"]);
+
+    let cancelling = call(
+        &app,
+        "POST",
+        &format!("{public_path}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(cancelling["state"], "running");
+    service.advance_reviews().await.unwrap();
+    let child = allowed
+        .review(&app, &parent, "solver", None, StatusCode::OK)
+        .await;
+    assert_eq!(child["phase"], "cancelling");
+    let cancelled = json!({"phase":"cancelled","state":"cancelled"});
+    allowed
+        .sync(&app, &parent, 2, cancelled.clone(), StatusCode::CONFLICT)
+        .await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/remote-review-device/cleanup",
+        DEVICE,
+        active["key"].clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let child = allowed
+        .review(&app, &parent, "solver", None, StatusCode::OK)
+        .await;
+    assert_eq!(child, json!({"id":child_id,"phase":"awaiting-resume"}));
+    allowed
+        .sync(&app, &parent, 2, cancelled, StatusCode::NO_CONTENT)
+        .await;
+    let detail = call(
+        &app,
+        "GET",
+        &public_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["state"], "cancelled");
+    assert_eq!(
+        detail["remoteReview"],
+        json!({"id":child_id,"phase":"cancelled"})
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_and_device_claims_share_capacity_across_replicas() {
+    use sha2::{Digest, Sha256};
+
+    async fn remote_review(
+        app: &Router,
+        path: &str,
+        instance: &str,
+        manifest: Option<&str>,
+        status: StatusCode,
+    ) -> Value {
+        let request = Request::builder()
+            .method(if manifest.is_some() { "PUT" } else { "GET" })
+            .uri(path)
+            .header("authorization", format!("Bearer {GRANT}"))
+            .header("content-type", "application/json")
+            .header("x-pika-executor-id", "quota-executor")
+            .header("x-pika-project-instance", instance)
+            .body(Body::from(manifest.unwrap_or_default().to_owned()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let actual = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            actual,
+            status,
+            "{path}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "shared-capacity-project";
+    let config = json!({
+        project: {"executorId":"quota-executor","token":GRANT,"remoteReviewWorkflows":["review"]}
+    })
+    .to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .with_implementation_concurrency(1)
+            .unwrap()
+            .with_execution_concurrency(1)
+            .unwrap()
+    };
+    let first = open().await;
+    let primary = first.router();
+    let replica = open().await.router();
+    let project_path = format!("/v1/projects/{project}");
+    call(
+        &primary,
+        "PUT",
+        &project_path,
+        ADMIN,
+        json!({"name":"Shared capacity"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &primary,
+        "PUT",
+        "/v1/admin/devices/shared-capacity-device",
+        ADMIN,
+        json!({"enrollment_token":OTHER,"projects":[project],"profiles":["standalone","orchestrator"],"capacity":2}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &primary,
+        "POST",
+        "/v1/devices/shared-capacity-device/enroll",
+        OTHER,
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let claim = "/v1/devices/shared-capacity-device/claim";
+    let complete = "/v1/devices/shared-capacity-device/complete";
+    let worker = |profile: &str| json!({"worker":profile,"profiles":[profile],"capacity":2});
+    for id in ["quota-first", "quota-next"] {
+        call(
+            &primary,
+            "POST",
+            "/v1/jobs",
+            ADMIN,
+            json!({"id":id,"project":project,"profile":"standalone","input":{},"max_attempts":1}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let lease = call(
+        &replica,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(lease["job"]["id"], "quota-first");
+    let task = call(
+        &primary,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":project,"requestId":"quota-work","outcome":"Implement with Device review."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let instance = "5".repeat(32);
+    let executor_path = format!("/v1/project-executor/{project}");
+    let poll = format!("{executor_path}/poll");
+    let poll_body = json!({"executorId":"quota-executor","localInstance":instance});
+    let blocked = call(
+        &primary,
+        "POST",
+        &poll,
+        GRANT,
+        poll_body.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blocked["tasks"], json!([]));
+
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("UPDATE pika_queue_attempts SET expires_at = clock_timestamp() WHERE job_id = $1")
+        .bind(lease["key"]["job"].as_str().unwrap())
+        .execute(&database)
+        .await
+        .unwrap();
+    let admitted = call(
+        &replica,
+        "POST",
+        &poll,
+        GRANT,
+        poll_body.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(admitted["tasks"][0]["id"], id);
+    call(
+        &primary,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let revision = "e".repeat(40);
+    let patch =
+        "diff --git a/example b/example\n--- a/example\n+++ b/example\n@@ -1 +1 @@\n-1\n+2\n";
+    let observation = json!({
+        "phase":"delegated","state":"running","remoteReviewRequested":true,
+        "revision":revision,"resultTree":"f".repeat(40),"resultDiff":patch,
+        "patchSha256":hex::encode(Sha256::digest(patch)),
+        "implementationReviewPlan":{"name":"review","concurrency":2,"slots":[
+            {"id":"correctness","role":"correctness"},{"id":"tests","role":"tests"}
+        ]},
+        "implementationVerification":{
+            "policySha256":"a".repeat(64),"requiredChecks":["format"],"checks":[],
+        },
+    });
+    let sync = format!("{executor_path}/{id}/sync");
+    call(
+        &replica,
+        "POST",
+        &sync,
+        GRANT,
+        json!({"executorId":"quota-executor","localInstance":instance,"after":0,
+              "events":[{"cursor":1,"phase":"delegated","state":"running"}],
+              "observation":observation}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &primary,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let remote_path = format!("{executor_path}/{id}/remote-review");
+    let manifest = json!({"version":1,"revision":revision,"files":[]}).to_string();
+    let linked = remote_review(
+        &primary,
+        &remote_path,
+        &instance,
+        Some(&manifest),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(linked["phase"], "planning");
+    let child_id = linked["id"].as_str().unwrap();
+    let execution_slot = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT execution_slot FROM pika_implementation_tasks WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&database)
+    };
+    assert!(!execution_slot().await.unwrap());
+    let mut legacy = database.begin().await.unwrap();
+    sqlx::query("UPDATE pika_implementation_tasks SET execution_slot = true WHERE id = $1")
+        .bind(id)
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+    let version = sqlx::query("DELETE FROM pika_review_migrations WHERE version = 18")
+        .execute(&mut *legacy)
+        .await
+        .unwrap();
+    assert_eq!(version.rows_affected(), 1);
+    legacy.commit().await.unwrap();
+    assert!(execution_slot().await.unwrap());
+    drop(replica);
+    let replica = open().await.router();
+    assert!(!execution_slot().await.unwrap());
+    first.advance_reviews().await.unwrap();
+    let planner = call(
+        &replica,
+        "POST",
+        claim,
+        DEVICE,
+        worker("orchestrator"),
+        StatusCode::OK,
+    )
+    .await;
+    call(
+        &primary,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &primary,
+        "POST",
+        complete,
+        DEVICE,
+        json!({"key":planner["key"],"result":{"state":"failed","output":{"reason":"planner declined"}}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    first.advance_reviews().await.unwrap();
+    let next = call(
+        &replica,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next["job"]["id"], "quota-next");
+
+    let public_path = format!("/v1/tasks/{id}");
+    let task = call(
+        &primary,
+        "GET",
+        &public_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        task["remoteReview"],
+        json!({"id":child_id,"phase":"failed"})
+    );
+    let awaiting = json!({"id":child_id,"phase":"awaiting-resume"});
+    call(
+        &primary,
+        "POST",
+        &poll,
+        GRANT,
+        poll_body.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    for body in [None, Some(manifest.as_str())] {
+        let gated = remote_review(&replica, &remote_path, &instance, body, StatusCode::OK).await;
+        assert_eq!(gated, awaiting);
+    }
+    call(
+        &primary,
+        "POST",
+        complete,
+        DEVICE,
+        json!({"key":next["key"],"result":{"state":"succeeded","output":{}}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let gated = remote_review(&replica, &remote_path, &instance, None, StatusCode::OK).await;
+    assert_eq!(gated, awaiting);
+
+    let resumed = call(&replica, "POST", &poll, GRANT, poll_body, StatusCode::OK).await;
+    assert_eq!(resumed["tasks"][0]["id"], id);
+    for body in [None, Some(manifest.as_str())] {
+        let receipt = remote_review(&primary, &remote_path, &instance, body, StatusCode::OK).await;
+        assert_eq!(receipt["id"], child_id);
+        assert_eq!(receipt["phase"], "failed");
+    }
+    call(
+        &replica,
+        "POST",
+        "/v1/jobs",
+        ADMIN,
+        json!({"id":"quota-after-resume","project":project,"profile":"standalone","input":{},"max_attempts":1}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &primary,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &replica,
+        "POST",
+        &sync,
+        GRANT,
+        json!({"executorId":"quota-executor","localInstance":instance,"after":1,
+              "events":[{"cursor":2,"phase":"failed","state":"failed"}],
+              "observation":{"phase":"failed","state":"failed"}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let available = call(
+        &primary,
+        "POST",
+        claim,
+        DEVICE,
+        worker("standalone"),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(available["job"]["id"], "quota-after-resume");
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_restart() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = json!({
+        "attempts-project":{"executorId":"attempts","token":GRANT},
+        "attempts-foreign":{"executorId":"attempts","token":OTHER},
+    })
+    .to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    let instances = ["a".repeat(32), "b".repeat(32)];
+    let mut tasks = Vec::new();
+    for (project, token, instance) in [
+        ("attempts-project", GRANT, &instances[0]),
+        ("attempts-foreign", OTHER, &instances[1]),
+    ] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+        let task = call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({"project":project,"requestId":project,"outcome":"Observe execution attempts."}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let assignments = call(
+            &app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            json!({"executorId":"attempts","localInstance":instance}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(assignments["tasks"][0]["id"], task["id"]);
+        tasks.push(assignments["tasks"][0].clone());
+    }
+
+    let id = tasks[0]["id"].as_str().unwrap();
+    let local_id = |task: &Value| {
+        format!(
+            "task-{}",
+            task["localRequest"]["requestId"].as_str().unwrap()
+        )
+    };
+    let local = local_id(&tasks[0]);
+    let foreign = local_id(&tasks[1]);
+    let sync = format!("/v1/project-executor/attempts-project/{id}/sync");
+    let submit = |instance: &str, after: i64, events: &[Value]| {
+        json!({"executorId":"attempts","localInstance":instance,"after":after,"events":events,
+               "observation":{"phase":"delegated","state":"running"}})
+    };
+    let mut previous = None;
+    let mut events = Vec::new();
+    for attempt in 0..52 {
+        let session = format!("{local}-tests-{attempt:032x}");
+        let start = 1_780_000_000_000_i64 + attempt * 20;
+        for (offset, state, finished) in [
+            (1, "running", None),
+            (
+                2,
+                if attempt == 51 {
+                    "succeeded"
+                } else {
+                    "interrupted"
+                },
+                Some(start + 10),
+            ),
+        ] {
+            events.push(json!({
+                "cursor":attempt * 2 + offset,"kind":"implementation_attempt",
+                "phase":"delegated","state":"running",
+                "attempt":{"sessionId":session,"role":"tests","slotId":"coverage",
+                    "startedAtMs":start,"state":state,"finishedAtMs":finished,"retryOf":previous},
+            }));
+        }
+        previous = Some(session);
+    }
+    call(
+        &app,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 0, &events[..2]),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/project-executor/attempts-foreign/{id}/sync"),
+        OTHER,
+        submit(&instances[1], 2, &events[2..4]),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let source = &events[2];
+    let foreign_session = format!("{foreign}-tests-{}", "a".repeat(32));
+    for (field, value) in [
+        ("sessionId", json!(foreign_session)),
+        ("role", json!("correctness")),
+        ("retryOf", json!(foreign_session)),
+        ("retryOf", source["attempt"]["sessionId"].clone()),
+        ("finishedAtMs", source["attempt"]["startedAtMs"].clone()),
+    ] {
+        let mut invalid = source.clone();
+        invalid["attempt"][field] = value;
+        call(
+            &app,
+            "POST",
+            &sync,
+            GRANT,
+            submit(&instances[0], 2, &[invalid]),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let polled = call(
+        &app,
+        "POST",
+        "/v1/project-executor/attempts-project/poll",
+        GRANT,
+        json!({"executorId":"attempts","localInstance":instances[0]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(polled["tasks"][0]["after"], 2);
+    for (after, page) in [(2, &events[2..102]), (102, &events[102..])] {
+        call(
+            &app,
+            "POST",
+            &sync,
+            GRANT,
+            submit(&instances[0], after, page),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+
+    drop(app);
+    let restarted = open().await;
+    let path = format!("/v1/tasks/{id}/events");
+    call(
+        &restarted,
+        "GET",
+        &path,
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let first = call(&restarted, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    let first = first["events"].as_array().unwrap();
+    assert_eq!(first.len(), 100);
+    let second = call(
+        &restarted,
+        "GET",
+        &format!("{path}?after={}", first.last().unwrap()["cursor"]),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let second = second["events"].as_array().unwrap();
+    assert_eq!(second.len(), 5);
+    let preserved: Vec<_> = first
+        .iter()
+        .chain(second)
+        .filter(|event| event["kind"] == "implementation_attempt")
+        .map(|event| &event["attempt"])
+        .collect();
+    assert_eq!(preserved.len(), 104);
+    assert_eq!(
+        preserved,
+        events
+            .iter()
+            .map(|event| &event["attempt"])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(preserved[1]["state"], "interrupted");
+    assert_eq!(preserved[1]["sessionId"], preserved[0]["sessionId"]);
+    assert_eq!(preserved[2]["retryOf"], preserved[1]["sessionId"]);
+    assert_ne!(preserved[2]["sessionId"], preserved[1]["sessionId"]);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn device_claims_match_required_capabilities_within_the_job_profile() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    let project = "profile-capabilities";
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":"Profile capabilities"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for (device, enrollment, credential, profiles) in [
+        ("full-capabilities", GRANT, DEVICE, json!(["tests", "lint"])),
+        ("limited-capabilities", OTHER, REPLACEMENT, json!(["tests"])),
+    ] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/admin/devices/{device}"),
+            ADMIN,
+            json!({"enrollment_token":enrollment,"projects":[project],"profiles":profiles,"capacity":1}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "POST",
+            &format!("/v1/devices/{device}/enroll"),
+            enrollment,
+            json!({"credential":credential}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+
+    let required = json!(["sandbox.bubblewrap", "platform.linux"]);
+    let job = json!({
+        "id":"capability-target","project":project,"profile":"tests","input":{},"max_attempts":1,
+        "required_capabilities":required,
+    });
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        ADMIN,
+        job.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let mut replay = job.clone();
+    replay["required_capabilities"] = json!(["platform.linux", "sandbox.bubblewrap"]);
+    call(&app, "POST", "/v1/jobs", ADMIN, replay, StatusCode::OK).await;
+    let mut changed = job.clone();
+    changed["required_capabilities"] = json!(["platform.linux"]);
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        ADMIN,
+        changed,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for invalid in [
+        json!(["sandbox.bubblewrap", "sandbox.bubblewrap"]),
+        json!(["Sandbox.Bubblewrap"]),
+    ] {
+        let mut job = job.clone();
+        job["id"] = json!("capability-invalid");
+        job["required_capabilities"] = invalid;
+        call(
+            &app,
+            "POST",
+            "/v1/jobs",
+            ADMIN,
+            job,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "POST",
+        "/v1/jobs",
+        ADMIN,
+        json!({"id":"capability-portable","project":project,"profile":"tests","input":{},"max_attempts":1}),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let claim = "/v1/devices/full-capabilities/claim";
+    let old = call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        json!({"worker":"legacy","profiles":["tests"],"capacity":1}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(old["job"]["id"], "capability-portable");
+    call(
+        &app,
+        "POST",
+        "/v1/devices/full-capabilities/complete",
+        DEVICE,
+        json!({"key":old["key"],"result":{"state":"succeeded","output":{}}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let mut partial = json!({
+        "worker":"multi-profile","profiles":["tests","lint"],"capacity":1,
+        "profile_capabilities":{"tests":["sandbox.bubblewrap"],"lint":required},
+    });
+    call(
+        &app,
+        "POST",
+        claim,
+        DEVICE,
+        partial.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for invalid in [
+        json!({"tests":["sandbox.bubblewrap", "sandbox.bubblewrap"]}),
+        json!({"tests":["sandbox..bubblewrap"]}),
+        json!({"lint":["sandbox.bubblewrap"]}),
+    ] {
+        call(
+            &app,
+            "POST",
+            claim,
+            DEVICE,
+            json!({"worker":"invalid","profiles":["tests"],"capacity":1,"profile_capabilities":invalid}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+
+    let limited_claim = "/v1/devices/limited-capabilities/claim";
+    call(
+        &app,
+        "POST",
+        limited_claim,
+        REPLACEMENT,
+        json!({
+            "worker":"limited-worker","profiles":["tests","lint"],"capacity":1,
+            "profile_capabilities":{"tests":["platform.linux"],"lint":required},
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    drop(app);
+    let app = open().await;
+    let inventory = "/v1/admin/devices/limited-capabilities/workers";
+    call(
+        &app,
+        "GET",
+        inventory,
+        REPLACEMENT,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let limited = call(&app, "GET", inventory, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(limited["enrolled"], true);
+    assert_eq!(limited["capacity"], 1);
+    let worker = &limited["workers"][0];
+    assert_eq!(worker["worker"], "limited-worker");
+    assert_eq!(
+        worker["profile_capabilities"],
+        json!({"tests":["platform.linux"]})
+    );
+    assert!(
+        worker["last_seen_at_ms"]
+            .as_i64()
+            .is_some_and(|seen| seen > 0)
+    );
+
+    let inventory = "/v1/admin/devices/full-capabilities/workers";
+    let before = call(&app, "GET", inventory, ADMIN, Value::Null, StatusCode::OK).await;
+    let before = before["workers"].as_array().unwrap();
+    assert_eq!(before.len(), 2);
+    let legacy = before
+        .iter()
+        .find(|worker| worker["worker"] == "legacy")
+        .unwrap();
+    assert_eq!(legacy["profile_capabilities"], json!({"tests":[]}));
+    let observed = before
+        .iter()
+        .find(|worker| worker["worker"] == "multi-profile")
+        .unwrap();
+    assert_eq!(
+        observed["profile_capabilities"]["tests"],
+        json!(["sandbox.bubblewrap"])
+    );
+    assert_eq!(
+        observed["profile_capabilities"]["lint"],
+        json!(["platform.linux", "sandbox.bubblewrap"])
+    );
+
+    partial["profile_capabilities"]["tests"] = required;
+    let matched = call(&app, "POST", claim, DEVICE, partial, StatusCode::OK).await;
+    assert_eq!(matched["job"]["id"], "capability-target");
+    assert_eq!(
+        matched["job"]["required_capabilities"],
+        json!(["platform.linux", "sandbox.bubblewrap"])
+    );
+    let after = call(&app, "GET", inventory, ADMIN, Value::Null, StatusCode::OK).await;
+    let after = after["workers"].as_array().unwrap();
+    assert_eq!(after.len(), before.len());
+    let updated = after
+        .iter()
+        .find(|worker| worker["worker"] == "multi-profile")
+        .unwrap();
+    assert_eq!(
+        updated["profile_capabilities"]["tests"],
+        matched["job"]["required_capabilities"]
+    );
+    assert!(
+        updated["last_seen_at_ms"].as_i64().unwrap()
+            >= observed["last_seen_at_ms"].as_i64().unwrap()
+    );
+
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_device_workers (device,worker,profile_capabilities,last_seen_at)
+         SELECT 'limited-capabilities','prior-' || slot,'{}','2000-01-01'
+         FROM generate_series(1,256) AS slot",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    call(
+        &app,
+        "POST",
+        limited_claim,
+        REPLACEMENT,
+        json!({"worker":"latest-worker","profiles":["tests"],"capacity":1}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let limited = call(
+        &app,
+        "GET",
+        "/v1/admin/devices/limited-capabilities/workers",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let recent = limited["workers"].as_array().unwrap();
+    assert_eq!(recent.len(), 256);
+    assert!(
+        recent
+            .iter()
+            .any(|worker| worker["worker"] == "latest-worker")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn runtime_checkpoints_resume_only_on_live_matching_replacement_leases() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    async fn expire(database: &sqlx::PgPool, service: &Central, key: &Value) {
+        let updated = sqlx::query(
+            "UPDATE pika_queue_attempts SET expires_at = clock_timestamp() WHERE job_id = $1 AND generation = $2",
+        )
+        .bind(key["job"].as_str().unwrap())
+        .bind(key["generation"].as_i64().unwrap() as i32)
+        .execute(database)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        assert_eq!(service.reap_expired().await.unwrap(), 1);
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    let project = "runtime-checkpoint-project";
+    let device = "runtime-checkpoint-original";
+    let replacement = "runtime-checkpoint-replacement";
+    let first_endpoint = format!("/v1/devices/{device}/runtime-checkpoints");
+    let next_endpoint = format!("/v1/devices/{replacement}/runtime-checkpoints");
+    let first_claim = format!("/v1/devices/{device}/claim");
+    let next_claim = format!("/v1/devices/{replacement}/claim");
+    let checkpoint_format = "fixture.v1";
+    let worker = json!({
+        "worker":"checkpoint-worker","profiles":["runner"],"capacity":2,
+        "profile_capabilities":{"runner":["runtime.checkpoint","runtime.checkpoint-other"]},
+    });
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":"Runtime checkpoints"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for (device, enrollment, credential) in
+        [(device, GRANT, DEVICE), (replacement, OTHER, REPLACEMENT)]
+    {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/admin/devices/{device}"),
+            ADMIN,
+            json!({"enrollment_token":enrollment,"projects":[project],"profiles":["runner"],"capacity":2}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "POST",
+            &format!("/v1/devices/{device}/enroll"),
+            enrollment,
+            json!({"credential":credential}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    for (job, capability) in [
+        ("checkpoint-similar-capability", "runtime.checkpoint-other"),
+        ("checkpoint-resumable", "runtime.checkpoint"),
+    ] {
+        call(
+            &app,
+            "POST",
+            "/v1/jobs",
+            ADMIN,
+            json!({"id":job,"project":project,"profile":"runner","input":{},"max_attempts":3,
+                   "required_capabilities":[capability]}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let first_key = call(
+        &app,
+        "POST",
+        &first_claim,
+        DEVICE,
+        worker.clone(),
+        StatusCode::OK,
+    )
+    .await["key"]
+        .clone();
+    assert_eq!(first_key["job"], "checkpoint-similar-capability");
+
+    let query = |key: &Value, format: &str| json!({"key":key,"format":format});
+    let snapshot = |key: &Value, sequence, text: &str| {
+        json!({"key":key,"format":checkpoint_format,"sequence":sequence,
+               "sha256":hex::encode(Sha256::digest(text)),"bodyBase64":STANDARD.encode(text)})
+    };
+    call(
+        &app,
+        "POST",
+        &first_endpoint,
+        DEVICE,
+        query(&first_key, checkpoint_format),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &first_endpoint,
+        DEVICE,
+        snapshot(&first_key, 1, "not allowed"),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/devices/{device}/complete"),
+        DEVICE,
+        json!({"key":first_key,"result":{"state":"succeeded","output":{}}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let key = call(
+        &app,
+        "POST",
+        &first_claim,
+        DEVICE,
+        worker.clone(),
+        StatusCode::OK,
+    )
+    .await["key"]
+        .clone();
+    assert_eq!(key["job"], "checkpoint-resumable");
+    assert_eq!(key["generation"], 1);
+    let load = query(&key, checkpoint_format);
+    call(
+        &app,
+        "POST",
+        &first_endpoint,
+        REPLACEMENT,
+        load.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &first_endpoint,
+        DEVICE,
+        load.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let initial = snapshot(&key, 1, "first state");
+    for (field, value) in [
+        ("sha256", json!("0".repeat(64))),
+        ("bodyBase64", json!("#")),
+        ("sequence", json!(0)),
+    ] {
+        let mut malformed = initial.clone();
+        malformed[field] = value;
+        call(
+            &app,
+            "PUT",
+            &first_endpoint,
+            DEVICE,
+            malformed,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "PUT",
+        &first_endpoint,
+        DEVICE,
+        initial.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let latest = snapshot(&key, 2, "first device progress");
+    for _ in 0..2 {
+        call(
+            &app,
+            "PUT",
+            &first_endpoint,
+            DEVICE,
+            latest.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let mut wrong_format = snapshot(&key, 3, "other format");
+    wrong_format["format"] = json!("fixture.v2");
+    for rejected in [initial, snapshot(&key, 2, "changed progress"), wrong_format] {
+        call(
+            &app,
+            "PUT",
+            &first_endpoint,
+            DEVICE,
+            rejected,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "POST",
+        &first_endpoint,
+        DEVICE,
+        load.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    expire(&database, &service, &key).await;
+    drop(app);
+    drop(service);
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    let next = call(
+        &app,
+        "POST",
+        &next_claim,
+        REPLACEMENT,
+        worker.clone(),
+        StatusCode::OK,
+    )
+    .await["key"]
+        .clone();
+    assert_eq!(next["job"], key["job"]);
+    assert_eq!(next["generation"], 2);
+    call(
+        &app,
+        "POST",
+        &first_endpoint,
+        DEVICE,
+        load,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &first_endpoint,
+        DEVICE,
+        snapshot(&key, 3, "stale write"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let next_load = query(&next, checkpoint_format);
+    call(
+        &app,
+        "POST",
+        &next_endpoint,
+        REPLACEMENT,
+        query(&next, "fixture.v2"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let restored = call(
+        &app,
+        "POST",
+        &next_endpoint,
+        REPLACEMENT,
+        next_load.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        restored,
+        json!({"generation":1,"sequence":2,"format":checkpoint_format,
+               "sha256":latest["sha256"],"bodyBase64":latest["bodyBase64"]})
+    );
+    sqlx::query(
+        "UPDATE pika_device_registry SET projects = ARRAY['another-project'] WHERE id = $1",
+    )
+    .bind(replacement)
+    .execute(&database)
+    .await
+    .unwrap();
+    call(
+        &app,
+        "POST",
+        &next_endpoint,
+        REPLACEMENT,
+        next_load.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    sqlx::query("UPDATE pika_device_registry SET projects = ARRAY[$2] WHERE id = $1")
+        .bind(replacement)
+        .bind(project)
+        .execute(&database)
+        .await
+        .unwrap();
+    call(
+        &app,
+        "PUT",
+        &next_endpoint,
+        REPLACEMENT,
+        snapshot(&next, 1, "too early"),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let advanced = snapshot(&next, 3, "second device progress");
+    call(
+        &app,
+        "PUT",
+        &next_endpoint,
+        REPLACEMENT,
+        advanced.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    expire(&database, &service, &next).await;
+    let newest =
+        call(&app, "POST", &first_claim, DEVICE, worker, StatusCode::OK).await["key"].clone();
+    assert_eq!(newest["job"], key["job"]);
+    assert_eq!(newest["generation"], 3);
+    let restored = call(
+        &app,
+        "POST",
+        &first_endpoint,
+        DEVICE,
+        query(&newest, checkpoint_format),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        restored,
+        json!({"generation":2,"sequence":3,"format":checkpoint_format,
+               "sha256":advanced["sha256"],"bodyBase64":advanced["bodyBase64"]})
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once() {
+    async fn poll(app: &Router, project: &str, token: &str, instance: &str) -> Vec<Value> {
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            json!({"executorId":"solver","localInstance":instance}),
+            StatusCode::OK,
+        )
+        .await["tasks"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "implementation-budget";
+    let competing_project = "implementation-budget-other";
+    let instance = "1".repeat(32);
+    let competing_instance = "2".repeat(32);
+    let config = json!({
+        project: {"executorId":"solver","token":GRANT},
+        competing_project: {"executorId":"solver","token":OTHER},
+    })
+    .to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .with_implementation_concurrency(1)
+            .unwrap()
+            .with_execution_concurrency(1)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    let mut tasks = Vec::new();
+    for project in [project, competing_project] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+        let task = call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({"project":project,"requestId":project,"outcome":"Implement the change."}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        tasks.push(task["id"].as_str().unwrap().to_owned());
+    }
+    let budget = format!("/v1/projects/{project}/budget");
+    call(
+        &app,
+        "PUT",
+        &budget,
+        ADMIN,
+        json!({"limitNanoUsd":100}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/model-rates",
+        ADMIN,
+        json!({"provider":"implementation-budget","model":"test","version":"v1",
+               "nanoUsdPerToken":{"input":10,"output":20,"cacheRead":0,"cacheWrite":0}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let estimate = |input, output| {
+        json!({"provider":"implementation-budget","model":"test","version":"v1",
+               "estimate":{"input":input,"output":output,"cacheRead":0,"cacheWrite":0}})
+    };
+    let admin_request = format!("/v1/projects/{project}/model-requests/existing");
+    let mut competing_reservation = estimate(4, 0);
+    competing_reservation["run"] = json!("existing");
+    call(
+        &app,
+        "PUT",
+        &format!("{admin_request}/reservation"),
+        ADMIN,
+        competing_reservation,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let assignments = poll(&app, project, GRANT, &instance).await;
+    assert_eq!(assignments[0]["id"], tasks[0]);
+    assert!(
+        poll(&app, competing_project, OTHER, &competing_instance)
+            .await
+            .is_empty()
+    );
+    let assignment = &assignments[0];
+    let mut request = estimate(3, 2);
+    request["executorId"] = json!("solver");
+    request["localInstance"] = json!(instance);
+    request["localRequestId"] = assignment["localRequest"]["requestId"].clone();
+    let reservation =
+        format!("/v1/project-executor/{project}/model-requests/held-call/reservation");
+    let denial = call(
+        &app,
+        "PUT",
+        &reservation,
+        GRANT,
+        request.clone(),
+        StatusCode::PAYMENT_REQUIRED,
+    )
+    .await;
+    assert_eq!(denial["requiredNanoUsd"], "70");
+    let hold_id = "3".repeat(32);
+    let hold = json!({"id":hold_id,"requiredNanoUsd":denial["requiredNanoUsd"]});
+    let waiting =
+        json!({"phase":"waiting","state":"waiting","resumeProtected":true,"budgetHold":hold});
+    let sync = format!("/v1/project-executor/{project}/{}/sync", tasks[0]);
+    let phase_event =
+        |cursor, phase: &str, state: &str| json!({"cursor":cursor,"phase":phase,"state":state});
+    let report = |instance: &str, after, events: Value, observation: &Value| json!({"executorId":"solver","localInstance":instance,"after":after,"events":events,"observation":observation});
+    let pause = json!([
+        phase_event(1, "delegated", "running"),
+        phase_event(2, "waiting", "waiting")
+    ]);
+    let mut malformed = waiting.clone();
+    malformed["budgetHold"]["requiredNanoUsd"] = json!("070");
+    call(
+        &app,
+        "POST",
+        &sync,
+        GRANT,
+        report(&instance, 0, pause.clone(), &malformed),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &sync,
+        GRANT,
+        report(&instance, 0, pause, &waiting),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let detail = format!("/v1/tasks/{}", tasks[0]);
+    let status = call(&app, "GET", &detail, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(status["budgetHold"], hold);
+    assert_eq!(status["state"], "waiting");
+    assert!(status["question"].is_null());
+    let question = json!({"phase":"waiting","state":"waiting","resumeProtected":true,
+                          "question":{"id":"unrelated","question":"Proceed?","reason":"Separate question."}});
+    call(
+        &app,
+        "POST",
+        &sync,
+        GRANT,
+        report(&instance, 2, json!([]), &question),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let blocked = poll(&app, project, GRANT, &instance).await;
+    assert_eq!(blocked[0]["id"], tasks[0]);
+    assert!(blocked[0].get("resumeBudget").is_none());
+    assert_eq!(
+        poll(&app, competing_project, OTHER, &competing_instance).await[0]["id"],
+        tasks[1]
+    );
+
+    call(
+        &app,
+        "PUT",
+        &format!("{admin_request}/settlement"),
+        ADMIN,
+        json!({"usage":{"input":1,"output":0,"cacheRead":0,"cacheWrite":0}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let blocked = poll(&app, project, GRANT, &instance).await;
+    assert!(blocked[0].get("resumeBudget").is_none());
+    let competing_sync = format!("/v1/project-executor/{competing_project}/{}/sync", tasks[1]);
+    call(
+        &app,
+        "POST",
+        &competing_sync,
+        OTHER,
+        report(
+            &competing_instance,
+            0,
+            json!([phase_event(1, "failed", "failed")]),
+            &json!({"phase":"failed","state":"failed"}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let grant = poll(&app, project, GRANT, &instance).await;
+    assert_eq!(grant[0]["id"], tasks[0]);
+    assert_eq!(grant[0]["resumeBudget"], hold_id);
+    assert_eq!(grant[0]["resumeToken"], assignment["resumeToken"]);
+    assert_eq!(grant[0]["after"], 2);
+    drop(app);
+    let restarted = open().await;
+    assert_eq!(poll(&restarted, project, GRANT, &instance).await, grant);
+    call(
+        &restarted,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":competing_project,"requestId":"while-resuming","outcome":"Wait for capacity."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let stale_wait = json!({"phase":"waiting","state":"waiting","resumeProtected":true});
+    for stale in [&waiting, &stale_wait] {
+        call(
+            &restarted,
+            "POST",
+            &sync,
+            GRANT,
+            report(&instance, 2, json!([]), stale),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert!(
+            poll(&restarted, competing_project, OTHER, &competing_instance)
+                .await
+                .is_empty()
+        );
+    }
+    assert_eq!(poll(&restarted, project, GRANT, &instance).await, grant);
+
+    let running = json!({"phase":"delegated","state":"running"});
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        report(
+            &instance,
+            2,
+            json!([phase_event(3, "delegated", "running")]),
+            &running,
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let resumed = poll(&restarted, project, GRANT, &instance).await;
+    assert_eq!(resumed[0]["id"], tasks[0]);
+    assert!(resumed[0].get("resumeBudget").is_none());
+    let status = call(
+        &restarted,
+        "GET",
+        &detail,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(status["state"], "running");
+    assert!(status.get("budgetHold").is_none());
+    call(
+        &restarted,
+        "PUT",
+        &reservation,
+        GRANT,
+        request,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let summary = call(
+        &restarted,
+        "GET",
+        &budget,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(summary["budget"]["reservedNanoUsd"], "70");
+    assert_eq!(summary["budget"]["availableNanoUsd"], "20");
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn project_device_presence_distinguishes_worker_loss_from_device_disconnect() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let project = "presence-project";
+    let other = "presence-other";
+    let path = format!("/v1/projects/{project}/devices");
+    for id in [project, other] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{id}"),
+            ADMIN,
+            json!({"name":id}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let visible = "/v1/admin/devices/presence-visible";
+    let grant = "a1".repeat(32);
+    let hidden_grant = "a2".repeat(32);
+    let credential = "a3".repeat(32);
+    for (uri, enrollment, projects) in [
+        (visible, &grant, json!([project, other])),
+        (
+            "/v1/admin/devices/presence-hidden",
+            &hidden_grant,
+            json!([other]),
+        ),
+    ] {
+        call(&app,"PUT",uri,ADMIN,json!({"enrollment_token":enrollment,"projects":projects,"profiles":["tests"],"capacity":2}),StatusCode::CREATED).await;
+    }
+    call(
+        &app,
+        "GET",
+        &path,
+        &credential,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let pending = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(pending["staleAfterMs"], 30_000);
+    assert_eq!(pending["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(pending["devices"][0]["status"], "pending");
+    call(
+        &app,
+        "POST",
+        "/v1/devices/presence-visible/enroll",
+        &grant,
+        json!({"credential":credential}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let claim = "/v1/devices/presence-visible/claim";
+    let advert = |worker| json!({"worker":worker,"profiles":["tests"],"capacity":2,"profile_capabilities":{"tests":["platform.linux"]}});
+    call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        advert("idle"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(&app,"POST","/v1/jobs",ADMIN,json!({"id":"presence-private-task","project":other,"profile":"tests","input":{},"max_attempts":1}),StatusCode::CREATED).await;
+    let lease = call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        advert("busy"),
+        StatusCode::OK,
+    )
+    .await;
+    let view = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert!(!view.to_string().contains("presence-private-task"));
+    let device = &view["devices"][0];
+    assert_eq!(device["id"], "presence-visible");
+    assert_eq!(device["status"], "online");
+    assert_eq!(device["capacity"], 2);
+    assert_eq!(device["activeSlots"], 1);
+    assert_eq!(device["availableSlots"], 1);
+    assert_eq!(device["workers"][0]["id"], "busy");
+    assert_eq!(device["workers"][0]["active"], false);
+    let owning_project = call(
+        &app,
+        "GET",
+        &format!("/v1/projects/{other}/devices"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let shared_device = owning_project["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "presence-visible")
+        .unwrap();
+    assert_eq!(shared_device["workers"][0]["active"], true);
+    assert_eq!(
+        device["workers"][0]["profileCapabilities"],
+        json!({"tests":["platform.linux"]})
+    );
+
+    sqlx::query(
+        "UPDATE pika_device_workers SET last_seen_at='2000-01-01' WHERE device='presence-visible'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    call(
+        &app,
+        "POST",
+        "/v1/devices/presence-visible/renew",
+        &credential,
+        lease["key"].clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let partial = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    let device = &partial["devices"][0];
+    assert_eq!(device["status"], "online");
+    assert_eq!(device["workers"][0]["status"], "online");
+    assert_eq!(device["workers"][1]["status"], "stale");
+    assert_eq!(device["availableSlots"], 0);
+
+    sqlx::query("UPDATE pika_device_workers SET last_seen_at='2000-01-01' WHERE device='presence-visible' AND worker='busy'").execute(&db).await.unwrap();
+    sqlx::query("UPDATE pika_queue_attempts SET expires_at=statement_timestamp() WHERE job_id='presence-private-task'").execute(&db).await.unwrap();
+    let stale = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    let device = &stale["devices"][0];
+    assert_eq!(device["status"], "disconnected");
+    assert_eq!(device["activeSlots"], 0);
+    assert_eq!(device["availableSlots"], 0);
+    call(
+        &app,
+        "DELETE",
+        visible,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let revoked = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(revoked["devices"][0]["status"], "revoked");
 }

@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { createSandbox } from "../device/sandbox.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 import { withEgressSocket } from "./foreground-egress.mjs";
+import { runLimaForeground } from "./foreground-lima.mjs";
 import { createWebFetch } from "./foreground-webfetch.mjs";
 import { runForegroundShell } from "./foreground-shell.mjs";
 import { committedProjectSnapshot } from "./review-snapshot.mjs";
@@ -113,24 +114,42 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
 
   try {
     const env = process.env;
-    const resources = sandbox.resources && await createCgroups(sandbox.resources, env);
-    const sandboxedRead = await createSandbox(directory, env, lifetime, resources);
-    const profile = await sandboxProfile(sandbox.timeoutMs, env);
-    lifetime.throwIfAborted();
-    async function transfer(contentBase64, invocation = lifetime) {
-      const artifact = Buffer.from(JSON.stringify({ contentBase64 }));
-      const result = await sandboxedRead(profile, {
-        artifact: {
-          content_base64: artifact.toString("base64"),
-          sha256: createHash("sha256").update(artifact).digest("hex"),
-        },
-      }, invocation);
-      if (result.state !== "succeeded" || result.output.contentBase64 !== contentBase64) {
-        throw new Error("Foreground sandbox could not read the declared input");
-      }
-      return Buffer.from(result.output.contentBase64, "base64");
+    const useLima = process.platform === "darwin" && Boolean(sandbox.resources);
+    const shell = (role ?? "orchestrator") === "orchestrator" && sandbox.tools?.includes("bash");
+    const webTool = sandbox.tools?.includes("webfetch");
+    const origins = (shell || webTool) && sandbox.network === "allowlisted" && sandbox.webOrigins?.length
+      ? sandbox.webOrigins : undefined;
+    const remote = (operation, timeoutMs, args, invocation) => runLimaForeground({
+      version: 1, operation, resources: sandbox.resources, timeoutMs, ...args,
+    }, invocation, env);
+    const resources = !useLima && sandbox.resources ? await createCgroups(sandbox.resources, env) : undefined;
+    let readInput;
+    if (useLima) {
+      const probe = await remote("probe", Math.min(sandbox.timeoutMs, 5_000),
+        { shell: Boolean(shell), origins }, lifetime);
+      if (probe?.ready !== true) throw new Error("Foreground Lima sandbox did not confirm readiness");
+      readInput = (contentBase64, invocation) =>
+        remote("read", sandbox.timeoutMs, { contentBase64 }, invocation);
+    } else {
+      const sandboxedRead = await createSandbox(directory, env, lifetime, resources);
+      const profile = await sandboxProfile(sandbox.timeoutMs, env);
+      readInput = async (contentBase64, invocation) => {
+        const artifact = Buffer.from(JSON.stringify({ contentBase64 }));
+        const result = await sandboxedRead(profile, {
+          artifact: {
+            content_base64: artifact.toString("base64"),
+            sha256: createHash("sha256").update(artifact).digest("hex"),
+          },
+        }, invocation);
+        return result.state === "succeeded" ? result.output : undefined;
+      };
     }
-    await transfer("");
+    async function transfer(contentBase64, invocation = lifetime) {
+      const output = await readInput(contentBase64, invocation);
+      if (output?.contentBase64 !== contentBase64) throw new Error("Foreground sandbox could not read the declared input");
+      return Buffer.from(contentBase64, "base64");
+    }
+    if (!useLima) await transfer("");
 
     let remaining = maxSelectedSkillBytes;
     const selected = new Map();
@@ -147,18 +166,17 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
     }
 
     const project = sandbox.workspace === "read-only" ? await openProject() : undefined;
+    const projectEntries = useLima && project ? [...project] : undefined;
     lifetime.throwIfAborted();
-    const shell = (role ?? "orchestrator") === "orchestrator" && sandbox.tools?.includes("bash");
-    const webTool = sandbox.tools?.includes("webfetch");
-    const egress = (shell || webTool) && sandbox.network === "allowlisted" && sandbox.webOrigins?.length
-      ? createWebFetch({ origins: sandbox.webOrigins, timeoutMs: sandbox.timeoutMs }) : undefined;
+    const egress = !useLima && origins ? createWebFetch({ origins, timeoutMs: sandbox.timeoutMs }) : undefined;
     function executeShell(command, timeoutMs, signal) {
+      if (useLima) return remote("shell", timeoutMs, { command, project: projectEntries, origins }, signal);
       function launch(egressSocket) {
         return runForegroundShell({ command, directory, project, timeoutMs, signal, env, resources, egressSocket });
       }
       return egress ? withEgressSocket(egress, signal, launch) : launch();
     }
-    if (shell) {
+    if (shell && !useLima) {
       const command = egress
         ? `test "$(curl -sS --max-time 2 --unix-socket "$PIKA_EGRESS_SOCKET" -o /dev/null -w '%{http_code}' http://pika/v1/fetch)" = 400`
         : "exit 0";
@@ -187,6 +205,7 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
     async function fetchWeb(url, signal) {
       const deadline = AbortSignal.timeout(sandbox.timeoutMs);
       const invocation = AbortSignal.any(signal ? [lifetime, deadline, signal] : [lifetime, deadline]);
+      if (useLima) return remote("fetch", sandbox.timeoutMs, { url, origins }, invocation);
       const response = await egress(url, invocation);
       const body = await transfer(Buffer.from(response.body, "utf8").toString("base64"), invocation);
       return { ...response, body: body.toString("utf8") };
@@ -195,7 +214,7 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
       readSkill: (path) => read(selected, path, "Read requires a selected skill"),
       readProject: (path) => read(project, path, "File is unavailable in the committed project snapshot"),
       ...(shell ? { runShell } : {}),
-      ...(egress && webTool ? { fetchWeb: (url, signal) => track(fetchWeb(url, signal)) } : {}),
+      ...(origins && webTool ? { fetchWeb: (url, signal) => track(fetchWeb(url, signal)) } : {}),
       close,
     };
   } catch (error) {

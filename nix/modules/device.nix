@@ -13,11 +13,17 @@ let
   daemon = "${cfg.package}/bin/pika-pi-device";
   boundedDaemon = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ../device-delegated.sh);
   delegate = lib.concatStringsSep " " delegatedControllers;
+  validToolchainCapability = label: builtins.stringLength label <= 64
+    && builtins.match "toolchain[.][a-z0-9][a-z0-9_-]*([.][a-z0-9][a-z0-9_-]*)*" label != null;
   profilesFile = pkgs.writeText "pika-pi-device-profiles.json" (builtins.toJSON (lib.mapAttrs (_: profile: {
     inherit (profile) argv timeoutMs modelBroker deviceTimings;
     runtimePathsFile = "${pkgs.closureInfo { rootPaths = profile.runtimePackages; }}/store-paths";
   } // lib.optionalAttrs (limitsFor profile != {}) {
     resources = limitsFor profile;
+  } // lib.optionalAttrs (profile.capabilities != []) {
+    inherit (profile) capabilities;
+  } // lib.optionalAttrs profile.runtimeCheckpoint {
+    inherit (profile) runtimeCheckpoint;
   }) cfg.profiles));
 in
 {
@@ -73,6 +79,12 @@ in
             default = 120000;
             description = "Maximum duration of each attempt in milliseconds.";
           };
+          capabilities = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [];
+            example = [ "toolchain.rust" "toolchain.node" ];
+            description = "Extra toolchain capability labels advertised for this sandbox profile.";
+          };
           resources = {
             cpuPercent = lib.mkOption {
               type = lib.types.nullOr (lib.types.ints.between 1 6400);
@@ -94,6 +106,11 @@ in
             type = lib.types.bool;
             default = false;
             description = "Connect this profile to the Device's metered model pipe.";
+          };
+          runtimeCheckpoint = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Enable the runtime checkpoint pipe for jobs that require it.";
           };
           deviceTimings = lib.mkOption {
             type = lib.types.bool;
@@ -131,7 +148,16 @@ in
         assertion = cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
         message = "Device profiles using the model broker require modelConfigFile.";
       }
-    ];
+    ] ++ lib.mapAttrsToList (name: profile: {
+      assertion = lib.all validToolchainCapability profile.capabilities
+        && builtins.length (lib.unique profile.capabilities) == builtins.length profile.capabilities
+        && builtins.length profile.capabilities + builtins.length (builtins.attrNames (limitsFor profile))
+          + (if profile.modelBroker || profile.runtimeCheckpoint then 2 else 1) <= 32;
+      message = "Device profile ${name} must use unique toolchain.* capability labels and declare at most 32 total capabilities including its built-ins.";
+    }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
+      assertion = !(profile.modelBroker && profile.runtimeCheckpoint);
+      message = "Device profile ${name} must choose either the model broker or the runtime checkpoint pipe.";
+    }) cfg.profiles;
 
     users.groups.pika-pi-device = {};
     users.users.pika-pi-device = {
@@ -146,6 +172,7 @@ in
       after = [ "network-online.target" ];
 
       environment = {
+        NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
         PIKA_CENTRAL_URL = cfg.centralUrl;
         PIKA_DEVICE_ID = cfg.deviceId;
         PIKA_DEVICE_CAPACITY = toString cfg.capacity;

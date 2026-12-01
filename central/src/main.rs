@@ -28,6 +28,22 @@ async fn main() -> Result<(), Failure> {
     let mut service = Central::connect(&database, &admin, Duration::from_millis(lease_ms))
         .await?
         .with_telemetry_from_env();
+    if let Some(value) = env::var_os("PIKA_EXECUTION_CONCURRENCY") {
+        service = service.with_execution_concurrency(
+            value
+                .to_str()
+                .ok_or("Invalid execution concurrency")?
+                .parse()?,
+        )?;
+    }
+    if let Some(value) = env::var_os("PIKA_IMPLEMENTATION_CONCURRENCY") {
+        service = service.with_implementation_concurrency(
+            value
+                .to_str()
+                .ok_or("Invalid implementation concurrency")?
+                .parse()?,
+        )?;
+    }
     if let Some(path) = credential_path("review-swarm-config", "PIKA_REVIEW_SWARM_CONFIG_FILE")
         && (env::var_os("PIKA_REVIEW_SWARM_CONFIG_FILE").is_some() || path.try_exists()?)
     {
@@ -72,6 +88,9 @@ async fn main() -> Result<(), Failure> {
                 _ = prune.tick() => {
                     if queue.prune_model_checkpoints().await.is_err() {
                         eprintln!("pika-pi-central could not prune model checkpoints");
+                    }
+                    if queue.prune_runtime_checkpoints().await.is_err() {
+                        eprintln!("pika-pi-central could not prune runtime checkpoints");
                     }
                 }
             }

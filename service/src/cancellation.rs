@@ -9,6 +9,39 @@ use std::time::{Duration, Instant};
 mod supervisor;
 pub use supervisor::supervise;
 
+#[derive(Debug)]
+pub struct OutputLimitExceeded;
+
+impl std::fmt::Display for OutputLimitExceeded {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Worker output exceeds its limit")
+    }
+}
+
+impl std::error::Error for OutputLimitExceeded {}
+
+#[derive(Debug)]
+pub struct WorkerTimeout;
+
+impl std::fmt::Display for WorkerTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Worker exceeded its execution deadline")
+    }
+}
+
+impl std::error::Error for WorkerTimeout {}
+
+#[derive(Debug)]
+pub struct WorkerExit(pub std::process::ExitStatus);
+
+impl std::fmt::Display for WorkerExit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Worker exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for WorkerExit {}
+
 pub enum VerificationOutcome {
     Passed,
     Failed,
@@ -56,7 +89,13 @@ impl Cancellation {
     pub fn command(&self, mut process: Command, input: &[u8]) -> Outcome<String> {
         self.check()?;
         if let Some(worker_fence) = &self.worker_fence {
-            return supervisor::command(self, &process, worker_fence, input);
+            return supervisor::command(
+                self,
+                &process,
+                worker_fence,
+                input,
+                supervisor::CommandMode::Standard,
+            );
         }
         let label = process.get_program().to_string_lossy().into_owned();
         let mut child = process
@@ -123,5 +162,50 @@ impl Cancellation {
         }
         written?;
         Ok(String::from_utf8(output)?)
+    }
+
+    pub fn bounded_output(
+        &self,
+        process: Command,
+        limit: usize,
+        timeout: Duration,
+    ) -> Outcome<String> {
+        let fence = self
+            .worker_fence
+            .as_deref()
+            .ok_or("Bounded output requires a service worker fence")?;
+        supervisor::command(
+            self,
+            &process,
+            fence,
+            b"",
+            supervisor::CommandMode::Artifact { limit, timeout },
+        )
+    }
+
+    pub fn command_with_limits(
+        &self,
+        process: Command,
+        input: &[u8],
+        limit: usize,
+        timeout: Duration,
+        observe: Option<supervisor::OutputObserver<'_>>,
+    ) -> Outcome<String> {
+        self.check()?;
+        let fence = self
+            .worker_fence
+            .as_deref()
+            .ok_or("Bounded commands require a service worker fence")?;
+        supervisor::command(
+            self,
+            &process,
+            fence,
+            input,
+            supervisor::CommandMode::Bounded {
+                limit,
+                timeout,
+                observe,
+            },
+        )
     }
 }

@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import { errorMessage } from "./api";
 import type { TaskPage } from "./central-api";
 
@@ -20,7 +20,19 @@ export function createTaskHistory<T extends { id: string }>(load: (cursor?: stri
   });
   const recent = createMemo<TaskPage<T> | undefined>((previous) => history()?.page ?? previous);
   const tasks = createMemo(() => mergeTasks(recent()?.tasks ?? [], older()?.tasks ?? []));
+  const tasksById = createMemo(() => new Map(tasks().map((task) => [task.id, task])));
+  const ids = createMemo(() => tasks().map(({ id }) => id));
   const nextCursor = () => (older() ?? recent())?.nextCursor;
+
+  function refreshVisible() {
+    if (!document.hidden && !history.loading) void refetch();
+  }
+  const timer = window.setInterval(refreshVisible, 5000);
+  document.addEventListener("visibilitychange", refreshVisible);
+  onCleanup(() => {
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", refreshVisible);
+  });
 
   createEffect<TaskPage<T> | undefined>((previous) => {
     const current = recent();
@@ -48,6 +60,6 @@ export function createTaskHistory<T extends { id: string }>(load: (cursor?: stri
     }
   }
 
-  return { tasks, recent, refetch, nextCursor, loadOlder, loadingOlder, olderError,
-    loading: () => history.loading, error: () => history()?.error };
+  return { ids, task: (id: string) => tasksById().get(id), refetch, nextCursor, loadOlder, loadingOlder, olderError,
+    initialLoading: () => !recent() && history.loading, error: () => history()?.error };
 }

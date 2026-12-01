@@ -4,11 +4,15 @@ mod model_checkpoints;
 mod registry;
 mod review_snapshots;
 mod reviews;
+mod runtime_checkpoints;
 mod telemetry;
 mod workspace;
 mod workspace_ui;
 
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -19,6 +23,7 @@ use axum::{
 };
 use pika_pi_queue::{
     Claim, CleanupConfirmation, Completion, Job, Lease, LeaseKey, PgQueue, Queue, QueueError,
+    valid_capability,
 };
 use registry::{DeviceGrant, Registry};
 use serde::{Deserialize, Serialize};
@@ -36,6 +41,8 @@ pub struct Central<Q = PgQueue> {
     admin: [u8; 32],
     workspace_ui: Option<workspace_ui::WorkspaceUi>,
     implementation_executors: implementation_tasks::Executors,
+    implementation_concurrency: u16,
+    execution_concurrency: u16,
     ttl: Duration,
 }
 
@@ -55,6 +62,8 @@ impl Central<PgQueue> {
             admin,
             workspace_ui: None,
             implementation_executors: implementation_tasks::Executors::default(),
+            implementation_concurrency: 8,
+            execution_concurrency: 32,
             ttl,
         })
     }
@@ -86,6 +95,53 @@ impl Central<PgQueue> {
         self.implementation_executors = implementation_tasks::Executors::parse(config, &self)?;
         Ok(self)
     }
+
+    pub fn with_implementation_concurrency(
+        mut self,
+        concurrency: u16,
+    ) -> Result<Self, StartupError> {
+        if !(1..=1024).contains(&concurrency) {
+            return Err("Implementation concurrency must be between 1 and 1024".into());
+        }
+        self.implementation_concurrency = concurrency;
+        Ok(self)
+    }
+
+    pub fn with_execution_concurrency(mut self, concurrency: u16) -> Result<Self, StartupError> {
+        if !(1..=1024).contains(&concurrency) {
+            return Err("Execution concurrency must be between 1 and 1024".into());
+        }
+        self.execution_concurrency = concurrency;
+        Ok(self)
+    }
+}
+
+impl<Q: Queue> Central<Q> {
+    async fn execution_admission(
+        &self,
+    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, i64, i64), ApiError> {
+        const EXECUTION_ADMISSION_LOCK: i64 = 24_780_915_617_490_373;
+        let mut tx = self.reviews.pool().begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(EXECUTION_ADMISSION_LOCK)
+            .execute(&mut *tx)
+            .await?;
+        let implementations: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pika_implementation_tasks WHERE execution_slot",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut leases = self.queue.occupied_slots().await?;
+        let limit = i64::from(self.execution_concurrency);
+        if implementations + leases >= limit && leases > 0 && self.queue.reap_expired().await? > 0 {
+            leases = self.queue.occupied_slots().await?;
+        }
+        Ok((
+            tx,
+            implementations,
+            (limit - implementations - leases).max(0),
+        ))
+    }
 }
 
 impl<Q: Queue + Clone + 'static> Central<Q> {
@@ -105,10 +161,18 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 get(reviews::list::<Q>).post(reviews::submit::<Q>),
             )
             .route("/v1/reviews/{id}", get(reviews::get::<Q>))
+            .route(
+                "/v1/projects/{project}/review-workflows",
+                get(reviews::workflows::<Q>),
+            )
             .route("/v1/reviews/{id}/cancel", post(reviews::cancel::<Q>))
             .route(
                 "/v1/admin/devices/{device}",
                 put(provision::<Q>).delete(revoke::<Q>),
+            )
+            .route(
+                "/v1/admin/devices/{device}/workers",
+                get(device_workers::<Q>),
             )
             .route("/v1/devices/{device}/enroll", post(enroll::<Q>))
             .route("/v1/devices/{device}/claim", post(claim::<Q>))
@@ -118,6 +182,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
             .merge(review_snapshots::routes::<Q>())
             .merge(model_checkpoints::routes::<Q>())
+            .merge(runtime_checkpoints::routes::<Q>())
             .with_state(self.clone())
     }
 
@@ -127,6 +192,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
 
     pub async fn prune_model_checkpoints(&self) -> Result<(), sqlx::Error> {
         model_checkpoints::prune(self.reviews.pool()).await
+    }
+
+    pub async fn prune_runtime_checkpoints(&self) -> Result<(), sqlx::Error> {
+        runtime_checkpoints::prune(self.reviews.pool()).await
     }
 
     pub async fn advance_reviews(&self) -> Result<(), &'static str> {
@@ -204,6 +273,27 @@ struct Worker {
     worker: String,
     profiles: Vec<String>,
     capacity: i32,
+    #[serde(default)]
+    profile_capabilities: BTreeMap<String, Vec<String>>,
+}
+
+impl Worker {
+    fn validate(&self) -> Result<(), ApiError> {
+        check_identifier(&self.worker)?;
+        check_names(&self.profiles)?;
+        check_capacity(self.capacity)?;
+        for (profile, capabilities) in &self.profile_capabilities {
+            let distinct = capabilities.iter().collect::<BTreeSet<_>>();
+            if !self.profiles.contains(profile)
+                || capabilities.len() > 32
+                || distinct.len() != capabilities.len()
+                || !capabilities.iter().all(|name| valid_capability(name))
+            {
+                return Err(ApiError::Invalid("invalid worker profile capabilities"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -293,19 +383,49 @@ async fn enroll<Q: Queue + Clone>(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+async fn device_workers<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&device)?;
+    Ok(Json(central.registry.workers(&device).await?).into_response())
+}
+
 async fn claim<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path(device): Path<String>,
     headers: HeaderMap,
-    Json(worker): Json<Worker>,
+    Json(mut worker): Json<Worker>,
 ) -> Reply {
-    let access = central
+    let mut access = central
         .registry
         .authorize(&device, &central.device_token(&headers)?)
         .await?;
-    check_identifier(&worker.worker)?;
-    check_names(&worker.profiles)?;
-    check_capacity(worker.capacity)?;
+    worker.validate()?;
+    worker
+        .profiles
+        .retain(|profile| access.grant.profiles.contains(profile));
+    worker
+        .profile_capabilities
+        .retain(|profile, _| worker.profiles.contains(profile));
+    for profile in &worker.profiles {
+        worker
+            .profile_capabilities
+            .entry(profile.clone())
+            .or_default()
+            .sort_unstable();
+    }
+    let (admission, _, remaining) = central.execution_admission().await?;
+    access
+        .record_worker(&device, &worker.worker, &worker.profile_capabilities)
+        .await?;
+    if remaining == 0 {
+        access.commit().await?;
+        admission.commit().await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     let projects = access
         .grant
         .projects
@@ -315,7 +435,6 @@ async fn claim<Q: Queue + Clone>(
     let profiles = worker
         .profiles
         .iter()
-        .filter(|profile| access.grant.profiles.contains(profile))
         .map(String::as_str)
         .collect::<Vec<_>>();
     let lease = central
@@ -326,9 +445,12 @@ async fn claim<Q: Queue + Clone>(
             capacity: i64::from(worker.capacity.min(access.grant.capacity)),
             projects: &projects,
             profiles: &profiles,
+            profile_capabilities: &worker.profile_capabilities,
             ttl: central.ttl,
         })
         .await?;
+    access.commit().await?;
+    admission.commit().await?;
     Ok(match lease {
         Some(lease) => Json(Assignment {
             lease,
@@ -345,7 +467,7 @@ async fn renew<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(key): Json<LeaseKey>,
 ) -> Reply {
-    let _access = central
+    let mut access = central
         .registry
         .authorize(&device, &central.device_token(&headers)?)
         .await?;
@@ -353,6 +475,8 @@ async fn renew<Q: Queue + Clone>(
     if !central.queue.renew(&key, central.ttl).await? {
         return Err(ApiError::Conflict);
     }
+    access.renew_worker(&device, &key.worker).await?;
+    access.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -362,7 +486,7 @@ async fn complete<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(report): Json<Report>,
 ) -> Reply {
-    let _access = central
+    let access = central
         .registry
         .authorize(&device, &central.device_token(&headers)?)
         .await?;
@@ -370,7 +494,11 @@ async fn complete<Q: Queue + Clone>(
     if let Completion::Blocked(output) = &report.result {
         budget::validate_hold(output)?;
     }
-    central.queue.complete(&report.key, &report.result).await?;
+    let completed = central.queue.complete(&report.key, &report.result).await?;
+    drop(access);
+    if completed {
+        runtime_checkpoints::trace::export(&central, &report.key, &report.result).await;
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

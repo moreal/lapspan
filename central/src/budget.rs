@@ -9,11 +9,15 @@ use axum::{
 };
 use pika_pi_queue::{LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{
-    ApiError, Central, Reply, check_identifier, check_lease, registry::DeviceAccess, reviews,
+    ApiError, Central, Reply, check_identifier, check_lease,
+    implementation_tasks::{attempts::session_role, bind_instance, trace as implementation_trace},
+    registry::DeviceAccess,
+    reviews,
+    telemetry::{Span, span_id},
 };
 
 fn required_for_hold(output: &Value) -> Option<i64> {
@@ -76,11 +80,11 @@ pub(crate) async fn resume_holds<Q: Queue>(pool: &PgPool, queue: &Q) -> Result<(
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Units {
-    input: i64,
-    output: i64,
-    cache_read: i64,
-    cache_write: i64,
+pub(super) struct Units {
+    pub(super) input: i64,
+    pub(super) output: i64,
+    pub(super) cache_read: i64,
+    pub(super) cache_write: i64,
 }
 
 impl Units {
@@ -192,6 +196,52 @@ impl LeaseOwner {
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+enum RequestOwner<'a> {
+    Device(&'a LeaseOwner),
+    Executor(&'a ExecutorOwner<'a>),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ExecutorOwner<'a> {
+    ProjectExecutor {
+        executor_id: &'a str,
+        local_instance: &'a str,
+        local_request_id: &'a str,
+        task_id: &'a str,
+        credential_digest: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<&'a str>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExecutorScope {
+    executor_id: String,
+    local_instance: String,
+    local_request_id: String,
+    session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ExecutorReservation {
+    #[serde(flatten)]
+    scope: ExecutorScope,
+    #[serde(flatten)]
+    terms: Terms,
+}
+
+#[derive(Deserialize)]
+struct ExecutorSettlement {
+    #[serde(flatten)]
+    scope: ExecutorScope,
+    usage: Nullable<Units>,
+    telemetry: Option<Value>,
+}
+
 #[derive(Deserialize)]
 struct Settlement {
     usage: Nullable<Units>,
@@ -201,6 +251,130 @@ struct Settlement {
 struct DeviceSettlement {
     key: LeaseKey,
     usage: Nullable<Units>,
+    telemetry: Option<Value>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ModelCallOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl ModelCallOutcome {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ModelCallTiming {
+    pub(super) started_at_ms: f64,
+    pub(super) duration_ms: f64,
+    pub(super) outcome: ModelCallOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) first_output_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) last_output_ms: Option<f64>,
+}
+
+impl ModelCallTiming {
+    fn parse(value: Value) -> Option<Self> {
+        let timing: Self = serde_json::from_value(value).ok()?;
+        ((1.0..10_000_000_000_000.0).contains(&timing.started_at_ms)
+            && (0.0..=3_600_000.0).contains(&timing.duration_ms)
+            && timing.started_at_ms + timing.duration_ms < 10_000_000_000_000.0
+            && timing
+                .first_output_ms
+                .is_none_or(|first| (0.0..=timing.duration_ms).contains(&first))
+            && timing.last_output_ms.is_none_or(|last| {
+                last <= timing.duration_ms
+                    && timing.first_output_ms.is_some_and(|first| last > first)
+            }))
+        .then_some(timing)
+    }
+}
+
+pub(super) struct ModelCall {
+    pub(super) request_id: String,
+    pub(super) run: String,
+    pub(super) provider: String,
+    pub(super) model: String,
+    pub(super) usage: Option<Units>,
+    pub(super) timing: ModelCallTiming,
+}
+
+impl ModelCall {
+    pub(super) fn span(
+        &self,
+        project: &str,
+        trace: &str,
+        parent: &str,
+        context: &[(&str, &str)],
+    ) -> Value {
+        let id = span_id(
+            trace,
+            &format!("model-call:{project}:{}:{}", self.run, self.request_id),
+            0,
+        );
+        let mut tags = context.to_vec();
+        tags.extend([
+            ("pika.run.id", self.run.as_str()),
+            ("pika.model.request.id", self.request_id.as_str()),
+            ("gen_ai.operation.name", "chat"),
+            ("gen_ai.provider.name", self.provider.as_str()),
+            ("gen_ai.request.model", self.model.as_str()),
+        ]);
+        let start = self.timing.started_at_ms;
+        let mut span = Span {
+            trace,
+            id: &id,
+            parent: Some(parent),
+            name: "gen_ai.chat",
+            start,
+            end: start + self.timing.duration_ms,
+            outcome: self.timing.outcome.as_str(),
+        }
+        .encode(&tags);
+        span["kind"] = json!(3);
+        let attributes = span["attributes"]
+            .as_array_mut()
+            .expect("encoded span has attributes");
+        if let Some(usage) = self.usage {
+            attributes.extend(
+                [
+                    (
+                        "gen_ai.usage.input_tokens",
+                        usage.input + usage.cache_read + usage.cache_write,
+                    ),
+                    ("gen_ai.usage.output_tokens", usage.output),
+                    ("gen_ai.usage.cache_read.input_tokens", usage.cache_read),
+                    ("gen_ai.usage.cache_write.input_tokens", usage.cache_write),
+                ]
+                .map(|(key, value)| json!({"key":key,"value":{"intValue":value.to_string()}})),
+            );
+        }
+        if let Some(first) = self.timing.first_output_ms {
+            attributes.push(json!({
+                "key":"pika.model.time_to_first_output","value":{"doubleValue":first / 1_000.0}
+            }));
+            if let (Some(last), Some(usage)) = (self.timing.last_output_ms, self.usage) {
+                let rate = usage.output as f64 * 1_000.0 / (last - first);
+                if last > first && rate.is_finite() {
+                    attributes.push(json!({
+                        "key":"pika.model.output_tokens_per_second","value":{"doubleValue":rate}
+                    }));
+                }
+            }
+        }
+        span
+    }
 }
 
 #[derive(Deserialize)]
@@ -246,6 +420,14 @@ pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/devices/{device}/projects/{project}/model-requests/{id}/settlement",
             put(device_settle::<Q>),
+        )
+        .route(
+            "/v1/project-executor/{project}/model-requests/{id}/reservation",
+            put(executor_reserve::<Q>),
+        )
+        .route(
+            "/v1/project-executor/{project}/model-requests/{id}/settlement",
+            put(executor_settle::<Q>),
         )
 }
 
@@ -308,14 +490,22 @@ async fn lock_project(
     pool: &PgPool,
     project: &str,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    check_identifier(project)?;
     let mut tx = pool.begin().await?;
+    lock_project_in(&mut tx, project).await?;
+    Ok(tx)
+}
+
+async fn lock_project_in(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+) -> Result<(), ApiError> {
+    check_identifier(project)?;
     sqlx::query_scalar::<_, String>("SELECT id FROM pika_projects WHERE id = $1 FOR UPDATE")
         .bind(project)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(ApiError::NotFound)?;
-    Ok(tx)
+    Ok(())
 }
 
 async fn reserve<Q>(
@@ -386,7 +576,121 @@ async fn device_reserve<Q: Queue>(
     if lease.project != project || !access.grant.profiles.contains(&lease.profile) {
         return Err(ApiError::Unauthorized);
     }
-    reserve_locked(&mut tx, &project, &id, &run, body.terms, Some(&owner)).await?;
+    reserve_locked(
+        &mut tx,
+        &project,
+        &id,
+        &run,
+        body.terms,
+        Some(RequestOwner::Device(&owner)),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+impl ExecutorScope {
+    async fn authorize<Q>(
+        &self,
+        central: &Central<Q>,
+        project: &str,
+        headers: &HeaderMap,
+    ) -> Result<[u8; 32], ApiError> {
+        let credential =
+            central
+                .implementation_executors
+                .authorize(project, &self.executor_id, headers)?;
+        let valid_local_request =
+            self.local_request_id
+                .strip_prefix("central-")
+                .is_some_and(|key| {
+                    key.len() == 32
+                        && key
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                });
+        if !valid_local_request {
+            return Err(ApiError::Invalid("invalid local implementation request ID"));
+        }
+        if self
+            .session_id
+            .as_deref()
+            .is_some_and(|session| session_role(&self.local_request_id, session).is_none())
+        {
+            return Err(ApiError::Invalid("invalid implementation model session ID"));
+        }
+        bind_instance(
+            central.reviews.pool(),
+            project,
+            &self.executor_id,
+            &self.local_instance,
+            false,
+        )
+        .await?;
+        Ok(credential)
+    }
+
+    async fn lock_task(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        project: &str,
+    ) -> Result<(String, bool), ApiError> {
+        let mut tasks = sqlx::query_as::<_, (String, bool)>(
+            "SELECT id, dispatched AND execution_slot AND NOT cancel_requested
+                        AND state IN ('queued','running','waiting')
+             FROM pika_implementation_tasks
+             WHERE project=$1 AND executor_id=$2 AND local_request->>'requestId'=$3
+             LIMIT 2 FOR UPDATE",
+        )
+        .bind(project)
+        .bind(&self.executor_id)
+        .bind(&self.local_request_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        match tasks.len() {
+            0 => Err(ApiError::NotFound),
+            1 => Ok(tasks.pop().expect("one implementation task")),
+            _ => Err(ApiError::Conflict),
+        }
+    }
+
+    fn owner<'a>(&'a self, task_id: &'a str, credential: &[u8; 32]) -> ExecutorOwner<'a> {
+        ExecutorOwner::ProjectExecutor {
+            executor_id: &self.executor_id,
+            local_instance: &self.local_instance,
+            local_request_id: &self.local_request_id,
+            task_id,
+            credential_digest: hex::encode(credential),
+            session_id: self.session_id.as_deref(),
+        }
+    }
+}
+
+async fn executor_reserve<Q>(
+    State(central): State<Central<Q>>,
+    Path((project, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ExecutorReservation>,
+) -> Reply {
+    let credential = body.scope.authorize(&central, &project, &headers).await?;
+    check_identifier(&id)?;
+    body.terms.validate()?;
+    let mut tx = central.reviews.pool().begin().await?;
+    let (task_id, live) = body.scope.lock_task(&mut tx, &project).await?;
+    if !live {
+        return Err(ApiError::Conflict);
+    }
+    lock_project_in(&mut tx, &project).await?;
+    let owner = body.scope.owner(&task_id, &credential);
+    reserve_locked(
+        &mut tx,
+        &project,
+        &id,
+        &task_id,
+        body.terms,
+        Some(RequestOwner::Executor(&owner)),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -397,7 +701,7 @@ async fn reserve_locked(
     id: &str,
     run: &str,
     terms: Terms,
-    owner: Option<&LeaseOwner>,
+    owner: Option<RequestOwner<'_>>,
 ) -> Result<(), ApiError> {
     let RateKey {
         provider,
@@ -465,13 +769,15 @@ async fn settle<Q>(
 ) -> Reply {
     central.admin(&headers)?;
     settle_request(
-        central.reviews.pool(),
+        lock_project(central.reviews.pool(), &project).await?,
         &project,
         &id,
         body.usage.value(),
         None,
+        None,
     )
-    .await
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn device_settle<Q>(
@@ -481,30 +787,67 @@ async fn device_settle<Q>(
     Json(body): Json<DeviceSettlement>,
 ) -> Reply {
     let (_access, owner) = lease_owner(&central, &headers, &device, &project, body.key).await?;
-    settle_request(
-        central.reviews.pool(),
+    let call = settle_request(
+        lock_project(central.reviews.pool(), &project).await?,
         &project,
         &id,
         body.usage.value(),
-        Some(&owner),
+        Some(RequestOwner::Device(&owner)),
+        body.telemetry.and_then(ModelCallTiming::parse),
     )
-    .await
+    .await?;
+    if let Some(call) = call {
+        central.reviews.export_model_call(project, call, owner.key);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn executor_settle<Q>(
+    State(central): State<Central<Q>>,
+    Path((project, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ExecutorSettlement>,
+) -> Reply {
+    let credential = body.scope.authorize(&central, &project, &headers).await?;
+    let mut tx = central.reviews.pool().begin().await?;
+    let (task_id, _) = body.scope.lock_task(&mut tx, &project).await?;
+    lock_project_in(&mut tx, &project).await?;
+    let owner = body.scope.owner(&task_id, &credential);
+    let call = settle_request(
+        tx,
+        &project,
+        &id,
+        body.usage.value(),
+        Some(RequestOwner::Executor(&owner)),
+        body.telemetry.and_then(ModelCallTiming::parse),
+    )
+    .await?;
+    if let Some(call) = call
+        && let Some(session) = body.scope.session_id
+        && let Some(role) = session_role(&body.scope.local_request_id, &session)
+    {
+        let role = role.to_owned();
+        implementation_trace::export_model_call(&central, project, call, session, role);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn settle_request(
-    pool: &PgPool,
+    mut tx: Transaction<'static, Postgres>,
     project: &str,
     id: &str,
     reported: Option<Units>,
-    owner: Option<&LeaseOwner>,
-) -> Reply {
+    owner: Option<RequestOwner<'_>>,
+    timing: Option<ModelCallTiming>,
+) -> Result<Option<ModelCall>, ApiError> {
     check_identifier(id)?;
     if let Some(usage) = reported {
         usage.validate()?;
     }
-    let mut tx = lock_project(pool, project).await?;
-    let (prior, DbJson(rate)) = sqlx::query_as::<_, (Option<DbJson<Units>>, DbJson<Units>)>(
-        "SELECT usage, rates FROM pika_model_requests
+    let (prior, DbJson(rate), run, provider, model, observed) = sqlx::query_as::<_, (
+        Option<DbJson<Units>>, DbJson<Units>, String, String, String, bool,
+    )>(
+        "SELECT usage, rates, run, provider, model, trace_observation IS NOT NULL FROM pika_model_requests
          JOIN pika_model_rates USING (provider,model,version) WHERE project = $1 AND id = $2
            AND ($3::jsonb IS NULL OR lease_owner = $3)",
     )
@@ -514,21 +857,36 @@ async fn settle_request(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ApiError::NotFound)?;
+    let timing = timing.filter(|_| !observed);
     if let Some(DbJson(prior)) = prior {
-        return unchanged_or_conflict(reported == Some(prior));
+        if reported != Some(prior) {
+            return Err(ApiError::Conflict);
+        }
+        if timing.is_none() {
+            return Ok(None);
+        }
     }
     sqlx::query(
-        "UPDATE pika_model_requests SET reported = true, usage = $3, cost_nano_usd = $4
+        "UPDATE pika_model_requests SET reported = true, usage = $3, cost_nano_usd = $4,
+         trace_observation = COALESCE(trace_observation, $5)
          WHERE project = $1 AND id = $2",
     )
     .bind(project)
     .bind(id)
     .bind(reported.map(DbJson))
     .bind(reported.map(|usage| usage.cost_at(rate)))
+    .bind(timing.as_ref().map(DbJson))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(timing.map(|timing| ModelCall {
+        request_id: id.to_owned(),
+        run,
+        provider,
+        model,
+        usage: reported,
+        timing,
+    }))
 }
 
 async fn summary<Q>(

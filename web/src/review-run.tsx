@@ -1,9 +1,13 @@
-import { createSignal, For, Index, Show } from "solid-js";
-import { errorMessage, isTerminal, phases, type Evidence, type Run, type VerificationCheck } from "./api";
+import { createSignal, For, Show } from "solid-js";
+import { errorMessage, isTerminal, phases, type Evidence, type Run } from "./api";
+import { budgetHoldMessage } from "./budget";
 import { CodeBlock, languageForFile } from "./code-block";
 import { StatusLabel } from "./data-table";
+import { ImplementationReviewRoster } from "./implementation-review-roster";
+import { ProjectOperatorSession } from "./project-operator";
 import { entityLink, sessionLink } from "./routes";
 import { RunMetrics } from "./run-metrics";
+import { VerificationResults } from "./verification-results";
 
 const stageLabels = {
   queued: "Queued",
@@ -164,69 +168,17 @@ const implementationStages = {
   waiting: "Waiting for input",
 };
 
-const verificationLabels = {
-  running: { phase: "delegated", label: "Running" },
-  passed: { phase: "completed", label: "Passed" },
-  failed: { phase: "failed", label: "Failed" },
-  timed_out: { phase: "failed", label: "Timed out" },
-  interrupted: { phase: "cancelled", label: "Interrupted" },
-} satisfies Record<VerificationCheck["status"], { phase: string; label: string }>;
-
-const milliseconds = new Intl.NumberFormat(undefined, { style: "unit", unit: "millisecond" });
-
-function elapsedDuration(duration: number | undefined) {
-  return duration === undefined ? undefined : milliseconds.format(duration);
-}
-
-function VerificationResults(props: { verification: NonNullable<Run["implementationVerification"]>; finished: boolean }) {
-  const pending = () => props.verification.requiredChecks.filter((id) =>
-    !props.verification.checks.some((check) => check.id === id));
-  return (
-    <section class="card" aria-labelledby="implementation-verification">
-      <div class="card-header"><h2 id="implementation-verification">Required verification</h2></div>
-      <div class="report-content findings">
-        <Index each={props.verification.checks}>
-          {(check) => <article class="finding verification-check">
-            <div class="status-row">
-              <h3 class="implementation-summary">{check().id}</h3>
-              <StatusLabel {...verificationLabels[check().status]} />
-            </div>
-            <dl class="metadata">
-              <dt>Attempt</dt><dd>{check().attempt}</dd>
-              <Show when={elapsedDuration(check().durationMs)}>
-                {(duration) => <><dt>Duration</dt><dd>{duration()}</dd></>}
-              </Show>
-            </dl>
-            <details class="profile-source">
-              <summary>Checked Git inputs</summary>
-              <dl class="metadata">
-                <dt>Base revision</dt><dd>{check().revision}</dd>
-                <dt>Candidate tree</dt><dd>{check().resultTree}</dd>
-                <dt>Patch SHA-256</dt><dd>{check().patchSha256}</dd>
-              </dl>
-            </details>
-          </article>}
-        </Index>
-        <For each={pending()}>{(id) =>
-          <article class="finding verification-check">
-            <div class="status-row">
-              <h3 class="implementation-summary">{id}</h3>
-              <StatusLabel phase={props.finished ? "cancelled" : "queued"} label={props.finished ? "Not run" : "Pending"} />
-            </div>
-          </article>
-        }</For>
-      </div>
-    </section>
-  );
-}
-
 function ImplementationResult(props: { run: Run; error: string }) {
+  const status = () => {
+    if (props.run.phase === "completed") return undefined;
+    return props.run.budgetHold ? "Waiting for budget" : implementationStages[props.run.phase];
+  };
   return (
     <div class="run-report">
       <section class="card" aria-labelledby="implementation-status">
         <div class="card-header">
           <h2 id="implementation-status">Implementation status</h2>
-          <span role="status"><StatusLabel phase={props.run.phase} kind="implementation" commitSha={props.run.commitSha} label={props.run.phase === "completed" ? undefined : implementationStages[props.run.phase]} /></span>
+          <span role="status"><StatusLabel phase={props.run.phase} kind="implementation" commitSha={props.run.commitSha} label={status()} /></span>
         </div>
         <div class="report-content">
           <div class="entity-links">
@@ -236,12 +188,27 @@ function ImplementationResult(props: { run: Run; error: string }) {
           <Show when={props.error || props.run.error}>
             <p class="error" role="alert">{errorMessage(props.error || props.run.error, "Implementation stopped.")}</p>
           </Show>
-          <Show when={props.run.commitSha}>{(sha) =>
-            <dl class="metadata"><dt>Commit SHA</dt><dd><code>{sha()}</code></dd></dl>
-          }</Show>
+          <Show when={props.run.budgetHold}>{(hold) => <p>{budgetHoldMessage(hold())}</p>}</Show>
+          <Show when={props.run.commitSha || props.run.traceId}>
+            <dl class="metadata">
+              <Show when={props.run.traceId}>{(trace) => <><dt>Trace ID</dt><dd><code>{trace()}</code></dd></>}</Show>
+              <Show when={props.run.commitSha}>{(sha) => <><dt>Commit SHA</dt><dd><code>{sha()}</code></dd></>}</Show>
+            </dl>
+          </Show>
           <Show when={props.run.implementationSummary}>{(summary) => <p class="implementation-summary">{summary()}</p>}</Show>
+          <Show when={props.run.project}>{(project) =>
+            <Show when={props.run.operatorSessionId}>{(sessionId) =>
+              <ProjectOperatorSession project={project()} sessionId={sessionId()} phase={props.run.phase} turnCount={props.run.operatorTurns?.length} />
+            }</Show>
+          }</Show>
         </div>
       </section>
+      <Show when={props.run.implementationReviewPlan}>{(plan) =>
+        <div class="card report-content">
+          <ImplementationReviewRoster plan={plan()} reviews={props.run.implementationReviews}
+            patchSha256={props.run.patchSha256} finished={isTerminal(props.run.phase)} heading="h2" />
+        </div>
+      }</Show>
       <Show when={props.run.implementationReviews?.length}>
         <section class="card" aria-labelledby="implementation-reviews">
           <div class="card-header"><h2 id="implementation-reviews">Independent reviews</h2></div>
@@ -250,13 +217,24 @@ function ImplementationResult(props: { run: Run; error: string }) {
               <article class="finding">
                 <h3>{profileLabel(review.focus)} · {review.approved ? "Approved" : "Changes requested"}</h3>
                 <p class="implementation-summary">{review.reason}</p>
+                <Show when={review.workflow !== undefined ? review : undefined}>{(assignment) =>
+                  <dl class="metadata">
+                    <dt>Workflow</dt><dd><code>{assignment().workflow}</code></dd>
+                    <dt>Slot</dt><dd><code>{assignment().slot}</code></dd>
+                    <dt>Session ID</dt><dd><a href={sessionLink(props.run.id, assignment().sessionId)}><code>{assignment().sessionId}</code></a></dd>
+                    <dt>Patch SHA-256</dt><dd><code>{assignment().patchSha256}</code></dd>
+                  </dl>
+                }</Show>
               </article>
             }</For>
           </div>
         </section>
       </Show>
       <Show when={props.run.implementationVerification?.requiredChecks.length ? props.run.implementationVerification : undefined}>
-        {(verification) => <VerificationResults verification={verification()} finished={isTerminal(props.run.phase)} />}
+        {(verification) => <section class="card" aria-labelledby="implementation-verification">
+          <div class="card-header"><h2 id="implementation-verification">Required verification</h2></div>
+          <VerificationResults verification={verification()} finished={isTerminal(props.run.phase)} heading="h3" />
+        </section>}
       </Show>
       <Show when={props.run.resultDiff}>{(patch) =>
         <section class="card" aria-labelledby="implementation-diff">
@@ -272,7 +250,7 @@ function ImplementationResult(props: { run: Run; error: string }) {
 
 function AnswerQuestion(props: {
   question: NonNullable<Run["question"]>;
-  onAnswer: (answer: string) => Promise<void>;
+  onAnswer?: (answer: string) => Promise<void>;
 }) {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -281,30 +259,32 @@ function AnswerQuestion(props: {
       <h2 id="pending-question">Waiting for your answer</h2>
       <p>{props.question.question}</p>
       <p>{props.question.reason}</p>
-      <form onSubmit={async (event) => {
-        event.preventDefault();
-        if (pending()) return;
-        const answer = new FormData(event.currentTarget).get("answer");
-        if (typeof answer !== "string" || !answer.trim()) return;
-        setPending(true);
-        setError("");
-        try {
-          await props.onAnswer(answer);
-        } catch (failure) {
-          setError(errorMessage(failure, "Could not submit answer."));
-        } finally {
-          setPending(false);
-        }
-      }}>
-        <label class="field">
-          <span>Your answer</span>
-          <textarea class="input" name="answer" rows={3} required maxLength={16_384} />
-        </label>
-        <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-        <div class="form-footer">
-          <button type="submit" disabled={pending()}>{pending() ? "Sending…" : "Send answer"}</button>
-        </div>
-      </form>
+      <Show when={props.onAnswer} fallback={<p>Answer this question in Central.</p>}>{(onAnswer) => (
+        <form onSubmit={async (event) => {
+          event.preventDefault();
+          if (pending()) return;
+          const answer = new FormData(event.currentTarget).get("answer");
+          if (typeof answer !== "string" || !answer.trim()) return;
+          setPending(true);
+          setError("");
+          try {
+            await onAnswer()(answer);
+          } catch (failure) {
+            setError(errorMessage(failure, "Could not submit answer."));
+          } finally {
+            setPending(false);
+          }
+        }}>
+          <label class="field">
+            <span>Your answer</span>
+            <textarea class="input" name="answer" rows={3} required maxLength={16_384} />
+          </label>
+          <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+          <div class="form-footer">
+            <button type="submit" disabled={pending()}>{pending() ? "Sending…" : "Send answer"}</button>
+          </div>
+        </form>
+      )}</Show>
     </section>
   );
 }
@@ -335,7 +315,8 @@ export function ReviewRun(props: {
       <Show when={props.run?.phase === "waiting" && props.run.question}>{(question) =>
         <Show when={question().id} keyed>
           {(questionId) => <AnswerQuestion question={question()}
-            onAnswer={(answer) => props.run ? props.onAnswer(props.run.id, questionId, answer) : Promise.resolve()} />}
+            onAnswer={props.run?.answerViaCentral ? undefined :
+              (answer) => props.run ? props.onAnswer(props.run.id, questionId, answer) : Promise.resolve()} />}
         </Show>
       }</Show>
       <Show when={props.run} fallback={

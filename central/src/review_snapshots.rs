@@ -10,11 +10,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pika_pi_queue::{LeaseKey, Queue};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgExecutor};
 
 use crate::{ApiError, Central, Reply, check_identifier, check_lease};
 
-const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,8 +131,40 @@ impl Manifest {
     }
 }
 
-pub async fn require_snapshot(
-    pool: &PgPool,
+pub(crate) struct ValidatedSnapshot<'a> {
+    sha256: &'a str,
+    content: &'a [u8],
+    revision: String,
+}
+
+impl<'a> ValidatedSnapshot<'a> {
+    pub(crate) fn new(sha256: &'a str, content: &'a [u8]) -> Result<Self, ApiError> {
+        check_digest(sha256)?;
+        if content.len() > MAX_SNAPSHOT_BYTES {
+            return Err(ApiError::Invalid("review snapshot exceeds 32 MiB"));
+        }
+        if hex::encode(Sha256::digest(content)) != sha256 {
+            return Err(ApiError::Invalid(
+                "review snapshot does not match its SHA-256",
+            ));
+        }
+        let manifest: Manifest = serde_json::from_slice(content)
+            .map_err(|_| ApiError::Invalid("invalid review snapshot manifest"))?;
+        manifest.validate()?;
+        Ok(Self {
+            sha256,
+            content,
+            revision: manifest.revision,
+        })
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
+pub(crate) async fn require_snapshot(
+    executor: impl PgExecutor<'_>,
     project: &str,
     revision: &str,
     sha256: &str,
@@ -144,12 +176,48 @@ pub async fn require_snapshot(
     .bind(project)
     .bind(sha256)
     .bind(revision)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await?;
     if !exists {
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+pub(crate) async fn store(
+    connection: &mut PgConnection,
+    project: &str,
+    snapshot: &ValidatedSnapshot<'_>,
+) -> Result<bool, ApiError> {
+    let inserted = sqlx::query(
+        "INSERT INTO pika_review_snapshots (project, sha256, revision, content) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (project, sha256) DO NOTHING",
+    )
+    .bind(project)
+    .bind(snapshot.sha256)
+    .bind(snapshot.revision())
+    .bind(snapshot.content)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected()
+        == 1;
+    if inserted {
+        return Ok(true);
+    }
+
+    let same = sqlx::query_scalar::<_, bool>(
+        "SELECT revision = $3 AND content = $4 FROM pika_review_snapshots WHERE project = $1 AND sha256 = $2",
+    )
+    .bind(project)
+    .bind(snapshot.sha256)
+    .bind(snapshot.revision())
+    .bind(snapshot.content)
+    .fetch_one(connection)
+    .await?;
+    if !same {
+        return Err(ApiError::Conflict);
+    }
+    Ok(false)
 }
 
 async fn upload<Q: Queue>(
@@ -164,48 +232,15 @@ async fn upload<Q: Queue>(
         Ok(content) => content,
         Err(rejection) => return Ok(rejection.into_response()),
     };
-    if hex::encode(Sha256::digest(&content)) != sha256 {
-        return Err(ApiError::Invalid(
-            "review snapshot does not match its SHA-256",
-        ));
+    let snapshot = ValidatedSnapshot::new(&sha256, &content)?;
+    let mut connection = central.reviews.pool().acquire().await?;
+    let inserted = store(&mut connection, &project, &snapshot).await?;
+    Ok(if inserted {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
     }
-    let revision = {
-        let manifest: Manifest = serde_json::from_slice(&content)
-            .map_err(|_| ApiError::Invalid("invalid review snapshot manifest"))?;
-        manifest.validate()?;
-        manifest.revision
-    };
-
-    let pool = central.reviews.pool();
-    let inserted = sqlx::query(
-        "INSERT INTO pika_review_snapshots (project, sha256, revision, content) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (project, sha256) DO NOTHING",
-    )
-    .bind(&project)
-    .bind(&sha256)
-    .bind(&revision)
-    .bind(content.as_ref())
-    .execute(pool)
-    .await?
-    .rows_affected()
-        == 1;
-    if inserted {
-        return Ok(StatusCode::CREATED.into_response());
-    }
-
-    let same = sqlx::query_scalar::<_, bool>(
-        "SELECT revision = $3 AND content = $4 FROM pika_review_snapshots WHERE project = $1 AND sha256 = $2",
-    )
-    .bind(&project)
-    .bind(&sha256)
-    .bind(&revision)
-    .bind(content.as_ref())
-    .fetch_one(pool)
-    .await?;
-    if !same {
-        return Err(ApiError::Conflict);
-    }
-    Ok(StatusCode::OK.into_response())
+    .into_response())
 }
 
 async fn download<Q: Queue>(

@@ -1,19 +1,58 @@
-use pika_pi_queue::{AttemptState, JobSnapshot, Queue, QueueError};
+use pika_pi_queue::{AttemptState, JobSnapshot, LeaseKey, Queue, QueueError};
 use serde_json::{Value, json};
 
-use super::{PlanProtocol, Request, STAGES, child_id, delegation_span, valid_span};
+use super::{
+    Request, Schedule, TraceParent, child_id, delegation_span, valid_span, workflow_trace_id,
+};
+use crate::budget::ModelCall;
 use crate::telemetry::{Span, span_id};
+
+fn review_stage<'a>(run: &str, job: &str, schedule: &'a Schedule) -> Option<(&'a str, &'a str)> {
+    let stage = schedule
+        .stages()
+        .find(|stage| child_id(run, stage) == job)?;
+    let role = match stage {
+        "plan" | "synthesis" => "orchestrator",
+        worker => schedule.agent(worker),
+    };
+    Some((stage, role))
+}
+
+pub(super) fn model_call(
+    project: &str,
+    call: &ModelCall,
+    key: &LeaseKey,
+    schedule: &Schedule,
+    upstream: Option<&TraceParent>,
+) -> Option<Value> {
+    if key.generation <= 0 || upstream.is_some_and(|parent| parent.flags & 1 == 0) {
+        return None;
+    }
+    let (stage, role) = review_stage(&call.run, &key.job, schedule)?;
+    let trace = workflow_trace_id(&call.run, upstream);
+    let parent = span_id(&trace, &format!("{}.attempt", key.job), key.generation);
+    Some(call.span(
+        project,
+        &trace,
+        &parent,
+        &[
+            ("pika.workflow.kind", "review"),
+            ("pika.stage", stage),
+            ("pika.agent.role", role),
+        ],
+    ))
+}
 
 pub(super) async fn review<Q: Queue>(
     queue: &Q,
     request: &Request,
-    protocol: PlanProtocol,
+    schedule: &Schedule,
     phase: &str,
     created: i64,
     finished: i64,
 ) -> Result<Value, QueueError> {
     let mut stages = Vec::new();
-    for stage in STAGES {
+    for stage in schedule.stages() {
         if let Some(job) = queue.inspect(&child_id(&request.id, stage)).await? {
             stages.push((stage, job));
         }
@@ -33,7 +72,10 @@ pub(super) async fn review<Q: Queue>(
             end: finished as f64,
             outcome: phase,
         }
-        .encode(&[("pika.run.id", &request.id)]),
+        .encode(&[
+            ("pika.run.id", &request.id),
+            ("pika.workflow.kind", "review"),
+        ]),
     ];
 
     let planner = stages
@@ -43,8 +85,8 @@ pub(super) async fn review<Q: Queue>(
         .filter(|output| timing(&output["span"]).is_some());
     for (stage, job) in &stages {
         let parent = planner
-            .filter(|_| matches!(*stage, "correctness" | "tests"))
-            .and_then(|plan| delegation_span(plan, protocol, stage))
+            .filter(|_| !matches!(*stage, "plan" | "synthesis"))
+            .and_then(|plan| delegation_span(plan, schedule.plan_protocol, stage))
             .filter(|span| timing(span).is_some())
             .and_then(|span| span["spanId"].as_str())
             .or_else(|| {
@@ -76,6 +118,7 @@ fn record_stage(
     finished: i64,
 ) {
     let tags = [
+        ("pika.workflow.kind", "review"),
         ("pika.stage", stage),
         ("pika.agent.role", job.job.profile.as_str()),
     ];
@@ -120,6 +163,13 @@ fn record_stage(
             .encode(&tags),
         );
         let attempt_id = span_id(trace, &attempt_name, generation);
+        let attempt_kind = match job.attempts[..index].last() {
+            Some(previous) if previous.state == AttemptState::Blocked => "budget_resume",
+            Some(_) => "retry",
+            None => "initial",
+        };
+        let mut attempt_tags = tags.to_vec();
+        attempt_tags.push(("pika.attempt.kind", attempt_kind));
         spans.push(
             Span {
                 trace,
@@ -130,7 +180,7 @@ fn record_stage(
                 end: attempt_end as f64,
                 outcome: state,
             }
-            .encode(&tags),
+            .encode(&attempt_tags),
         );
         if let Some(output) = &attempt.output {
             record_device(spans, trace, &attempt_id, &tags, output);
@@ -331,5 +381,192 @@ fn record_pi(
             }
             .encode(&tool_tags),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::{ModelCallOutcome, ModelCallTiming, Units};
+    use pika_pi_queue::{Attempt, Job, JobState};
+
+    #[test]
+    fn device_phase_boundaries_survive_json_parsing() {
+        let output = serde_json::from_str(
+            r#"{"deviceTimings":{
+            "verify":{"startedAtMs":1796128205988.8843,"durationMs":0.028076171875},
+            "prepare":{"startedAtMs":1796128205988.9124,"durationMs":0.236328125}
+        }}"#,
+        )
+        .unwrap();
+        let mut spans = Vec::new();
+        record_device(&mut spans, &"a".repeat(32), &"b".repeat(16), &[], &output);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0]["endTimeUnixNano"], spans[1]["startTimeUnixNano"]);
+    }
+
+    #[test]
+    fn attributes_only_exact_review_children_to_the_persisted_roles() {
+        let schedule: Schedule = serde_json::from_value(json!({
+            "workers": ["custom-slot"],
+            "agents": {"custom-slot":"correctness"},
+            "concurrency": 1,
+        }))
+        .unwrap();
+        assert_eq!(
+            review_stage("my-run", &child_id("my-run", "plan"), &schedule),
+            Some(("plan", "orchestrator"))
+        );
+        assert_eq!(
+            review_stage("my-run", &child_id("my-run", "custom-slot"), &schedule),
+            Some(("custom-slot", "correctness"))
+        );
+        assert_eq!(
+            review_stage("my-run", &child_id("my-run", "tests"), &schedule),
+            None
+        );
+        assert_eq!(
+            review_stage("my-run", &child_id("another-run", "custom-slot"), &schedule),
+            None
+        );
+        assert_eq!(review_stage("my-run", "standalone", &schedule), None);
+    }
+
+    #[test]
+    fn model_call_uses_the_device_attempt_parent_and_reports_observed_values() {
+        let schedule = Schedule::default();
+        let mut call = ModelCall {
+            request_id: "request".into(),
+            run: "run".into(),
+            provider: "fixture-provider".into(),
+            model: "fixture-model".into(),
+            usage: Some(Units {
+                input: 7,
+                output: 3,
+                cache_read: 2,
+                cache_write: 1,
+            }),
+            timing: ModelCallTiming {
+                started_at_ms: 1_000.0,
+                duration_ms: 30.0,
+                outcome: ModelCallOutcome::Cancelled,
+                first_output_ms: Some(15.0),
+                last_output_ms: None,
+            },
+        };
+        let key = LeaseKey {
+            job: child_id(&call.run, "tests"),
+            generation: 3,
+            device: "device".into(),
+            worker: "worker".into(),
+        };
+        let mut upstream = TraceParent {
+            trace: "a".repeat(32),
+            parent: "b".repeat(16),
+            flags: 0,
+        };
+        assert!(model_call("project", &call, &key, &schedule, Some(&upstream)).is_none());
+        upstream.flags = 1;
+        let span = model_call("project", &call, &key, &schedule, Some(&upstream)).unwrap();
+        let attribute = |name: &str| {
+            span["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|attribute| attribute["key"] == name)
+                .map(|attribute| &attribute["value"])
+                .unwrap()
+        };
+        assert_eq!(span["name"], "gen_ai.chat");
+        assert_eq!(span["kind"], 3);
+        assert_eq!(span["status"]["code"], 2);
+        assert_eq!(span["traceId"], upstream.trace);
+        assert_eq!(
+            span["parentSpanId"],
+            span_id(&upstream.trace, &format!("{}.attempt", key.job), 3)
+        );
+        assert_eq!(span["endTimeUnixNano"], "1030000000");
+        assert_eq!(attribute("pika.agent.role")["stringValue"], "tests");
+        assert_eq!(attribute("gen_ai.usage.input_tokens")["intValue"], "10");
+        assert_eq!(
+            attribute("pika.model.time_to_first_output")["doubleValue"],
+            0.015
+        );
+
+        call.usage = None;
+        call.timing.first_output_ms = None;
+        let unknown = model_call("project", &call, &key, &schedule, Some(&upstream)).unwrap();
+        assert_eq!(span["spanId"], unknown["spanId"]);
+        assert!(!unknown.to_string().contains("gen_ai.usage."));
+        assert!(
+            !unknown
+                .to_string()
+                .contains("pika.model.time_to_first_output")
+        );
+    }
+
+    #[test]
+    fn labels_budget_resume_separately_from_failed_lease_retry() {
+        let attempts = [
+            AttemptState::Blocked,
+            AttemptState::Expired,
+            AttemptState::Succeeded,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, state)| Attempt {
+            key: LeaseKey {
+                job: "job".into(),
+                generation: index as i32 + 1,
+                device: "device".into(),
+                worker: "worker".into(),
+            },
+            state,
+            output: None,
+            started_at_ms: 1000 + index as i64 * 100,
+            expires_at_ms: 1080 + index as i64 * 100,
+            finished_at_ms: Some(1080 + index as i64 * 100),
+            resumed_at_ms: (state == AttemptState::Blocked).then_some(1090),
+            cleanup_confirmed_at_ms: None,
+        })
+        .collect();
+        let job = JobSnapshot {
+            job: Job {
+                id: "job".into(),
+                project: "project".into(),
+                profile: "correctness".into(),
+                required_capabilities: Vec::new(),
+                input: Value::Null,
+                max_attempts: 3,
+            },
+            state: JobState::Succeeded,
+            attempts,
+            submitted_at_ms: 990,
+        };
+        let mut spans = Vec::new();
+        record_stage(
+            &mut spans,
+            &"a".repeat(32),
+            &"b".repeat(16),
+            "custom-slot",
+            &job,
+            None,
+            1300,
+        );
+        let kinds = spans
+            .iter()
+            .filter(|span| span["name"] == "pika.device.attempt")
+            .map(|span| {
+                span["attributes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|attribute| attribute["key"] == "pika.attempt.kind")
+                    .unwrap()["value"]["stringValue"]
+                    .as_str()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, ["initial", "budget_resume", "retry"]);
     }
 }

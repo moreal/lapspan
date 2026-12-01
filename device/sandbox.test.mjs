@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { createSandbox, loadProfiles } from "./sandbox.mjs";
+import { work } from "./daemon.mjs";
+import { createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
 
 const runFile = promisify(execFile);
 const defaultExecutable = process.execPath;
@@ -43,6 +44,116 @@ test("profiles without resource limits retain their existing configuration shape
   assert.deepEqual(profile, {
     argv: [defaultExecutable], timeoutMs: 120_000, runtimeDirs: [], runtimeFiles: [], modelBroker: false, deviceTimings: false,
   });
+  await writeFile(path, JSON.stringify({ review: { argv: [defaultExecutable], capabilities: [] } }));
+  assert.deepEqual((await loadProfiles(path, "darwin")).get("review"), profile);
+});
+
+test("Device profiles accept unique bounded toolchain labels and reserve room for built-ins", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  for (const capabilities of [null, "toolchain.rust", ["toolchain"], ["model.broker"], ["toolchain.Rust"],
+    ["toolchain.rust..nightly"], ["toolchain.-rust"], ["toolchain.rust\n"], ["toolchain." + "a".repeat(55)],
+    ["toolchain.rust", "toolchain.rust"], Array.from({ length: 31 }, (_, i) => `toolchain.${i}`),
+  ]) {
+    await writeFile(path, JSON.stringify({ review: { argv: [defaultExecutable], modelBroker: true, capabilities } }));
+    await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile capabilities: review/);
+  }
+  const capabilities = ["toolchain.rust-nightly.2026_12", "toolchain." + "a".repeat(54),
+    ...Array.from({ length: 28 }, (_, i) => `toolchain.${i}`)];
+  await writeFile(path, JSON.stringify({ review: { argv: [defaultExecutable], modelBroker: true, capabilities } }));
+  const profile = (await loadProfiles(path, "darwin")).get("review");
+  assert.deepEqual(profile.capabilities, capabilities);
+  assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "model.broker", ...capabilities]);
+  assert.deepEqual(profileCapabilities({ resources: { cpuPercent: 100, memoryBytes: 1024, maxProcesses: 32 } }, "linux"),
+    ["sandbox.bubblewrap", "limit.cpu", "limit.memory", "limit.processes"]);
+});
+
+test("runtime checkpoint profiles opt in without sharing the model broker pipe", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  const argv = [defaultExecutable];
+  for (const overrides of [{ runtimeCheckpoint: 1 }, { runtimeCheckpoint: true, modelBroker: true }]) {
+    await writeFile(path, JSON.stringify({ review: { argv, ...overrides } }));
+    await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: review/);
+  }
+  await writeFile(path, JSON.stringify({ review: { argv, runtimeCheckpoint: true } }));
+  const profile = (await loadProfiles(path, "darwin")).get("review");
+  assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "runtime.checkpoint"]);
+});
+
+test("Device rejects profile commands that cannot be executed", async (context) => {
+  const root = await temporary(context);
+  const config = join(root, "profiles.json");
+  const program = join(root, "program");
+  await writeFile(program, "fixture", { mode: 0o600 });
+  await writeFile(config, JSON.stringify({ review: { argv: [program], capabilities: ["toolchain.rust"] } }));
+  await assert.rejects(loadProfiles(config, "darwin"), { code: "EACCES" });
+  await writeFile(config, JSON.stringify({ review: { argv: [root] } }));
+  await assert.rejects(loadProfiles(config, "darwin"), /profile executable must be a file/);
+});
+
+test("Device claims advertise per-profile capabilities and reject an assignment mismatched to its profile", async (context) => {
+  const device = "device-fixture";
+  const worker = "worker-1";
+  const key = { job: "job-fixture", generation: 1, device, worker };
+  const config = { device, capacity: 1, url: new URL("https://fixture.invalid") };
+  const review = { modelBroker: false, capabilities: ["toolchain.rust"] };
+  const basic = { modelBroker: false };
+  const resumable = { modelBroker: false, runtimeCheckpoint: true };
+  let profileName;
+  let required;
+  let shutdown;
+  let calls;
+  let cleanups;
+  let executed;
+  const result = { state: "succeeded", output: {} };
+  const execute = async (profile, _input, _signal, _model, confirmCleanup, _fetchSource, checkpoint) => {
+    executed.push([profile, checkpoint?.generation]);
+    confirmCleanup();
+    return result;
+  };
+  const profiles = { basic, review, resumable };
+  const sandboxes = new Map(Object.entries(profiles).map(([name, profile]) =>
+    [name, { profile, capabilities: profileCapabilities(profile, "linux"), execute }]));
+  context.mock.method(globalThis, "fetch", (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    calls.push({ route, body: JSON.parse(init.body) });
+    if (route === "claim") return Response.json({ key, lease_for_ms: 30_000,
+      job: { id: key.job, project: "pika", profile: profileName, required_capabilities: required } });
+    shutdown.abort();
+    return new Response(null, { status: 204 });
+  });
+
+  for (const [name, capabilities, eligible, generation] of [
+    ["basic", undefined, true], ["basic", [], true], ["basic", ["sandbox.bubblewrap"], true],
+    ["basic", ["toolchain.rust"], false], ["basic", ["sandbox.bubblewrap", "sandbox.bubblewrap"], false],
+    ["basic", null, false], ["basic", ["runtime.checkpoint"], false],
+    ["resumable", undefined, true], ["resumable", ["runtime.checkpoint"], true, 1],
+  ]) {
+    profileName = name;
+    required = capabilities;
+    shutdown = new AbortController();
+    calls = [];
+    cleanups = [];
+    executed = [];
+    const run = work(config, worker, sandboxes, "fixture-token", undefined, async (key) => { cleanups.push(key); },
+      AbortSignal.any([shutdown.signal, AbortSignal.timeout(1_000)]));
+    if (eligible) {
+      await run;
+      assert.deepEqual(executed, [[profiles[name], generation]]);
+      assert.deepEqual(calls.slice(1), [{ route: "complete", body: { key, result } }]);
+    } else {
+      await assert.rejects(run, /unsupported profile capabilities/);
+      assert.deepEqual(executed, []);
+      assert.equal(calls.length, 1);
+    }
+    assert.deepEqual(cleanups, [key]);
+    assert.deepEqual(calls[0], { route: "claim", body: {
+      worker, profiles: ["basic", "review", "resumable"], capacity: 1,
+      profile_capabilities: {
+        basic: ["sandbox.bubblewrap"], review: ["sandbox.bubblewrap", "toolchain.rust"],
+        resumable: ["sandbox.bubblewrap", "runtime.checkpoint"],
+      },
+    } });
+  }
 });
 
 test("valid Linux resource profiles are parsed and keep the exact limits", { skip: !nixClosure }, async (context) => {
@@ -63,6 +174,8 @@ test("invalid bounded profiles stop the Device before it saves an identity or en
   const profiles = join(directory, "profiles.json");
   await writeFile(profiles, JSON.stringify({ review: { argv: [defaultExecutable], resources: {} } }));
   const daemon = fileURLToPath(new URL("./daemon.mjs", import.meta.url));
+  const alias = join(directory, "device-daemon.mjs");
+  await symlink(daemon, alias);
   const env = {
     ...process.env,
     PIKA_CENTRAL_URL: "https://device-startup.invalid",
@@ -71,11 +184,13 @@ test("invalid bounded profiles stop the Device before it saves an identity or en
     STATE_DIRECTORY: state,
     PIKA_DEVICE_PROFILES_FILE: profiles,
   };
-  await assert.rejects(runFile(process.execPath, [daemon], { env, timeout: 5_000 }), (error) => {
-    assert.equal(error.code, 1);
-    assert.match(error.stderr, /Device profile resources(?:: review| require Linux cgroup v2: review)/);
-    return true;
-  });
+  for (const executable of [daemon, alias]) {
+    await assert.rejects(runFile(process.execPath, [executable], { env, timeout: 5_000 }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /Device profile resources(?:: review| require Linux cgroup v2: review)/);
+      return true;
+    });
+  }
   await assert.rejects(readFile(join(state, "identity.json")), { code: "ENOENT" });
   await assert.rejects(readFile(join(state, "enrolled")), { code: "ENOENT" });
 });

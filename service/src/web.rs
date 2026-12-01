@@ -3,9 +3,7 @@ mod tasks;
 
 use super::Cancellation;
 use super::storage::Store;
-use super::{
-    Outcome, ReviewSubmission, Runtime, advance, checked_json, command, string, submit, valid_id,
-};
+use super::{Outcome, ReviewSubmission, Runtime, advance, checked_json, string, submit, valid_id};
 use crate::unix_ms;
 use axum::body::{Bytes, to_bytes};
 use axum::extract::{Path as RoutePath, Request, State};
@@ -19,12 +17,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex as SyncMutex, mpsc};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
 const MAX_REQUEST: usize = 1024 * 1024;
+const PROJECT_INSTANCE_HEADER: &str = "x-pika-project-instance";
 type ResponseError = (u16, &'static str);
 
 struct App {
@@ -38,6 +36,7 @@ struct App {
     profiles: Value,
     host: String,
     active_run: SyncMutex<Option<(String, Arc<Cancellation>)>>,
+    snapshot_exports: SyncMutex<BTreeMap<String, Arc<Cancellation>>>,
 }
 
 impl App {
@@ -94,6 +93,19 @@ impl App {
                 ) {
                     continue;
                 }
+                if let Some(super::implementation::BudgetHold(required)) = error.downcast_ref() {
+                    current["phase"] = json!("waiting");
+                    current["budgetHold"] = json!({
+                        "id":self.database.new_id()?,
+                        "requiredNanoUsd":required.to_string()
+                    });
+                    if let Err(error) = self.database.save_run(id, &phase, &current) {
+                        if self.database.load_run(id)?["phase"] != "cancelled" {
+                            return Err(error);
+                        }
+                    }
+                    continue;
+                }
                 current["phase"] = json!("failed");
                 current["finishedAtMs"] = json!(unix_ms()?);
                 let message = if current["kind"] == "implementation" {
@@ -121,6 +133,10 @@ impl App {
                             .to_owned()
                     } else if let Some(message) = verification_failure {
                         message.to_owned()
+                    } else if let Some(limit) =
+                        error.downcast_ref::<super::implementation::AgentLimitError>()
+                    {
+                        limit.to_string()
                     } else {
                         format!("Implementation stopped during {phase}. See service output.")
                     }
@@ -285,7 +301,11 @@ impl App {
         Ok(issue)
     }
 
-    fn create_implementation(&self, body: &[u8]) -> Outcome<Value> {
+    fn create_implementation(
+        &self,
+        body: &[u8],
+        parent: Option<&tasks::TraceParent>,
+    ) -> Outcome<Value> {
         let input: Value = serde_json::from_slice(body)?;
         let issue_id = string(&input, "issueId")?;
         let prompt = string(&input, "prompt")?;
@@ -308,15 +328,22 @@ impl App {
         if request_id.is_some()
             && let Some(run) = self.database.run(&id)?
         {
-            return matching_implementation(run, &issue_id, &prompt);
+            return matching_implementation(run, &self.project, &issue_id, &prompt);
         }
         let requirements = self
             .issue_requirements(&issue_id)?
             .ok_or("Issue not found.")?;
-        let run = self.implementation_run(&id, Some(&issue_id), &prompt, requirements)?;
+        let mut run =
+            self.implementation_run(&id, Some(&issue_id), &prompt, requirements, false)?;
+        tasks::set_trace(self, &mut run, parent)?;
         if !self.database.insert_run(&id, &run)? {
             if request_id.is_some() {
-                return matching_implementation(self.database.load_run(&id)?, &issue_id, &prompt);
+                return matching_implementation(
+                    self.database.load_run(&id)?,
+                    &self.project,
+                    &issue_id,
+                    &prompt,
+                );
             }
             return Err("Implementation run ID already exists.".into());
         }
@@ -337,13 +364,25 @@ impl App {
         issue_id: Option<&str>,
         prompt: &str,
         requirements: Value,
+        central: bool,
     ) -> Outcome<Value> {
-        let (revision, project_key, target_ref) = super::implementation::baseline()?;
-        let mut run = json!({"id":id,"kind":"implementation","issueId":issue_id,"revision":revision,"projectKey":project_key,"targetRef":target_ref,
-            "patchSha256":"","prompt":prompt,"phase":"queued","requirements":requirements,"submittedAtMs":unix_ms()?});
+        let (revision, project_key, target_ref) = super::implementation::baseline(central)?;
+        let operator_session_id = self.operator_session_id(&project_key)?;
+        let mut run = json!({"id":id,"kind":"implementation","project":self.project,"issueId":issue_id,
+            "revision":revision,"projectKey":project_key,"targetRef":target_ref,
+            "operatorSessionId":operator_session_id,"patchSha256":"","prompt":prompt,"phase":"queued",
+            "requirements":requirements,"submittedAtMs":unix_ms()?});
         run["implementationVerification"] =
             super::implementation::verification::Policy::configured()?.initial();
         Ok(run)
+    }
+
+    fn operator_session_id(&self, project_key: &str) -> Outcome<String> {
+        let key = format!(
+            "pika-project-operator\n{}\n{project_key}\n{}",
+            self.project, self.instance_id
+        );
+        Ok(format!("operator-{}", super::implementation::digest(&key)))
     }
 
     fn create(&self, body: &[u8]) -> Outcome<Value> {
@@ -367,13 +406,7 @@ impl App {
                     .into(),
             );
         }
-        let mut hashing = Command::new("/usr/bin/shasum");
-        hashing.args(["-a", "256"]);
-        let digest = command(hashing, patch.as_bytes())?;
-        let digest = digest
-            .split_whitespace()
-            .next()
-            .ok_or("missing patch digest")?;
+        let digest = super::implementation::digest(&patch);
         let id = self.database.new_id()?;
         let id = id.as_str();
         let issue_id = match input.get("issueId") {
@@ -411,7 +444,7 @@ impl App {
                 issue_id,
                 project: Some(&self.project),
                 revision: &revision,
-                digest,
+                digest: &digest,
                 prompt: &prompt,
                 requirements: requirements.as_ref(),
             },
@@ -554,8 +587,17 @@ impl App {
     }
 }
 
-fn matching_implementation(run: Value, issue_id: &str, prompt: &str) -> Outcome<Value> {
-    if run["kind"] != "implementation" || run["issueId"] != issue_id || run["prompt"] != prompt {
+fn matching_implementation(
+    run: Value,
+    project: &str,
+    issue_id: &str,
+    prompt: &str,
+) -> Outcome<Value> {
+    if run["kind"] != "implementation"
+        || !tasks::in_project(&run, project)
+        || run["issueId"] != issue_id
+        || run["prompt"] != prompt
+    {
         return Err("Request ID already belongs to a different implementation request.".into());
     }
     Ok(run)
@@ -680,12 +722,18 @@ impl Web {
         handler: impl FnOnce(&Self) -> Response + Send + 'static,
     ) -> Response {
         let request = self.requests.clone().lock_owned().await;
-        match tokio::task::spawn_blocking(move || {
+        self.nonexclusive_blocking(move |web| {
             let _request = request;
-            handler(&self)
+            handler(web)
         })
         .await
-        {
+    }
+
+    async fn nonexclusive_blocking(
+        self: Arc<Self>,
+        handler: impl FnOnce(&Self) -> Response + Send + 'static,
+    ) -> Response {
+        match tokio::task::spawn_blocking(move || handler(&self)).await {
             Ok(response) => response,
             Err(error) => {
                 eprintln!("request: {error}");
@@ -711,8 +759,19 @@ async fn submit_request(
     Extension(submission): Extension<Submission>,
     request: Request,
 ) -> Response {
+    let parent = match submission {
+        Submission::Task | Submission::Implementation => tasks::trace_parent(request.headers()),
+        _ => None,
+    };
+    let fenced = request.headers().contains_key(PROJECT_INSTANCE_HEADER);
+    let token = tasks::resume_token(request.headers()).map(str::to_owned);
     match json_request_body(request).await {
-        Ok(body) => web.blocking(move |web| submission.respond(web, body)).await,
+        Ok(body) => {
+            web.blocking(move |web| {
+                submission.respond(web, body, parent.as_ref(), fenced, token.as_deref())
+            })
+            .await
+        }
         Err((status, error)) => error_response(status, error),
     }
 }
@@ -739,12 +798,19 @@ async fn json_request_body(request: Request) -> Result<Bytes, ResponseError> {
 }
 
 impl Submission {
-    fn respond(self, web: &Web, body: Bytes) -> Response {
+    fn respond(
+        self,
+        web: &Web,
+        body: Bytes,
+        parent: Option<&tasks::TraceParent>,
+        fenced: bool,
+        token: Option<&str>,
+    ) -> Response {
         let app = &web.app;
         let (status, result) = match self {
             Self::Run => (202, app.create(&body)),
-            Self::Implementation => (202, app.create_implementation(&body)),
-            Self::Task => return tasks::submit(web, &body),
+            Self::Implementation => (202, app.create_implementation(&body, parent)),
+            Self::Task => return tasks::submit(web, &body, parent, fenced, token),
             Self::Issue => (201, app.create_issue(&body)),
             Self::Preview => (200, app.preview_issue(&body)),
             Self::Refinement | Self::Requirements => (
@@ -793,7 +859,7 @@ fn run_response(web: &Web, status: u16, run: Value, task: bool) -> Response {
     if task {
         tasks::run_response(status, run, &web.app.project)
     } else {
-        json_response(status, run)
+        tasks::public_run_response(status, run)
     }
 }
 
@@ -817,6 +883,8 @@ async fn answer_run(
     request: Request,
 ) -> Response {
     let task = task.is_some();
+    let fenced = request.headers().contains_key(PROJECT_INSTANCE_HEADER);
+    let token = tasks::resume_token(request.headers()).map(str::to_owned);
     if !valid_id(&id) {
         return error_response(404, "Run not found.");
     }
@@ -844,8 +912,17 @@ async fn answer_run(
         _ => return error_response(400, "Expected a question ID and an answer up to 16 KiB."),
     };
     web.blocking(move |web| {
-        if let Err((status, error)) = stored_run(web, &id) {
-            return error_response(status, error);
+        let run = match stored_run(web, &id) {
+            Ok(run) => run,
+            Err((status, error)) => return error_response(status, error),
+        };
+        if tasks::is_central_task(&id, &run) {
+            if !fenced {
+                return error_response(409, "Answer this task through Central.");
+            }
+            if let Err((status, error)) = tasks::verify_resume_token(&run, token.as_deref()) {
+                return error_response(status, error);
+            }
         }
         match web
             .app
@@ -898,7 +975,21 @@ async fn cancel_run(
             return error_response(status, error);
         }
         let result = (|| -> Outcome<Option<Value>> {
-            if let Some(run) = web.app.database.cancel_run(&id, unix_ms()?)? {
+            let cancelled = {
+                let exports = web
+                    .app
+                    .snapshot_exports
+                    .lock()
+                    .map_err(|_| "Snapshot export lock unavailable")?;
+                let cancelled = web.app.database.cancel_run(&id, unix_ms()?)?;
+                if cancelled.is_some()
+                    && let Some(export) = exports.get(&id)
+                {
+                    export.cancel();
+                }
+                cancelled
+            };
+            if let Some(run) = cancelled {
                 let active = web
                     .app
                     .active_run
@@ -989,7 +1080,7 @@ async fn request_policy(State(web): State<Arc<Web>>, request: Request, next: Nex
     let origin = request.headers().get(header::ORIGIN);
     let allowed = host.is_some_and(|host| host == web.app.host.as_str())
         && origin.is_none_or(|origin| origin == format!("http://{}", web.app.host).as_str());
-    let mut instances = request.headers().get_all("x-pika-project-instance").iter();
+    let mut instances = request.headers().get_all(PROJECT_INSTANCE_HEADER).iter();
     let matches_instance = match instances.next() {
         Some(instance) => instance == web.app.instance_id.as_str() && instances.next().is_none(),
         None => !request.uri().path().starts_with("/internal/project-tasks/"),
@@ -1121,6 +1212,7 @@ pub fn serve(
         profiles,
         host: address.to_string(),
         active_run: SyncMutex::new(None),
+        snapshot_exports: SyncMutex::new(BTreeMap::new()),
     });
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
@@ -1128,6 +1220,7 @@ pub fn serve(
         .build()?;
     let listener = std::net::TcpListener::bind(address)?;
     listener.set_nonblocking(true)?;
+    super::implementation::retry_model_settlements(&runtime, &app.state)?;
     let (wake, work) = mpsc::channel();
     let runner = app.clone();
     std::thread::spawn(move || {

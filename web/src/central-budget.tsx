@@ -1,26 +1,18 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
+import { formatNanoUsd } from "./budget";
 import type { BudgetSummary, CentralClient } from "./central-api";
 
 type View = { kind: "project" } | { kind: "review"; id: string; phase: string };
 type Measure = { label: string; value: string; negative?: boolean };
 const numbers = new Intl.NumberFormat("en-US");
-const nanosPerDollar = 1_000_000_000n;
-
-function dollars(nanoUsd: string): string {
-  const amount = BigInt(nanoUsd);
-  const absolute = amount < 0n ? -amount : amount;
-  const whole = numbers.format(absolute / nanosPerDollar);
-  const fraction = (absolute % nanosPerDollar).toString().padStart(9, "0").replace(/0+$/, "").padEnd(2, "0");
-  return `${amount < 0n ? "−" : ""}$${whole}.${fraction}`;
-}
 
 function budgetMeasures(budget: BudgetSummary["budget"]): Measure[] {
   return [
-    { label: "Limit", value: budget.limitNanoUsd === null ? "No limit" : dollars(budget.limitNanoUsd) },
-    { label: "Estimated spent", value: dollars(budget.estimatedSpentNanoUsd) },
-    { label: "Reserved", value: dollars(budget.reservedNanoUsd) },
-    { label: "Available", value: budget.availableNanoUsd === null ? "No limit" : dollars(budget.availableNanoUsd),
+    { label: "Limit", value: budget.limitNanoUsd === null ? "No limit" : formatNanoUsd(budget.limitNanoUsd) },
+    { label: "Estimated spent", value: formatNanoUsd(budget.estimatedSpentNanoUsd) },
+    { label: "Reserved", value: formatNanoUsd(budget.reservedNanoUsd) },
+    { label: "Available", value: budget.availableNanoUsd === null ? "No limit" : formatNanoUsd(budget.availableNanoUsd),
       negative: budget.availableNanoUsd?.startsWith("-") },
   ];
 }
@@ -28,7 +20,7 @@ function budgetMeasures(budget: BudgetSummary["budget"]): Measure[] {
 function usageMeasures(usage: BudgetSummary["usage"]): Measure[] {
   const count = (value: string | number) => numbers.format(BigInt(value));
   return [
-    { label: "Estimated cost", value: dollars(usage.estimatedCostNanoUsd) },
+    { label: "Estimated cost", value: formatNanoUsd(usage.estimatedCostNanoUsd) },
     { label: "Reported requests", value: count(usage.reportedRequests) },
     { label: "Unreported requests", value: count(usage.unknownRequests) },
     { label: "Uncached input tokens", value: count(usage.tokens.input) },

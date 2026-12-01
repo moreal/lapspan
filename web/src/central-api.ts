@@ -1,6 +1,27 @@
-import { detail, record, summary, type ReviewDetail, type ReviewSummary } from "./issue-reviews";
+import {
+  isImplementationReview, isImplementationReviewPlan, isOperatorSessionId, isVerificationEvidence,
+  type ImplementationReview, type ImplementationReviewPlan, type VerificationEvidence, type VerificationReport,
+} from "./api";
+import { isBudgetHold, type BudgetHold } from "./budget";
+import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
+import { detail, isReviewIdentifier, record, summary, type ReviewDetail, type ReviewSummary } from "./issue-reviews";
 
 export interface Project { id: string; name: string }
+interface DeviceWorker {
+  id: string;
+  status: "online" | "stale";
+  active: boolean;
+  lastSeenAtMs: number;
+  profileCapabilities: Record<string, string[]>;
+}
+export interface Device {
+  id: string;
+  status: "online" | "disconnected" | "pending" | "revoked";
+  capacity: number;
+  activeSlots: number;
+  availableSlots: number;
+  workers: DeviceWorker[];
+}
 export interface Issue {
   id: string;
   title: string;
@@ -17,7 +38,10 @@ interface TaskSubmission {
   outcome: string;
 }
 interface ReviewTaskRequest extends TaskSubmission {
-  review: { revision: string; patch: string };
+  review: { revision: string; patch: string; workflow?: string };
+}
+interface ImplementationTaskRequest extends TaskSubmission {
+  inputArtifacts?: InputArtifact[];
 }
 export interface TaskPage<T> { tasks: T[]; nextCursor: string | null }
 
@@ -31,12 +55,47 @@ export interface ImplementationTask {
   state: TaskState;
   outcome: string;
   cancelRequested?: boolean | null;
+  budgetHold?: BudgetHold | null;
 }
 
 interface TaskQuestion { id: string; question: string; reason: string }
-interface TaskVerification {
-  requiredChecks: string[];
-  checks: { id: string; status: string }[];
+const implementationRoles = ["operator", "implementation", "correctness", "tests"] as const;
+const terminalStates = ["succeeded", "failed", "cancelled"] as const;
+const finishedAttemptStates = [...terminalStates, "interrupted"] as const;
+
+interface ImplementationAttempt {
+  role: (typeof implementationRoles)[number];
+  sessionId: string;
+  state: (typeof terminalStates)[number];
+  startedAtMs: number;
+  finishedAtMs: number;
+}
+
+type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "sessionId" | "startedAtMs"> & {
+  slotId: string | null;
+  retryOf: string | null;
+} & (
+  | { state: "running"; finishedAtMs: null }
+  | { state: (typeof finishedAttemptStates)[number]; finishedAtMs: number }
+);
+
+type ImplementationEvent = {
+  cursor: number;
+  createdAtMs: number;
+  phase: string;
+  state: TaskState;
+} & (
+  | { kind: "phase" | "answer_accepted" | "cancellation_requested" }
+  | { kind: "review_progress"; resultsCompleted: number; resultsFailed: number }
+  | { kind: "verification_progress"; verification: VerificationEvidence }
+  | { kind: "implementation_attempt"; attempt: ImplementationAttemptEvent }
+);
+
+const reviewPhases = ["planning", "reviewing", "synthesizing", "cancelling", "completed", "partial", "failed", "cancelled"] as const;
+
+interface RemoteReview {
+  id: string;
+  phase: (typeof reviewPhases)[number];
 }
 
 export interface ImplementationDetail extends ImplementationTask {
@@ -46,9 +105,15 @@ export interface ImplementationDetail extends ImplementationTask {
   answerPending?: boolean | null;
   commitSha?: string | null;
   traceId?: string | null;
+  operatorSessionId?: string | null;
   patchSha256?: string | null;
   resultDiff?: string | null;
-  implementationVerification?: TaskVerification | null;
+  inputArtifacts?: InputArtifactReference[] | null;
+  implementationVerification?: VerificationReport | null;
+  implementationSpans?: ImplementationAttempt[] | null;
+  implementationReviewPlan?: ImplementationReviewPlan | null;
+  implementationReviews?: ImplementationReview[] | null;
+  remoteReview?: RemoteReview | null;
   error?: unknown;
 }
 
@@ -87,15 +152,83 @@ const isIssuePage = (value: unknown): value is IssuePage =>
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
   record(value) && value.kind === "implementation" && typeof value.id === "string" &&
   typeof value.phase === "string" && taskStates.some((state) => state === value.state) &&
-  typeof value.outcome === "string" && (value.cancelRequested == null || typeof value.cancelRequested === "boolean");
+  typeof value.outcome === "string" && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
+  (value.budgetHold == null || (value.state === "waiting" && value.question == null && isBudgetHold(value.budgetHold)));
 
 const isTaskQuestion = (value: unknown): value is TaskQuestion =>
   record(value) && typeof value.id === "string" && typeof value.question === "string" && typeof value.reason === "string";
 
-const isTaskVerification = (value: unknown): value is TaskVerification =>
+const isTaskVerification = (value: unknown): value is VerificationReport =>
   record(value) && Array.isArray(value.requiredChecks) && value.requiredChecks.every((check) => typeof check === "string") &&
-  Array.isArray(value.checks) && value.checks.every((check: unknown) =>
-    record(check) && typeof check.id === "string" && typeof check.status === "string");
+  Array.isArray(value.checks) && value.checks.every(isVerificationEvidence);
+
+const isNatural = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isTimestamp = (value: unknown): value is number =>
+  isNatural(value) && value <= 8_640_000_000_000_000;
+
+const isDeviceWorker = (value: unknown): value is DeviceWorker =>
+  record(value) && typeof value.id === "string" && (value.status === "online" || value.status === "stale") &&
+  typeof value.active === "boolean" && isTimestamp(value.lastSeenAtMs) && record(value.profileCapabilities) &&
+  Object.values(value.profileCapabilities).every((caps) => Array.isArray(caps) && caps.every((cap) => typeof cap === "string"));
+
+const isDevice = (value: unknown): value is Device =>
+  record(value) && typeof value.id === "string" &&
+  ["online", "disconnected", "pending", "revoked"].some((state) => state === value.status) &&
+  isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
+  Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
+
+const isImplementationAttempt = (value: unknown): value is ImplementationAttempt =>
+  record(value) && implementationRoles.some((role) => role === value.role) &&
+  typeof value.sessionId === "string" && terminalStates.some((state) => state === value.state) &&
+  isTimestamp(value.startedAtMs) && isTimestamp(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs;
+
+const isAttemptSessionId = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9-]{1,160}$/.test(value);
+
+const isImplementationAttemptEvent = (value: unknown): value is ImplementationAttemptEvent =>
+  record(value) && implementationRoles.some((role) => role === value.role) &&
+  isAttemptSessionId(value.sessionId) &&
+  (value.slotId === null || typeof value.slotId === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value.slotId)) &&
+  (value.retryOf === null || isAttemptSessionId(value.retryOf) && value.retryOf !== value.sessionId) &&
+  isNatural(value.startedAtMs) &&
+  (value.state === "running" ? value.finishedAtMs === null :
+    finishedAttemptStates.some((state) => state === value.state) &&
+    isNatural(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs);
+
+function parseImplementationEvent(value: unknown): ImplementationEvent {
+  if (!record(value) || !isNatural(value.cursor) || !isTimestamp(value.createdAtMs) ||
+      typeof value.phase !== "string" || (value.kind !== undefined && typeof value.kind !== "string")) {
+    throw new Error("Central returned an unexpected implementation event.");
+  }
+  const state = taskStates.find((state) => state === value.state);
+  if (!state) throw new Error("Central returned an unexpected implementation event state.");
+  const base = { cursor: value.cursor, createdAtMs: value.createdAtMs, phase: value.phase, state };
+  switch (value.kind) {
+    case "implementation_attempt":
+      return { ...base, kind: value.kind, attempt: decode(value.attempt, isImplementationAttemptEvent) };
+    case "review_progress":
+      return {
+        ...base, kind: value.kind,
+        resultsCompleted: decode(value.resultsCompleted, isNatural),
+        resultsFailed: decode(value.resultsFailed, isNatural),
+      };
+    case "verification_progress":
+      return { ...base, kind: value.kind, verification: decode(value.verification, isVerificationEvidence) };
+    case "answer_accepted":
+    case "cancellation_requested":
+      return { ...base, kind: value.kind };
+    default:
+      return { ...base, kind: "phase" };
+  }
+}
+
+export const isImplementationReviewId = (value: unknown): value is string =>
+  typeof value === "string" && /^implementation-review-[a-f0-9]{32}$/.test(value);
+
+const isRemoteReview = (value: unknown): value is RemoteReview =>
+  record(value) && isImplementationReviewId(value.id) && reviewPhases.some((phase) => phase === value.phase);
 
 const isImplementationDetail = (value: unknown): value is ImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
@@ -103,9 +236,15 @@ const isImplementationDetail = (value: unknown): value is ImplementationDetail =
   (value.answerPending == null || typeof value.answerPending === "boolean") &&
   (value.commitSha == null || typeof value.commitSha === "string") &&
   (value.traceId == null || typeof value.traceId === "string") &&
+  (value.operatorSessionId == null || isOperatorSessionId(value.operatorSessionId)) &&
   (value.patchSha256 == null || typeof value.patchSha256 === "string") &&
   (value.resultDiff == null || typeof value.resultDiff === "string") &&
+  (value.inputArtifacts == null || Array.isArray(value.inputArtifacts) && value.inputArtifacts.every(isInputArtifactReference)) &&
   (value.implementationVerification == null || isTaskVerification(value.implementationVerification)) &&
+  (value.implementationSpans == null || Array.isArray(value.implementationSpans) && value.implementationSpans.every(isImplementationAttempt)) &&
+  (value.implementationReviewPlan == null || isImplementationReviewPlan(value.implementationReviewPlan)) &&
+  (value.implementationReviews == null || Array.isArray(value.implementationReviews) && value.implementationReviews.every(isImplementationReview)) &&
+  (value.remoteReview == null || isRemoteReview(value.remoteReview)) &&
   isImplementationTask(value);
 
 const nonnegativeDecimal = (value: unknown): value is string =>
@@ -139,9 +278,10 @@ function list<T>(value: unknown, check: (value: unknown) => value is T): T[] {
 export type CentralClient = ReturnType<typeof centralClient>;
 
 export function centralClient(token: string) {
-  async function request(path: string, method = "GET", payload?: unknown): Promise<unknown> {
+  async function request(path: string, method = "GET", payload?: unknown, signal?: AbortSignal): Promise<unknown> {
+    const timeout = AbortSignal.timeout(10_000);
     const response = await fetch(path, {
-      method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+      method, redirect: "error", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
@@ -172,6 +312,10 @@ export function centralClient(token: string) {
     login: () => request("/v1/operator/session"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
+    devices: async (project: string, signal: AbortSignal) => {
+      const page = decode(await request(`${projectPath(project)}/devices`, "GET", undefined, signal), record);
+      return list(page.devices, isDevice);
+    },
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
@@ -183,7 +327,15 @@ export function centralClient(token: string) {
       list(await request(`${issuePath(project, id)}/comments${after(cursor)}`), isComment),
     comment: (project: string, id: string, commentId: string, body: string) =>
       request(`${issuePath(project, id)}/comments`, "POST", { id: commentId, body }),
-    review: async (id: string): Promise<ReviewDetail> => decode(await request(taskPath(id)), detail),
+    review: async (id: string, scope: { project: string; issueId: string }): Promise<ReviewDetail> => {
+      const value = decode(await request(taskPath(id)), record);
+      if (value.project !== scope.project || value.issueId !== scope.issueId) {
+        throw new Error("This review does not belong to the current issue.");
+      }
+      return decode(value, detail);
+    },
+    reviewWorkflows: async (project: string) =>
+      list(decode(await request(`${projectPath(project)}/review-workflows`), record).workflows, isReviewIdentifier),
     reviews: (project: string, issue: string, cursor?: string) => taskPage("review", project, issue, summary, cursor),
     submitReview: async (submission: ReviewTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), detail),
@@ -191,7 +343,18 @@ export function centralClient(token: string) {
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
     implementation: async (id: string) => decode(await request(taskPath(id)), isImplementationDetail),
-    submitImplementation: async (submission: TaskSubmission) =>
+    implementationEvents: async (id: string, cursor?: number) => {
+      const page = decode(await request(`${taskPath(id)}/events${after(cursor)}`), record);
+      if (!Array.isArray(page.events) || !taskStates.some((state) => state === page.state)) {
+        throw new Error("Central returned an unexpected event page.");
+      }
+      const events = page.events.map(parseImplementationEvent);
+      if (events.some((event, index) => event.cursor <= (events[index - 1]?.cursor ?? cursor ?? 0))) {
+        throw new Error("Central returned an unexpected event page.");
+      }
+      return { events, finished: terminalStates.some((state) => state === page.state) };
+    },
+    submitImplementation: async (submission: ImplementationTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), isImplementationDetail),
     answerImplementation: async (id: string, questionId: string, answer: string) =>
       decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), isImplementationDetail),

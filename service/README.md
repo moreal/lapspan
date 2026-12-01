@@ -64,8 +64,9 @@ A saved session has its own page. New sessions keep bounded tool input and outpu
 
 ### Implement an issue
 
-Set `PIKA_CODEX_EXECUTABLE` to the absolute path of an authenticated Codex
-CLI before serving the web UI. Configure `PIKA_PROJECT_ROOT` as the clean
+Set `PIKA_CODEX_EXECUTABLE` to the absolute path of the platform's native
+Codex CLI 0.172.0 or later before serving the web UI. Local-only tasks use
+the configured Codex authentication. Configure `PIKA_PROJECT_ROOT` as the clean
 Git worktree that you authorize pika-pi to update. It must have a baseline
 commit. Keep the service state directory outside that worktree.
 
@@ -79,6 +80,30 @@ A moved baseline, dirty target, rejected review, or failed required check stops
 application. If signing fails, the reviewed patch
 remains staged and the run reports the error. Inspect the diff, review
 decisions, verification attempts, and sessions in **Implementation run**.
+
+Codex tools run with a named sandbox policy. The operator and reviewers
+can read their own checkouts. The implementation worker can also edit its
+checkout, with read-only Git and Codex metadata. Each attempt gets its own
+tool home and temporary files. Direct tool networking and inherited service
+environment variables are disabled. Keep Codex authentication outside the
+agent work directory. Use platform tools or tools packaged in the Nix store.
+On macOS, verify the policy with the real CLI and a fake model on loopback
+after building the service.
+
+```sh
+python3 service/verify-agent-permissions.py service/target/debug/pika-pi-service "$(command -v codex)"
+```
+
+Add `--metered` to run the same four agent roles through the model gateway.
+The fixture checks that each Codex tool round trip reserves and settles usage.
+
+The project operator, implementation worker, and each local reviewer have a
+separate execution deadline and a 16 MiB limit on stdout and on the final
+response file. Set
+`PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS` to a whole number between 1 and 86400000.
+The default is 1800000 milliseconds (30 minutes). The supervisor cleans up the
+child process group before the service records a limit failure. On Linux it
+also reaps adopted descendants in other process groups. [NixOS cgroup settings](../nix/README.md#local-project-service)
 
 Set `PIKA_IMPLEMENTATION_CHECKS` on the service to a JSON array of required
 checks. For example, a repository with a required manifest can use:
@@ -98,6 +123,58 @@ check's `runtimePaths` to the Nix store closure for its executable and tools.
 Checks have a private home and temporary directory. Direct network access is
 disabled. Check output stays out of task results.
 
+### Model gateway for Central-assigned tasks
+
+Central-assigned implementation tasks require a Responses gateway. The
+project service supplies a loopback endpoint and a temporary credential to
+each Codex operator, worker, or local reviewer invocation. The gateway
+reserves model usage against the project budget in Central before sending
+the request to the configured upstream provider. Local-only implementation
+tasks continue to use `PIKA_IMPLEMENTATION_MODEL` and local authentication.
+
+Write a JSON file with these fields. Use the same `executorId` as the
+project's connector and the same `provider`, `model`, and `version` as the
+rate registered in Central. `model` is the identifier sent to the upstream
+provider. Use an HTTPS origin for `centralUrl` and an HTTPS endpoint ending
+in `/v1/responses` at the root for `upstreamUrl`.
+
+```json
+{
+  "centralUrl": "https://central.example.org",
+  "executorId": "app-builder",
+  "upstreamUrl": "https://provider.example.org/v1/responses",
+  "provider": "example-provider",
+  "model": "gpt-6.2-sol",
+  "version": "rates-1",
+  "contextWindow": 131072,
+  "maxOutputTokens": 4096
+}
+```
+
+`maxOutputTokens` must be at least 16 and at most `contextWindow`. Set both
+for the configured model. The gateway applies `contextWindow` to the request
+body byte count plus the maximum output tokens as a conservative bound. The
+provider must accept streaming Responses requests and report usage on the
+terminal SSE event for exact settlement.
+
+The gateway accepts text inputs and Codex's local function and custom tools.
+It rejects provider-hosted tools, external input references, and stored or
+background responses. After a response ends, the project service records
+settlement in its private state directory and retries it after restarts until
+Central acknowledges it. Retries send usage and timing only.
+
+Outside NixOS, set these variables on the project service to absolute file paths.
+
+| Variable | File |
+| --- | --- |
+| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE` | Gateway JSON settings |
+| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE` | Project executor token registered in Central |
+| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE` | Upstream model provider bearer token |
+
+See [NixOS gateway configuration](../nix/README.md#model-gateway-for-central-assigned-tasks)
+for systemd credentials. See [Central model budgets](../central/README.md#model-usage-and-project-budgets)
+for rates, budget waits, and settlement.
+
 ### Submit and follow tasks from the CLI
 
 The local service represents the checkout named by `PIKA_PROJECT_ROOT`.
@@ -107,6 +184,7 @@ address other than `http://127.0.0.1:8765`.
 
 ```sh
 pika-pi task submit local instructions.md change-settings \
+  --input=expected-settings.txt \
   --constraint='Keep the existing settings format' \
   --criterion='A failed write reaches the caller'
 pika-pi task list --project=local --state=waiting
@@ -114,7 +192,15 @@ pika-pi task status task-change-settings
 pika-pi task watch task-change-settings 0
 pika-pi task answer task-change-settings "$question_id" answer.md
 pika-pi task cancel task-change-settings
+pika-pi task operator-session local
 ```
+
+New implementation tasks begin in a read-only project operator turn. The
+operator can ask a question or delegate a scope to the isolated implementation
+worker. The service saves those decisions and their answers in a session
+scoped to the configured project and checkout. Restarting the service with the
+same database retains the conversation. A later task can use recent decisions
+as context. The local run view and CLI show up to 24 recent turns.
 
 Use `--issue=<id>` to attach a task to an existing issue and include its
 accepted requirements. The service stores the Markdown outcome, constraints,
@@ -127,6 +213,52 @@ lines. To reconnect, pass the cursor from the last event you received.
 When work needs input, the task stores its question and reason. An answer
 resumes the same task from its saved baseline. Once it finishes, its status
 contains the verified commit and review results.
+
+### Choose a named review swarm
+
+Set `PIKA_IMPLEMENTATION_SWARM_CONFIG_FILE` on the project service to a TOML
+file controlled by the service operator. This exposes the configured workflow
+names to the operating agent for that checkout. For example:
+
+```toml
+[workflows.strict-review]
+coordinator = "project-operator"
+workers = [
+  { slot = "correctness", agent = "correctness" },
+  { slot = "tests", agent = "tests" },
+  { slot = "independent-correctness", agent = "correctness" },
+]
+concurrency = 2
+aggregation = "review-approvals"
+```
+
+The operating agent may select a workflow while delegating implementation.
+Each named slot reviews the exact staged patch in a separate read-only
+checkout. The service saves the plan, the result for each slot, and the session
+and patch digest that produced it. Recovery reuses the saved plan and
+completed results. Every configured slot must approve before required checks
+and application proceed. Regular delegation uses the default correctness and
+tests reviewers. Central reserves one execution slot per implementation task,
+so its local reviewers run one at a time. Locally submitted tasks can run
+reviewers up to the workflow's concurrency limit.
+
+The task detail exposes the selected workflow, slots, and concurrency
+before reviewer results arrive. An answer can invalidate the previous
+decision, and the task detail then reflects the operating agent's new plan.
+
+For a Central-connected project, set `remoteReview = true` in the workflow
+and set `PIKA_REVIEW_SNAPSHOT_EXECUTABLE` to the absolute path of
+`pika-pi-review-snapshot` from the CLI package. Allow that workflow name in
+the project's Central executor configuration. The project service sends the
+tracked files from the candidate's baseline commit and the candidate patch
+to registered review Devices. Enable this for projects whose source can be
+shared with those Devices.
+
+The candidate waits for the linked review. A completed or partial review
+supplies findings to the local approval reviewers. Failed or cancelled
+reviews stop the task. Local approvals and required checks gate application.
+
+### Recover interrupted work
 
 Only one local service can own a state directory at a time. Use the task API
 for operations on its database. When the service exits during implementation,

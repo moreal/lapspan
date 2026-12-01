@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { intersectSandbox, resolveAgent } from "./config.ts";
 import { isRecord } from "./review.ts";
-import type { ForegroundDispatchRequest } from "./runtime.ts";
+import type { ForegroundDispatchRequest, WorkerBrief } from "./runtime.ts";
 import type { TraceContext } from "./telemetry.ts";
 
 type AgentProfile = Awaited<ReturnType<typeof resolveAgent>>;
 type Aggregation = AgentProfile["workflows"][number]["aggregation"];
-type Task = { agent: string; slot?: string; instructions: string; skills?: string[] };
+type Task = WorkerBrief & { agent: string; slot?: string; skills?: string[] };
 
 export type ChildRun = {
   runId: string;
   profile: AgentProfile;
   lineage: readonly string[];
-  instructions: string;
+  brief: WorkerBrief;
   slot?: string;
   aggregation?: Aggregation;
   parentSessionId?: string;
@@ -48,7 +48,7 @@ const maxDepth = 4;
 const maxBatch = 16;
 const maxActive = 8;
 const maxTurnRuns = 64;
-const maxInstructions = 65_536;
+const maxBriefBytes = 65_536;
 const maxReplyBytes = 4_096;
 
 export class InvalidReviewReport extends Error {
@@ -131,11 +131,15 @@ export function createDelegationScheduler({
     }
     if (lineage.length > maxDepth) throw new Error(`Delegation depth limit reached (${maxDepth})`);
     const { tasks, concurrency, aggregation } = plan(profile, request);
-    for (const { agent, instructions } of tasks) {
+    for (const { agent, instructions, evidence, verification } of tasks) {
       if (!profile.delegates.includes(agent)) throw new Error("A requested child agent is outside the current delegation policy");
       if (lineage.includes(agent)) throw new Error("Delegation would create a cycle");
-      if (!instructions.trim() || instructions.length > maxInstructions) {
-        throw new Error(`Expected child instructions between 1 and ${maxInstructions} characters`);
+      const fields = [instructions, evidence, verification];
+      if (fields.some((field) => typeof field !== "string" || !field.trim())) {
+        throw new Error("Each child brief must provide instructions, evidence, and a verification procedure");
+      }
+      if (fields.reduce((bytes, field) => bytes + Buffer.byteLength(field), 0) > maxBriefBytes) {
+        throw new Error(`Child briefs must not exceed ${maxBriefBytes} bytes each`);
       }
     }
     const profiles = await Promise.all(tasks.map(async ({ agent, skills }) => {
@@ -152,9 +156,9 @@ export function createDelegationScheduler({
     if (lanes < 1) throw new Error("Delegation capacity is exhausted for this turn");
     if (admitted + tasks.length > maxTurnRuns) throw new Error(`Delegation run limit reached (${maxTurnRuns})`);
 
-    const runs = tasks.map(({ agent, slot, instructions }, index) => ({
+    const runs = tasks.map(({ agent, slot, instructions, evidence, verification }, index) => ({
       identity: { runId: randomUUID(), agent, ...(slot === undefined ? {} : { slot }) },
-      instructions,
+      brief: { instructions, evidence, verification },
       profile: profiles[index],
       lineage: [...lineage, agent],
     }));
@@ -166,12 +170,12 @@ export function createDelegationScheduler({
     await Promise.all(Array.from({ length: lanes }, async () => {
       try {
         for (let index = next++; index < runs.length; index = next++) {
-          const { identity, instructions, profile: child, lineage: childLineage } = runs[index];
+          const { identity, brief, profile: child, lineage: childLineage } = runs[index];
           try {
             signal?.throwIfAborted();
             const reply = await runChild({
               runId: identity.runId, slot: identity.slot, profile: child, lineage: childLineage,
-              instructions, aggregation, parentSessionId, signal, traceParent,
+              brief, aggregation, parentSessionId, signal, traceParent,
             });
             if (aggregation === "review-findings") reports[index] = parseWorkerFindings(reply);
             results[index] = { ...identity, state: "succeeded", reply: boundedReply(reply) };

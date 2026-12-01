@@ -28,7 +28,7 @@
         "name": "source",
         "label": "Source",
         "type": "custom",
-        "query": "Device : device,CLI : cli",
+        "query": "Device : device,CLI : cli,Implementation : implementation",
         "current": {
           "text": "Device",
           "value": "device"
@@ -42,6 +42,11 @@
           {
             "text": "CLI",
             "value": "cli",
+            "selected": false
+          },
+          {
+            "text": "Implementation",
+            "value": "implementation",
             "selected": false
           }
         ]

@@ -9,7 +9,7 @@ const identifier = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/;
 const journalFile = /^[0-9a-f-]{36}\.json$/;
 const maxProviderEvent = 256 * 1024;
 const maxCheckpoint = 512 * 1024;
-const reviewJob = /^review-workflow-[a-f0-9]{64}(plan|correctness|tests|synthesis)$/;
+const reviewJob = /^review-workflow-[a-f0-9]{64}[a-z][a-z0-9-]{0,39}$/;
 const sseHeaders = { "content-type": "text/event-stream" };
 
 function brokerError(status, message, headers) {
@@ -284,8 +284,9 @@ export async function loadModelBroker(state, env = process.env) {
   const exportMetrics = deviceModelMetricExporter(env);
 
   async function submit(put, filename, record) {
+    const { key, usage, telemetry } = record;
     const status = await put(settlementPath(record.project, record.id) + "/settlement",
-      { key: record.key, usage: record.usage }, AbortSignal.timeout(4_000));
+      { key, usage, ...(telemetry === undefined ? {} : { telemetry }) }, AbortSignal.timeout(4_000));
     if (status !== 204) throw new Error("Central did not accept model settlement");
     await rm(filename, { force: true });
   }
@@ -354,8 +355,8 @@ export async function loadModelBroker(state, env = process.env) {
           if (status === 402) return budgetError(result.body);
           if (status !== 204) return brokerError(503, "Central did not authorize the model request");
           const filename = join(journal, requestId + ".json");
-          const settle = async (usage) => {
-            const record = { id: requestId, project: job.project, key, usage };
+          const settle = async (usage, telemetry) => {
+            const record = { id: requestId, project: job.project, key, usage, telemetry };
             const pending = filename + ".pending";
             await writeFile(pending, JSON.stringify(record), { flag: "wx", mode: 0o600, flush: true });
             await rename(pending, filename);
@@ -365,12 +366,14 @@ export async function loadModelBroker(state, env = process.env) {
           const started = performance.now();
           const complete = async (outcome, usage, firstOutput, lastOutput) => {
             const span = { startedAtMs, durationMs: performance.now() - started };
+            const firstOutputMs = firstOutput === undefined ? undefined : firstOutput - started;
             try {
-              await settle(usage);
+              await settle(usage, {
+                ...span, outcome, ...(firstOutputMs === undefined ? {} : { firstOutputMs }),
+              });
             } finally {
               void exportMetrics?.({
-                provider, model: id, span, outcome, usage,
-                firstOutputMs: firstOutput === undefined ? undefined : firstOutput - started,
+                provider, model: id, span, outcome, usage, firstOutputMs,
                 outputTokensPerSecond: usage && lastOutput > firstOutput
                   ? usage.output * 1_000 / (lastOutput - firstOutput) : undefined,
               }, agentRole(job.profile)).catch(() => {});

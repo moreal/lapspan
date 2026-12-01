@@ -85,9 +85,17 @@ fn git_checked(root: &Path, args: &[&str]) -> Outcome<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Outcome<(ExitStatus, String)> {
+    let path = env::var_os("PATH");
+    let path = env::join_paths(
+        path.iter()
+            .flat_map(env::split_paths)
+            .filter(|directory| directory.is_absolute())
+            .chain([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]),
+    )?;
     let mut child = Command::new("git")
         .current_dir(root)
         .env_clear()
+        .env("PATH", path)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args([

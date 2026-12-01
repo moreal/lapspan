@@ -119,7 +119,7 @@ async function delegatedRunIds(directory: string) {
 function foregroundTree(root: Turn, home: string, modelSource: ModelSource, execution: TurnOptions) {
   const children = join(root.directory, "delegations");
   const scheduler = createDelegationScheduler({
-    async runChild({ runId, parentSessionId, profile, lineage, instructions, slot, aggregation, signal, traceParent }) {
+    async runChild({ runId, parentSessionId, profile, lineage, brief, slot, aggregation, signal, traceParent }) {
       if (!parentSessionId) throw new Error("A delegated session requires its parent session");
       const delegation = { rootSessionId: root.id, parentSessionId, slot };
       const report = aggregation === "review-findings" ? {
@@ -129,7 +129,7 @@ function foregroundTree(root: Turn, home: string, modelSource: ModelSource, exec
           evidence: "exact source excerpt", severity: "info, warning, or error",
         },
       } : undefined;
-      const prompt = JSON.stringify({ type: "delegated_task", agent: profile.agent, slot, instructions, report });
+      const prompt = JSON.stringify({ type: "delegated_task", agent: profile.agent, slot, ...brief, report });
       await mkdir(children, { recursive: true, mode: 0o700 });
       await writeFile(join(children, runId), "", { flag: "wx", mode: 0o600, flush: true });
       return saveNewSession(home, runId, profile, modelSource, async (directory, role) => {

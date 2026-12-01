@@ -95,7 +95,9 @@ export function parseRequest(value: unknown, { allowReviewSwarm = false } = {}):
   if (value.command !== undefined && value.command !== "review") {
     throw new Error("Expected the review command");
   }
-  if (value.workflow !== undefined && (!allowReviewSwarm || value.command !== "review")) {
+  const namedReview = value.workflow !== undefined || value.workers !== undefined ||
+    value.failedSlots !== undefined || value.structuredBriefs !== undefined;
+  if (namedReview && (!allowReviewSwarm || value.command !== "review")) {
     throw new Error("A named review workflow requires an assigned Device review plan");
   }
   let { traceId, parentSpanId } = value;
@@ -181,11 +183,12 @@ export type TurnTools = {
 
 export type OpenTurnTools = (profile: AgentProfile, signal?: AbortSignal) => Promise<TurnTools>;
 
-type WorkerInstructions = { instructions: string; skills?: string[] };
+export type WorkerBrief = { instructions: string; evidence: string; verification: string };
+type WorkerAssignment = WorkerBrief & { skills?: string[] };
 
 export type ForegroundDispatchRequest =
-  | { kind: "delegate"; tasks: (WorkerInstructions & { agent: string })[] }
-  | { kind: "swarm"; workflow: string; workers: (WorkerInstructions & { slot: string })[] };
+  | { kind: "delegate"; tasks: (WorkerAssignment & { agent: string })[] }
+  | { kind: "swarm"; workflow: string; workers: (WorkerAssignment & { slot: string })[] };
 
 export type ForegroundDispatch = (
   request: ForegroundDispatchRequest,
@@ -383,7 +386,9 @@ function foregroundDispatchTools(
   dispatch: (id: string, request: ForegroundDispatchRequest, signal?: AbortSignal) => Promise<unknown>,
 ) {
   const task = {
-    instructions: Type.String({ minLength: 1, description: "Work instructions for this worker" }),
+    instructions: Type.String({ minLength: 1, description: "Work scope and instructions for this worker" }),
+    evidence: Type.String({ minLength: 1, description: "Specific evidence the worker must return" }),
+    verification: Type.String({ minLength: 1, description: "Procedure for the worker to verify its result" }),
     skills: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
       uniqueItems: true, description: "Optional selection of the worker's permitted skills",
     })),
@@ -415,7 +420,7 @@ function foregroundDispatchTools(
     tools.push(sdk.defineTool({
       name: "swarm",
       label: "swarm",
-      description: `Run a configured parallel workflow. Include instructions for each required slot exactly once. Available workflows: ${JSON.stringify(workflows)}.`,
+      description: `Run a configured parallel workflow. Include a work brief for each required slot exactly once. Available workflows: ${JSON.stringify(workflows)}.`,
       promptSnippet: "Launch a named workflow with its configured worker slots",
       parameters: Type.Object({
         workflow: Type.String({ minLength: 1 }),
@@ -752,8 +757,13 @@ async function runSessionTurn(
     try {
       signal?.throwIfAborted();
       const prompt = review?.role === "orchestrator" && review.phase === "synthesize"
-        ? JSON.stringify({ prompt: request.prompt, reports: review.reports, failedProfiles: review.failedProfiles })
-        : request.prompt;
+        ? JSON.stringify({
+          prompt: request.prompt,
+          reports: review.reports,
+          ...(review.workflow
+            ? { workflow: review.workflow.name, failedSlots: review.failedSlots }
+            : { failedProfiles: review.failedProfiles }),
+        }) : request.prompt;
       signal?.addEventListener("abort", abort, { once: true });
       await session.prompt(prompt, {
         expandPromptTemplates: false,

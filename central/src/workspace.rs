@@ -60,6 +60,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}",
             get(get_project::<Q>).put(put_project::<Q>),
         )
+        .route(
+            "/v1/projects/{project}/devices",
+            get(super::registry::project_devices::<Q>),
+        )
         .route("/v1/projects/{project}/issues", get(list_issues::<Q>))
         .route(
             "/v1/projects/{project}/issues/{issue}",

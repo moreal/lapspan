@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
+use pika_pi_queue::valid_capability;
 use serde::{Deserialize, Serialize};
 
 use super::PROFILES;
@@ -7,78 +8,125 @@ use crate::{StartupError, check_identifier};
 
 pub(super) const REVIEW_WORKFLOW: &str = "review";
 
+fn default_workflow() -> String {
+    REVIEW_WORKFLOW.into()
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum PlanProtocol {
     #[default]
     Legacy,
     Named,
+    NamedBrief,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Schedule {
-    pub workers: [String; 2],
+    #[serde(default = "default_workflow")]
+    pub name: String,
+    pub workers: Vec<String>,
+    #[serde(default)]
+    agents: BTreeMap<String, String>,
     pub concurrency: usize,
     #[serde(default)]
     pub plan_protocol: PlanProtocol,
+    #[serde(
+        default,
+        rename = "requiredCapabilities",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub required_capabilities: Vec<String>,
 }
 
 impl Default for Schedule {
     fn default() -> Self {
         Self {
-            workers: PROFILES.map(str::to_owned),
+            name: default_workflow(),
+            workers: PROFILES.map(str::to_owned).into(),
+            agents: BTreeMap::new(),
             concurrency: PROFILES.len(),
             plan_protocol: PlanProtocol::Legacy,
+            required_capabilities: Vec::new(),
         }
     }
 }
 
 impl Schedule {
-    pub fn stages(&self) -> [&str; 4] {
-        ["plan", &self.workers[0], &self.workers[1], "synthesis"]
+    pub fn stages(&self) -> impl Iterator<Item = &str> {
+        ["plan"]
+            .into_iter()
+            .chain(self.workers.iter().map(String::as_str))
+            .chain(["synthesis"])
+    }
+
+    pub fn agent<'a>(&'a self, slot: &'a str) -> &'a str {
+        self.agents.get(slot).map_or(slot, String::as_str)
+    }
+
+    pub fn uses_slots(&self) -> bool {
+        self.name != REVIEW_WORKFLOW
+            || !self.agents.is_empty()
+            || self.workers.len() != PROFILES.len()
+    }
+
+    pub fn assignments(&self) -> Vec<Assignment<'_>> {
+        self.workers
+            .iter()
+            .map(|slot| Assignment {
+                slot,
+                agent: self.agent(slot),
+            })
+            .collect()
     }
 }
 
+#[derive(Serialize)]
+pub(super) struct Assignment<'a> {
+    slot: &'a str,
+    agent: &'a str,
+}
+
 #[derive(Clone)]
-pub(super) struct ReviewSwarm {
-    pub schedule: Schedule,
+struct Workflow {
+    schedule: Schedule,
     projects: Option<HashSet<String>>,
 }
 
-impl Default for ReviewSwarm {
+#[derive(Clone)]
+pub(super) struct Catalog(BTreeMap<String, Workflow>);
+
+impl Default for Catalog {
     fn default() -> Self {
-        Self {
+        let workflow = Workflow {
             schedule: Schedule {
-                plan_protocol: PlanProtocol::Named,
+                plan_protocol: PlanProtocol::NamedBrief,
                 ..Schedule::default()
             },
             projects: None,
-        }
+        };
+        Self(BTreeMap::from([(default_workflow(), workflow)]))
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
-    workflows: Workflows,
+    workflows: BTreeMap<String, Definition>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Workflows {
-    review: Workflow,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Workflow {
+struct Definition {
     #[serde(rename = "coordinator")]
     _coordinator: Coordinator,
-    workers: [Worker; 2],
+    workers: Vec<Worker>,
     concurrency: usize,
     #[serde(rename = "aggregation")]
     _aggregation: Aggregation,
     projects: Option<Vec<String>>,
+    #[serde(default, rename = "requiredCapabilities")]
+    required_capabilities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,43 +148,105 @@ struct Worker {
     agent: String,
 }
 
-impl ReviewSwarm {
+fn valid_slot(slot: &str) -> bool {
+    (1..=40).contains(&slot.len())
+        && !matches!(slot, "plan" | "synthesis")
+        && slot.as_bytes()[0].is_ascii_lowercase()
+        && slot
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+impl Catalog {
     pub fn parse(toml: &str) -> Result<Self, StartupError> {
-        let workflow = toml::from_str::<Config>(toml)?.workflows.review;
-        if workflow.workers[0].slot == workflow.workers[1].slot
-            || workflow.workers.iter().any(|worker| {
-                worker.agent != worker.slot || !PROFILES.contains(&worker.agent.as_str())
-            })
-        {
-            return Err(
-                "review swarm requires distinct correctness and tests slots matching their agents"
-                    .into(),
-            );
+        let definitions = toml::from_str::<Config>(toml)?.workflows;
+        if definitions.is_empty() {
+            return Err("at least one review workflow must be configured".into());
         }
-        if !(1..=workflow.workers.len()).contains(&workflow.concurrency) {
-            return Err("review swarm concurrency must be between 1 and 2".into());
-        }
-        let mut projects = None;
-        if let Some(allowed) = workflow.projects {
-            let mut unique = HashSet::new();
-            for project in allowed {
-                if check_identifier(&project).is_err() || !unique.insert(project) {
-                    return Err("review swarm projects must be distinct valid project IDs".into());
+        let workflows = definitions
+            .into_iter()
+            .map(|(name, definition)| {
+                let problem = |message| format!("review workflow {name}: {message}");
+                let mut slots = HashSet::new();
+                if check_identifier(&name).is_err() {
+                    return Err(problem("invalid workflow name"));
                 }
-            }
-            projects = Some(unique);
-        }
-        Ok(Self {
-            schedule: Schedule {
-                workers: workflow.workers.map(|worker| worker.slot),
-                concurrency: workflow.concurrency,
-                plan_protocol: PlanProtocol::Named,
-            },
-            projects,
-        })
+                if !(1..=16).contains(&definition.workers.len())
+                    || definition.workers.iter().any(|worker| {
+                        !valid_slot(&worker.slot)
+                            || !PROFILES.contains(&worker.agent.as_str())
+                            || !slots.insert(&worker.slot)
+                    })
+                {
+                    return Err(problem(
+                        "expected 1–16 distinct valid slots with correctness or tests agents",
+                    ));
+                }
+                if !(1..=definition.workers.len()).contains(&definition.concurrency) {
+                    return Err(problem(
+                        "concurrency must be between 1 and the worker count",
+                    ));
+                }
+                let mut capabilities = HashSet::new();
+                if definition.required_capabilities.len() > 32
+                    || definition.required_capabilities.iter().any(|capability| {
+                        !valid_capability(capability) || !capabilities.insert(capability)
+                    })
+                {
+                    return Err(problem(
+                        "expected up to 32 distinct valid sandbox capabilities",
+                    ));
+                }
+                let mut projects = None;
+                if let Some(allowed) = definition.projects {
+                    let mut unique = HashSet::new();
+                    for project in allowed {
+                        if check_identifier(&project).is_err() || !unique.insert(project) {
+                            return Err(problem("projects must be distinct valid project IDs"));
+                        }
+                    }
+                    projects = Some(unique);
+                }
+                let schedule = Schedule {
+                    name: name.clone(),
+                    workers: definition
+                        .workers
+                        .iter()
+                        .map(|worker| worker.slot.clone())
+                        .collect(),
+                    agents: definition
+                        .workers
+                        .into_iter()
+                        .filter(|worker| worker.slot != worker.agent)
+                        .map(|worker| (worker.slot, worker.agent))
+                        .collect(),
+                    concurrency: definition.concurrency,
+                    plan_protocol: PlanProtocol::NamedBrief,
+                    required_capabilities: definition.required_capabilities,
+                };
+                Ok((name, Workflow { schedule, projects }))
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self(workflows))
     }
 
-    pub fn allows(&self, project: &str) -> bool {
+    pub fn schedule(&self, name: &str, project: &str) -> Option<&Schedule> {
+        self.0
+            .get(name)
+            .filter(|workflow| workflow.allows(project))
+            .map(|workflow| &workflow.schedule)
+    }
+
+    pub fn names(&self, project: &str) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(move |(_, workflow)| workflow.allows(project))
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+impl Workflow {
+    fn allows(&self, project: &str) -> bool {
         self.projects
             .as_ref()
             .is_none_or(|projects| projects.contains(project))
@@ -145,7 +255,8 @@ impl ReviewSwarm {
 
 #[cfg(test)]
 mod tests {
-    use super::ReviewSwarm;
+    use super::super::Request;
+    use super::{Catalog, Schedule};
 
     const REVIEW: &str = r#"
 [workflows.review]
@@ -156,44 +267,116 @@ aggregation = "review-findings"
 "#;
 
     #[test]
-    fn parses_the_review_workflow_and_project_scope() {
-        let unrestricted = ReviewSwarm::parse(REVIEW).unwrap();
-        assert!(unrestricted.allows("any-project"));
+    fn reads_legacy_persisted_schedule() {
+        let schedule: Schedule = serde_json::from_str(
+            r#"{"workers":["tests","correctness"],"concurrency":1,"plan_protocol":"named"}"#,
+        )
+        .unwrap();
+        assert_eq!(schedule.name, "review");
+        assert!(schedule.required_capabilities.is_empty());
+        assert!(!schedule.uses_slots());
         assert_eq!(
-            unrestricted.schedule.stages(),
+            schedule.stages().collect::<Vec<_>>(),
             ["plan", "tests", "correctness", "synthesis"]
         );
-        assert_eq!(unrestricted.schedule.concurrency, 1);
-
-        let restricted = ReviewSwarm::parse(&format!(r#"{REVIEW}projects = ["allowed"]"#)).unwrap();
-        assert!(restricted.allows("allowed"));
-        assert!(!restricted.allows("another"));
-        let disabled = ReviewSwarm::parse(&format!("{REVIEW}projects = []")).unwrap();
-        assert!(!disabled.allows("allowed"));
     }
 
     #[test]
-    fn rejects_unsupported_workflows_and_permissions() {
+    fn persists_bounded_unique_sandbox_requirements() {
+        let catalog = Catalog::parse(&format!(
+            r#"{REVIEW}requiredCapabilities = ["isolation.strong","network.none"]"#
+        ))
+        .unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        let persisted = serde_json::to_value(schedule).unwrap();
+        let recovered: Schedule = serde_json::from_value(persisted).unwrap();
+        assert_eq!(
+            recovered.required_capabilities,
+            ["isolation.strong", "network.none"]
+        );
+        let review: Request = serde_json::from_value(serde_json::json!({
+            "id": "review-1",
+            "project": "project",
+            "revision": "a".repeat(40),
+            "patch": "patch fixture",
+            "prompt": "Review fixture",
+        }))
+        .unwrap();
+        for (stage, profile) in [
+            ("plan", "orchestrator"),
+            ("tests", "tests"),
+            ("correctness", "correctness"),
+            ("synthesis", "orchestrator"),
+        ] {
+            assert_eq!(
+                review
+                    .job(&recovered, stage, profile, serde_json::json!({}))
+                    .required_capabilities,
+                recovered.required_capabilities,
+            );
+        }
+        for requirements in [
+            serde_json::json!(["network.none", "network.none"]),
+            serde_json::json!(["Network.none"]),
+            serde_json::json!(["a".repeat(65)]),
+            serde_json::json!(
+                (0..33)
+                    .map(|index| format!("capability.{index}"))
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            assert!(
+                Catalog::parse(&format!("{REVIEW}requiredCapabilities = {requirements}")).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn lists_only_allowed_workflows_and_keeps_slot_order() {
+        let catalog = Catalog::parse(&format!(
+            r#"{REVIEW}
+[workflows.quick]
+coordinator = "orchestrator"
+workers = [{{ slot = "edge-cases", agent = "correctness" }}]
+concurrency = 1
+aggregation = "review-findings"
+projects = ["allowed"]
+"#
+        ))
+        .unwrap();
+        assert_eq!(
+            catalog.names("allowed").collect::<Vec<_>>(),
+            ["quick", "review"]
+        );
+        assert_eq!(catalog.names("other").collect::<Vec<_>>(), ["review"]);
+        let quick = catalog.schedule("quick", "allowed").unwrap();
+        assert!(quick.uses_slots());
+        assert_eq!(
+            quick.stages().collect::<Vec<_>>(),
+            ["plan", "edge-cases", "synthesis"]
+        );
+        assert_eq!(quick.agent("edge-cases"), "correctness");
+    }
+
+    #[test]
+    fn rejects_invalid_workflow_boundaries() {
         for (existing, invalid) in [
-            ("workflows.review", "workflows.other"),
             ("orchestrator", "reviewer"),
             ("review-findings", "collect"),
             ("concurrency = 1", "concurrency = 0"),
             ("concurrency = 1", "concurrency = 3"),
             ("slot = \"tests\"", "slot = \"correctness\""),
+            ("slot = \"tests\"", "slot = \"plan\""),
+            ("slot = \"tests\"", "slot = \"Upper\""),
             ("agent = \"tests\"", "agent = \"other\""),
-            (
-                "slot = \"tests\", agent = \"tests\"",
-                "slot = \"correctness\", agent = \"correctness\"",
-            ),
         ] {
             assert!(
-                ReviewSwarm::parse(&REVIEW.replace(existing, invalid)).is_err(),
+                Catalog::parse(&REVIEW.replace(existing, invalid)).is_err(),
                 "{invalid}"
             );
         }
-        for projects in [r#"["project", "project"]"#, r#"["project/outside"]"#] {
-            assert!(ReviewSwarm::parse(&format!("{REVIEW}projects = {projects}")).is_err());
+        for projects in [r#"["bad/ID"]"#, r#"["repeat","repeat"]"#] {
+            assert!(Catalog::parse(&format!("{REVIEW}projects = {projects}")).is_err());
         }
     }
 }

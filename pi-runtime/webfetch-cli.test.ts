@@ -29,6 +29,7 @@ test("foreground WebFetch enforces origin grants and respects a narrower resume 
   const traces: string[] = [];
   const blockedResults: string[] = [];
   const publicProbe = process.env.PIKA_TEST_PUBLIC_WEBFETCH === "1";
+  const lima = process.platform === "darwin" && process.env.PIKA_TEST_LIMA_RESOURCES === "1";
   let localProbe = false;
   let fetched: string | undefined;
   let origin: string;
@@ -112,7 +113,8 @@ test("foreground WebFetch enforces origin grants and respects a narrower resume 
     return JSON.parse(result.stdout);
   }
   assert.equal((await cli(["run", "browser"], "Use default policy.")).reply, "WebFetch fixture complete.");
-  await writeFile(operator, '[sandbox]\nnetwork = "allowlisted"\nweb_origins = ["https://example.com"]\ntools = ["webfetch"]\ntimeout_ms = 8000\n');
+  await writeFile(operator, '[sandbox]\nnetwork = "allowlisted"\nweb_origins = ["https://example.com"]\ntools = ["webfetch"]\ntimeout_ms = 8000\n' +
+    (lima ? "cpu_percent = 60\nmemory_bytes = 67108864\nmax_processes = 24\n" : ""));
   const run = await cli(["run", "browser"], "Try authorized and unauthorized fetches.");
   assert.deepEqual(run.toolCalls.map(({ name, ok }: { name: string; ok: boolean }) => [name, ok]), [
     ["webfetch", false], ["webfetch", false], ["webfetch", false], ...(publicProbe ? [["webfetch", true]] : []),

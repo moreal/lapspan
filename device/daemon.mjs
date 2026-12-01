@@ -6,8 +6,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
-import { createSandbox, loadProfiles } from "./sandbox.mjs";
+import { createSandbox, loadProfiles, profileCapabilities, validCapabilities } from "./sandbox.mjs";
 import { loadModelBroker } from "./model-broker.mjs";
+import { runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
@@ -96,16 +97,25 @@ async function enrollIfNeeded(config, token, signal) {
   await storeOnce(marker, "");
 }
 
-function validateAssignment({ key, job, lease_for_ms: ttl }, profiles) {
+function validateAssignment({ key, job, lease_for_ms: ttl }, sandboxes) {
   if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86_400_000 ||
       !key || !job || !identifier.test(job.id ?? "") || !identifier.test(job.project ?? "") ||
-      key.job !== job.id || !profiles.has(job.profile)) {
+      key.job !== job.id || !sandboxes.has(job.profile)) {
     throw new Error("Central returned an invalid assignment");
   }
+  const sandbox = sandboxes.get(job.profile);
+  const required = job.required_capabilities;
+  if (required !== undefined && (!validCapabilities(required) || !required.every(label => sandbox.capabilities.includes(label)))) {
+    throw new Error("Central returned an assignment with unsupported profile capabilities");
+  }
+  return sandbox;
 }
 
-async function work(config, worker, profiles, sandboxes, token, broker, recordCleanup, signal) {
+export async function work(config, worker, sandboxes, token, broker, recordCleanup, signal) {
   const endpoint = `/v1/devices/${config.device}/`;
+  const claimRequest = { worker, profiles: [...sandboxes.keys()], capacity: config.capacity,
+    profile_capabilities: Object.fromEntries([...sandboxes].map(([name, { capabilities }]) => [name, capabilities])),
+  };
   const api = (command, body, lifetime, readStatus) =>
     request(config.url, endpoint, token, command, body, lifetime, readStatus);
   const put = async (command, body, lifetime, readBudgetDenial = false) => {
@@ -116,7 +126,7 @@ async function work(config, worker, profiles, sandboxes, token, broker, recordCl
     const sentAt = performance.now();
     let claim;
     try {
-      claim = await api("claim", { worker, profiles: [...profiles.keys()], capacity: config.capacity }, signal, 200);
+      claim = await api("claim", claimRequest, signal, 200);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof SyntaxError) throw new Error("Central returned invalid claim JSON");
@@ -126,26 +136,28 @@ async function work(config, worker, profiles, sandboxes, token, broker, recordCl
       const parsedKey = parseLeaseKey(claim.body?.key, config.device);
       const key = parsedKey?.worker === worker ? parsedKey : undefined;
       const assignment = { ...claim.body, key };
-      let profile;
+      let sandbox;
       let model;
+      let checkpoint;
       try {
-        validateAssignment(assignment, profiles);
-        profile = profiles.get(assignment.job.profile);
-        model = profile.modelBroker ? broker.forLease(assignment, put,
+        sandbox = validateAssignment(assignment, sandboxes);
+        model = sandbox.profile.modelBroker ? broker.forLease(assignment, put,
           (command, key, lifetime) => api(command, key, lifetime, 200)) : undefined;
+        if (sandbox.profile.runtimeCheckpoint && assignment.job.required_capabilities?.includes("runtime.checkpoint")) {
+          checkpoint = runtimeCheckpointClient(new URL(endpoint + "runtime-checkpoints", config.url), token, key);
+        }
       } catch (error) {
         if (key) await recordCleanup(key);
         throw error;
       }
-      const sandbox = sandboxes.get(assignment.job.profile);
       await runLease({
         assignment, sentAt, shutdown: signal,
-        execute: (job, lifetime, confirmCleanup) => sandbox(profile, job.input, lifetime, model, confirmCleanup,
+        execute: (job, lifetime, confirmCleanup) => sandbox.execute(sandbox.profile, job.input, lifetime, model, confirmCleanup,
           (digest, signal) => fetch(new URL(endpoint + "review-snapshots/" + digest, config.url), {
             method: "POST", redirect: "error", headers: {
               authorization: "Bearer " + token, "content-type": "application/json",
             }, body: JSON.stringify(assignment.key), signal,
-          })),
+          }), checkpoint),
         renew: async (lifetime) => (await api("renew", assignment.key, lifetime)).status,
         complete: async (result, lifetime) => (await api("complete", { key: assignment.key, result }, lifetime)).status,
         recordCleanup,
@@ -164,13 +176,14 @@ async function work(config, worker, profiles, sandboxes, token, broker, recordCl
 async function openProfileSandboxes(profiles, state, env, signal) {
   const sandboxes = new Map();
   const byLimits = new Map();
-  for (const [name, { resources }] of profiles) {
+  for (const [name, profile] of profiles) {
+    const { resources } = profile;
     const key = resources && JSON.stringify([resources.cpuPercent, resources.memoryBytes, resources.maxProcesses]);
     if (!byLimits.has(key)) {
       const isolation = resources && await createCgroups(resources, env);
       byLimits.set(key, await createSandbox(state, env, signal, isolation));
     }
-    sandboxes.set(name, byLimits.get(key));
+    sandboxes.set(name, { profile, execute: byLimits.get(key), capabilities: profileCapabilities(profile) });
   }
   return sandboxes;
 }
@@ -189,8 +202,6 @@ async function notifyReady(env, signal) {
 
 const shutdown = new AbortController();
 const stop = () => shutdown.abort();
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
 
 async function main() {
   const config = settings(process.env);
@@ -210,7 +221,7 @@ async function main() {
   const delivery = outbox.deliver(async (key, signal) =>
     (await request(config.url, endpoint, token, "cleanup", key, signal)).status, shutdown.signal);
   const workers = Array.from({ length: config.capacity }, (_, index) =>
-    work(config, `worker-${index + 1}`, profiles, sandboxes, token, broker, outbox.record, shutdown.signal));
+    work(config, `worker-${index + 1}`, sandboxes, token, broker, outbox.record, shutdown.signal));
   const tasks = [delivery, ...workers];
   try { await Promise.all(tasks); }
   finally {
@@ -219,13 +230,17 @@ async function main() {
   }
 }
 
-try { await main(); }
-catch (error) {
-  if (error.name !== "AbortError") {
-    console.error(`pika-pi-device: ${error.message}`);
-    process.exitCode = 1;
+if (import.meta.main) {
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try { await main(); }
+  catch (error) {
+    if (error.name !== "AbortError") {
+      console.error(`pika-pi-device: ${error.message}`);
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
   }
-} finally {
-  process.removeListener("SIGINT", stop);
-  process.removeListener("SIGTERM", stop);
 }

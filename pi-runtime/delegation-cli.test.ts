@@ -77,6 +77,9 @@ aggregation = "ordered-results"
   const broken = "Return a provider failure.";
   const inspect = "Inspect the named slot.";
   const verify = "Verify the named slot.";
+  const expectedEvidence = "Return the checked input and your conclusion.";
+  const verification = "Compare the result to the requested behavior.";
+  const briefFor = (instructions: string) => ({ instructions, evidence: expectedEvidence, verification });
   const starts: string[] = [];
   const direct = Promise.withResolvers<void>();
   const named = Promise.withResolvers<void>();
@@ -92,15 +95,15 @@ aggregation = "ordered-results"
     switch (completed.length) {
       case 0:
         return { name: "delegate", args: { tasks: [
-          { agent: "fast", instructions: rejected }, { agent: "unapproved", instructions: "Outside the allowlist." },
+          { agent: "fast", ...briefFor(rejected) }, { agent: "unapproved", ...briefFor("Outside the allowlist.") },
         ] } };
       case 1:
         assert.deepEqual(starts, [], "rejecting a mixed batch must start zero children");
         assert.match(content(completed[0]), /outside the current delegation policy/);
         return { name: "delegate", args: { tasks: [
-          { agent: "slow", instructions: slow, skills: [] },
-          { agent: "fast", instructions: fast },
-          { agent: "broken", instructions: broken },
+          { agent: "slow", ...briefFor(slow), skills: [] },
+          { agent: "fast", ...briefFor(fast) },
+          { agent: "broken", ...briefFor(broken) },
         ] } };
       case 2:
         observedDirect = assignments(completed[1]);
@@ -111,7 +114,7 @@ aggregation = "ordered-results"
         assert.equal(observedDirect[2].state, "failed");
         assert.ok(observedDirect[2].error);
         return { name: "swarm", args: { workflow: "inspection", workers: [
-          { slot: "verify", instructions: verify, skills: [] }, { slot: "inspect", instructions: inspect },
+          { slot: "verify", ...briefFor(verify), skills: [] }, { slot: "inspect", ...briefFor(inspect) },
         ] } };
       case 3:
         observedNamed = assignments(completed[2]);
@@ -129,7 +132,8 @@ aggregation = "ordered-results"
       if (incoming.url === "/traces") {
         const body = await text(incoming);
         assert.doesNotMatch(body, /APPROVED_SKILL_MARKER|delegate-fixture-key/);
-        assert.ok([rootPrompt, reviewerPrompt, fast, slow, broken, inspect, verify].every((prompt) => !body.includes(prompt)));
+        assert.ok([rootPrompt, reviewerPrompt, fast, slow, broken, inspect, verify, expectedEvidence, verification]
+          .every((prompt) => !body.includes(prompt)));
         const batch: TraceBatch = JSON.parse(body);
         traces.push(...batch.resourceSpans.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans)));
         response.writeHead(200, { "Content-Type": "application/json" }).end("{}");
@@ -153,6 +157,8 @@ aggregation = "ordered-results"
         const assignment = JSON.parse(user);
         assert.equal(assignment.type, "delegated_task");
         const instructions = assignment.instructions;
+        assert.equal(assignment.evidence, expectedEvidence);
+        assert.equal(assignment.verification, verification);
         assert.ok([fast, slow, broken, inspect, verify].includes(instructions), `Unexpected child: ${instructions}`);
         assert.equal(assignment.agent, instructions === broken ? "broken" : [fast, inspect].includes(instructions) ? "fast" : "slow");
         assert.ok(!tools.includes("swarm"));
@@ -248,7 +254,9 @@ aggregation = "ordered-results"
     assert.deepEqual(saved.profile.skills.map(({ name }: { name: string }) => name), agent === "fast" ? ["evidence"] : []);
     const assigned = saved.messages.find(({ role }: Message) => role === "user");
     assert.ok(assigned);
-    assert.equal(JSON.parse(content(assigned)).instructions, [slow, fast, broken, inspect, verify][index]);
+    const { instructions, evidence, verification: procedure } = JSON.parse(content(assigned));
+    assert.deepEqual({ instructions, evidence, verification: procedure },
+      briefFor([slow, fast, broken, inspect, verify][index]));
     const turn = turnFor(runId);
     assert.ok(turn);
     assert.equal(turn.traceId, leadTurn.traceId);

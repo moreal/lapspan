@@ -6,20 +6,11 @@ import { errorMessage } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
+import { DeviceInventory } from "./central-devices";
+import { devicesLink, issueLink, projectLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import "./styles.css";
 
-const profileRoot = "/workspace";
-const segment = (value: string) => encodeURIComponent(value);
-const projectLink = (project: string) => `${profileRoot}/${segment(project)}`;
-const issueLink = (project: string, issue: string) => `${projectLink(project)}/${segment(issue)}`;
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
-
-function locationRoute() {
-  try {
-    const [, , project = "", issue = ""] = window.location.pathname.split("/");
-    return { project: decodeURIComponent(project), issue: decodeURIComponent(issue) };
-  } catch { return { project: "", issue: "" }; }
-}
 
 function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
   event.preventDefault();
@@ -81,7 +72,7 @@ function WorkspaceApp() {
 }
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
-  const [route, setRoute] = createSignal(locationRoute());
+  const [route, setRoute] = createSignal(workspaceRoute(window.location.pathname));
   const [projectPage, setProjectPage] = createSignal("");
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
@@ -89,10 +80,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
 
   function navigate(path: string) {
     window.history.pushState(null, "", path);
-    setRoute(locationRoute());
+    setRoute(workspaceRoute(window.location.pathname));
     queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
   }
-  const onBack = () => setRoute(locationRoute());
+  const onBack = () => setRoute(workspaceRoute(window.location.pathname));
   window.addEventListener("popstate", onBack);
   onCleanup(() => window.removeEventListener("popstate", onBack));
 
@@ -105,19 +96,24 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
   return <div class="console-shell">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <aside class="console-sidebar">
-      <a class="brand" href={profileRoot} onClick={(event) => follow(event, profileRoot)}>
+      <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
         <span class="brand-mark" aria-hidden="true">π</span>pika-pi
       </a>
       <nav class="workspace-nav" aria-label="Projects">
         <div class="nav-group"><span class="nav-label">Projects</span>
           <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
-            aria-current={route().project === project.id ? "page" : undefined}
+            aria-current={route().project === project.id && !route().devices && !route().issue ? "page" : undefined}
             onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
           <Show when={projects()?.data?.length === 100}>
             <button type="button" onClick={() => setProjectPage(projects()?.data?.at(-1)?.id ?? "")}>Next projects</button>
           </Show>
           <Show when={projectPage()}><button type="button" onClick={() => setProjectPage("")}>First page</button></Show>
         </div>
+        <Show when={route().project}>{(project) => <div class="nav-group">
+          <span class="nav-label">Runtime</span>
+          <a href={devicesLink(project())} aria-current={route().devices ? "page" : undefined}
+            onClick={(event) => follow(event, devicesLink(project()))}>Devices and workers</a>
+        </div>}</Show>
       </nav>
       <button type="button" onClick={props.onSignOut}>Sign out</button>
     </aside>
@@ -142,6 +138,9 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
               <button class="review-action" disabled={projectSave.busy()} type="submit">Register project</button>
             </form>
           </section>
+        </Match>
+        <Match when={route().devices}>
+          <Show when={route().project} keyed>{(project) => <DeviceInventory client={props.client} project={project} />}</Show>
         </Match>
         <Match when={route().project && !route().issue}>
           <Show when={route().project} keyed>{(id) => <ProjectView client={props.client} project={id} onNavigate={navigate} onFollow={follow} />}</Show>

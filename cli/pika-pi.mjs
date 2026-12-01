@@ -1,10 +1,13 @@
 #!/usr/bin/env -S node --experimental-import-meta-resolve
-import { createReadStream } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import { open } from "node:fs/promises";
+import { basename } from "node:path";
 import { createInterface } from "node:readline";
-import { text } from "node:stream/consumers";
+import { buffer, text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
-import { deviceReview, deviceReviewUsage, reviewInput, reviewWorkflow, reviewUsage, workspace, workspaceUsage } from "./central-review.mjs";
+import { deviceReview, deviceReviewUsage, reviewInput, reviewWorkflow, reviewWorkflowOption, reviewUsage, workspace, workspaceUsage } from "./central-review.mjs";
 import { createForegroundTools } from "./foreground.mjs";
 import { centralClient } from "../pi-runtime/central-client.mjs";
 
@@ -19,13 +22,14 @@ const usage = `Usage:
   pika-pi cancel <run-id>
   pika-pi answer <run-id> <question-id> <markdown-path|->
   pika-pi watch <run-id> [after-cursor]
-  pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]...
   pika-pi task list [--project=<id>] [--state=<state>]
   pika-pi task status <id>
   pika-pi task watch <id> [after-cursor]
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--revision=<sha> --patch=<path|->] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task operator-session <project>
+  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> --patch=<path|-> [--workflow=<name>]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central <status|watch|answer|cancel> ...
 ${deviceReviewUsage}
@@ -34,10 +38,13 @@ ${workspaceUsage}
 
 PIKA_SERVICE_URL defaults to http://127.0.0.1:8765.`;
 
-async function request(path, method = "GET", body) {
+async function request(path, method = "GET", body, traceparent) {
   const base = process.env.PIKA_SERVICE_URL ?? "http://127.0.0.1:8765";
   const response = await fetch(new URL(path, base), { method, signal: AbortSignal.timeout(10_000),
-    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(traceparent ? { traceparent } : {}),
+    },
     body: JSON.stringify(body),
   });
   const result = await response.json();
@@ -51,6 +58,36 @@ function print(value) {
 
 function readMarkdown(path) {
   return text(path === "-" ? process.stdin : createReadStream(path));
+}
+
+async function readInputArtifacts(paths) {
+  if (paths.length > 8) throw new Error("Expected at most eight input artifacts.");
+  const artifacts = [];
+  const names = new Set();
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let remaining = 64 * 1024;
+  for (const path of paths) {
+    const name = basename(path);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) || names.has(name)) {
+      throw new Error("Input artifacts must have distinct names of up to 64 letters, digits, '.', '_' or '-' starting with a letter or digit.");
+    }
+    names.add(name);
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) throw new Error(`Expected "${name}" to be a regular input file.`);
+      const bytes = await buffer(file.createReadStream({ start: 0, end: remaining, autoClose: false }));
+      if (bytes.length > remaining) throw new Error("Input artifacts must fit within 64 KiB total.");
+      let content;
+      try { content = decoder.decode(bytes); }
+      catch { throw new Error(`Input artifact "${name}" must be UTF-8 text.`); }
+      if (!content || content.includes("\0")) throw new Error(`Input artifact "${name}" must be nonempty text without NUL characters.`);
+      artifacts.push({ kind: "text", name, sha256: createHash("sha256").update(bytes).digest("hex"), content });
+      remaining -= bytes.length;
+    } finally {
+      await file.close();
+    }
+  }
+  return artifacts;
 }
 
 async function answerRun(send, path, questionId, markdownPath) {
@@ -102,34 +139,68 @@ function taskOptions(args, single, repeated = {}) {
   return options;
 }
 
+async function submitWithTrace(kind, id, submit) {
+  const { implementationSubmissionTrace, reviewSubmissionTrace } = await import("../pi-runtime/telemetry.ts");
+  const createTrace = kind === "review" ? reviewSubmissionTrace : implementationSubmissionTrace;
+  const trace = createTrace(id, process.env);
+  let status = "failed";
+  try {
+    const result = await submit(trace.traceparent);
+    status = "succeeded";
+    print(result);
+  } finally {
+    await trace.finish(status);
+  }
+}
+
+function validateImplementationRequestId(requestId) {
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(requestId)) {
+    throw new Error("Expected a request ID of at most 64 ASCII letters, digits or hyphens.");
+  }
+}
+
 async function task(inputs) {
   const remote = inputs[0] === "--central";
   const [action, ...args] = remote ? inputs.slice(1) : inputs;
+  if (action === "operator-session") {
+    const [project] = args;
+    if (remote || args.length !== 1) throw new Error(usage);
+    if (!/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/.test(project)) {
+      throw new Error("Expected a project identifier.");
+    }
+    const session = await request(`/v1/projects/${encodeURIComponent(project)}/operator-session`);
+    if (session?.project !== project || typeof session.id !== "string" ||
+        !/^operator-[a-f0-9]{64}$/.test(session.id) || !Array.isArray(session.turns)) {
+      throw new Error("The service returned an invalid project operator session.");
+    }
+    print(session);
+    return;
+  }
   const send = remote ? await centralClient(process.env) : request;
   const tasks = "/v1/tasks";
   if (action === "submit" && args.length >= 3) {
     const [project, path, requestId, ...flags] = args;
-    const single = remote ? { issue: "issueId", revision: "revision", patch: "patchPath" } : { issue: "issueId" };
-    const { revision, patchPath, ...options } = taskOptions(flags, single, { constraint: "constraints", criterion: "criteria" });
-    if (Boolean(revision) !== Boolean(patchPath) || (path === "-" && patchPath === "-")) throw new Error(usage);
+    const single = remote ? { issue: "issueId", revision: "revision", patch: "patchPath", workflow: "workflow" } : { issue: "issueId" };
+    const { revision, patchPath, workflow, inputPaths = [], ...options } = taskOptions(flags, single,
+      { constraint: "constraints", criterion: "criteria", input: "inputPaths" });
+    if (Boolean(revision) !== Boolean(patchPath) || (path === "-" && patchPath === "-") ||
+        (workflow !== undefined && !revision)) throw new Error(usage);
+    if (revision && inputPaths.length) throw new Error("Input files are supported for implementation tasks.");
+    const reviewOptions = reviewWorkflowOption(workflow);
     if (revision && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Expected a full Git revision");
     const outcome = await readMarkdown(path);
     if (!outcome.trim()) throw new Error("Expected a nonempty task outcome.");
     const input = { requestId, project, outcome, ...options };
     if (revision && patchPath) {
-      const { reviewSubmissionTrace } = await import("../pi-runtime/telemetry.ts");
-      const trace = reviewSubmissionTrace(`task-${requestId}`, process.env);
-      let status = "failed";
-      try {
+      await submitWithTrace("review", `task-${requestId}`, async (traceparent) => {
         const review = await reviewInput(send, project, revision, patchPath, process.env);
-        const submitted = await send(tasks, "POST", { ...input, review }, trace.traceparent);
-        status = "succeeded";
-        print(submitted);
-      } finally {
-        await trace.finish(status);
-      }
+        return send(tasks, "POST", { ...input, review: { ...review, ...reviewOptions } }, traceparent);
+      });
     } else {
-      print(await send(tasks, "POST", input));
+      validateImplementationRequestId(requestId);
+      if (inputPaths.length) input.inputArtifacts = await readInputArtifacts(inputPaths);
+      const id = `${remote ? "implementation" : "task"}-${requestId}`;
+      await submitWithTrace("implementation", id, (traceparent) => send(tasks, "POST", input, traceparent));
     }
     return;
   }
@@ -291,9 +362,12 @@ async function main([command, ...args]) {
   }
   if (command === "submit" && args.length === 3) {
     const [issueId, path, requestId] = args;
+    validateImplementationRequestId(requestId);
     const prompt = await readMarkdown(path);
-    const run = await request("/api/implementations", "POST", { issueId, prompt, requestId });
-    print({ id: run.id, phase: run.phase });
+    await submitWithTrace("implementation", `implementation-${requestId}`, async (traceparent) => {
+      const run = await request("/api/implementations", "POST", { issueId, prompt, requestId }, traceparent);
+      return { id: run.id, phase: run.phase, traceId: run.traceId };
+    });
     return;
   }
   if (command === "list" && args.length <= 1) {

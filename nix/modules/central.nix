@@ -40,11 +40,21 @@ in
       example = "/run/secrets/pika-pi-implementation-executors";
       description = "Absolute runtime path to the JSON map from project IDs to executorId and token credentials.";
     };
+    implementationConcurrency = lib.mkOption {
+      type = lib.types.ints.between 1 1024;
+      default = 8;
+      description = "Maximum number of admitted implementation tasks across all Central project executors.";
+    };
+    executionConcurrency = lib.mkOption {
+      type = lib.types.ints.between 1 1024;
+      default = 32;
+      description = "Maximum combined number of implementation slots and Device leases across Central instances.";
+    };
     reviewSwarmConfigFile = lib.mkOption {
       type = lib.types.nullOr lib.types.nonEmptyStr;
       default = null;
       example = "/etc/pika-pi/review-swarm.toml";
-      description = "Absolute path to the operator-managed TOML configuration for the review swarm.";
+      description = "Absolute path to the operator-managed TOML catalog of named review swarms.";
     };
   };
 
@@ -69,6 +79,8 @@ in
       environment = {
         PIKA_LISTEN_ADDRESS = cfg.listenAddress;
         PIKA_PORT = toString cfg.port;
+        PIKA_EXECUTION_CONCURRENCY = toString cfg.executionConcurrency;
+        PIKA_IMPLEMENTATION_CONCURRENCY = toString cfg.implementationConcurrency;
       };
 
       serviceConfig = {

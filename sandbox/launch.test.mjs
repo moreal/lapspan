@@ -71,6 +71,61 @@ test("refuses shell mode without the host lifetime channel", () => {
   assert.equal(result.stdout, "");
 });
 
+test("terminates the detached Device worker when its owner pipe closes", {
+  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  timeout: 6_000,
+}, async (t) => {
+  const child = spawn(process.execPath, [
+    launcher, "--cleanup-fd", "3", "--owner-fd", "4", "--timeout-ms", "30000",
+    "--runtime-executable", "/bin/sleep", "--", "/bin/bash", "-c", 'printf "%s\n" "$$"; exec /bin/sleep 30',
+  ], { detached: true, stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] });
+  let worker;
+  t.after(() => {
+    child.stdio[4].destroy();
+    child.kill("SIGKILL");
+    if (worker) {
+      try { process.kill(worker, "SIGKILL"); }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+  });
+  let stderr = "";
+  let stdout = "";
+  const settled = once(child, "close");
+  child.stderr.on("data", (data) => { stderr += data; });
+  child.stdout.setEncoding("utf8");
+  for await (const data of child.stdout) {
+    stdout += data;
+    if (stdout.includes("\n")) break;
+  }
+  assert.match(stdout, /^\d+\n$/, stderr);
+  worker = Number(stdout.trim());
+  assert.ok(worker > 1 && worker !== child.pid);
+  process.kill(worker, 0);
+  child.stdio[4].destroy();
+  assert.deepEqual(await settled, [143, null], stderr);
+  assert.throws(() => process.kill(worker, 0), { code: "ESRCH" });
+  worker = undefined;
+});
+
+test("reports Device cleanup after a normal worker exit with the owner pipe open", {
+  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  timeout: 6_000,
+}, async (t) => {
+  const child = spawn(process.execPath, [
+    launcher, "--cleanup-fd", "3", "--owner-fd", "4", "--", "/bin/bash", "-c", "exit 27",
+  ], { detached: true, stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  t.after(() => {
+    child.stdio[4].destroy();
+    child.kill("SIGKILL");
+  });
+  let stderr = "";
+  let receipt = "";
+  child.stderr.on("data", (data) => { stderr += data; });
+  child.stdio[3].on("data", (data) => { receipt += data; });
+  assert.deepEqual(await once(child, "close"), [27, null], stderr);
+  assert.equal(receipt, "1");
+});
+
 test("isolates the staged input, scratch, and environment", {
   skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
 }, (t) => {

@@ -60,6 +60,16 @@
           imports = [ ./nix/modules/project-executor.nix ];
           services.pika-pi.project-executor.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.project-executor;
         };
+        project-service = { lib, pkgs, ... }: let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+        in {
+          imports = [ ./nix/modules/project-service.nix ];
+          services.pika-pi.project-service = {
+            package = lib.mkDefault packages.project-service;
+            webPackage = lib.mkDefault packages.web;
+            snapshotExecutable = lib.mkDefault "${packages.pika-pi}/bin/pika-pi-review-snapshot";
+          };
+        };
         device = { config, lib, pkgs, ... }: let
           packages = self.packages.${pkgs.stdenv.hostPlatform.system};
           cfg = config.services.pika-pi.device;
@@ -81,6 +91,13 @@
           };
         };
       };
+
+      checks = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
+        let pkgs = import nixpkgs { inherit system; };
+        in {
+          device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { pika = self; });
+          project-service-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-service-vm.nix { pika = self; });
+        });
 
       devShells = forSystems (system:
         let pkgs = import nixpkgs { inherit system; };
@@ -216,6 +233,8 @@
                 ./central/migrations
                 ./central/src
                 ./central/tests
+                ./domain/Cargo.toml
+                ./domain/src
                 ./queue/Cargo.toml
                 ./queue/migrations
                 ./queue/src
@@ -230,6 +249,30 @@
             '';
             meta.mainProgram = "pika-pi-central";
           };
+          projectService = pkgs.rustPlatform.buildRustPackage {
+            pname = "pika-pi-service";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./service/Cargo.toml
+                ./service/Cargo.lock
+                ./service/src
+                ./domain/Cargo.toml
+                ./domain/src
+              ];
+            };
+            cargoRoot = "service";
+            buildAndTestSubdir = "service";
+            cargoLock.lockFile = ./service/Cargo.lock;
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            nativeCheckInputs = [ pkgs.git pkgs.sqlite ];
+            postInstall = ''
+              wrapProgram "$out/bin/pika-pi-service" \
+                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.sqlite ]}
+            '';
+            meta.mainProgram = "pika-pi-service";
+          };
           deviceDelegated = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ./nix/device-delegated.sh);
           device = pkgs.runCommand "pika-pi-device" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -240,6 +283,7 @@
             cp ${./device/daemon.mjs} "$out/lib/pika-pi/device/daemon.mjs"
             cp ${./device/cleanup-outbox.mjs} "$out/lib/pika-pi/device/cleanup-outbox.mjs"
             cp ${./device/model-broker.mjs} "$out/lib/pika-pi/device/model-broker.mjs"
+            cp ${./device/runtime-checkpoints.mjs} "$out/lib/pika-pi/device/runtime-checkpoints.mjs"
             cp ${./device/lease.mjs} "$out/lib/pika-pi/device/lease.mjs"
             cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
             cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
@@ -286,6 +330,33 @@
               --add-flags "$out/lib/pika-pi/device/project-executor.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
           '';
+          installForegroundFiles = pkgs.lib.concatMapStringsSep "\n" (file: ''
+            cp ${file} "$out/lib/pika-pi/${baseNameOf (dirOf file)}/${baseNameOf file}"
+          '') [
+            ./cli/foreground-egress.mjs
+            ./cli/foreground-shell.mjs
+            ./cli/foreground-webfetch.mjs
+            ./device/sandbox.mjs
+            ./device/runtime-checkpoints.mjs
+            ./device/lease.mjs
+            ./sandbox/cgroup.mjs
+            ./sandbox/inputs.mjs
+            ./sandbox/launch.mjs
+          ];
+          limaForegroundRuntime = pkgs.runCommand "pika-pi-lima-foreground-runtime" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "pika-pi-foreground-lima-guest";
+          } ''
+            mkdir -p "$out/bin" "$out/lib/pika-pi/"{cli,device,sandbox,pi-runtime}
+            ln -s ${deviceDelegated} "$out/bin/pika-pi-device-delegated"
+            ${installForegroundFiles}
+            cp ${./cli/foreground-lima-guest.mjs} "$out/lib/pika-pi/cli/foreground-lima-guest.mjs"
+            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-foreground-lima-guest" \
+              --add-flags "$out/lib/pika-pi/cli/foreground-lima-guest.mjs" \
+              --set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
+              ${sandboxWrapperFlags pkgs (removeAttrs (foregroundSandboxEnv pkgs) [ "PIKA_BWRAP" ])}
+          '';
           cli = pkgs.runCommand "pika-pi-cli" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
             meta.mainProgram = "pika-pi";
@@ -294,29 +365,30 @@
             cp ${./cli/pika-pi.mjs} "$out/lib/pika-pi/cli/pika-pi.mjs"
             cp ${./cli/central-review.mjs} "$out/lib/pika-pi/cli/central-review.mjs"
             cp ${./cli/review-snapshot.mjs} "$out/lib/pika-pi/cli/review-snapshot.mjs"
+            cp ${./cli/project-review-snapshot.mjs} "$out/lib/pika-pi/cli/project-review-snapshot.mjs"
             cp ${./cli/foreground.mjs} "$out/lib/pika-pi/cli/foreground.mjs"
-            cp ${./cli/foreground-egress.mjs} "$out/lib/pika-pi/cli/foreground-egress.mjs"
-            cp ${./cli/foreground-shell.mjs} "$out/lib/pika-pi/cli/foreground-shell.mjs"
-            cp ${./cli/foreground-webfetch.mjs} "$out/lib/pika-pi/cli/foreground-webfetch.mjs"
-            cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
-            cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
-            cp ${./sandbox/launch.mjs} "$out/lib/pika-pi/sandbox/launch.mjs"
-            cp ${./sandbox/inputs.mjs} "$out/lib/pika-pi/sandbox/inputs.mjs"
+            cp ${./cli/foreground-lima.mjs} "$out/lib/pika-pi/cli/foreground-lima.mjs"
+            ${installForegroundFiles}
             ln -s ${cliRuntime} "$out/lib/pika-pi/pi-runtime"
             makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi" \
               --add-flags "--experimental-import-meta-resolve $out/lib/pika-pi/cli/pika-pi.mjs" \
               --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]} \
               ${sandboxWrapperFlags pkgs (foregroundSandboxEnv pkgs)}
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-review-snapshot" \
+              --add-flags "$out/lib/pika-pi/cli/project-review-snapshot.mjs" \
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
           '';
         in {
           default = rolePackage "orchestrator" definitions.orchestrator;
           pika-pi = cli;
           inherit central device project-executor;
+          project-service = projectService;
           web = webAssets;
         }
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
             lima-device-runtime = limaDeviceRuntime false;
             lima-device-runtime-metered = limaDeviceRuntime true;
+            lima-foreground-runtime = limaForegroundRuntime;
           }
           // builtins.mapAttrs rolePackage definitions);
     };

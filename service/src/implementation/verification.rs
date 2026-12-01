@@ -1,14 +1,15 @@
 use super::{
-    Cancellation, Outcome, Store, command, digest, git_process, list, string, unix_ms, valid_id,
+    Cancellation, Outcome, Store, digest, git_process, list, string, unix_ms, valid_id,
     verify_candidate,
 };
 use crate::cancellation::VerificationOutcome;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::fs;
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::verification_sandbox;
@@ -98,7 +99,7 @@ impl Policy {
             &json!({"checks":configured,"executables":executables,
             "linuxRunner":linux_runner,"linuxRunnerIdentity":linux_runner_identity})
             .to_string(),
-        )?;
+        );
         Ok(Self {
             checks,
             linux_runner,
@@ -290,12 +291,8 @@ fn executable_identity(path: &Path, allow_symlink: bool) -> Outcome<Value> {
     if !path.is_absolute() || (!allow_symlink && resolved != path) || !resolved.is_file() {
         return Err("Verification requires a canonical absolute executable".into());
     }
-    let mut process = Command::new("/usr/bin/shasum");
-    process.args(["-a", "256", "--"]).arg(&resolved);
-    let output = command(process, b"")?;
-    let sha = output
-        .split_whitespace()
-        .next()
-        .ok_or("Missing verification executable digest")?;
+    let mut hash = Sha256::new();
+    io::copy(&mut fs::File::open(&resolved)?, &mut hash)?;
+    let sha = format!("{:x}", hash.finalize());
     Ok(json!({"path":resolved,"sha256":sha}))
 }

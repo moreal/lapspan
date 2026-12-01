@@ -29,10 +29,13 @@ trusted certificate. The default listener is `127.0.0.1:8765`. Configure HTTPS
 and client access through the deployment's reverse proxy. The Central binary
 serves the [queue and Device API](../central/README.md).
 Set `services.pika-pi.central.reviewSwarmConfigFile` to load an optional
-[review swarm definition](../central/README.md#review-swarm) at startup.
+[review swarm catalog](../central/README.md#review-swarm) at startup.
+For a declarative catalog, set `reviewSwarmConfigFile = "${./review-swarms.example.toml}";`
+using your own copy of the
+[example](./review-swarms.example.toml). Restart Central to load changes.
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.
-To export [review traces](../central/README.md#review-traces), configure
+To export [workflow traces](../central/README.md#workflow-traces), configure
 `systemd.services.pika-pi-central.environment.OTEL_EXPORTER_OTLP_ENDPOINT`
 and set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/json` in that environment.
 For collector authentication, load the OTLP header setting from a runtime
@@ -54,7 +57,10 @@ services.pika-pi.device = {
 
 Register the Device ID with the same profiles and enrollment token using the
 [Central API](../central/README.md). `piReviewProfiles` selects the packaged
-Pi SDK review roles. For a custom runner, set `profiles.<id>.argv`,
+Pi SDK review roles. A named swarm's worker slots use the profile named by
+their `agent` field. To run several slots at once, give the project's Devices
+enough total capacity for the workflow's concurrency. For a custom runner,
+set `profiles.<id>.argv`,
 `profiles.<id>.runtimePackages` and optionally `profiles.<id>.timeoutMs`.
 By default the Device ID is the host name and capacity is one. The daemon
 requests independent attempts up to that capacity and saves its credential
@@ -92,6 +98,98 @@ systemd.services.pika-pi-device.environment = {
 If the Collector requires authentication, set
 `OTEL_EXPORTER_OTLP_METRICS_HEADERS` through the service's
 `serviceConfig.EnvironmentFile` at a runtime path.
+
+### gVisor and containerd evaluation
+
+In a disposable Linux VM, put containerd 2.3.3 and gVisor 20261123.2 on
+the command search path. Use a static BusyBox binary and run the verifier
+as root. It starts a private containerd instance and an isolated BusyBox
+task, explicitly cancels the task, and checks for leftover runtime state.
+
+```sh
+sudo env PATH="/opt/gvisor:/opt/containerd/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  bash sandbox/verify-gvisor.sh /usr/bin/busybox
+```
+
+The verifier uses the Systrap platform with networking disabled and runs
+without KVM. [gVisor release](https://github.com/gvisor/gvisor/releases/tag/release-20261123.2) ·
+[containerd release](https://github.com/containerd/containerd/releases/tag/v2.3.3)
+
+For a repeatable measurement, enter the project's Linux Nix development shell
+and pass the four Nix store binaries to the benchmark. Use a guest with enough
+memory for four simultaneous toolchains.
+
+```sh
+sudo env PATH="/opt/gvisor:/opt/containerd/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  bash sandbox/benchmark-gvisor.sh /usr/bin/busybox \
+  "$(command -v node)" "$(command -v git)" "$(command -v sqlite3)" "$(command -v rustc)"
+```
+
+The benchmark alternates one fresh sandbox and four concurrent fresh sandboxes
+for five rounds. Startup time runs from `ctr run` to the workload's first
+marker, with the guest, private containerd, and toolchain already present.
+Every sandbox executes Node.js, stages and reads a Git file, queries SQLite,
+and compiles a Rust object. Once the tools finish, the benchmark records
+proportional resident memory for the live sandbox processes and private daemon.
+It cancels the workloads and checks that tasks, containers, and runtime processes
+are gone. The memory sample describes the waiting workloads after the probe and
+excludes guest-wide memory and peak compilation memory.
+
+On an aarch64 Lima VZ guest with 2 vCPUs, 3 GiB RAM, and Linux 6.17,
+all 25 sandboxes completed the tool probe and the cleanup checks passed.
+
+| Measurement | Median | Range |
+| --- | ---: | ---: |
+| Fresh single-sandbox startup | 5,045 ms | 5,037–5,056 ms |
+| Fresh startup with four concurrent sandboxes, per sandbox | 5,099 ms | 5,060–5,380 ms |
+| Four waiting sandboxes and private containerd, PSS | 135.3 MiB | 133.1–136.1 MiB |
+| Cancel and verify cleanup for four sandboxes | 173 ms | 169–181 ms |
+
+### Kata with containerd
+
+Use a disposable Linux KVM host with containerd, Python 3.11 or newer,
+and the Kata QEMU shim and its guest assets. Copy the installed QEMU
+configuration to a benchmark-specific file. Set `shared_fs = "virtio-fs"`
+in `[hypervisor.qemu]` and `internetworking_model = "none"` in `[runtime]`.
+Keep `disable_new_netns = false`, VM templating off, and VM cache disabled.
+Use one vCPU and the same guest memory as the direct Firecracker run.
+[Kata containerd documentation](https://github.com/kata-containers/kata-containers/blob/main/docs/how-to/containerd-kata.md)
+
+```sh
+sudo env PATH="/opt/kata/bin:/opt/containerd/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+  bash sandbox/benchmark-containerd.sh kata ./configuration-qemu.toml /usr/bin/busybox \
+  "$(command -v node)" "$(command -v git)" "$(command -v sqlite3)" "$(command -v rustc)"
+```
+
+The script uses a private containerd socket and reports the Kata shim version
+and configuration digest. Each sample requires a QEMU process, virtiofsd, and
+a Kata shim for every sandbox, and checks that the workload has only a loopback
+interface. It includes the waiting runtime processes and private containerd in
+PSS and verifies their removal on cancellation.
+
+### Direct Firecracker
+
+Use a Linux host with read/write access to `/dev/kvm`, Firecracker, e2fsprogs,
+and Python 3.11 or newer. Provide a Firecracker guest kernel for the host
+architecture with built-in virtio block, devtmpfs, tmpfs, and ext4.
+Use the same static BusyBox and Nix store toolchain as the gVisor benchmark.
+[Firecracker kernel and root filesystem guide](https://github.com/firecracker-microvm/firecracker/blob/main/docs/rootfs-and-kernel-setup.md)
+
+```sh
+python3 sandbox/benchmark-firecracker.py ./vmlinux /usr/bin/busybox \
+  "$(command -v node)" "$(command -v git)" "$(command -v sqlite3)" "$(command -v rustc)"
+```
+
+The script builds a read-only ext4 image from the four toolchain closures
+before timing starts. Set `TMPDIR` to a disk-backed location with room for
+two copies of the closures and filesystem overhead if `/var/tmp` is too
+small. Each microVM has one vCPU, 512 MiB of memory by default, and no
+network device. Five rounds each start one microVM followed by four
+concurrent microVMs. Startup runs from launching Firecracker to the first
+guest serial marker. The guest runs the same tool probe as gVisor, then waits
+while the script samples the Firecracker processes' PSS and times killing
+and reaping them. For a cross-backend comparison, run on one KVM host with
+the same toolchain paths and alternate which backend runs first.
 
 ## macOS Device VM
 
@@ -141,12 +239,74 @@ cgroup limits and cleanup, and isolation from the host's filesystem and SSH agen
 See [Lima VZ](https://lima-vm.io/docs/config/vmtype/vz/) and
 [Lima plain mode](https://lima-vm.io/docs/config/plain/) for the guest boundary.
 
+## macOS foreground tools
+
+Install Lima and create a dedicated VZ guest for macOS CLI profiles that
+request CPU, memory, or process limits. Build the guest and CLI from the same
+pika-pi revision.
+
+```sh
+git archive --format=tar.gz --output=/tmp/pika-pi-release.tar.gz HEAD
+sh nix/lima/foreground-vm.sh create
+sh nix/lima/foreground-vm.sh install foreground /tmp/pika-pi-release.tar.gz
+```
+
+The CLI uses `~/.local/state/pika-pi/foreground-lima` and the `foreground`
+instance by default. Override them with `PIKA_FOREGROUND_LIMA_HOME` and
+`PIKA_FOREGROUND_LIMA_INSTANCE`. The instance mounts no host directories.
+The CLI transfers only declared tool inputs, including committed files for
+read-only workspaces. Model credentials, sessions, and the live checkout stay
+on the Mac. The guest applies the resource limits to each tool and its child
+processes. Bash and WebFetch share the guest's HTTPS policy.
+
+## Local project service
+
+Import `nixosModules.project-service` on the Linux machine that owns the
+checkout. The service uses a loopback HTTP endpoint. The checkout and Codex
+home must be separate runtime directories owned by the configured account.
+For local-only tasks, keep the Codex authentication in the private home directory.
+Use an installed Codex CLI 0.172.0 or later. The pinned nixpkgs Codex 0.146.0
+does not enforce the required temporary-directory read restriction on macOS.
+[Codex CLI release](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
+
+```nix
+services.pika-pi.project-service = {
+  enable = true;
+  user = "builder";
+  project = "app";
+  checkout = "/srv/projects/app";
+  codexHome = "/srv/pika-codex";
+  codexExecutable = "/opt/pika-codex/bin/codex";
+  resources = {
+    cpuPercent = 200;
+    memoryBytes = 4 * 1024 * 1024 * 1024;
+    maxTasks = 256;
+    agentTimeoutMs = 1800000;
+  };
+};
+```
+
+These defaults cap the combined CPU, memory, threads, and processes of the
+service and its workers. Startup checks the effective unit's cgroup v2 controls
+before accepting tasks. Each Codex process has its own deadline. The state
+database lives under `/var/lib/pika-pi-project` and stays there across restarts.
+Point the project executor at `http://127.0.0.1:8765`. For local Pi patch
+reviews and issue refinement, set `profilesFile` to the generated launcher
+profiles. [Local service settings](../service/README.md)
+
 ## Project executor
 
 Run the local implementation service for the project on a loopback address.
 Configure Central's `services.pika-pi.central.implementationExecutorsFile` with
-the executor ID and token for each project. On the machine with the checkout,
-enable the outbound connector.
+the executor ID and token for each project. Set
+`services.pika-pi.central.implementationConcurrency` to limit admitted tasks
+across all project executors. It defaults to 8 and accepts values from 1 to
+1024. Set `services.pika-pi.central.executionConcurrency` to cap implementation
+reservations and Device leases together. It defaults to 32 and accepts the same
+range. See
+[implementation task admission](../central/README.md#implementation-task-admission)
+for how Central counts waiting tasks and disconnected executors. On the
+machine with the checkout, enable the outbound connector.
 
 ```nix
 services.pika-pi.project-executor = {
@@ -162,6 +322,34 @@ services.pika-pi.project-executor = {
 Import `inputs.pika-pi.nixosModules.project-executor`. The module reads the token
 through a systemd credential. Central and the local service can run on separate
 machines.
+
+### Model gateway for Central-assigned tasks
+
+Configure the gateway on the same host as the local project service. Use the
+same executor ID, Central HTTPS origin, and executor credential as the
+connector. Use a separate credential for the upstream model provider.
+
+```nix
+services.pika-pi.project-service.modelGateway = {
+  configFile = "/etc/pika-pi/app-model-gateway.json";
+  executorTokenFile = "/run/secrets/pika-app-executor";
+  upstreamTokenFile = "/run/secrets/pika-app-responses-token";
+};
+```
+
+Supply the [gateway JSON settings](../service/README.md#model-gateway-for-central-assigned-tasks)
+at `configFile`. Keep both token files at absolute runtime paths outside the
+Nix store. The module loads them into the project-service unit with systemd
+`LoadCredential`. Restart the service after replacing a token file.
+
+Register the configured provider, model, and rate version in Central before
+submitting work. Set the project's budget there. Roll out Central, the
+project executor, and the project service together for budget waits and
+resumption. [Central model budgets](../central/README.md#model-usage-and-project-budgets)
+
+The [project-service VM check](tests/project-service-vm.nix) exercises these
+credentials through the systemd unit and verifies reservation and settlement
+against a loopback model and Central API fixture.
 
 ## Foreground cgroup limits
 
@@ -196,7 +384,8 @@ unavailable or the process cannot join its delegated subtree.
 
 ## Homelab
 
-The homelab role is `platform/homelab/nixos/roles/pika-pi-device.nix`.
+Copy the [Device role](examples/homelab/pika-pi-device.nix) to
+`platform/homelab/nixos/roles/pika-pi-device.nix` in the homelab checkout.
 Add a published pika-pi revision as the `pika-pi` input in the homelab root
 flake and update its lockfile.
 
@@ -211,24 +400,42 @@ Central origin with the deployment's HTTPS origin.
 ```json
 "pika-device": {
   "type": "nixos",
-  "vmid": 206,
-  "ip": "192.168.50.206",
+  "vmid": 207,
+  "ip": "192.168.50.207",
   "cores": 2,
   "memory": 4096,
   "disk": 40,
   "roles": ["pika-pi-device"],
   "pikaPiDevice": {
     "centralUrl": "https://pika-pi.example.org",
-    "capacity": 2
+    "capacity": 2,
+    "resources": {
+      "cpuPercent": 100,
+      "memoryBytes": 1073741824,
+      "maxProcesses": 96
+    }
   }
 }
 ```
 
 Generate the host SSH key with `just host-keygen pika-device` through the
 homelab development shell. Use sops to store the `enrollment_token` field
-in `secrets/hosts/pika-device/pika-pi.yaml`. Register the same token, host
-name, capacity, and `orchestrator`, `correctness`, and `tests` profiles
-using the [Central API](../central/README.md).
+in `secrets/hosts/pika-device/pika-pi.yaml`. Register the Device with its
+host name, matching enrollment token and capacity, allowed project IDs,
+and the `orchestrator`, `correctness`, and `tests` profiles using the
+[Central API](../central/README.md).
+
+The role defaults to one CPU, 1 GiB of memory, and 96 processes and threads
+per review attempt. Allow room in the VM for the daemon and the OS when
+choosing the capacity and per-attempt limits.
+
+To run the reviews through a provider, put its public model configuration
+under `pikaPiDevice.model`. Use the
+[Device broker fields](../device/README.md#metered-provider) and put its
+token in the encrypted `model_token` field alongside `enrollment_token`.
+SOPS restarts the Device service when that model token changes.
+With no model configuration, the Device uses the packaged deterministic
+review fixture.
 
 Include the new role, lockfile, inventory entry, and encrypted credentials
 in the homelab checkout before running `nix develop --command just check`.
@@ -236,3 +443,12 @@ Validate OpenTofu with `just tofu-check` and `just tofu-test` in the same
 development shell. Provision the host through the homelab OpenTofu workflow,
 then run `just nixos-install pika-device`. The Device connects to Central
 through the VM's existing private egress path.
+
+The Device VM integration check starts isolated NixOS Central and Device
+guests, registers the Device over HTTPS, and runs a named review with the
+packaged Pi profiles. Run it from the pika-pi checkout with a Linux builder
+for the target architecture.
+
+```sh
+nix build .#checks.x86_64-linux.device-vm
+```

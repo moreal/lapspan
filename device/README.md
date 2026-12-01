@@ -40,6 +40,21 @@ deployments must provide a delegated `PIKA_CGROUP_ROOT`.
 On macOS, the [Lima VZ Device](../nix/README.md#macos-device-vm) provides both
 service-wide and per-attempt cgroup limits inside a Linux guest.
 
+### Worker capabilities
+
+After the sandbox startup probes pass, each worker advertises capabilities for
+each profile it can run. Central matches a job's requirements against the
+advertised capabilities of that exact profile and applies the Device grant.
+The daemon advertises `sandbox.bubblewrap` on Linux and `sandbox.seatbelt` on
+macOS. Profiles also advertise `model.broker` when configured and `limit.cpu`,
+`limit.memory`, or `limit.processes` for configured and verified cgroup controls.
+
+Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
+additional runtime tools. In NixOS the array is
+`services.pika-pi.device.profiles.<profile>.capabilities`. Use `toolchain.` names
+for tools included in that profile's runtime closure. Each profile may advertise
+up to 32 distinct labels, including built-ins. [Central job and claim API](../central/README.md)
+
 Run `node --test device/lease.test.mjs` for lease handling. To exercise the
 real daemon, use `node device/verify.mjs <Central-origin> <admin-token-file>`
 against a temporary Central database. On Linux, supply the packaged daemon
@@ -47,6 +62,44 @@ path in `PIKA_TEST_DEVICE`, a Nix Bash path in `PIKA_TEST_WORKER`, and Bash's
 closure list path in `PIKA_TEST_WORKER_CLOSURE`.
 Set `PIKA_TEST_DEVICE_RESOURCES=1` and run the verifier in a delegated Linux
 cgroup to check resource-limited claims and cancellation.
+
+## Runtime checkpoints
+
+Set `"runtimeCheckpoint": true` on a standalone Device profile, or set
+`services.pika-pi.device.profiles.<profile>.runtimeCheckpoint = true`
+in NixOS. The profile advertises `runtime.checkpoint`, and a Central job
+must require that capability to use the framed runner. A checkpoint profile
+needs its own entry when the profile catalog also uses the model broker.
+
+The runner reads a `checkpoint-hello` frame from stdin, then sends one
+`checkpoint-load` frame with a versioned `format` on stdout. The host replies
+with a `checkpoint` frame containing `snapshot`, which is null on the initial
+attempt or when no retained snapshot is available. To save, send a
+`checkpoint-save` frame with the same `format`, increasing `sequence`,
+`sha256`, and `bodyBase64`. Wait for `checkpoint-saved` before relying on the
+save. Each frame, including the final JSON result, is a UTF-8 JSON object
+followed by a newline. [Pipe framing](../pi-runtime/model-pipe.mjs)
+
+Deploy the same runner and compatible tools on each Device assigned to the
+profile. Choose a format that identifies the compatible runtime and state
+schema. Persist stable IDs for external operations and use replay-safe
+operations or reconcile ambiguous effects on recovery. Central stores opaque
+snapshots for 24 hours, so runners should handle missing state according to
+their retry policy. [Central checkpoint API](../central/README.md#device-runtime-checkpoints)
+
+On macOS, run the handoff verifier with Node 24 or newer, the pinned Pi Durable
+dependencies, and a disposable Central configured with a short lease. Pass
+the same database URL file used to start that Central instance. If your Node
+binary relies on Homebrew library symlinks, set `PIKA_TEST_CHECKPOINT_NODE` to
+the path of a standalone Node binary for the Seatbelt worker. Set
+`PIKA_TEST_DEVICE` to exercise a packaged daemon.
+
+```sh
+node device/verify-runtime-checkpoint.mjs "$origin" "$admin_token_file" \
+  "$evaluation/node_modules" "$database_url_file"
+```
+
+[Pinned dependency installation](../pi-runtime/README.md#pi-durable-170-복구-검증)
 
 ## Pi review profiles
 
@@ -83,6 +136,18 @@ pika-pi review status review-001
 Central database. Its arguments are the Central origin, admin token file and a
 JSON file mapping `pika-pi`, `device`, `orchestrator`, `correctness`, and
 `tests` to their Nix output paths.
+
+To exercise the alternative from the [example catalog](../nix/review-swarms.example.toml),
+start the test Central with that file in `PIKA_REVIEW_SWARM_CONFIG_FILE`, then
+pass the workflow name and the expected slot-to-profile assignments.
+
+```sh
+PIKA_TEST_SWARM_CONCURRENCY=2 node device/verify-review.mjs "$origin" "$admin_token_file" packages.json \
+  release-check behavior=correctness regression-coverage=tests second-look=correctness
+```
+
+The verifier uses a disposable project and checks the slot names, the leased
+profiles, distinct sessions, and deduplicated synthesis.
 
 ## Metered provider
 

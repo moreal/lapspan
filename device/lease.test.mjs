@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { runLease } from "./lease.mjs";
+import { LeaseInterrupted, runLease } from "./lease.mjs";
 
 function assignment(leaseFor = 120) {
   return {
@@ -104,6 +104,25 @@ test("persists proved cleanup before reporting completion", async () => {
     },
   });
   assert.deepEqual(events, ["stopped", "cleanup", "completion"]);
+});
+
+test("an interrupted attempt stops renewing and records only confirmed cleanup without completing", async () => {
+  for (const confirmed of [true, false]) {
+    const receipts = [];
+    const responses = [];
+    await runLease({
+      assignment: assignment(), sentAt: performance.now(), shutdown: new AbortController().signal,
+      execute: async (_job, _signal, confirmCleanup) => {
+        if (confirmed) confirmCleanup();
+        throw new LeaseInterrupted("checkpoint transport unavailable");
+      },
+      renew: async () => { responses.push("renew"); return 204; },
+      complete: async () => { responses.push("complete"); return 204; },
+      recordCleanup: async (key) => { await sleep(55); receipts.push(key); },
+    });
+    assert.deepEqual(responses, []);
+    assert.deepEqual(receipts, confirmed ? [assignment().key] : []);
+  }
 });
 
 test("retries the same completion after a lost response", async () => {

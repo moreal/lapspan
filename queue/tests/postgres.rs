@@ -1,4 +1,4 @@
-use std::{env, time::Duration};
+use std::{collections::BTreeMap, env, time::Duration};
 
 use pika_pi_queue::{
     AttemptState, Claim, CleanupConfirmation, Completion, Job, JobState, LeaseKey, PgQueue, Queue,
@@ -12,18 +12,21 @@ fn job(id: &str, max_attempts: i32) -> Job {
         id: id.into(),
         project: "pika".into(),
         profile: "isolated".into(),
+        required_capabilities: Vec::new(),
         input: json!({"revision":"test-base"}),
         max_attempts,
     }
 }
 
 fn worker<'a>(device: &'a str, worker: &'a str, capacity: i64) -> Claim<'a> {
+    static NO_CAPABILITIES: BTreeMap<String, Vec<String>> = BTreeMap::new();
     Claim {
         device,
         worker,
         capacity,
         projects: &["pika"],
         profiles: &["isolated"],
+        profile_capabilities: &NO_CAPABILITIES,
         ttl: Duration::from_secs(30),
     }
 }
@@ -41,6 +44,7 @@ async fn queue_contract() {
         second.submit(&job("work-a", 1)).await,
         Err(QueueError::Conflict)
     ));
+    assert_eq!(second.occupied_slots().await.unwrap(), 0);
 
     let mut wrong_profile = worker("device-b", "worker-0", 2);
     wrong_profile.profiles = &["other"];
@@ -73,6 +77,7 @@ async fn queue_contract() {
         .unwrap()
         .unwrap();
     assert_eq!(b.job.id, "work-b");
+    assert_eq!(second.occupied_slots().await.unwrap(), 2);
     assert!(
         second
             .claim(worker(device, "worker-2", 2))
@@ -83,6 +88,7 @@ async fn queue_contract() {
     let guard = first.lock_live_lease(&b.key).await.unwrap().unwrap();
     assert_eq!(guard.project, "pika");
     assert_eq!(guard.profile, "isolated");
+    assert!(guard.required_capabilities.is_empty());
     let cancelling_queue = second.clone();
     let mut cancelling = tokio::spawn(async move { cancelling_queue.cancel("work-b").await });
     assert!(
@@ -99,6 +105,7 @@ async fn queue_contract() {
             .unwrap()
     );
     assert!(first.lock_live_lease(&b.key).await.unwrap().is_none());
+    assert_eq!(first.occupied_slots().await.unwrap(), 1);
     assert!(!first.cancel("work-b").await.unwrap());
     assert!(!second.renew(&b.key, Duration::from_secs(30)).await.unwrap());
     let result = Completion::Succeeded(json!({"artifact":"patch:a"}));
@@ -220,6 +227,7 @@ async fn queue_contract() {
         Err(QueueError::Conflict)
     ));
     assert!(restarted.complete(&fresh.key, &result).await.unwrap());
+    assert_eq!(second.occupied_slots().await.unwrap(), 1);
     assert!(!second.complete(&fresh.key, &result).await.unwrap());
     assert_eq!(
         second.confirm_cleanup(&fresh.key).await.unwrap(),
@@ -260,7 +268,9 @@ async fn queue_contract() {
     second.submit(&job("work-d", 1)).await.unwrap();
     second.claim(brief).await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_millis(140)).await;
+    assert_eq!(restarted.occupied_slots().await.unwrap(), 2);
     assert_eq!(second.reap_expired().await.unwrap(), 1);
+    assert_eq!(restarted.occupied_slots().await.unwrap(), 1);
     assert!(
         restarted
             .claim(worker("device-c", "worker-0", 1))
@@ -297,6 +307,7 @@ async fn queue_contract() {
     assert_eq!(restarted.events(&lease.job.id, 0).await.unwrap().len(), 3);
 
     blocked_jobs_preserve_attempts_and_retry_allowance(&restarted, &second).await;
+    capability_requirements_survive_requeue(&restarted, &second).await;
 }
 
 #[tokio::test]
@@ -335,6 +346,8 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
 
     let queue = PgQueue::connect(&url).await.unwrap();
     let existing = queue.inspect("existing").await.unwrap().unwrap();
+    assert!(existing.job.required_capabilities.is_empty());
+    assert!(serde_json::to_value(&existing.job).unwrap()["required_capabilities"].is_null());
     assert_eq!(existing.state, JobState::Cancelled);
     assert_eq!(existing.attempts.len(), 1);
     let attempt = &existing.attempts[0];
@@ -347,6 +360,83 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
     let confirmed = queue.inspect("existing").await.unwrap().unwrap();
     assert_eq!(confirmed.state, JobState::Cancelled);
     assert!(confirmed.attempts[0].cleanup_confirmed_at_ms.is_some());
+}
+
+async fn capability_requirements_survive_requeue(first: &PgQueue, second: &PgQueue) {
+    let mut required = job("capable-only", 2);
+    required.project = "capabilities".into();
+    required.required_capabilities = vec!["sandbox.bubblewrap".into(), "limit.memory".into()];
+    assert!(first.submit(&required).await.unwrap());
+    required.required_capabilities.reverse();
+    assert!(!second.submit(&required).await.unwrap());
+    let mut different = required.clone();
+    different.required_capabilities.pop();
+    assert!(matches!(
+        second.submit(&different).await,
+        Err(QueueError::Conflict)
+    ));
+    different
+        .required_capabilities
+        .push(different.required_capabilities[0].clone());
+    assert!(matches!(
+        second.submit(&different).await,
+        Err(QueueError::Invalid(_))
+    ));
+
+    let mut unrestricted = job("legacy-capability-job", 1);
+    unrestricted.project.clone_from(&required.project);
+    assert!(first.submit(&unrestricted).await.unwrap());
+    let mut legacy_worker = worker("legacy-capabilities", "worker-0", 1);
+    legacy_worker.projects = &["capabilities"];
+    let lease = second.claim(legacy_worker).await.unwrap().unwrap();
+    assert_eq!(lease.job, unrestricted);
+    assert!(
+        second
+            .complete(&lease.key, &Completion::Succeeded(json!({})))
+            .await
+            .unwrap()
+    );
+    assert!(second.claim(legacy_worker).await.unwrap().is_none());
+
+    let mismatched_profiles = BTreeMap::from([
+        ("isolated".into(), vec!["limit.memory".into()]),
+        ("other".into(), vec!["sandbox.bubblewrap".into()]),
+    ]);
+    let mut device_a = worker("capable-a", "worker-0", 1);
+    device_a.projects = &["capabilities"];
+    device_a.profiles = &["isolated", "other"];
+    device_a.profile_capabilities = &mismatched_profiles;
+    assert!(first.claim(device_a).await.unwrap().is_none());
+
+    let capabilities = BTreeMap::from([(
+        "isolated".into(),
+        vec![
+            "sandbox.bubblewrap".into(),
+            "toolchain.rust".into(),
+            "limit.memory".into(),
+        ],
+    )]);
+    device_a.profile_capabilities = &capabilities;
+    device_a.profiles = &["other"];
+    assert!(first.claim(device_a).await.unwrap().is_none());
+    device_a.profiles = &["isolated"];
+    let attempt = first.claim(device_a).await.unwrap().unwrap();
+    assert_eq!(attempt.job, required);
+    let scope = second.lock_live_lease(&attempt.key).await.unwrap().unwrap();
+    assert_eq!(scope.required_capabilities, required.required_capabilities);
+    drop(scope);
+    assert_eq!(second.release_device(device_a.device).await.unwrap(), 1);
+    let requeued = second.inspect(&required.id).await.unwrap().unwrap();
+    assert_eq!(requeued.state, JobState::Queued);
+    assert_eq!(requeued.job, required);
+    assert!(second.claim(legacy_worker).await.unwrap().is_none());
+    let device_b = Claim {
+        device: "capable-b",
+        ..device_a
+    };
+    let retry = second.claim(device_b).await.unwrap().unwrap();
+    assert_eq!(retry.key.generation, attempt.key.generation + 1);
+    assert_eq!(retry.job, required);
 }
 
 async fn blocked_jobs_preserve_attempts_and_retry_allowance(first: &PgQueue, second: &PgQueue) {

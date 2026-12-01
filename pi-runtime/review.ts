@@ -11,8 +11,13 @@ const scopes = {
 };
 
 type Profile = keyof typeof scopes;
-type WorkerAssignment = { slot: Profile; scope: string };
+type WorkerAssignment = { slot: string; scope: string; evidence?: string; verification?: string };
+type SwarmWorker = { slot: string; agent: Profile };
+type SwarmWorkflow = { name: string; workers: SwarmWorker[] };
 const profiles: Profile[] = ["correctness", "tests"];
+const legacySwarm = { name: "review", workers: profiles.map((agent) => ({ slot: agent, agent })) };
+const identifier = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/;
+const slotIdentifier = /^[a-z][a-z0-9-]{0,39}$/;
 
 type Evidence = {
   file: string;
@@ -32,7 +37,7 @@ type Report = {
 type Action =
   | { type: "delegate"; profile: Profile; scope: string }
   | { type: "wait" }
-  | { type: "swarm"; workflow: "review"; workers: WorkerAssignment[] }
+  | { type: "swarm"; workflow: string; workers: WorkerAssignment[] }
   | { type: "finalize"; findings: Finding[] };
 
 type Proposal = { goal: string; scope: string; criteria: string; questions: string };
@@ -43,9 +48,12 @@ type ReviewOutput = {
 };
 
 type ReviewRequest =
-  | { role: "orchestrator"; phase: "plan"; workflow?: "review" }
+  | { role: "orchestrator"; phase: "plan"; workflow?: SwarmWorkflow; structuredBriefs?: true }
   | { role: "orchestrator"; phase: "refine" }
-  | { role: "orchestrator"; phase: "synthesize"; reports: Report[]; failedProfiles: Profile[] }
+  | ({ role: "orchestrator"; phase: "synthesize" } & (
+      | { workflow?: never; reports: Report[]; failedProfiles: Profile[] }
+      | { workflow: SwarmWorkflow; reports: (Report & { slot: string })[]; failedSlots: string[] }
+    ))
   | { role: "reviewer"; profile: Profile; patch?: string };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -70,12 +78,46 @@ function isReport(value: unknown): value is Report {
       (!("severity" in finding) || finding.severity === "info" || finding.severity === "warning" || finding.severity === "error"));
 }
 
+function isSwarmWorker(value: unknown): value is SwarmWorker {
+  return isRecord(value) && Object.keys(value).length === 2 &&
+    typeof value.slot === "string" && slotIdentifier.test(value.slot) &&
+    value.slot !== "plan" && value.slot !== "synthesis" && isProfile(value.agent);
+}
+
+function parseSwarm(name: unknown, workers: unknown): SwarmWorkflow | undefined {
+  if (typeof name !== "string" || !identifier.test(name) || !Array.isArray(workers) ||
+      workers.length < 1 || workers.length > 16 || !workers.every(isSwarmWorker) ||
+      new Set(workers.map(({ slot }) => slot)).size !== workers.length) return undefined;
+  return { name, workers };
+}
+
+function isSwarmReport(value: unknown): value is Report & { slot: string } {
+  return isRecord(value) && typeof value.slot === "string" && isReport(value);
+}
+
 export function parseReview(value: Record<string, unknown>): ReviewRequest {
-  if (value.workflow !== undefined) {
-    if (value.role === "orchestrator" && value.phase === "plan" && value.workflow === "review") {
-      return { role: "orchestrator", phase: "plan", workflow: "review" };
+  if (value.workflow !== undefined || value.workers !== undefined || value.failedSlots !== undefined ||
+      value.structuredBriefs !== undefined) {
+    const workflow = parseSwarm(value.workflow, value.workers);
+    if (value.role === "orchestrator" && value.phase === "plan" && value.failedSlots === undefined) {
+      const assigned = workflow ?? (value.workflow === "review" && value.workers === undefined ? legacySwarm : undefined);
+      if (assigned && (value.structuredBriefs === undefined || value.structuredBriefs === true)) {
+        return { role: "orchestrator", phase: "plan", workflow: assigned, structuredBriefs: value.structuredBriefs };
+      }
     }
-    throw new Error("Expected the review workflow on a Device coordinator plan");
+    if (value.role === "orchestrator" && value.phase === "synthesize" && workflow &&
+        Array.isArray(value.reports) && value.reports.length > 0 && value.reports.every(isSwarmReport) &&
+        value.structuredBriefs === undefined && value.failedProfiles === undefined && Array.isArray(value.failedSlots) &&
+        value.failedSlots.every((slot: unknown): slot is string => typeof slot === "string")) {
+      const assigned = new Map(workflow.workers.map(({ slot, agent }) => [slot, agent]));
+      const completed = [...value.reports.map(({ slot }) => slot), ...value.failedSlots];
+      if (completed.length === assigned.size && new Set(completed).size === assigned.size &&
+          value.reports.every(({ slot, profile }) => assigned.get(slot) === profile) &&
+          value.failedSlots.every((slot) => assigned.has(slot))) {
+        return { role: "orchestrator", phase: "synthesize", workflow, reports: value.reports, failedSlots: value.failedSlots };
+      }
+    }
+    throw new Error("Expected an assigned workflow on a Device coordinator plan or complete synthesis inputs");
   }
   if (value.role === "reviewer" && isProfile(value.profile) &&
       (value.patch === undefined || typeof value.patch === "string")) {
@@ -305,28 +347,45 @@ export function createReviewTurn(
         return result("Draft requirements are ready for review.");
       },
     }));
-  } else if (request.phase === "plan" && request.workflow === "review") {
+  } else if (request.phase === "plan" && request.workflow) {
+    const { name, workers: assigned } = request.workflow;
+    const slots = new Set(assigned.map(({ slot }) => slot));
+    const slotAndScope = {
+      slot: type.Union(assigned.map(({ slot }) => type.Literal(slot))),
+      scope: type.String({ minLength: 1, maxLength: 4_000, description: "Scope of the review" }),
+    };
+    const assignment = request.structuredBriefs ? type.Object({
+      ...slotAndScope,
+      evidence: type.String({ minLength: 1, maxLength: 4_000, description: "Evidence the reviewer must return" }),
+      verification: type.String({ minLength: 1, maxLength: 4_000, description: "Procedure for verifying the review" }),
+    }, { additionalProperties: false }) : type.Object(slotAndScope, { additionalProperties: false });
     instructions = [
-      "Call swarm once for the review workflow. Supply the correctness and tests slots in workers.",
-      "In each scope, specify the behavior to inspect, the evidence to return, and a verification procedure.",
+      `Call swarm once for the assigned workflow ${JSON.stringify(name)}. Supply each worker slot exactly once.`,
+      `Assigned slots and reviewer agents ${JSON.stringify(assigned)}.`,
+      request.structuredBriefs
+        ? "For each slot, provide the work scope, the evidence to return, and the verification procedure in their respective fields."
+        : "In each scope, specify the behavior to inspect, the evidence to return, and a verification procedure.",
       "Central schedules the assigned workers and collects the results.",
     ].join("\n");
     tools.push(tool({
       name: "swarm",
       label: "Schedule review swarm",
-      description: "Request both review workers under the assigned review workflow.",
+      description: "Request each review worker under the assigned review workflow.",
       parameters: type.Object({
-        workflow: type.Literal("review"),
-        workers: type.Array(type.Object({
-          slot: type.Union([type.Literal("correctness"), type.Literal("tests")]),
-          scope: type.String({ minLength: 1, maxLength: 4_000 }),
-        }, { additionalProperties: false }), { minItems: 2, maxItems: 2 }),
+        workflow: type.Literal(name),
+        workers: type.Array(assignment, { minItems: slots.size, maxItems: slots.size }),
       }, { additionalProperties: false }),
       async execute(_id, { workflow, workers }) {
         if (actions.length > 0) throw new Error("The review swarm was already requested");
-        if (new Set(workers.map(({ slot }) => slot)).size !== profiles.length ||
-            workers.some(({ scope }) => !scope.trim() || Buffer.byteLength(scope) > 4_000)) {
-          throw new Error("Provide a nonempty scope of up to 4,000 bytes for each review slot");
+        const assignments: WorkerAssignment[] = workers;
+        if (workflow !== name || assignments.length !== slots.size ||
+            new Set(assignments.map(({ slot }) => slot)).size !== slots.size ||
+            assignments.some(({ slot, scope, evidence, verification }) => {
+              const brief = request.structuredBriefs ? [scope, evidence, verification] : [scope];
+              return !slots.has(slot) || brief.some((field) => !field?.trim()) ||
+                brief.reduce((bytes, field) => bytes + Buffer.byteLength(field ?? ""), 0) > 4_000;
+            })) {
+          throw new Error("Provide a complete nonempty brief of up to 4,000 bytes for each review slot");
         }
         actions.push({ type: "swarm", workflow, workers });
         return result("Review swarm request recorded.");
@@ -404,9 +463,17 @@ export function createReviewTurn(
         }, index);
       }
       if (request.phase === "plan") {
-        if (request.workflow === "review") {
+        if (request.workflow) {
           return index === 0 ? toolCall("swarm", {
-            workflow: request.workflow, workers: profiles.map((slot) => ({ slot, scope: scopes[slot] })),
+            workflow: request.workflow.name,
+            workers: request.workflow.workers.map(({ slot, agent }) => ({
+              slot,
+              scope: scopes[agent],
+              ...(request.structuredBriefs && {
+                evidence: "Return changed file paths, line numbers, and exact patch excerpts.",
+                verification: "Read the declared patch and check each claim against the cited change.",
+              }),
+            })),
           }, index) : undefined;
         }
         const profile = profiles[index];

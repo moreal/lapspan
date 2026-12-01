@@ -347,6 +347,29 @@ test("the Device lead synthesizes the successful report and keeps its severity",
 
 const plan = { version: 1, role: "orchestrator", command: "review", phase: "plan", revision, prompt: "Plan this review." };
 
+test("a structured Central review plan requires and returns each worker's complete brief", async () => {
+  const workers = [{ slot: "correctness", agent: "correctness" }];
+  const assignment = {
+    slot: "correctness",
+    scope: "Check the failed save.",
+    evidence: "Return the cited failure branch.",
+    verification: "Compare the branch against the error handling requirement.",
+  };
+  const calls = [
+    { slot: assignment.slot, scope: assignment.scope },
+    { ...assignment, verification: " " },
+    assignment,
+  ];
+  const pipe = reviewModel((messages) => {
+    const worker = calls[messages.filter(({ role }) => role === "tool").length];
+    if (worker) return { name: "swarm", arguments: { workflow: "strict", workers: [worker] } };
+  });
+  const artifact = JSON.stringify({ ...plan, workflow: "strict", workers, structuredBriefs: true });
+  const result = await runDeviceReviewLead(artifact, undefined, pipe);
+  assert.deepEqual(result.actions, [{ type: "swarm", workflow: "strict", workers: [assignment] }]);
+  assert.deepEqual(result.toolCalls.map(({ ok }) => ok), [false, false, true]);
+});
+
 test("the Device lead requests the assigned swarm exactly once after validating both slots", async () => {
   const workers = [{ slot: "tests", scope: "Check regression coverage." }, { slot: "correctness", scope: "Check failed saves." }];
   const valid = { workflow: "review", workers };
@@ -390,6 +413,63 @@ test("workflow selection is limited to an assigned Device coordinator plan", asy
   }
   const result = await runDeviceReviewLead(JSON.stringify({ ...plan, workflow: "review" }));
   assert.deepEqual(result.toolCalls, [{ name: "swarm", ok: true }]);
+});
+
+test("a named Device plan accepts exactly the configured slots, including repeated agents", async () => {
+  const workflow = "release.strict";
+  const workers = [
+    { slot: "coverage", agent: "tests" },
+    { slot: "correctness", agent: "correctness" },
+    { slot: "compatibility", agent: "correctness" },
+  ];
+  const assignments = workers.map(({ slot }) => ({ slot, scope: `Check ${slot}.` })).reverse();
+  const valid = { workflow, workers: assignments };
+  const responses = [
+    { ...valid, workflow: "review" },
+    { ...valid, workers: assignments.slice(1) },
+    { ...valid, workers: [assignments[0], assignments[0], assignments[2]] },
+    { ...valid, workers: [{ ...assignments[0], slot: "unassigned" }, ...assignments.slice(1)] },
+    valid,
+  ];
+  const pipe = reviewModel((messages) => {
+    const args = responses[messages.filter(({ role }) => role === "tool").length];
+    if (args) return { name: "swarm", arguments: args };
+  });
+  const result = await runDeviceReviewLead(JSON.stringify({ ...plan, workflow, workers }), undefined, pipe);
+  assert.deepEqual(result.actions, [{ type: "swarm", ...valid }]);
+  assert.deepEqual(result.toolCalls, responses.map((_, index) => ({ name: "swarm", ok: index === 4 })));
+
+  const singleWorker = await runDeviceReviewLead(JSON.stringify({ ...plan, workflow, workers: workers.slice(0, 1) }));
+  assert.deepEqual(singleWorker.actions, [{ type: "swarm", workflow, workers: [
+    { slot: "coverage", scope: "Check whether the patch includes regression tests." },
+  ] }]);
+  for (const invalid of [[], [workers[0], workers[0]], [{ slot: "synthesis", agent: "tests" }]]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...plan, workflow, workers: invalid })), /assigned workflow/);
+  }
+});
+
+test("named Device synthesis combines reports by assigned slot and keeps partial results", async () => {
+  const finding = { file: "src/settings.rs", line: 2, evidence: "// TODO", message: "Unresolved behavior", severity: "warning" };
+  const workers = [
+    { slot: "correctness", agent: "correctness" },
+    { slot: "compatibility", agent: "correctness" },
+    { slot: "coverage", agent: "tests" },
+  ];
+  const artifact = {
+    ...plan, phase: "synthesize", workflow: "release.strict", workers, failedSlots: ["coverage"],
+    reports: workers.slice(0, 2).map(({ slot, agent }) => ({ slot, profile: agent, evidence: [], findings: [finding] })),
+  };
+  const result = await runDeviceReviewLead(JSON.stringify(artifact));
+  assert.deepEqual(result.actions, [{ type: "finalize", findings: [finding] }]);
+  for (const invalid of [
+    { failedSlots: [] },
+    { failedSlots: ["correctness"] },
+    { failedSlots: ["unassigned"] },
+    { failedProfiles: ["tests"] },
+    { reports: [artifact.reports[0], { ...artifact.reports[1], profile: "tests" }] },
+  ]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...artifact, ...invalid })), /complete synthesis inputs/);
+  }
 });
 
 test("the Device lead rejects source declarations and staged snapshots", async () => {

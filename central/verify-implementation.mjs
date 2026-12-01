@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,8 @@ const state = join(temporary, "state");
 const assets = join(temporary, "assets");
 const runner = join(temporary, "runner.sh");
 const startedWorker = join(temporary, "running-worker.pid");
+const interruptedReviewer = join(temporary, "interrupted-reviewer.pid");
+const interruptedApplication = join(temporary, "interrupted-application.pid");
 const profiles = join(temporary, "profiles.json");
 const filenameConstraint = "Keep the original filename";
 const issueDescription = "Keep the checked-out stylesheet valid";
@@ -43,6 +46,50 @@ const issueCriterion = "Use exactly one CSS rule";
 const taskCriterion = "Apply the selected color";
 const privateTranscript = "fixture-private-transcript";
 const verifyStyle = process.platform === "darwin";
+const modelRate = { provider: "fixture", model: "fixture/configured-model", version: "test-v1" };
+const upstreamToken = randomBytes(32).toString("hex");
+const upstreamRequests = [];
+const traces = [];
+let meteringCentral;
+let blockSettlement = false;
+const upstream = createHttpServer(async (request, response) => {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  if (request.url === "/v1/traces") {
+    traces.push(...body.resourceSpans.flatMap(({ scopeSpans }) => scopeSpans.flatMap(({ spans }) => spans)));
+    response.writeHead(200).end("{}");
+    return;
+  }
+  if (request.url.startsWith("/v1/project-executor/")) {
+    if (blockSettlement && request.url.endsWith("/settlement")) {
+      response.writeHead(503).end();
+      return;
+    }
+    const forwarded = await fetch(meteringCentral + request.url, {
+      method: "PUT",
+      headers: { Authorization: request.headers.authorization, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(4_000),
+    });
+    response.writeHead(forwarded.status).end(await forwarded.text());
+    return;
+  }
+  upstreamRequests.push({
+    path: request.url,
+    authorization: request.headers.authorization,
+    body,
+  });
+  response.writeHead(200, { "Content-Type": "text/event-stream" });
+  for (const delta of ["Private fixture output", "Additional private output"]) {
+    response.write("data: " + JSON.stringify({ type: "response.output_text.delta", delta }) + "\n\n");
+    await delay(15);
+  }
+  const completed = { type: "response.completed", response: { usage: {
+    input_tokens: 12, input_tokens_details: { cached_tokens: 3 }, output_tokens: 4,
+  } } };
+  response.end(`event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`);
+});
 const processEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PIKA_") && key !== "CREDENTIALS_DIRECTORY"));
 
 let central;
@@ -58,10 +105,10 @@ async function freePort() {
   return port;
 }
 
-async function stop(child) {
+async function stop(child, signal = "SIGTERM") {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const closed = once(child, "exit");
-  child.kill("SIGTERM");
+  child.kill(signal);
   if (await Promise.race([closed, delay(6_000, false, { ref: false })]) === false) {
     child.kill("SIGKILL");
     await closed;
@@ -126,6 +173,10 @@ function distinctCursors(events, after = 0) {
   }
 }
 
+function attribute(span, key) {
+  return span.attributes.find((item) => item.key === key)?.value;
+}
+
 try {
   await Promise.all([mkdir(target), mkdir(assets)]);
   await Promise.all([
@@ -135,15 +186,28 @@ try {
     writeFile(join(target, "theme.css"), "body { color: gray; }\n"),
     writeFile(runner, `#!/bin/sh
 set -eu
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+  echo 'codex-cli 0.172.0'
+  exit 0
+fi
+multi_agent=on
+multi_agent_v2=on
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --sandbox) mode="$2"; shift;;
+    features.multi_agent=false) multi_agent=off;;
+    features.multi_agent_v2=false) multi_agent_v2=off;;
+    default_permissions=pika_inspect) mode=read-only;;
+    default_permissions=pika_implement) mode=workspace-write;;
+    model_providers.pika-implementation-gateway.base_url=*)
+      gateway=$(printf '%s' "$1" | cut -d '"' -f 2)
+      ;;
     --output-last-message) output="$2"; shift;;
   esac
   shift
 done
+[ "$multi_agent" = off ] && [ "$multi_agent_v2" = off ] || exit 1
 prompt=$(cat)
-if printf '%s' "$prompt" | grep -q 'Stop a running implementation'; then
+if [ "$mode" = workspace-write ] && printf '%s' "$prompt" | grep -q 'Stop a running implementation'; then
   printf '%s\\n' "$$" > "$PIKA_TEST_CANCEL_PID"
   sleep 45
   exit 1
@@ -153,6 +217,35 @@ printf '%s' "$prompt" | grep -q '${issueDescription}'
 printf '%s' "$prompt" | grep -q '${issueCriterion}'
 printf '%s' "$prompt" | grep -q '${taskCriterion}'
 printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"${privateTranscript}"}}'
+printf '%s\\n' '{"type":"item.started","item":{"type":"command_execution","id":"command-1","status":"in_progress","command":"${privateTranscript}"}}'
+case "$output" in
+  */tests.json)
+    if [ ! -f "$PIKA_TEST_INTERRUPTED_REVIEWER" ]; then
+      printf '%s\\n' "$$" > "$PIKA_TEST_INTERRUPTED_REVIEWER"
+      sleep 45
+      exit 1
+    fi
+    sleep 0.4
+    ;;
+  */correctness.json) sleep 0.4 ;;
+  *) sleep 0.08 ;;
+esac
+printf '%s\\n' '{"type":"item.completed","item":{"type":"command_execution","id":"command-1","status":"completed","command":"${privateTranscript}","aggregated_output":"${privateTranscript}","exit_code":0}}'
+case "$output" in
+  */operator.json)
+    test "$mode" = read-only
+    if printf '%s' "$prompt" | grep -q 'Verify model budget'; then
+      /usr/bin/curl --fail --silent --max-time 8 --output /dev/null \
+        -H "Authorization: Bearer $PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
+        -H 'Content-Type: application/json' \
+        --data '${JSON.stringify({ model: modelRate.model, input: "metered fixture", stream: true })}' "$gateway/responses"
+      printf '%s\n' '{"action":"ask","summary":"The request was metered.","scope":"","question":"Close the metered verification?","reason":"The fixture reached the provider.","workflow":""}' > "$output"
+      exit 0
+    fi
+    printf '%s\\n' '{"action":"delegate","summary":"The change is scoped.","scope":"Update the fixture stylesheet.","question":"","reason":"","workflow":""}' > "$output"
+    exit 0
+    ;;
+esac
 if [ "$mode" = read-only ]; then
   git diff --cached -- theme.css | grep -q 'color: indigo'
   printf '%s\\n' '{"approved":true,"reason":"The staged stylesheet matches the answer."}' > "$output"
@@ -171,16 +264,40 @@ fi
   git("add", "theme.css");
   git("commit", "-qm", "Create fixture baseline", "-m", "Assisted-by: Codex:gpt-6.2-sol");
   const baseline = git("rev-parse", "HEAD");
+  const commands = join(temporary, "commands");
+  const gitBinary = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  await mkdir(commands);
+  await writeFile(join(commands, "git"), `#!/bin/sh
+set -eu
+if [ "$(pwd -P)" = "$PIKA_TEST_APPLICATION_TARGET" ] && [ ! -e "$PIKA_TEST_APPLICATION_MARKER" ]; then
+  for arg do
+    if [ "$arg" = update-ref ]; then
+      "$PIKA_TEST_GIT" "$@"
+      printf '%s\\n' "$$" > "$PIKA_TEST_APPLICATION_MARKER"
+      sleep 45
+      exit 0
+    fi
+  done
+fi
+exec "$PIKA_TEST_GIT" "$@"
+`, { mode: 0o700 });
 
   const centralPort = await freePort();
   let localPort = await freePort();
   while (localPort === centralPort) localPort = await freePort();
   const centralOrigin = `http://127.0.0.1:${centralPort}`;
   const localOrigin = `http://127.0.0.1:${localPort}`;
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const upstreamOrigin = "http://127.0.0.1:" + upstream.address().port;
   const centralRequest = client(centralOrigin, operator);
   const localRequest = client(localOrigin);
+  meteringCentral = centralOrigin;
   const centralEnv = {
-    ...processEnv, OTEL_SDK_DISABLED: "true", PIKA_LISTEN_ADDRESS: "127.0.0.1", PIKA_PORT: String(centralPort),
+    ...processEnv, OTEL_SDK_DISABLED: "false", OTEL_TRACES_EXPORTER: "otlp",
+    OTEL_METRICS_EXPORTER: "none", OTEL_EXPORTER_OTLP_HEADERS: "", OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/json", OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: upstreamOrigin + "/v1/traces",
+    PIKA_LISTEN_ADDRESS: "127.0.0.1", PIKA_PORT: String(centralPort),
     PIKA_DATABASE_URL_FILE: await credential("database-url", databaseUrl),
     PIKA_ADMIN_TOKEN_FILE: await credential("admin-token", admin),
     PIKA_OPERATOR_TOKEN_FILE: await credential("operator-token", operator),
@@ -201,8 +318,21 @@ fi
     'IFS= read -r line < theme.css && [[ $line == "body { color: indigo; }" ]]'], timeoutMs: 2_000 }] : [];
   const localEnv = {
     ...processEnv, PIKA_PROJECT_ID: project, PIKA_PROJECT_ROOT: target,
-    PIKA_CODEX_EXECUTABLE: runner, PIKA_IMPLEMENTATION_MODEL: "gpt-6.2-sol",
+    PIKA_CODEX_EXECUTABLE: runner,
     PIKA_IMPLEMENTATION_CHECKS: JSON.stringify(checks), PIKA_TEST_CANCEL_PID: startedWorker,
+    PIKA_TEST_INTERRUPTED_REVIEWER: interruptedReviewer,
+    PIKA_TEST_APPLICATION_MARKER: interruptedApplication,
+    PIKA_TEST_APPLICATION_TARGET: await realpath(target),
+    PIKA_TEST_GIT: gitBinary,
+    PATH: commands + ":" + processEnv.PATH,
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE: await credential("model-gateway.json", JSON.stringify({
+      ...modelRate, centralUrl: upstreamOrigin, executorId,
+      upstreamUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
+      contextWindow: 100_000, maxOutputTokens: 1024,
+    })),
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE: bridgeEnv.PIKA_PROJECT_EXECUTOR_TOKEN_FILE,
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE: await credential("upstream-token", upstreamToken),
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP: "1",
   };
   async function startCentral() {
     central = spawn(centralBinary, [], { env: centralEnv, stdio: ["ignore", "ignore", "inherit"] });
@@ -288,13 +418,54 @@ fi
   const answerEvents = (await centralRequest(`${eventPath}?after=${waitingCursor}`)).events;
   assert.deepEqual(answerEvents.map(({ kind, questionId }) => [kind, questionId]), [["answer_accepted", answer.questionId]]);
   startBridge();
+  const dropped = await waitFor("review checkpoint before service crash", async () => {
+    const { events } = await centralRequest(eventPath);
+    const attempts = events.filter(({ kind }) => kind === "implementation_attempt").map(({ attempt }) => attempt);
+    return attempts.some(({ role, state }) => role === "correctness" && state === "succeeded")
+      && attempts.find(({ role, state }) => role === "tests" && state === "running");
+  }, bridge);
+  const droppedPid = await waitFor("blocked test reviewer", () => readFile(interruptedReviewer, "utf8")
+    .then(Number).catch(error => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    }), local);
+  assert.ok(alive(droppedPid));
+  await stop(bridge);
+  await stop(local, "SIGKILL");
+  await startLocal();
+  await waitFor("interrupted reviewer shutdown", () => !alive(droppedPid));
+  startBridge();
+  const applyingPid = await waitFor("Git ref updated before task checkpoint", () =>
+    readFile(interruptedApplication, "utf8").then(Number).catch((error) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    }), local);
+  const appliedHead = git("rev-parse", "HEAD");
+  assert.notEqual(appliedHead, baseline);
+  assert.ok(alive(applyingPid));
+  const [applying] = (await localRequest("/v1/tasks")).tasks;
+  const applyingRun = await localRequest("/v1/tasks/" + applying.id);
+  assert.equal(applyingRun.phase, "reviewed");
+  assert.equal(applyingRun.commitSha, undefined);
+  assert.ok(applyingRun.applicationStartedAtMs >= applyingRun.startedAtMs);
+  await stop(bridge);
+  await stop(local, "SIGKILL");
+  await startLocal();
+  await waitFor("interrupted application shutdown", () => !alive(applyingPid));
+  startBridge();
   const completed = await waitFor("Central implementation completion", async () => {
     const task = await centralRequest(taskPath);
     if (task.state === "failed") throw new Error(task.error);
     return task.state === "succeeded" && task;
   }, bridge);
   assert.equal(completed.revision, baseline);
+  assert.equal(completed.commitSha, appliedHead);
+  assert.equal(completed.applicationStartedAtMs, applyingRun.applicationStartedAtMs);
+  assert.equal(git("rev-list", "--count", baseline + "..HEAD"), "1");
   assert.equal(completed.commitSha, git("rev-parse", "HEAD"));
+  assert.deepEqual(git("show", "-s", "--format=%B", completed.commitSha).split("\n").filter(
+    (line) => line.startsWith("Assisted-by: "),
+  ), ["Assisted-by: Codex:" + modelRate.model]);
   assert.equal(completed.resultTree, git("rev-parse", "HEAD^{tree}"));
   assert.equal(completed.patchSha256, createHash("sha256").update(completed.resultDiff).digest("hex"));
   assert.equal(git("show", "HEAD:theme.css"), "body { color: indigo; }");
@@ -324,6 +495,71 @@ fi
   assert.ok(JSON.stringify(result).includes(privateTranscript));
   assert.ok(!JSON.stringify(completed).includes(privateTranscript));
   assert.ok(!JSON.stringify(events).includes(privateTranscript));
+  const traceTools = await waitFor("implementation tool spans", () => {
+    const tools = traces.filter((span) =>
+      span.name === "pika.tool" && attribute(span, "pika.run.id")?.stringValue === completed.id);
+    const roles = new Set(tools.map((span) => attribute(span, "pika.agent.role")?.stringValue));
+    return roles.size === 4 && tools;
+  });
+  const roles = traceTools.map((span) => attribute(span, "pika.agent.role").stringValue);
+  assert.deepEqual(new Set(roles), new Set(["operator", "implementation", "correctness", "tests"]));
+  for (const tool of traceTools) {
+    const parent = traces.find((span) => span.spanId === tool.parentSpanId && span.traceId === tool.traceId);
+    assert.equal(parent.name, "pika.agent");
+    assert.equal(attribute(tool, "pika.tool.name").stringValue, "command");
+    assert.ok(BigInt(tool.endTimeUnixNano) - BigInt(tool.startTimeUnixNano) >= 30_000_000n);
+    assert.ok(BigInt(parent.startTimeUnixNano) <= BigInt(tool.startTimeUnixNano));
+    assert.ok(BigInt(tool.endTimeUnixNano) <= BigInt(parent.endTimeUnixNano));
+    assert.ok(!JSON.stringify(tool).includes(privateTranscript));
+    const preparation = traces.filter((span) => span.parentSpanId === parent.spanId && span.traceId === parent.traceId
+      && (span.name === "pika.sandbox.prepare" || span.name === "pika.input.transfer"));
+    const reviewer = ["correctness", "tests"].includes(attribute(tool, "pika.agent.role").stringValue);
+    assert.deepEqual(preparation.map(({ name }) => name), reviewer
+      ? ["pika.sandbox.prepare", "pika.input.transfer"] : ["pika.sandbox.prepare"]);
+    assert.equal(preparation[0].status.code, 1);
+    assert.ok(BigInt(preparation[0].startTimeUnixNano) < BigInt(preparation[0].endTimeUnixNano));
+    assert.ok(BigInt(parent.startTimeUnixNano) <= BigInt(preparation[0].startTimeUnixNano));
+    if (reviewer) {
+      assert.equal(preparation[1].status.code, 1);
+      assert.ok(BigInt(preparation[0].endTimeUnixNano) <= BigInt(preparation[1].startTimeUnixNano));
+    }
+    assert.ok(BigInt(preparation.at(-1).endTimeUnixNano) <= BigInt(tool.startTimeUnixNano));
+  }
+  const roleSpans = (role) => traceTools.filter((span) => attribute(span, "pika.agent.role")?.stringValue === role);
+  const [correctnessTool] = roleSpans("correctness");
+  const [testsTool] = roleSpans("tests");
+  const implementationTool = roleSpans("implementation").at(-1);
+  assert.ok(BigInt(implementationTool.endTimeUnixNano) <= BigInt(testsTool.startTimeUnixNano));
+  assert.ok(BigInt(implementationTool.endTimeUnixNano) <= BigInt(correctnessTool.startTimeUnixNano));
+  const waitSpan = traces.find((span) => span.traceId === testsTool.traceId && span.name === "pika.queue.wait");
+  assert.ok(BigInt(waitSpan.startTimeUnixNano) < BigInt(waitSpan.endTimeUnixNano));
+  assert.ok(BigInt(waitSpan.endTimeUnixNano) <= BigInt(implementationTool.startTimeUnixNano));
+  const applications = traces.filter((span) => span.traceId === testsTool.traceId && span.name === "pika.implementation.apply");
+  assert.equal(applications.length, 1);
+  const [application] = applications;
+  const workflow = traces.find((span) => span.traceId === application.traceId && span.spanId === application.parentSpanId);
+  assert.equal(workflow.name, "pika.implementation");
+  assert.equal(BigInt(application.startTimeUnixNano), BigInt(applyingRun.applicationStartedAtMs) * 1_000_000n);
+  assert.equal(BigInt(application.endTimeUnixNano), BigInt(completed.finishedAtMs) * 1_000_000n);
+  assert.equal(application.status.code, 1);
+  assert.ok(BigInt(testsTool.endTimeUnixNano) < BigInt(application.startTimeUnixNano));
+  console.log("PASS Git application resumed after the ref update with one commit and one complete application span");
+  const testAttempts = traces.filter((span) => span.traceId === testsTool.traceId
+    && span.name === "pika.agent" && attribute(span, "pika.agent.role")?.stringValue === "tests");
+  assert.equal(testAttempts.length, 2);
+  const initialAttempt = testAttempts.find((span) => attribute(span, "pika.attempt.kind")?.stringValue === "initial");
+  const retryAttempt = testAttempts.find((span) => attribute(span, "pika.attempt.kind")?.stringValue === "retry");
+  assert.equal(attribute(initialAttempt, "pika.session.id").stringValue, dropped.sessionId);
+  assert.equal(attribute(initialAttempt, "pika.outcome").stringValue, "interrupted");
+  const correctnessAttempt = traces.find((span) => span.spanId === correctnessTool.parentSpanId && span.traceId === correctnessTool.traceId);
+  assert.ok(BigInt(correctnessAttempt.endTimeUnixNano) <= BigInt(initialAttempt.startTimeUnixNano));
+  assert.ok(BigInt(initialAttempt.endTimeUnixNano) <= BigInt(retryAttempt.startTimeUnixNano));
+  assert.equal(retryAttempt.spanId, testsTool.parentSpanId);
+  assert.deepEqual(retryAttempt.links, [{ traceId: initialAttempt.traceId, spanId: initialAttempt.spanId, flags: 1 }]);
+  assert.equal(attribute(retryAttempt, "pika.outcome").stringValue, "succeeded");
+  console.log("PASS Central implementation and both local reviews shared one execution slot, as recorded in the trace");
+  console.log("PASS Central labeled an interrupted retry exactly once and linked it to the original attempt");
+  console.log("PASS isolated checkout and review patch transfer reported separate stages under the actual agent attempts");
   const filter = new URLSearchParams({ project, issue });
   assert.deepEqual((await centralRequest(`/v1/tasks?${filter}`)).tasks.map(({ id, kind, state }) => [id, kind, state]), [
     [completed.id, "implementation", "succeeded"],
@@ -396,8 +632,87 @@ fi
   assert.equal(git("rev-parse", "HEAD"), completed.commitSha);
   assert.equal(git("status", "--porcelain"), "");
   console.log("PASS cancellation after polling persisted before local admission and rejected a delayed duplicate submission");
+
+  await centralRequest("/v1/admin/model-rates", {
+    method: "PUT", expect: 204, token: admin,
+    body: { ...modelRate, nanoUsdPerToken: { input: 1, output: 1, cacheRead: 1, cacheWrite: 1 } },
+  });
+  const budgetPath = `/v1/projects/${project}/budget`;
+  const setBudget = (limitNanoUsd) => centralRequest(budgetPath, {
+    method: "PUT", expect: 204, token: admin, body: { limitNanoUsd },
+  });
+  await setBudget(0);
+  const metered = await centralRequest("/v1/tasks", post({
+    ...input, requestId: requestKey + "-metered", outcome: "Verify model budget.",
+  }, 202));
+  const meteredPath = `/v1/tasks/${metered.id}`;
+  const held = await waitFor("model budget hold", async () => {
+    const task = await centralRequest(meteredPath);
+    if (task.state === "failed") throw new Error(task.error);
+    return task.state === "waiting" && task.budgetHold && task;
+  }, bridge);
+  assert.match(held.budgetHold.id, /^[0-9a-f]{32}$/);
+  assert.ok(BigInt(held.budgetHold.requiredNanoUsd) > 0n);
+  assert.equal(held.question, undefined);
+  assert.equal(upstreamRequests.length, 0);
+  const meteredSummary = (await centralRequest(`/v1/tasks?${filter}`)).tasks.find(({ id }) => id === metered.id);
+  assert.deepEqual(meteredSummary.budgetHold, held.budgetHold);
+  await Promise.all([stop(central), stop(local), stop(bridge)]);
+  await Promise.all([startCentral(), startLocal()]);
+  assert.deepEqual((await centralRequest(meteredPath)).budgetHold, held.budgetHold);
+  await setBudget(100_000);
+  blockSettlement = true;
+  startBridge();
+  const resumed = await waitFor("budget resume and provider completion", async () => {
+    const task = await centralRequest(meteredPath);
+    if (task.state === "failed") throw new Error(task.error);
+    return task.question && task;
+  }, bridge);
+  assert.equal(resumed.question.question, "Close the metered verification?");
+  assert.equal(resumed.budgetHold, undefined);
+  assert.deepEqual(upstreamRequests, [{
+    path: "/v1/responses", authorization: `Bearer ${upstreamToken}`,
+    body: { model: modelRate.model, input: "metered fixture", stream: true, max_output_tokens: 1024, store: false },
+  }]);
+  const accounting = () => centralRequest(budgetPath + "?run=" + metered.id);
+  const pendingSettlement = await accounting();
+  assert.ok(BigInt(pendingSettlement.budget.reservedNanoUsd) > 0n);
+  assert.equal(pendingSettlement.usage.reportedRequests, 0);
+  await Promise.all([stop(central), stop(local), stop(bridge)]);
+  blockSettlement = false;
+  await Promise.all([startCentral(), startLocal()]);
+  const ledger = await waitFor("model usage settlement after service restart", async () => {
+    const budget = await accounting();
+    return budget.usage.reportedRequests === 1 && budget;
+  }, local);
+  assert.equal(ledger.budget.reservedNanoUsd, "0");
+  assert.deepEqual(ledger.usage, {
+    estimatedCostNanoUsd: "16", unknownRequests: 0, reportedRequests: 1,
+    tokens: { input: "9", output: "4", cacheRead: "3", cacheWrite: "0" },
+  });
+  assert.equal(upstreamRequests.length, 1);
+  console.log("PASS model budget blocked provider traffic, resumed after restart, and retried settlement without another provider call");
+
+  startBridge();
+  await centralRequest(meteredPath + "/cancel", post({}, 202));
+  await waitFor("metered task cancellation", async () =>
+    (await centralRequest(meteredPath)).state === "cancelled", bridge);
+  const modelSpan = await waitFor("metered model trace and parent", () => traces.find((span) =>
+    span.name === "gen_ai.chat" && attribute(span, "pika.run.id")?.stringValue === metered.id
+      && traces.some((parent) => parent.spanId === span.parentSpanId && parent.traceId === span.traceId)));
+  const modelTrace = traces.filter(({ traceId }) => traceId === modelSpan.traceId);
+  const parent = modelTrace.find(({ spanId }) => spanId === modelSpan.parentSpanId);
+  assert.equal(parent.name, "pika.agent");
+  assert.equal(attribute(modelSpan, "pika.agent.role").stringValue, "operator");
+  assert.equal(attribute(modelSpan, "gen_ai.request.model").stringValue, modelRate.model);
+  assert.ok(attribute(modelSpan, "pika.model.time_to_first_output").doubleValue >= 0);
+  assert.ok(attribute(modelSpan, "pika.model.output_tokens_per_second").doubleValue > 0);
+  assert.equal(modelTrace.filter(({ name }) => name === "gen_ai.chat").length, 1);
+  assert.doesNotMatch(JSON.stringify(modelTrace), /metered fixture|Private fixture output|Additional private output/);
+  console.log("PASS the metered Responses call reported one child span with first-output latency and output speed");
 } finally {
   await stop(bridge);
   await Promise.all([stop(central), stop(local)]);
+  if (upstream.listening) await new Promise((resolve) => upstream.close(resolve));
   await rm(temporary, { force: true, recursive: true });
 }

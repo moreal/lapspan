@@ -318,17 +318,16 @@ fn main() -> Outcome<()> {
             .open(&worker_fence)?;
         workers.lock()?;
         drop(workers);
-        let database = Box::new(SqliteStore::open_for_service(
-            state.join("jobs.sqlite"),
-            worker_fence.clone(),
-        )?);
+        let database =
+            SqliteStore::open_for_service(state.join("jobs.sqlite"), worker_fence.clone())?;
+        database.interrupt_abandoned_attempts(unix_ms()?)?;
         return web::serve(
             address,
             state,
             worker_fence,
             Path::new(assets),
             Path::new(profiles),
-            database,
+            Box::new(database),
         );
     }
     let [operation, database, id, rest @ ..] = args.as_slice() else {

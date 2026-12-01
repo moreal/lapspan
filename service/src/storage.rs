@@ -1,4 +1,5 @@
 use super::{Cancellation, Outcome, command};
+use crate::implementation::MAX_IMPLEMENTATION_SPANS;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,6 +13,24 @@ pub trait Store: Send + Sync {
     fn run(&self, id: &str) -> Outcome<Option<Value>>;
     fn insert_run(&self, id: &str, run: &Value) -> Outcome<bool>;
     fn save_run(&self, id: &str, previous_phase: &str, run: &Value) -> Outcome<()>;
+    fn begin_implementation_attempt(
+        &self,
+        id: &str,
+        session: &str,
+        role: &str,
+        slot: Option<&str>,
+        at_ms: u64,
+    ) -> Outcome<()>;
+    fn finish_implementation_attempt(
+        &self,
+        id: &str,
+        session: &str,
+        run: &Value,
+        succeeded: bool,
+        at_ms: u64,
+    ) -> Outcome<()>;
+    fn receive_remote_review(&self, id: &str, review: &Value) -> Outcome<bool>;
+    fn resume_budget(&self, id: &str, hold: &str) -> Outcome<bool>;
     fn cancel_run(&self, id: &str, at_ms: u64) -> Outcome<Option<Value>>;
     fn answer_run(
         &self,
@@ -20,6 +39,7 @@ pub trait Store: Send + Sync {
         answer: &str,
         at_ms: u64,
     ) -> Outcome<Option<Value>>;
+    fn operator_turns(&self, session_id: &str) -> Outcome<Vec<Value>>;
     fn runs(&self) -> Outcome<Vec<Value>>;
     fn run_events(&self, id: &str, after: i64) -> Outcome<Option<Value>>;
     fn issue(&self, id: &str) -> Outcome<Option<Value>>;
@@ -54,6 +74,15 @@ impl SqliteStore {
 
     pub fn open_for_service(database: PathBuf, worker_fence: PathBuf) -> Outcome<Self> {
         Self::open_with(database, Some(Cancellation::for_service(worker_fence)))
+    }
+
+    pub fn interrupt_abandoned_attempts(&self, at_ms: u64) -> Outcome<()> {
+        self.query(&format!(
+            "UPDATE implementation_attempts
+             SET state='interrupted', finished_at_ms=max(started_at_ms, {at_ms})
+             WHERE state='running';"
+        ))?;
+        Ok(())
     }
 
     fn open_with(database: PathBuf, supervisor: Option<Cancellation>) -> Outcome<Self> {
@@ -120,7 +149,8 @@ impl Store for SqliteStore {
     }
 
     fn pending_runs(&self) -> Outcome<Vec<String>> {
-        Ok(self.query("SELECT id FROM runs WHERE json_extract(document,'$.phase') IN ('queued','delegated','reviewed') ORDER BY rowid;")?
+        Ok(self.query("SELECT id FROM runs WHERE json_extract(document,'$.phase') IN ('queued','delegated','reviewed')
+             AND json_extract(document,'$.remoteReview.state') IS NOT 'pending' ORDER BY rowid;")?
             .lines().map(str::to_owned).collect())
     }
 
@@ -151,19 +181,113 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn begin_implementation_attempt(
+        &self,
+        id: &str,
+        session: &str,
+        role: &str,
+        slot: Option<&str>,
+        at_ms: u64,
+    ) -> Outcome<()> {
+        let id = literal(id);
+        let session = literal(session);
+        let role = literal(role);
+        let slot = slot.map(literal).unwrap_or_else(|| "NULL".to_owned());
+        if !self.changed(&format!(
+            "INSERT INTO implementation_attempts
+             (run_id, session_id, role, slot_id, started_at_ms, state, retry_of)
+             SELECT id, {session}, {role}, {slot}, {at_ms}, 'running', (
+                 SELECT CASE WHEN state='interrupted' THEN session_id END
+                 FROM implementation_attempts
+                 WHERE run_id={id} AND role={role} AND slot_id IS {slot}
+                 ORDER BY rowid DESC LIMIT 1
+             ) FROM runs WHERE id={id}
+              AND json_extract(document,'$.kind')='implementation'
+              AND json_extract(document,'$.phase')='delegated'"
+        ))? {
+            return Err("Run no longer accepts implementation attempts".into());
+        }
+        Ok(())
+    }
+
+    fn finish_implementation_attempt(
+        &self,
+        id: &str,
+        session: &str,
+        run: &Value,
+        succeeded: bool,
+        at_ms: u64,
+    ) -> Outcome<()> {
+        let id = literal(id);
+        let session = literal(session);
+        let state = if succeeded { "succeeded" } else { "failed" };
+        let document = literal(&run.to_string());
+        let changes = self.query(&format!(
+            "BEGIN IMMEDIATE;
+             UPDATE implementation_attempts
+             SET state='{state}', finished_at_ms=max(started_at_ms, {at_ms})
+             WHERE session_id={session} AND run_id={id} AND state='running'
+               AND EXISTS (SELECT 1 FROM runs WHERE id={id}
+                   AND json_extract(document,'$.phase')='delegated');
+             UPDATE runs SET document={document} WHERE id={id} AND changes()=1;
+             SELECT changes();
+             COMMIT;"
+        ))?;
+        if changes.trim() != "1" {
+            return Err("Run no longer accepts this implementation result".into());
+        }
+        Ok(())
+    }
+
+    fn receive_remote_review(&self, id: &str, review: &Value) -> Outcome<bool> {
+        self.changed(&format!(
+            "UPDATE runs SET document=json_set(document,'$.remoteReview',json({}))
+             WHERE id={} AND json_extract(document,'$.phase')='delegated'
+               AND json_extract(document,'$.remoteReview.state')='pending'",
+            literal(&review.to_string()),
+            literal(id)
+        ))
+    }
+
+    fn resume_budget(&self, id: &str, hold: &str) -> Outcome<bool> {
+        self.changed(&format!(
+            "UPDATE runs SET document=json_remove(json_set(document,'$.phase',
+                CASE WHEN json_type(document,'$.resultDiff')='text' THEN 'delegated' ELSE 'queued' END
+             ),'$.budgetHold')
+             WHERE id={} AND json_extract(document,'$.phase')='waiting'
+                AND json_extract(document,'$.budgetHold.id')={}",
+            literal(id), literal(hold)
+        ))
+    }
+
     fn cancel_run(&self, id: &str, at_ms: u64) -> Outcome<Option<Value>> {
+        let id = literal(id);
         self.document(&format!(
-            "UPDATE runs SET document=json_set(
+            "WITH cancelled_spans AS (
+                SELECT json_group_array(json(span)) AS spans FROM (
+                    SELECT span FROM (
+                        SELECT value AS span, 0 AS source, CAST(key AS INTEGER) AS seq
+                        FROM json_each((SELECT document FROM runs WHERE id={id}), '$.implementationSpans')
+                        UNION ALL
+                        SELECT json_object('role',role,'sessionId',session_id,'startedAtMs',started_at_ms,
+                            'finishedAtMs',max(started_at_ms,{at_ms}),'state','cancelled'), 1, rowid
+                        FROM implementation_attempts WHERE run_id={id} AND state='running'
+                        ORDER BY source DESC, seq DESC LIMIT {MAX_IMPLEMENTATION_SPANS}
+                    ) ORDER BY source, seq
+                )
+             )
+             UPDATE runs SET document=json_remove(json_set(
                 CASE WHEN json_extract(document,'$.kind')='implementation'
                     AND json_extract(document,'{LAST_CHECK}.status')='running'
                 THEN json_set(document,'{LAST_CHECK}.status','interrupted')
+                WHEN EXISTS (SELECT 1 FROM implementation_attempts WHERE run_id={id} AND state='running')
+                THEN json_set(document,'$.implementationSpans',json((SELECT spans FROM cancelled_spans)))
                 ELSE document END,
-                '$.phase','cancelled','$.finishedAtMs',{at_ms})
-             WHERE id={} AND (
+                '$.phase','cancelled','$.finishedAtMs',{at_ms}),'$.budgetHold')
+             WHERE id={id} AND (
                  json_extract(document,'$.phase') IN ('queued','delegated','waiting')
                  OR (json_extract(document,'$.phase')='reviewed' AND json_extract(document,'$.kind') IS NOT 'implementation')
              ) RETURNING document;",
-            literal(id)
         ))
     }
 
@@ -175,12 +299,16 @@ impl Store for SqliteStore {
         at_ms: u64,
     ) -> Outcome<Option<Value>> {
         self.document(&format!(
-            "UPDATE runs SET document=json_remove(json_set(document,'$.phase','queued','$.answers',
+            "UPDATE runs SET document=json_remove(json_set(
+                CASE WHEN json_extract(document,'$.operatorTurns[#-1].id')=json_extract(document,'$.question.id')
+                  THEN json_set(document,'$.operatorTurns[#-1].answer',{answer},'$.operatorTurns[#-1].answeredAtMs',{at_ms})
+                  ELSE document END,
+                '$.phase','queued','$.answers',
                 json_insert(COALESCE(json_extract(document,'$.answers'),'[]'),'$[#]',
-                  json_set(json_extract(document,'$.question'),'$.answer',{},'$.answeredAtMs',{at_ms}))), '$.question')
+                  json_set(json_extract(document,'$.question'),'$.answer',{answer},'$.answeredAtMs',{at_ms}))), '$.question')
              WHERE id={} AND json_extract(document,'$.phase')='waiting'
                AND json_extract(document,'$.question.id')={} RETURNING document;",
-            literal(answer), literal(id), literal(question)
+            literal(id), literal(question), answer = literal(answer)
         ))
     }
 
@@ -188,22 +316,51 @@ impl Store for SqliteStore {
         self.documents("SELECT document FROM runs ORDER BY rowid DESC;")
     }
 
+    fn operator_turns(&self, session_id: &str) -> Outcome<Vec<Value>> {
+        let session_id = literal(session_id);
+        self.documents(&format!(
+            "SELECT turn FROM (
+                SELECT json_patch(turns.value,json_object(
+                           'taskPhase',json_extract(runs.document,'$.phase'),
+                           'commitSha',CASE WHEN json_extract(runs.document,'$.phase')='completed'
+                             THEN json_extract(runs.document,'$.commitSha') END
+                       )) AS turn,
+                       json_extract(turns.value,'$.finishedAtMs') AS finished,
+                       runs.rowid AS run_order, turns.key AS turn_order
+                FROM runs, json_each(runs.document,'$.operatorTurns') AS turns
+                WHERE json_extract(runs.document,'$.kind')='implementation'
+                    AND json_extract(runs.document,'$.operatorSessionId')={session_id}
+                    AND json_type(runs.document,'$.operatorTurns')='array'
+                    AND turns.type='object'
+                ORDER BY finished DESC, run_order DESC, turn_order DESC LIMIT 24
+             ) ORDER BY finished, run_order, turn_order;"
+        ))
+    }
+
     fn run_events(&self, id: &str, after: i64) -> Outcome<Option<Value>> {
         let id = literal(id);
         self.document(&format!(
             "SELECT json_object('phase', json_extract(runs.document,'$.phase'),
              'events', json((SELECT json_group_array(json(event)) FROM
-               (SELECT json_patch(
-                  json_object('cursor',events.cursor,'phase',phase,'commitSha',commit_sha,'error',error),
-                  CASE WHEN verification.cursor IS NOT NULL THEN json_object(
-                    'kind','verification_progress','verification',json(verification.evidence))
-                  WHEN progress.cursor IS NOT NULL THEN json_object(
-                    'kind','review_progress','resultsCompleted',results_completed,'resultsFailed',results_failed)
-                  ELSE '{{}}' END) AS event
+               (SELECT CASE WHEN attempt_event.cursor IS NOT NULL THEN json_set(
+                    json_object('cursor',events.cursor,'phase',phase,'commitSha',commit_sha,'error',error),
+                    '$.kind','implementation_attempt','$.attempt',json_object(
+                        'sessionId',attempt.session_id,'role',attempt.role,'slotId',attempt.slot_id,
+                        'startedAtMs',attempt.started_at_ms,'state',attempt_event.state,
+                        'finishedAtMs',attempt_event.finished_at_ms,'retryOf',attempt.retry_of))
+                  ELSE json_patch(
+                    json_object('cursor',events.cursor,'phase',phase,'commitSha',commit_sha,'error',error),
+                    CASE WHEN verification.cursor IS NOT NULL THEN json_object(
+                      'kind','verification_progress','verification',json(verification.evidence))
+                    WHEN progress.cursor IS NOT NULL THEN json_object(
+                      'kind','review_progress','resultsCompleted',results_completed,'resultsFailed',results_failed)
+                    ELSE '{{}}' END) END AS event
                 FROM run_events AS events
                 LEFT JOIN run_event_review_progress AS progress ON progress.cursor=events.cursor
                 LEFT JOIN run_event_verification_progress AS verification ON verification.cursor=events.cursor
-                WHERE run_id={id} AND events.cursor>{after} ORDER BY events.cursor LIMIT 100))))
+                LEFT JOIN run_event_implementation_attempt AS attempt_event ON attempt_event.cursor=events.cursor
+                LEFT JOIN implementation_attempts AS attempt ON attempt.session_id=attempt_event.session_id
+                WHERE events.run_id={id} AND events.cursor>{after} ORDER BY events.cursor LIMIT 100))))
              FROM runs WHERE id={id};"
         ))
     }
@@ -285,6 +442,9 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
          INSERT INTO service_metadata(singleton, instance_id) VALUES(1, lower(hex(randomblob(16))))
              ON CONFLICT(singleton) DO NOTHING;
          CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, document TEXT NOT NULL); CREATE TABLE IF NOT EXISTS issues(id TEXT PRIMARY KEY, document TEXT NOT NULL); CREATE TABLE IF NOT EXISTS issue_previews(id TEXT PRIMARY KEY, document TEXT NOT NULL, created_at_ms INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS implementation_operator_session
+             ON runs(json_extract(document,'$.operatorSessionId'))
+             WHERE json_extract(document,'$.kind')='implementation';
          CREATE TABLE IF NOT EXISTS run_events(
              cursor INTEGER PRIMARY KEY AUTOINCREMENT,
              run_id TEXT NOT NULL,
@@ -302,6 +462,52 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
              cursor INTEGER PRIMARY KEY REFERENCES run_events(cursor) ON DELETE CASCADE,
              evidence TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS implementation_attempts(
+             session_id TEXT PRIMARY KEY,
+             run_id TEXT NOT NULL REFERENCES runs(id),
+             role TEXT NOT NULL,
+             slot_id TEXT,
+             started_at_ms INTEGER NOT NULL,
+             finished_at_ms INTEGER,
+             state TEXT NOT NULL CHECK(state IN ('running','interrupted','succeeded','failed','cancelled')),
+             retry_of TEXT REFERENCES implementation_attempts(session_id),
+             CHECK((state='running' AND finished_at_ms IS NULL)
+                 OR (state<>'running' AND finished_at_ms IS NOT NULL AND finished_at_ms>=started_at_ms))
+         );
+         CREATE INDEX IF NOT EXISTS implementation_attempt_scope
+             ON implementation_attempts(run_id, role, slot_id);
+         CREATE UNIQUE INDEX IF NOT EXISTS implementation_attempt_active_scope
+             ON implementation_attempts(run_id, role, coalesce(slot_id,'')) WHERE state='running';
+         CREATE TABLE IF NOT EXISTS run_event_implementation_attempt(
+             cursor INTEGER PRIMARY KEY REFERENCES run_events(cursor) ON DELETE CASCADE,
+             session_id TEXT NOT NULL REFERENCES implementation_attempts(session_id),
+             state TEXT NOT NULL,
+             finished_at_ms INTEGER
+         );
+         CREATE TRIGGER IF NOT EXISTS record_implementation_attempt_start
+         AFTER INSERT ON implementation_attempts BEGIN
+             INSERT INTO run_events(run_id, phase) VALUES(new.run_id, 'delegated');
+             INSERT INTO run_event_implementation_attempt(cursor, session_id, state)
+             VALUES(last_insert_rowid(), new.session_id, new.state);
+         END;
+         CREATE TRIGGER IF NOT EXISTS record_implementation_attempt_finish
+         AFTER UPDATE OF state ON implementation_attempts WHEN new.state<>old.state BEGIN
+             INSERT INTO run_events(run_id, phase) VALUES(new.run_id, 'delegated');
+             INSERT INTO run_event_implementation_attempt(cursor, session_id, state, finished_at_ms)
+             VALUES(last_insert_rowid(), new.session_id, new.state, new.finished_at_ms);
+         END;
+         CREATE TRIGGER IF NOT EXISTS close_implementation_attempts_before_task_end
+         BEFORE UPDATE OF document ON runs
+         WHEN json_extract(new.document,'$.kind')='implementation'
+             AND json_extract(new.document,'$.phase') IN ('cancelled','failed','completed')
+             AND json_extract(new.document,'$.phase') IS NOT json_extract(old.document,'$.phase')
+         BEGIN
+             UPDATE implementation_attempts
+             SET state=CASE json_extract(new.document,'$.phase')
+                       WHEN 'cancelled' THEN 'cancelled' ELSE 'interrupted' END,
+                 finished_at_ms=max(started_at_ms, coalesce(json_extract(new.document,'$.finishedAtMs'), started_at_ms))
+             WHERE run_id=new.id AND state='running';
+         END;
          CREATE TRIGGER IF NOT EXISTS record_run_submission AFTER INSERT ON runs BEGIN
              INSERT INTO run_events(run_id, phase, commit_sha, error)
              VALUES(new.id, json_extract(new.document,'$.phase'), json_extract(new.document,'$.commitSha'), json_extract(new.document,'$.error'));
@@ -364,6 +570,120 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_remote_review_releases_only_its_pending_candidate() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-remote-review-store-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let candidate = json!({"kind":"implementation", "phase":"delegated",
+            "revision":"saved-revision","patchSha256":"saved-digest",
+            "remoteReview":{"state":"pending"}});
+        let receipt =
+            json!({"state":"received","id":"linked-review","phase":"partial","findings":[]});
+        assert!(database.insert_run("resumable", &candidate).unwrap());
+        assert!(database.insert_run("cancelled", &candidate).unwrap());
+        assert!(database.pending_runs().unwrap().is_empty());
+        drop(database);
+        let database = SqliteStore::open(path.clone()).unwrap();
+        assert!(database.pending_runs().unwrap().is_empty());
+        assert!(database.cancel_run("cancelled", 100).unwrap().is_some());
+        assert!(
+            !database
+                .receive_remote_review("cancelled", &receipt)
+                .unwrap()
+        );
+        assert!(
+            database
+                .receive_remote_review("resumable", &receipt)
+                .unwrap()
+        );
+        assert!(
+            !database
+                .receive_remote_review("resumable", &receipt)
+                .unwrap()
+        );
+        assert_eq!(database.pending_runs().unwrap(), vec!["resumable"]);
+        let restored = database.load_run("resumable").unwrap();
+        assert_eq!(restored["remoteReview"], receipt);
+        assert_eq!(restored["patchSha256"], candidate["patchSha256"]);
+        assert_eq!(restored["revision"], candidate["revision"]);
+        drop(database);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn operator_history_survives_reopen_and_scopes_chronological_tail() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-operator-history-store-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let turn = |task: &str, time: u64| json!({"taskId":task,"finishedAtMs":time,"decision":{"action":"delegate"}});
+        let mut run = json!({"kind":"implementation","phase":"queued","operatorSessionId":"one"});
+        for (id, session, turns) in [
+            (
+                "first",
+                "one",
+                (1..=24).map(|time| turn("first", time)).collect::<Vec<_>>(),
+            ),
+            ("other", "two", vec![turn("other", 25)]),
+            ("resumed", "one", vec![turn("resumed", 27)]),
+        ] {
+            run["operatorSessionId"] = json!(session);
+            run["operatorTurns"] = json!(turns);
+            assert!(database.insert_run(id, &run).unwrap());
+        }
+        let mut first = database.load_run("first").unwrap();
+        first["operatorTurns"]
+            .as_array_mut()
+            .unwrap()
+            .push(turn("first", 28));
+        database.save_run("first", "queued", &first).unwrap();
+        assert!(database.insert_run("unresumed", &json!({
+            "kind":"implementation","phase":"waiting","operatorSessionId":"three",
+            "question":{"id":"question-1"},
+            "operatorTurns":[{"id":"question-1","finishedAtMs":1,"decision":{"action":"ask"}}],
+        })).unwrap());
+        assert!(
+            database
+                .answer_run("unresumed", "wrong", "Unrelated", 2)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            database
+                .answer_run("unresumed", "question-1", "Keep it 'blue'.", 3)
+                .unwrap()
+                .is_some()
+        );
+        assert!(database.cancel_run("unresumed", 4).unwrap().is_some());
+        drop(database);
+
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let history = database.operator_turns("one").unwrap();
+        assert_eq!(history.len(), 24);
+        assert_eq!(history.first().unwrap()["finishedAtMs"], 3);
+        assert_eq!(history[22]["taskId"], "resumed");
+        assert_eq!(history[23]["finishedAtMs"], 28);
+        assert_eq!(
+            database.operator_turns("two").unwrap()[0]["taskId"],
+            "other"
+        );
+        let answered = database.operator_turns("three").unwrap().remove(0);
+        assert_eq!(answered["taskPhase"], "cancelled");
+        assert_eq!(answered["answer"], "Keep it 'blue'.");
+        assert_eq!(answered["answeredAtMs"], 3);
+        assert!(
+            database
+                .operator_turns("one' OR 1=1 --")
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn review_checkpoints_add_resumable_events_without_rewriting_phase_history() {
@@ -568,6 +888,53 @@ mod tests {
         assert_eq!(events["events"].as_array().unwrap().len(), 2);
         assert_eq!(events["events"][1]["phase"], "cancelled");
         assert!(!database.pending_runs().unwrap().contains(&queued));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn interrupted_attempts_retry_only_the_same_slot_and_reject_late_results() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-implementation-attempt-store-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let run = json!({"kind":"implementation","phase":"delegated"});
+        database.insert_run("run", &run).unwrap();
+        for (session, slot) in [("previous-one", "one"), ("previous-two", "two")] {
+            database
+                .begin_implementation_attempt("run", session, "tests", Some(slot), 10)
+                .unwrap();
+        }
+        database.interrupt_abandoned_attempts(20).unwrap();
+        database
+            .begin_implementation_attempt("run", "retry-two", "tests", Some("two"), 30)
+            .unwrap();
+        let checkpoint = json!({"kind":"implementation","phase":"delegated",
+            "implementationReviews":[{"slot":"two"}]});
+        assert!(
+            database
+                .finish_implementation_attempt("run", "previous-two", &checkpoint, true, 40)
+                .is_err()
+        );
+        assert_eq!(database.load_run("run").unwrap(), run);
+        database
+            .finish_implementation_attempt("run", "retry-two", &checkpoint, true, 40)
+            .unwrap();
+        assert_eq!(database.load_run("run").unwrap(), checkpoint);
+        let replay = database.run_events("run", 0).unwrap().unwrap();
+        let attempts: Vec<_> = replay["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event.get("attempt"))
+            .collect();
+        assert_eq!(attempts.len(), 6);
+        assert_eq!(attempts[0].get("retryOf"), Some(&Value::Null));
+        assert_eq!(attempts[4]["retryOf"], "previous-two");
+        assert_eq!(attempts[4]["state"], "running");
+        assert_eq!(attempts[4].get("finishedAtMs"), Some(&Value::Null));
+        assert_eq!(attempts[5]["sessionId"], "retry-two");
+        assert_eq!(attempts[5]["state"], "succeeded");
         std::fs::remove_file(path).unwrap();
     }
 }

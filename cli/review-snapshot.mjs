@@ -10,12 +10,18 @@ const gitOptions = ["--no-replace-objects"];
 const maxSnapshot = 32 * 1024 * 1024;
 const fullRevision = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 
+export class ReviewSnapshotTooLarge extends Error {
+  constructor() {
+    super("Review snapshot exceeds 32 MiB");
+  }
+}
+
 async function probe(args, options) {
   try {
     const { stdout } = await git("git", [...gitOptions, "rev-parse", ...args], options);
     return stdout.replace(/\n$/, "");
   } catch (error) {
-    if (["ENOENT", 1, 128].includes(error.code)) return undefined;
+    if ([1, 128].includes(error.code) || (error.code === "ENOENT" && !options.requireGit)) return undefined;
     throw error;
   }
 }
@@ -104,7 +110,17 @@ async function verifyObjectEntries(directory, signal, scanChildren) {
   }
 }
 
-async function validateProjectGit(options) {
+async function validateProjectGit(cwd, signal, requireGit = false) {
+  const env = {
+    PATH: process.env.PATH,
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+  };
+  const options = { cwd, env, signal, requireGit };
   const [checkout, selectedDirectory, selectedCommon] = await Promise.all([
     probe(["--show-toplevel"], options),
     probe(["--absolute-git-dir"], options),
@@ -137,6 +153,7 @@ async function validateProjectGit(options) {
   }
   await verifyObjectEntries(objects, options.signal, true);
   return {
+    root,
     prefix: fromRoot ? fromRoot + "/" : "",
     env: {
       ...options.env,
@@ -149,25 +166,23 @@ async function validateProjectGit(options) {
 }
 
 export async function committedProjectSnapshot(cwd, maxFileBytes, signal) {
-  const env = {
-    PATH: process.env.PATH,
-    LC_ALL: "C",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_NO_LAZY_FETCH: "1",
-    GIT_ALLOW_PROTOCOL: "",
-  };
-  const context = await validateProjectGit({ cwd, env, signal });
+  const context = await validateProjectGit(cwd, signal);
   if (!context) return undefined;
   const revision = await probe(["--verify", "--quiet", "HEAD^{commit}"], { cwd, signal, env: context.env });
   if (revision === undefined) return undefined;
   return reviewSnapshot(revision, context.env, { cwd, signal, prefix: context.prefix, maxFileBytes });
 }
 
-export async function reviewSnapshot(revision, env, { cwd, signal, prefix = "", maxFileBytes } = {}) {
+export async function committedRevisionSnapshot(cwd, revision, signal) {
+  if (typeof revision !== "string" || !fullRevision.test(revision)) return undefined;
+  const context = await validateProjectGit(cwd, signal, true);
+  if (!context) return undefined;
+  return reviewSnapshot(revision, context.env, { cwd: context.root, signal, requireGit: true });
+}
+
+export async function reviewSnapshot(revision, env, { cwd, signal, prefix = "", maxFileBytes, requireGit = false } = {}) {
   if (!fullRevision.test(revision)) return undefined;
-  const options = { cwd, signal, env: { ...env, GIT_NO_LAZY_FETCH: "1" } };
+  const options = { cwd, signal, requireGit, env: { ...env, GIT_NO_LAZY_FETCH: "1" } };
   if (await probe(["--is-inside-work-tree"], options) !== "true" ||
       await probe(["--verify", "--quiet", "--end-of-options", `${revision}^{commit}`], options) !== revision) {
     return undefined;
@@ -186,7 +201,7 @@ export async function reviewSnapshot(revision, env, { cwd, signal, prefix = "", 
     if (sized && ((mode !== "100644" && mode !== "100755") || !Number.isSafeInteger(size) || size > maxFileBytes)) continue;
     const file = mode === "160000" ? { path, mode, objectId } : { path, mode, contentBase64: "" };
     remaining -= Buffer.byteLength(JSON.stringify(file)) + Number(files.length > 0);
-    if (remaining < 0) throw new Error("Review snapshot exceeds 32 MiB");
+    if (remaining < 0) throw new ReviewSnapshotTooLarge();
     entries.push(entry);
     files.push(file);
   }
@@ -213,7 +228,7 @@ export async function reviewSnapshot(revision, env, { cwd, signal, prefix = "", 
       const size = Number(match[2]);
       if (!Number.isSafeInteger(size) || (sized && size !== expectedSize)) throw new Error("Invalid committed Git blob size");
       remaining -= Math.ceil(size / 3) * 4;
-      if (remaining < 0) throw new Error("Review snapshot exceeds 32 MiB");
+      if (remaining < 0) throw new ReviewSnapshotTooLarge();
       files[index].contentBase64 = await output.blob(size);
     }
     if (!await output.done() || !await sent || !await exited) throw new Error("Incomplete Git blob batch");

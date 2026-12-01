@@ -7,6 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use pika_pi_domain::artifacts::InputArtifacts;
 use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ pub(super) struct Instructions {
 }
 
 impl Instructions {
-    fn render(&self) -> String {
+    pub(super) fn render(&self) -> String {
         let mut prompt = self.outcome.clone();
         for (heading, instructions) in [
             ("Constraints", &self.constraints),
@@ -64,6 +65,8 @@ struct TaskRequest {
     #[serde(default)]
     criteria: Vec<String>,
     review: Option<ReviewInput>,
+    #[serde(default)]
+    input_artifacts: InputArtifacts,
 }
 
 #[derive(Deserialize)]
@@ -72,10 +75,16 @@ struct ReviewInput {
     revision: String,
     patch: String,
     source_snapshot_sha256: Option<String>,
+    workflow: Option<String>,
 }
 
 impl TaskRequest {
     fn into_review(self, review: ReviewInput) -> Result<Request, ApiError> {
+        if !self.input_artifacts.is_empty() {
+            return Err(ApiError::Invalid(
+                "review inputs use the revision, patch and optional source snapshot",
+            ));
+        }
         check_identifier(&self.request_id)?;
         if self.request_id.len() > 64 {
             return Err(ApiError::Invalid("requestId must be at most 64 bytes"));
@@ -103,6 +112,7 @@ impl TaskRequest {
             project: self.project,
             issue_id: self.issue_id,
             revision: review.revision,
+            workflow: review.workflow,
             source_snapshot_sha256: review.source_snapshot_sha256,
             patch: review.patch,
             prompt: task.render(),
@@ -128,6 +138,7 @@ async fn submit<Q: Queue + Clone>(
                 outcome: input.outcome,
                 constraints: input.constraints,
                 criteria: input.criteria,
+                input_artifacts: input.input_artifacts,
             },
         )
         .await;
@@ -278,7 +289,7 @@ async fn list<Q: Queue + Clone>(
             SELECT review.id, review.request->>'project' AS project, review.issue_id, review.phase,
                    review.created_at, review.request->>'revision' AS revision,
                    COALESCE(review.request->'task'->>'outcome', review.request->>'prompt') AS outcome,
-                   'review' AS kind, NULL::text AS state, false AS cancel_requested
+                   'review' AS kind, NULL::text AS state, false AS cancel_requested, NULL::jsonb AS budget_hold
             FROM pika_review_workflows AS review
             WHERE $7 AND ($1::text IS NULL OR review.request->>'project' = $1)
               AND ($2::text IS NULL OR review.issue_id = $2)
@@ -287,7 +298,8 @@ async fn list<Q: Queue + Clone>(
             UNION ALL
             SELECT implementation.id, implementation.project, implementation.issue_id, implementation.phase,
                    implementation.created_at, implementation.observation->>'revision', implementation.request->>'outcome',
-                   'implementation', implementation.state, implementation.cancel_requested
+                   'implementation', implementation.state, implementation.cancel_requested,
+                   implementation.observation->'budgetHold'
             FROM pika_implementation_tasks AS implementation
             WHERE $8 AND ($1::text IS NULL OR implementation.project = $1)
               AND ($2::text IS NULL OR implementation.issue_id = $2)
@@ -304,7 +316,8 @@ async fn list<Q: Queue + Clone>(
                  'revision', revision, 'prompt', outcome, 'outcome', outcome,
                  'kind', kind, 'state', state, 'phase', phase, 'cancelRequested', cancel_requested,
                  'createdAtMs', (extract(epoch FROM created_at) * 1000)::bigint
-             ) ORDER BY created_at DESC, id DESC) FROM page
+             ) || CASE WHEN budget_hold IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budgetHold',budget_hold) END
+               ORDER BY created_at DESC, id DESC) FROM page
          ), '[]'::jsonb)",
     ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)
         .bind(filters.state.map(TaskState::as_str))

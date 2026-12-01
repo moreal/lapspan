@@ -1,6 +1,6 @@
 mod postgres;
 
-use std::{error::Error, fmt, future::Future, time::Duration};
+use std::{collections::BTreeMap, error::Error, fmt, future::Future, time::Duration};
 
 pub use postgres::PgQueue;
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,8 @@ pub struct Job {
     pub id: String,
     pub project: String,
     pub profile: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
     pub input: Value,
     pub max_attempts: i32,
 }
@@ -22,7 +24,24 @@ pub struct Claim<'a> {
     pub capacity: i64,
     pub projects: &'a [&'a str],
     pub profiles: &'a [&'a str],
+    pub profile_capabilities: &'a BTreeMap<String, Vec<String>>,
     pub ttl: Duration,
+}
+
+pub fn valid_capability(name: &str) -> bool {
+    name.len() <= 64
+        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && name.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_')
+                })
+        })
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -42,6 +61,7 @@ pub struct Lease {
 pub struct LockedLease<G> {
     pub project: String,
     pub profile: String,
+    pub required_capabilities: Vec<String>,
     _guard: G,
 }
 
@@ -50,6 +70,7 @@ impl<G> LockedLease<G> {
         Self {
             project,
             profile,
+            required_capabilities: Vec::new(),
             _guard: guard,
         }
     }
@@ -169,6 +190,12 @@ pub trait Queue: Send + Sync {
         &self,
         worker: Claim<'_>,
     ) -> impl Future<Output = Result<Option<Lease>, QueueError>> + Send;
+    fn occupied_slots(&self) -> impl Future<Output = Result<i64, QueueError>> + Send;
+    fn active_workers(
+        &self,
+        devices: &[&str],
+        project: &str,
+    ) -> impl Future<Output = Result<Vec<(String, String, bool)>, QueueError>> + Send;
     fn renew(
         &self,
         key: &LeaseKey,

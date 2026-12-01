@@ -120,7 +120,7 @@ impl Span<'_> {
             "traceId": self.trace, "spanId": self.id, "name": self.name, "kind": 1, "flags": 1,
             "startTimeUnixNano": nanos(self.start), "endTimeUnixNano": nanos(self.end.max(self.start)),
             "attributes": attributes, "status": {"code": match self.outcome {
-                "failed" | "cancelled" | "expired" => 2,
+                "failed" | "cancelled" | "expired" | "interrupted" => 2,
                 _ => 1,
             }},
         });

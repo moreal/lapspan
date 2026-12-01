@@ -1,16 +1,22 @@
+import { sha256Hex, type InputArtifact } from "./input-artifacts";
+
 type TaskIdentity = { project: string; issueId: string; outcome: string } & (
-  { kind: "implementation" } | { kind: "review"; revision: string; patch: string }
+  { kind: "implementation"; inputArtifacts?: InputArtifact[] } |
+  { kind: "review"; revision: string; patch: string; workflow?: string }
 );
 
 const pendingRequests = new Map<string, string>();
 
 export async function beginTaskRequest(task: TaskIdentity) {
-  const fields = [task.project, task.issueId, task.outcome];
-  if (task.kind === "review") fields.push(task.kind, task.revision, task.patch);
+  const fields: (string | string[][])[] = [task.project, task.issueId, task.outcome];
+  if (task.kind === "review") {
+    fields.push(task.kind, task.revision, task.patch);
+    if (task.workflow !== undefined) fields.push(task.workflow);
+  } else if (task.inputArtifacts?.length) {
+    fields.push(task.kind, task.inputArtifacts.map(({ kind, name, sha256 }) => [kind, name, sha256]));
+  }
   const content = new TextEncoder().encode(JSON.stringify(fields));
-  const digest = await crypto.subtle.digest("SHA-256", content);
-  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const key = `pika-pi.task.${hex}`;
+  const key = `pika-pi.task.${await sha256Hex(content)}`;
   let requestId = pendingRequests.get(key) ?? crypto.randomUUID();
   try {
     requestId = sessionStorage.getItem(key) ?? requestId;

@@ -93,7 +93,7 @@ Bash 호출마다 새 쓰기 가능한 임시 디렉터리를 사용한다. 읽�
 제한한다. Nix 패키지 또는 Nix 개발 셸의 샌드박스 실행 환경을 사용한다.
 macOS 패키지의 Bash는 작업 제어와 동적 내장 함수 로딩을 비활성화한다.
 
-### Linux 자원 한도
+### 샌드박스 자원 한도
 
 운영자 설정의 `[sandbox]`에 `cpu_percent`, `memory_bytes`,
 `max_processes`를 선택적으로 지정할 수 있다. CPU 100%는 코어 하나의
@@ -109,8 +109,10 @@ max_processes = 32
 
 각 도구 호출의 샌드박스와 하위 프로세스에 한도를 적용한다. 프로젝트,
 에이전트와 하위 세션은 자원별 한도를 더 낮출 수 있다. Linux에서는
-위임된 cgroup v2가 필요하다. 요청한 한도를 적용할 수 없으면 모델을
-호출하기 전에 실행을 거부한다. [systemd 실행 설정](../nix/README.md#foreground-cgroup-limits)
+위임된 cgroup v2가 필요하다. macOS에서 한도가 설정된 도구 호출은 전용
+Lima 게스트의 Linux cgroup에서 실행한다. 요청한 한도를 적용할 수 없으면
+모델을 호출하기 전에 실행을 거부한다. [Linux 실행 설정](../nix/README.md#foreground-cgroup-limits)
+· [macOS 실행 설정](../nix/README.md#macos-foreground-tools)
 
 ### Bash와 WebFetch의 HTTPS 설정
 
@@ -138,7 +140,10 @@ curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get \
 ### 위임과 Swarm
 
 에이전트의 `delegates`에 위임할 대상을 지정하면 모델에 `delegate` 도구가
-제공된다. 각 작업은 대상 에이전트, 작업 지시, 선택적인 스킬 목록을 받는다.
+제공된다. 각 작업에는 대상 에이전트, 작업 범위와 지시(`instructions`),
+제출할 근거(`evidence`), 검증 절차(`verification`)가 필요하다.
+세 필드는 하위 세션에 함께 전달되며, 빈 필드가 있으면 전체 요청을 거부한다.
+스킬 목록은 선택 사항이다.
 스킬 목록을 생략하면 해당 에이전트의 기본 스킬을 사용한다. 빈 목록은 스킬 없이
 실행한다. 모든 대상을 검증한 뒤 별도 세션으로 시작하고, 요청 순서대로 성공
 응답과 실패를 돌려준다.
@@ -174,6 +179,7 @@ aggregation = "review-findings"
 목록 전체를 교체한다.
 
 대화형 코디네이터는 `swarm`으로 구성된 슬롯에 작업을 보낸다.
+각 슬롯에 동일한 세 가지 작업 필드가 필요하다.
 `aggregation = "ordered-results"`는 슬롯별 응답을 수집한다.
 `review-findings`는 워커가 제출한 JSON의 파일 경로, 줄 번호, 근거, 심각도를
 검사하고 같은 발견 사항을 합친다. Git diff 근거 검증이 필요한 리뷰는
@@ -241,20 +247,51 @@ Pi가 추정한 입력 토큰과 요청의 최대 출력 토큰을 기준으로 
 
 ## Pi Durable 1.7.0 복구 검증
 
-임시 SQLite 저장소에서 두 도구를 병렬 실행하고 한 결과가 저장된 뒤 프로세스를
-강제 종료했다. 새 프로세스와 다른 작업 디렉터리에서 백업을 열었을 때 대화와
-제출 ID가 유지됐고, 완료된 도구는 한 번만 실행됐다. 재실행을 허용한 도구는
-저장된 작업 키로 결과를 확인했다. 기본 정책의 중단된 도구는 재실행 없이
-중단 오류를 반환했다. [Pi Durable 복구와 도구 정책](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#persist-and-resume)
+`verify-durable.mjs`는 세 도구를 병렬 실행한다. 한 도구의 결과가 저장되고,
+다른 도구가 실행 중이며, 외부 쓰기를 수행한 도구의 결과가 아직 저장되지
+않았을 때 프로세스를 강제 종료한다. SQLite 백업을 새 프로세스에서 열면
+대화와 제출 ID가 유지된다. 완료된 도구는 재실행되지 않고, 재실행을 허용한
+도구는 같은 작업 ID와 저장된 작업 키로 이어진다. 외부 쓰기 결과는
+`interrupted`로 기록되고 해당 도구는 다시 실행되지 않는다.
+[Pi Durable 복구와 도구 정책](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#persist-and-resume)
+
+저장소 루트에서 Node 24 이상으로 실행한다. 검증기는 고정된 모델 응답을
+사용하며 패키지는 임시 디렉터리에 설치한다.
+
+```sh
+evaluation=$(mktemp -d)
+npm install --prefix "$evaluation" --ignore-scripts --no-audit --no-fund \
+  @earendil-works/pi-durable@1.7.0 @earendil-works/pi-ai@1.7.0 @earendil-works/chord@1.7.0
+cp pi-runtime/verify-durable.mjs "$evaluation/"
+node "$evaluation/verify-durable.mjs" capture "$evaluation/handoff"
+node "$evaluation/verify-durable.mjs" resume "$evaluation/handoff"
+```
+
+다른 호스트에서 재개할 때는 검증기와 같은 의존성을 준비하고 `checkpoint.sqlite`과
+검증용 `expected.json`을 새 디렉터리로 옮긴 뒤 `resume`을 실행한다. macOS에서
+캡처한 백업을 ARM64 Linux에서 재개해 이 경로를 검증했다. SQLite 백업 API는
+WAL에 커밋된 내용도 복사한다. [SQLite Online Backup API](https://www.sqlite.org/backup.html)
 
 모델 응답 도중 종료했을 때 재시도 한도 0은 실패를 기록했고, 한도 1은 모델을
 한 번 더 호출했다. 같은 요청 ID로 다른 내용을 제출하면 원래 제출이 반환된다.
 pika-pi는 요청 내용의 충돌 검사와 모델 호출의 재시도 책임을 유지해야 한다.
 [Pi Durable 재시도 정책](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#failures-and-recovery)
 
-Pi Durable 저장소를 다른 Device에서 재개하려면 Central이 승인한 임대 세대별
-체크포인트와 고정된 리비전에서 작업 공간을 다시 만드는 경로가 필요하다.
-검증에서 저장된 에이전트 작업 경로는 프로세스 작업 디렉터리를 바꿔도 유지됐다.
+별도의 취소 검증에서 실행 중인 도구에는 취소 신호가 전달됐고, 대기 중인 도구의
+취소 훅은 강제 종료 이후 재호출될 수 있었다. 외부 쓰기와 취소에는 외부 시스템이
+인식하는 중복 방지 키가 필요하다. 제출 상태가 `done`이어도 중단된 도구 결과는
+별도로 확인해야 한다. [Pi Durable 도구 대기와 취소](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#tools-that-park)
+
+등록된 Device 사이에서는 Central이 체크포인트를 저장하고, 같은 작업의
+새 임대를 받은 Device가 이전 상태를 읽는다. macOS 통합 검증기는 두
+Device를 등록해 첫 Device를 강제 종료하고 두 번째 Device에서 같은 대화와
+제출 ID로 이어간다. 완료된 도구 결과의 재사용, 중단된 도구의 안정적인
+작업 ID, 이전 임대의 쓰기 차단을 확인한다.
+[Device 통합 검증](../device/README.md#runtime-checkpoints)
+
+Durable 상태에 작업 경로를 저장하는 러너는 Device 간 샌드박스 내부 경로를
+맞춰야 한다. 부분 재개 중 모델 브로커를 쓰려면 모델 요청을 저장된 작업
+ID에 연결해야 한다.
 [Pi Durable 환경과 저장소](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#environment)
 
 현재 Central 리뷰는 브로커가 정산된 모델 응답을 재생하는 방식으로 Device를
@@ -267,7 +304,8 @@ Pi Durable 저장소를 다른 Device에서 재개하려면 Central이 승인한
 | 요청 | 추가 응답 필드 |
 | --- | --- |
 | `role: "orchestrator", phase: "plan"` | `actions`에 `{type: "delegate", profile, scope}` 두 건과 `{type: "wait"}` 한 건 |
-| Device에 배정된 `role: "orchestrator", phase: "plan", workflow: "review"` | `actions`에 `{type: "swarm", workflow: "review", workers}` 한 건. `workers`에는 `correctness`와 `tests` 슬롯별 `{slot, scope}`가 들어간다. |
+| Device에 배정된 `role: "orchestrator", phase: "plan", workflow, structuredBriefs: true` | `actions`에 `{type: "swarm", workflow, workers}` 한 건. 각 슬롯의 `{slot, scope, evidence, verification}`을 포함한다. 세 문자열의 합은 슬롯별 4,000 UTF-8 바이트까지 허용한다. |
+| 기존 Device 계획 요청에서 `structuredBriefs`가 생략됨 | 각 슬롯에 `{slot, scope}`를 반환한다. |
 | `role: "reviewer", profile` | `report`에 프로필, 검토 근거인 `evidence`, 발견 사항인 `findings` |
 | `role: "orchestrator", phase: "synthesize", reports` | `actions`에 `{type: "finalize", findings}` 한 건 |
 

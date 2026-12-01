@@ -8,7 +8,24 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-const [central, adminFile, packagesFile] = process.argv.slice(2);
+const [central, adminFile, packagesFile, workflowName, ...slots] = process.argv.slice(2);
+const usage = "Usage: node device/verify-review.mjs <origin> <admin-token-file> <packages.json> [<workflow> <slot=agent>...]";
+assert.ok(central && adminFile && packagesFile, usage);
+const reviewProfiles = ["correctness", "tests"];
+const workers = workflowName === undefined
+  ? reviewProfiles.map((agent) => [agent, agent])
+  : slots.map((slot) => slot.split("="));
+assert.ok(workflowName === undefined || /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/.test(workflowName), usage);
+assert.ok(workers.length >= 1 && workers.length <= 16 &&
+  workers.every(([slot, agent, ...rest]) => /^[a-z][a-z0-9-]{0,39}$/.test(slot) &&
+    slot !== "plan" && slot !== "synthesis" && reviewProfiles.includes(agent) && rest.length === 0) &&
+  new Set(workers.map(([slot]) => slot)).size === workers.length, usage);
+const stageNames = workers.map(([slot]) => slot);
+const expectedConcurrency = process.env.PIKA_TEST_SWARM_CONCURRENCY;
+const concurrency = expectedConcurrency === undefined ? undefined : Number(expectedConcurrency);
+assert.ok(concurrency === undefined || Number.isInteger(concurrency) &&
+  concurrency >= 1 && concurrency <= workers.length, "Expected a reviewer concurrency within the slot count");
+const capacity = Math.max(2, workers.length);
 const packages = JSON.parse(await readFile(packagesFile, "utf8"));
 const admin = (await readFile(adminFile, "utf8")).trim();
 const mode = process.platform;
@@ -19,7 +36,6 @@ const location = await mkdtemp(join(tmpdir(), "pika-device-pi-"));
 const profilesFile = join(location, "profiles.json");
 const enrollmentFile = join(location, "enrollment-token");
 const patchFile = join(location, "review.patch");
-const names = ["correctness", "tests"];
 const run = promisify(execFile);
 
 async function profile(name) {
@@ -53,12 +69,21 @@ async function cli(group, ...args) {
   return JSON.parse(output.stdout);
 }
 
+async function api(path, body) {
+  return fetch(new URL(path, central), {
+    method: body === undefined ? "GET" : "PUT",
+    headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
 const jobCli = (...args) => cli("device-review", ...args);
 const workflowCli = (...args) => cli("review", ...args);
 
 let child;
 try {
-  const profiles = ["orchestrator", ...names];
+  const profiles = ["orchestrator", ...reviewProfiles];
   const entries = await Promise.all(profiles.map(async (name) => [name, await profile(name)]));
   await writeFile(profilesFile, JSON.stringify(Object.fromEntries(entries)));
   await writeFile(enrollmentFile, enrollment, { mode: 0o600 });
@@ -72,15 +97,21 @@ try {
     "",
   ].join("\n"));
 
-  const registered = await fetch(new URL("/v1/admin/devices/" + project, central), {
-    method: "PUT",
-    headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
-    body: JSON.stringify({ enrollment_token: enrollment, projects: [project], profiles, capacity: 2 }),
-    signal: AbortSignal.timeout(5000),
+  if (workflowName !== undefined) {
+    const projectPath = "/v1/projects/" + project;
+    const created = await api(projectPath, { name: "Named review verification" });
+    assert.equal(created.status, 201, await created.text());
+    const advertised = await api(projectPath + "/review-workflows");
+    assert.equal(advertised.status, 200);
+    const { workflows } = await advertised.json();
+    assert.ok(workflows.includes(workflowName), "Selected workflow is not available to the project");
+  }
+  const registered = await api("/v1/admin/devices/" + project, {
+    enrollment_token: enrollment, projects: [project], profiles, capacity,
   });
   assert.equal(registered.status, 201, await registered.text());
 
-  const jobs = await Promise.all(names.map(async (name) => {
+  const jobs = await Promise.all(reviewProfiles.map(async (name) => {
     const id = project + "-" + name;
     const arguments_ = ["submit", project, name, revision, patchFile, id];
     assert.deepEqual(await jobCli(...arguments_), { id });
@@ -90,7 +121,7 @@ try {
 
   child = spawn(join(packages.device, "bin/pika-pi-device"), [], {
     env: { ...process.env, PIKA_CENTRAL_URL: central, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
-      PIKA_DEVICE_ID: project, PIKA_DEVICE_CAPACITY: "2", STATE_DIRECTORY: join(location, "device"),
+      PIKA_DEVICE_ID: project, PIKA_DEVICE_CAPACITY: String(capacity), STATE_DIRECTORY: join(location, "device"),
       PIKA_DEVICE_PROFILES_FILE: profilesFile, PIKA_ENROLLMENT_TOKEN_FILE: enrollmentFile },
     stdio: "inherit",
   });
@@ -122,6 +153,7 @@ try {
 
   const workflow = project + "-swarm";
   const submission = ["submit", project, revision, patchFile, "Check settings behavior and coverage.", workflow];
+  if (workflowName !== undefined) submission.push(`--workflow=${workflowName}`);
   const traceFile = process.env.PIKA_TEST_TRACE_FILE;
   if (traceFile) assert.ok(child.kill("SIGSTOP"), "Could not pause the test Device");
   try {
@@ -147,21 +179,47 @@ try {
     await sleep(150);
   }
   assert.equal(status.phase, "completed", JSON.stringify({ phase: status.phase, error: status.error }));
-  assert.equal(status.findings.length, 2);
+  if (workflowName !== undefined) assert.equal(status.workflow, workflowName);
+  assert.equal(status.findings.length, new Set(workers.map(([, agent]) => agent)).size);
   assert.ok(status.findings.every(({ file, line, severity }) => file === "src/settings.rs" && line === 2 && severity === "warning"));
-  assert.equal(new Set(Object.values(status.stages).map((stage) => stage.attempts[0].output.sessionId)).size, 4);
+  assert.deepEqual(Object.keys(status.stages).sort(), ["plan", "synthesis", ...stageNames].sort());
+  assert.equal(new Set(Object.values(status.stages).map((stage) => stage.attempts[0].output.sessionId)).size, workers.length + 2);
   const plan = status.stages.plan.attempts[0].output;
   const synthesis = status.stages.synthesis.attempts[0].output;
   assert.equal(plan.actions.length, 1);
   assert.equal(plan.actions[0].type, "swarm");
-  assert.equal(plan.actions[0].workflow, "review");
-  assert.deepEqual(plan.actions[0].workers.map(({ slot }) => slot).sort(), [...names].sort());
+  assert.equal(plan.actions[0].workflow, workflowName ?? "review");
+  assert.deepEqual(plan.actions[0].workers.map(({ slot }) => slot).sort(), [...stageNames].sort());
   const swarm = plan.toolEvents.find((event) => event.name === "swarm" && event.ok);
   assert.ok(swarm);
-  for (const name of names) {
-    const turn = status.stages[name].attempts[0].output;
+  const scheduled = [];
+  const snapshots = new Set();
+  for (const [slot, agent] of workers) {
+    const stage = status.stages[slot];
+    assert.equal(stage.reportVerdict, "accepted", slot);
+    assert.equal(stage.attempts.length, 1);
+    const queued = await jobCli("status", stage.id);
+    assert.equal(queued.job.profile, agent);
+    const brief = plan.actions[0].workers.find((worker) => worker.slot === slot);
+    assert.ok(brief?.scope && brief.evidence && brief.verification);
+    const payload = JSON.parse(Buffer.from(queued.job.input.artifact.content_base64, "base64").toString("utf8"));
+    assert.ok(payload.prompt.endsWith(
+      `${brief.scope}\n\nEvidence to return: ${brief.evidence}\nVerification procedure: ${brief.verification}`,
+    ));
+    scheduled.push({ start: queued.submitted_at_ms, end: stage.attempts[0].finished_at_ms });
+    const turn = stage.attempts[0].output;
+    assert.equal(turn.report.profile, agent);
+    assert.match(queued.job.input.sourceSnapshotSha256, /^[0-9a-f]{64}$/);
+    assert.equal(turn.sourceSnapshotSha256, queued.job.input.sourceSnapshotSha256);
+    snapshots.add(turn.sourceSnapshotSha256);
     assert.equal(turn.span.traceId, status.traceId);
     assert.equal(turn.span.parentSpanId, swarm.span.spanId);
+  }
+  assert.equal(snapshots.size, 1, "All reviewer slots received the same pinned source snapshot");
+  if (concurrency !== undefined) {
+    const maximum = Math.max(...scheduled.map(({ start }) =>
+      scheduled.filter((job) => job.start <= start && job.end > start).length));
+    assert.equal(maximum, concurrency, "Number of simultaneously scheduled reviewer jobs");
   }
   assert.equal(synthesis.span.parentSpanId, plan.span.spanId);
   if (traceFile) {
@@ -190,13 +248,16 @@ try {
       assert.equal(root.parentSpanId, submitted.spanId);
     }
     assert.equal(new Set(spans.map(({ spanId }) => spanId)).size, spans.length);
-    const stageOf = (span) => span.attributes.find(({ key }) => key === "pika.stage")?.value.stringValue;
-    const spanFor = (name, stage) => spans.find((s) => s.name === name && stageOf(s) === stage);
+    const tag = (span, name) => span.attributes.find(({ key }) => key === name)?.value.stringValue;
+    const spanFor = (name, stage) => spans.find((s) => s.name === name && tag(s, "pika.stage") === stage);
     for (const [stage, job] of Object.entries(status.stages)) {
       const wait = spanFor("pika.queue.wait", stage);
       const attempt = spanFor("pika.device.attempt", stage);
       const agent = spanFor("pika.agent", stage);
       assert.ok(wait && attempt && agent, stage);
+      const profile = workers.find(([slot]) => slot === stage)?.[1] ?? "orchestrator";
+      assert.equal(tag(wait, "pika.agent.role"), profile);
+      assert.equal(tag(attempt, "pika.agent.role"), profile);
       assert.equal(wait.endTimeUnixNano, attempt.startTimeUnixNano);
       assert.equal(attempt.startTimeUnixNano, String(BigInt(job.attempts[0].started_at_ms) * 1_000_000n));
       assert.equal(agent.parentSpanId, attempt.spanId);
@@ -208,12 +269,13 @@ try {
       for (const span of startup) {
         assert.ok(span, `Missing sandbox startup span for ${stage}`);
         assert.equal(span.parentSpanId, attempt.spanId);
-        assert.ok(BigInt(span.startTimeUnixNano) >= previousEnd);
+        assert.ok(BigInt(span.startTimeUnixNano) >= previousEnd,
+          `${stage} ${span.name} starts at ${span.startTimeUnixNano} before the previous span ends at ${previousEnd}; measured timings ${JSON.stringify(job.attempts[0].output.deviceTimings)}`);
         previousEnd = BigInt(span.endTimeUnixNano);
         assert.ok(previousEnd >= BigInt(span.startTimeUnixNano));
       }
       assert.ok(BigInt(agent.startTimeUnixNano) >= previousEnd);
-      if (names.includes(stage)) {
+      if (stageNames.includes(stage)) {
         assert.equal(attempt.parentSpanId, job.attempts[0].output.span.parentSpanId);
         assert.equal(spans.find(({ spanId }) => spanId === attempt.parentSpanId)?.name, "pika.swarm");
       }

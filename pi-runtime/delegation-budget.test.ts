@@ -36,7 +36,12 @@ test("the root session reconciles a delegated model settlement before its next r
     }
     const delta = first ? {
       tool_calls: [{ index: 0, id: "delegated-budget", type: "function", function: {
-        name: "delegate", arguments: JSON.stringify({ tasks: [{ agent: "worker", instructions: "Check the calculation." }] }),
+        name: "delegate", arguments: JSON.stringify({ tasks: [{
+          agent: "worker",
+          instructions: "Check the calculation.",
+          evidence: "Return the independent total.",
+          verification: "Recompute the total from the inputs.",
+        }] }),
       } }],
     } : { content: "Completed." };
     const fragments = [

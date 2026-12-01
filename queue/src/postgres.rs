@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json};
 
 use crate::{
     BlockedJob, Claim, CleanupConfirmation, Completion, Event, Job, JobSnapshot, Lease, LeaseKey,
-    LockedLease, Queue, QueueError,
+    LockedLease, Queue, QueueError, valid_capability,
 };
 
 #[derive(Clone)]
@@ -35,6 +35,7 @@ impl PgQueue {
             (1, include_str!("../migrations/001_lease_queue.sql")),
             (2, include_str!("../migrations/002_blocked_jobs.sql")),
             (3, include_str!("../migrations/003_attempt_cleanup.sql")),
+            (4, include_str!("../migrations/004_job_capabilities.sql")),
         ] {
             let pending =
                 sqlx::query("INSERT INTO pika_queue_migrations VALUES ($1) ON CONFLICT DO NOTHING")
@@ -66,8 +67,8 @@ impl Queue for PgQueue {
         if generation != key.generation || state != "leased" {
             return Ok(None);
         }
-        let scope = sqlx::query_as::<_, (String, String)>(
-            "SELECT job.project, job.profile FROM pika_queue_attempts AS attempt
+        let scope = sqlx::query_as::<_, (String, String, Vec<String>)>(
+            "SELECT job.project, job.profile, job.required_capabilities FROM pika_queue_attempts AS attempt
              JOIN pika_queue_jobs AS job ON job.id = attempt.job_id
              WHERE job.id = $1 AND attempt.generation = $2 AND attempt.device = $3
                AND attempt.worker = $4 AND attempt.state = 'leased'
@@ -79,7 +80,11 @@ impl Queue for PgQueue {
         .bind(&key.worker)
         .fetch_optional(&mut *tx)
         .await?;
-        Ok(scope.map(|(project, profile)| LockedLease::new(project, profile, tx)))
+        Ok(scope.map(|(project, profile, required_capabilities)| {
+            let mut lease = LockedLease::new(project, profile, tx);
+            lease.required_capabilities = required_capabilities;
+            lease
+        }))
     }
 
     async fn submit(&self, job: &Job) -> Result<bool, QueueError> {
@@ -92,11 +97,21 @@ impl Queue for PgQueue {
                 "job requires an ID, a project, a profile and at least one attempt",
             ));
         }
+        let mut required = job.required_capabilities.clone();
+        required.sort_unstable();
+        if required.len() > 32
+            || !required.iter().all(|name| valid_capability(name))
+            || required.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err(QueueError::Invalid(
+                "job requires at most 32 distinct capability names",
+            ));
+        }
 
         let mut tx = self.pool.begin().await?;
         let inserted = sqlx::query(
-            "INSERT INTO pika_queue_jobs (id, project, profile, input, max_attempts)
-             VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO pika_queue_jobs (id, project, profile, input, max_attempts, required_capabilities)
+             VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(&job.id)
@@ -104,6 +119,7 @@ impl Queue for PgQueue {
         .bind(&job.profile)
         .bind(&job.input)
         .bind(job.max_attempts)
+        .bind(&required)
         .execute(&mut *tx)
         .await?
         .rows_affected()
@@ -112,7 +128,7 @@ impl Queue for PgQueue {
             event(&mut tx, &job.id, 0, "queued").await?;
         } else {
             let identical = sqlx::query_scalar::<_, bool>(
-                "SELECT (project, profile, input, max_attempts) = ($2, $3, $4, $5)
+                "SELECT (project, profile, input, max_attempts, required_capabilities) = ($2, $3, $4, $5, $6)
                  FROM pika_queue_jobs WHERE id = $1",
             )
             .bind(&job.id)
@@ -120,6 +136,7 @@ impl Queue for PgQueue {
             .bind(&job.profile)
             .bind(&job.input)
             .bind(job.max_attempts)
+            .bind(&required)
             .fetch_one(&mut *tx)
             .await?;
             if !identical {
@@ -180,21 +197,27 @@ impl Queue for PgQueue {
             return Ok(None);
         }
 
-        let candidate = sqlx::query_as::<_, (String, String, String, Value, i32, i32)>(
+        let candidate = sqlx::query_as::<_, (String, String, String, Value, i32, i32, Vec<String>)>(
             "WITH next AS (
                  SELECT id FROM pika_queue_jobs
                  WHERE state = 'queued' AND project = ANY($1) AND profile = ANY($2)
+                     AND required_capabilities <@ ARRAY(
+                         SELECT jsonb_array_elements_text($3::jsonb -> profile)
+                     )
                  ORDER BY submitted_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
              )
              UPDATE pika_queue_jobs AS job SET state = 'leased', generation = generation + 1
              FROM next WHERE job.id = next.id
-             RETURNING job.id, project, profile, input, max_attempts, generation",
+             RETURNING job.id, project, profile, input, max_attempts, generation, required_capabilities",
         )
         .bind(worker.projects)
         .bind(worker.profiles)
+        .bind(Json(worker.profile_capabilities))
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((id, project, profile, input, max_attempts, generation)) = candidate else {
+        let Some((id, project, profile, input, max_attempts, generation, required_capabilities)) =
+            candidate
+        else {
             return Ok(None);
         };
         sqlx::query(
@@ -221,11 +244,36 @@ impl Queue for PgQueue {
                 id,
                 project,
                 profile,
+                required_capabilities,
                 input,
                 max_attempts,
             },
             key,
         }))
+    }
+
+    async fn occupied_slots(&self) -> Result<i64, QueueError> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM pika_queue_attempts WHERE state = 'leased'")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn active_workers(
+        &self,
+        devices: &[&str],
+        project: &str,
+    ) -> Result<Vec<(String, String, bool)>, QueueError> {
+        Ok(sqlx::query_as(
+            "SELECT a.device, a.worker, j.project=$2 FROM pika_queue_attempts a
+             JOIN pika_queue_jobs j ON j.id=a.job_id
+             WHERE a.device = ANY($1) AND a.state = 'leased' AND a.expires_at > statement_timestamp()",
+        )
+        .bind(devices)
+        .bind(project)
+        .fetch_all(&self.pool)
+        .await?)
     }
 
     async fn renew(&self, key: &LeaseKey, ttl: Duration) -> Result<bool, QueueError> {
