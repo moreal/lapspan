@@ -92,8 +92,21 @@ async function enrollIfNeeded(config, token, signal) {
   const enrollment = (await readFile(config.enrollmentFile, "utf8")).trim();
   if (!tokenPattern.test(enrollment)) throw new Error("Invalid enrollment token");
   const endpoint = `/v1/devices/${config.device}/`;
-  const { status } = await request(config.url, endpoint, enrollment, "enroll", { credential: token }, signal);
-  if (status !== 204) throw new Error(`Central refused Device enrollment (HTTP ${status})`);
+  const maxAttempts = 3;
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) await sleep(500 * (attempt - 1), undefined, { signal });
+    let status;
+    try {
+      ({ status } = await request(config.url, endpoint, enrollment, "enroll", { credential: token }, signal));
+    } catch (error) {
+      if (signal.aborted || attempt === maxAttempts || !(error instanceof TypeError || error.name === "TimeoutError")) throw error;
+      continue;
+    }
+    if (status === 204) break;
+    if (attempt === maxAttempts || (status < 500 && status !== 408 && status !== 429)) {
+      throw new Error(`Central refused Device enrollment (HTTP ${status})`);
+    }
+  }
   await storeOnce(marker, "");
 }
 
