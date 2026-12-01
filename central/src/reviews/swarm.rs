@@ -37,6 +37,12 @@ pub(super) struct Schedule {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub required_capabilities: Vec<String>,
+    #[serde(
+        default,
+        rename = "resumeSession",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub resume_session: bool,
 }
 
 impl Default for Schedule {
@@ -48,6 +54,7 @@ impl Default for Schedule {
             concurrency: PROFILES.len(),
             plan_protocol: PlanProtocol::Legacy,
             required_capabilities: Vec::new(),
+            resume_session: false,
         }
     }
 }
@@ -127,6 +134,8 @@ struct Definition {
     projects: Option<Vec<String>>,
     #[serde(default, rename = "requiredCapabilities")]
     required_capabilities: Vec<String>,
+    #[serde(default, rename = "resumeSession")]
+    resume_session: bool,
 }
 
 #[derive(Deserialize)]
@@ -189,8 +198,11 @@ impl Catalog {
                 }
                 let mut capabilities = HashSet::new();
                 if definition.required_capabilities.len() > 32
+                    || (definition.resume_session && definition.required_capabilities.len() == 32)
                     || definition.required_capabilities.iter().any(|capability| {
-                        !valid_capability(capability) || !capabilities.insert(capability)
+                        !valid_capability(capability)
+                            || capability == super::sessions::CAPABILITY
+                            || !capabilities.insert(capability)
                     })
                 {
                     return Err(problem(
@@ -223,6 +235,7 @@ impl Catalog {
                     concurrency: definition.concurrency,
                     plan_protocol: PlanProtocol::NamedBrief,
                     required_capabilities: definition.required_capabilities,
+                    resume_session: definition.resume_session,
                 };
                 Ok((name, Workflow { schedule, projects }))
             })

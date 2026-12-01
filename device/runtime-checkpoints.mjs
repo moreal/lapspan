@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readFrames, writeFrame } from "../pi-runtime/model-pipe.mjs";
+import { readFrames, reviewSessionPayload, writeFrame } from "../pi-runtime/model-pipe.mjs";
 import { LeaseInterrupted } from "./lease.mjs";
 
 const maxBytes = 512 * 1024;
@@ -9,6 +9,7 @@ const maxDocumentBytes = maxEncodedBytes + 2_048;
 const maxSaves = 64;
 const formatPattern = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const sha256Pattern = /^[0-9a-f]{64}$/;
+export const reviewSessionCapability = "review.session";
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -61,8 +62,9 @@ async function checkpointDocument(response, signal) {
   return snapshot;
 }
 
-export function runtimeCheckpointClient(url, token, key) {
+function checkpointRequest(url, token, key, emptyStatus) {
   async function requestOnce(init, signal) {
+    signal.throwIfAborted();
     let response;
     try {
       response = await fetch(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]) });
@@ -72,7 +74,7 @@ export function runtimeCheckpointClient(url, token, key) {
     }
     if (response.status === 200 && init.method === "POST") return checkpointDocument(response, signal);
     await response.body?.cancel().catch(() => {});
-    if (response.status === 404 && init.method === "POST") return null;
+    if (response.status === emptyStatus && init.method === "POST") return null;
     if (response.status === 204 && init.method === "PUT") return;
     if (response.status === 408 || response.status === 429 || response.status >= 500) {
       throw new LeaseInterrupted("Central runtime checkpoint transport is unavailable");
@@ -80,7 +82,7 @@ export function runtimeCheckpointClient(url, token, key) {
     throw new Error("Central did not accept the runtime checkpoint request");
   }
 
-  async function request(method, data, signal) {
+  return async function request(method, data, signal) {
     const init = { method, redirect: "error", headers: {
       authorization: "Bearer " + token, "content-type": "application/json",
     }, body: JSON.stringify({ key, ...data }) };
@@ -92,10 +94,25 @@ export function runtimeCheckpointClient(url, token, key) {
       await sleep(100, undefined, { signal });
       return requestOnce(init, signal);
     }
-  }
+  };
+}
+
+export function runtimeCheckpointClient(url, token, key) {
+  const request = checkpointRequest(url, token, key, 404);
   return {
     generation: key.generation,
     load: (format, signal) => request("POST", { format }, signal),
+    save: (snapshot, signal) => request("PUT", snapshot, signal),
+  };
+}
+
+export function reviewSessionClient(url, token, key) {
+  const request = checkpointRequest(url, token, key, 204);
+  return {
+    async load(signal) {
+      const snapshot = await request("POST", {}, signal);
+      return snapshot === null ? null : reviewSessionPayload(snapshot);
+    },
     save: (snapshot, signal) => request("PUT", snapshot, signal),
   };
 }

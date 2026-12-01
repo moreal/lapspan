@@ -7,6 +7,10 @@
 
   nodes.central = { lib, pkgs, ... }:
     let
+      reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" (builtins.replaceStrings
+        [ "[workflows.release-check]\n" ]
+        [ "[workflows.release-check]\nresumeSession = true\n" ]
+        (builtins.readFile ../review-swarms.example.toml));
       tls = pkgs.runCommand "pika-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -37,7 +41,7 @@
         enable = true;
         databaseUrlFile = "/run/pika-test-database";
         adminTokenFile = "/run/pika-test-admin";
-        reviewSwarmConfigFile = "${../review-swarms.example.toml}";
+        reviewSwarmConfigFile = "${reviewCatalog}";
       };
       systemd.services.pika-pi-central.environment.PIKA_LEASE_MS = "120000";
       systemd.services.review-provider = {
@@ -68,9 +72,10 @@
       ];
     };
 
-  nodes.device = { lib, nodes, pkgs, ... }:
+  nodes.device = { config, lib, nodes, pkgs, ... }:
     let
       profiles = [ "orchestrator" "correctness" "tests" ];
+      primary = config.systemd.services.pika-pi-device;
     in {
       imports = [ pika.nixosModules.device ];
 
@@ -102,8 +107,23 @@
         });
       };
 
+      systemd.services.pika-pi-device-follow-up = {
+        description = "Pika Pi review continuation Device";
+        inherit (primary) after wants;
+        environment = primary.environment // { PIKA_DEVICE_ID = "worker-follow-up"; };
+        serviceConfig = primary.serviceConfig // {
+          StateDirectory = "pika-pi-device-follow-up";
+          InaccessiblePaths = [ "/var/lib/pika-pi-device" ];
+          LoadCredential = [
+            "enrollment-token:/run/pika-test-follow-up-enrollment"
+            "model-token:/run/pika-test-model-token"
+          ];
+        };
+      };
+
       systemd.tmpfiles.rules = [
         "f /run/pika-test-enrollment 0600 root root - 2222222222222222222222222222222222222222222222222222222222222222"
+        "f /run/pika-test-follow-up-enrollment 0600 root root - 4444444444444444444444444444444444444444444444444444444444444444"
         "f /run/pika-test-model-token 0600 root root - fixture-review-token"
       ];
     };
@@ -211,8 +231,11 @@
         device.succeed("systemctl restart pika-pi-device.service")
         device.succeed(compare + 'test "$before" = "$after"')
 
-    with subtest("Answer a durable review question and recover a lost worker lease"):
+    with subtest("Move a Pi review session to another Device and recover a lost worker lease"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
+        private_marker = "pika-review-resume-private-"
+        follow_up = "pika-pi-device-follow-up.service"
+        follow_up_identity = "/var/lib/pika-pi-device-follow-up/identity.json"
         patch = central.succeed("cat /etc/pika-review.patch")
         criterion = {"id": "criterion-1", "criterion": "Confirm the review scheduler rejects non-reviewable input."}
         task = json.loads(central.succeed(request("/v1/tasks", "POST", {
@@ -248,7 +271,24 @@
         assert waiting["id"] == run and waiting["state"] == "waiting", waiting
         assert waiting["question"] == question and waiting["clarifications"] == [], waiting
         assert set(waiting["stages"]) == {"plan"}, waiting
+        assert waiting["stages"]["plan"]["attempts"][0]["key"]["device"] == "worker", waiting
+        assert private_marker not in json.dumps(waiting)
 
+        device.succeed("systemctl stop pika-pi-device.service")
+        central.succeed(request("/v1/admin/devices/worker-follow-up", "PUT", {
+            "enrollment_token": "4" * 64,
+            "projects": ["fixture"],
+            "profiles": ["orchestrator", "correctness", "tests"],
+            "capacity": 2,
+        }))
+        device.succeed("test ! -e " + follow_up_identity)
+        device.succeed("systemctl start " + follow_up)
+        device.wait_for_unit(follow_up)
+        device.wait_until_succeeds("test -f /var/lib/pika-pi-device-follow-up/enrolled")
+        device.succeed(
+            "test \"$(jq -er .token /var/lib/pika-pi-device/identity.json)\" != "
+            "\"$(jq -er .token " + follow_up_identity + ")\""
+        )
         central.succeed("systemctl restart pika-pi-central.service")
         central.wait_for_unit("pika-pi-central.service")
         central.wait_until_succeeds(status)
@@ -272,7 +312,7 @@
         [original] = active["attempts"]
         old_key = original["key"]
         assert original["state"] == "leased" and old_key["generation"] == 1, original
-        device.succeed("systemctl freeze pika-pi-device.service")
+        device.succeed("systemctl freeze " + follow_up)
         assert old_key["job"] == active["id"] and "'" not in old_key["job"], old_key
         expire = (
             "UPDATE pika_queue_attempts SET expires_at=clock_timestamp() "
@@ -286,7 +326,7 @@
 
         retry(lease_expired, timeout_seconds=20)
         central.succeed("curl -fs -X POST http://127.0.0.1:18786/fixture/release")
-        device.succeed("systemctl thaw pika-pi-device.service")
+        device.succeed("systemctl thaw " + follow_up)
 
         central.succeed("systemd-run --unit=pika-review-resume /bin/sh -c " + shlex.quote(
             watch + " " + str(before[-1]["cursor"]) + " > /run/pika-review-resume.log 2>&1"
@@ -308,7 +348,7 @@
                 if observation["phase"] in ("completed", "failed", "partial"):
                     return True
             if last:
-                log.error(device.succeed("journalctl -u pika-pi-device.service -n 25 --no-pager"))
+                log.error(device.succeed("journalctl -u " + follow_up + " -n 25 --no-pager"))
                 log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
             return False
 
@@ -317,6 +357,7 @@
         if result["phase"] != "completed":
             log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
         assert result["phase"] == "completed", result
+        assert private_marker not in json.dumps(result)
         central.wait_until_succeeds("grep -q '\"phase\":\"completed\"' /run/pika-review-resume.log")
         after = [json.loads(line) for line in central.succeed("cat /run/pika-review-resume.log").splitlines()]
         assert [event["phase"] for event in after] == ["planning", "reviewing", "synthesizing", "completed"], after
@@ -341,10 +382,10 @@
         stale_report = (
             "curl --silent --show-error --connect-timeout 4 --max-time 10 "
             "--output /dev/null --write-out '%{http_code}' "
-            '-H "Authorization: Bearer $(jq -er .token /var/lib/pika-pi-device/identity.json)" '
+            f'-H "Authorization: Bearer $(jq -er .token {follow_up_identity})" '
             "-H 'Content-Type: application/json' --data " + shlex.quote(json.dumps({
                 "key": old_key, "result": {"state": "succeeded", "output": {"stale": True}},
-            })) + " https://central/v1/devices/worker/complete"
+            })) + " https://central/v1/devices/worker-follow-up/complete"
         )
         assert device.succeed(stale_report) == "409"
         [asked] = result["stages"]["plan"]["attempts"][0]["output"]["actions"]
@@ -352,7 +393,8 @@
         [plan] = result["stages"]["plan.r1"]["attempts"][0]["output"]["actions"]
         briefs = {worker["slot"]: worker for worker in plan["workers"]}
         assert set(briefs) == {"behavior", "regression-coverage", "second-look"}, briefs
-        sessions = set()
+        lead_sessions = set()
+        worker_sessions = set()
         model_calls = 0
         for name, stage in result["stages"].items():
             if name == "behavior":
@@ -361,13 +403,14 @@
                 assert attempt["key"]["generation"] == 2 and attempt["key"]["job"] == old_key["job"], attempt
             else:
                 [attempt] = stage["attempts"]
-            assert attempt["state"] == "succeeded" and attempt["key"]["device"] == "worker", attempt
+            expected_device = "worker" if name == "plan" else "worker-follow-up"
+            assert attempt["state"] == "succeeded" and attempt["key"]["device"] == expected_device, attempt
             output = attempt["output"]
             assert output["revision"] == revision and output["usage"]["source"] == "provider", output
             assert output["usage"]["modelCalls"] == (3 if name in briefs else 2), output["usage"]
             model_calls += output["usage"]["modelCalls"]
-            sessions.add(output["sessionId"])
             if name in briefs:
+                worker_sessions.add(output["sessionId"])
                 assert stage["reportVerdict"] == "accepted", stage
                 brief = briefs[name]
                 assert all(brief[field] for field in ("scope", "evidence", "verification")), brief
@@ -378,7 +421,10 @@
                     f'{brief["scope"]}\n\nEvidence to return: {brief["evidence"]}'
                     f'\nVerification procedure: {brief["verification"]}'
                 ), name
-        assert len(sessions) == 6, sessions
+            else:
+                lead_sessions.add(output["sessionId"])
+        assert len(lead_sessions) == 1, lead_sessions
+        assert len(worker_sessions) == 3 and lead_sessions.isdisjoint(worker_sessions), worker_sessions
         report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=" + run)))
         assert report["run"] == run and int(report["budget"]["reservedNanoUsd"]) > 0, report
         assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report

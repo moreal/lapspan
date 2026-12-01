@@ -92,6 +92,9 @@ async fn main() -> Result<(), Failure> {
                     if queue.prune_runtime_checkpoints().await.is_err() {
                         eprintln!("pika-pi-central could not prune runtime checkpoints");
                     }
+                    if queue.prune_review_sessions().await.is_err() {
+                        eprintln!("pika-pi-central could not prune review sessions");
+                    }
                 }
             }
         }

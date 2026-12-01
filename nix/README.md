@@ -33,6 +33,11 @@ Set `services.pika-pi.central.reviewSwarmConfigFile` to load an optional
 For a declarative catalog, set `reviewSwarmConfigFile = "${./review-swarms.example.toml}";`
 using your own copy of the
 [example](./review-swarms.example.toml). Restart Central to load changes.
+Set `resumeSession = true` on a workflow to continue its Pi lead conversation
+across Device assignments. This workflow requires the `review.session` Device
+capability for lead jobs. The packaged `orchestrator` advertises it when the
+metered model broker is enabled.
+
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.
 To export [workflow traces](../central/README.md#workflow-traces), configure

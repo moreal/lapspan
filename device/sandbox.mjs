@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { exchangeModelFrames } from "../pi-runtime/model-pipe.mjs";
 import { InputVerificationError, sourceSnapshotLimit, stageInput } from "../sandbox/inputs.mjs";
 import { LeaseInterrupted } from "./lease.mjs";
-import { exchangeCheckpointFrames } from "./runtime-checkpoints.mjs";
+import { exchangeCheckpointFrames, reviewSessionCapability } from "./runtime-checkpoints.mjs";
 
 const macLauncher = fileURLToPath(new URL("../sandbox/launch.mjs", import.meta.url));
 const artifactPath = "/input/artifact";
@@ -29,6 +29,7 @@ export function profileCapabilities(profile, platform = process.platform) {
   const names = [platform === "linux" ? "sandbox.bubblewrap" : "sandbox.seatbelt"];
   if (profile.modelBroker) names.push("model.broker");
   if (profile.runtimeCheckpoint) names.push("runtime.checkpoint");
+  if (profile.reviewSession) names.push(reviewSessionCapability);
   for (const [limit, name] of Object.entries(resourceCapabilities)) {
     if (profile.resources?.[limit] !== undefined) names.push(name);
   }
@@ -59,25 +60,27 @@ export async function loadProfiles(path, platform = process.platform) {
   }
   const profiles = new Map();
   const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker",
-    "runtimeCheckpoint", "deviceTimings", "resources", "capabilities"]);
+    "runtimeCheckpoint", "reviewSession", "deviceTimings", "resources", "capabilities"]);
   for (const [name, value] of Object.entries(document)) {
     const { argv, timeoutMs = 120_000, runtimePathsFile, runtimeDirs = [], runtimeFiles = [],
-      modelBroker = false, runtimeCheckpoint = false, deviceTimings = false, resources, capabilities = [] } = value ?? {};
+      modelBroker = false, runtimeCheckpoint = false, reviewSession = false, deviceTimings = false,
+      resources, capabilities = [] } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000 ||
         typeof modelBroker !== "boolean" || typeof runtimeCheckpoint !== "boolean" ||
+        typeof reviewSession !== "boolean" || (reviewSession && !modelBroker) ||
         typeof deviceTimings !== "boolean" || (modelBroker && runtimeCheckpoint)) {
       throw new Error(`Invalid Device profile: ${name}`);
     }
     if (Object.keys(value).some((key) => !supported.has(key))) throw new Error(`Unsupported sandbox setting: ${name}`);
     validateResources(resources, name, platform);
     if (!validCapabilities(capabilities) || !capabilities.every(label => label.startsWith("toolchain.")) ||
-        profileCapabilities({ modelBroker, runtimeCheckpoint, resources, capabilities }, platform).length > maxCapabilities) {
+        profileCapabilities({ modelBroker, runtimeCheckpoint, reviewSession, resources, capabilities }, platform).length > maxCapabilities) {
       throw new Error(`Invalid Device profile capabilities: ${name}`);
     }
     const manual = capabilities.length ? { capabilities } : {};
-    const checkpoint = runtimeCheckpoint ? { runtimeCheckpoint } : {};
+    const persistence = { ...(runtimeCheckpoint && { runtimeCheckpoint }), ...(reviewSession && { reviewSession }) };
     if (!(await stat(argv[0])).isFile()) throw new Error(`Device profile executable must be a file: ${name}`);
     await access(argv[0], constants.X_OK);
     if (platform === "linux") {
@@ -89,13 +92,13 @@ export async function loadProfiles(path, platform = process.platform) {
       if (!paths.some((path) => argv[0] === path || argv[0].startsWith(path + "/"))) {
         throw new Error(`Profile executable is outside its Nix runtime closure: ${name}`);
       }
-      profiles.set(name, { argv, timeoutMs, paths, modelBroker, deviceTimings, ...(resources && { resources }), ...manual, ...checkpoint });
+      profiles.set(name, { argv, timeoutMs, paths, modelBroker, deviceTimings, ...(resources && { resources }), ...manual, ...persistence });
     } else {
       if (runtimePathsFile || !stringArray(runtimeDirs) || !runtimeDirs.every(isAbsolute) ||
           !stringArray(runtimeFiles) || !runtimeFiles.every(isAbsolute)) {
         throw new Error(`Invalid macOS runtime paths: ${name}`);
       }
-      profiles.set(name, { argv, timeoutMs, runtimeDirs, runtimeFiles, modelBroker, deviceTimings, ...manual, ...checkpoint });
+      profiles.set(name, { argv, timeoutMs, runtimeDirs, runtimeFiles, modelBroker, deviceTimings, ...manual, ...persistence });
     }
   }
   return profiles;

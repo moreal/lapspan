@@ -2,16 +2,17 @@ import { createHash } from "node:crypto";
 import { isRecord } from "./review.ts";
 import { parseRequest, runSession } from "./runtime.ts";
 import { loadSourceSnapshot } from "./source-snapshot.ts";
-import type { openModelPipe } from "./model-pipe.mjs";
-
-type ModelPipe = Awaited<ReturnType<typeof openModelPipe>>;
+import type { DeviceModelPipe } from "./review-session.ts";
 
 export async function runDeviceReview(
-  artifact: string | Buffer, expectedProfile: string, sdkDir?: string, modelPipe?: ModelPipe, sourceSnapshotPath?: string,
+  artifact: string | Buffer, expectedProfile: string, sdkDir?: string, modelPipe?: DeviceModelPipe, sourceSnapshotPath?: string,
 ) {
   const { value, revision } = parseArtifact(artifact);
   if (value.role !== "reviewer" || value.profile !== expectedProfile || typeof value.patch !== "string" || !value.patch.trim()) {
     throw new Error("Device review requires the assigned reviewer profile and a patch");
+  }
+  if (modelPipe?.reviewSession !== undefined || modelPipe?.saveReviewSession !== undefined) {
+    throw new Error("Only the Device review lead can receive a session checkpoint");
   }
   const request = parseRequest(value);
   const sha256 = value.sourceSnapshotSha256;
@@ -35,7 +36,7 @@ export async function runDeviceReview(
 }
 
 export async function runDeviceReviewLead(
-  artifact: string | Buffer, sdkDir?: string, modelPipe?: ModelPipe, sourceSnapshotPath?: string,
+  artifact: string | Buffer, sdkDir?: string, modelPipe?: DeviceModelPipe, sourceSnapshotPath?: string,
 ) {
   const { value, revision } = parseArtifact(artifact);
   if (value.role !== "orchestrator" || (value.phase !== "plan" && value.phase !== "synthesize")) {
@@ -44,7 +45,11 @@ export async function runDeviceReviewLead(
   if (value.sourceSnapshotSha256 !== undefined || sourceSnapshotPath !== undefined) {
     throw new Error("Device review lead received an unexpected source snapshot");
   }
-  const result = await runSession(parseRequest(value, { allowReviewSwarm: true }), { sdkDir, modelPipe });
+  const restored = modelPipe?.reviewSession;
+  const save = modelPipe?.saveReviewSession;
+  if (restored === undefined ? save !== undefined : !save) throw new Error("Incomplete Device review session transport");
+  const reviewSession = restored !== undefined && save ? { restored, save } : undefined;
+  const result = await runSession(parseRequest(value, { allowReviewSwarm: true }), { sdkDir, modelPipe, reviewSession });
   if (!result.actions?.length) throw new Error("Pi returned no review lead actions");
   const { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, actions } = result;
   return { version, sessionId, piVersion, span, toolCalls, toolEvents, usage, actions, revision,

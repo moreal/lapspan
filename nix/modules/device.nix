@@ -24,6 +24,8 @@ let
     inherit (profile) capabilities;
   } // lib.optionalAttrs profile.runtimeCheckpoint {
     inherit (profile) runtimeCheckpoint;
+  } // lib.optionalAttrs profile.reviewSession {
+    inherit (profile) reviewSession;
   }) cfg.profiles));
 in
 {
@@ -112,6 +114,11 @@ in
             default = false;
             description = "Enable the runtime checkpoint pipe for jobs that require it.";
           };
+          reviewSession = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Enable cross-Device Pi review sessions through the metered model pipe.";
+          };
           deviceTimings = lib.mkOption {
             type = lib.types.bool;
             default = false;
@@ -152,11 +159,15 @@ in
       assertion = lib.all validToolchainCapability profile.capabilities
         && builtins.length (lib.unique profile.capabilities) == builtins.length profile.capabilities
         && builtins.length profile.capabilities + builtins.length (builtins.attrNames (limitsFor profile))
-          + (if profile.modelBroker || profile.runtimeCheckpoint then 2 else 1) <= 32;
+          + (if profile.modelBroker || profile.runtimeCheckpoint then 2 else 1)
+          + (if profile.reviewSession then 1 else 0) <= 32;
       message = "Device profile ${name} must use unique toolchain.* capability labels and declare at most 32 total capabilities including its built-ins.";
     }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
       assertion = !(profile.modelBroker && profile.runtimeCheckpoint);
       message = "Device profile ${name} must choose either the model broker or the runtime checkpoint pipe.";
+    }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
+      assertion = !profile.reviewSession || profile.modelBroker;
+      message = "Device profile ${name} must enable the model broker to continue Pi review sessions.";
     }) cfg.profiles;
 
     users.groups.pika-pi-device = {};

@@ -94,6 +94,7 @@
                 argv = [ (lib.getExe packages.${profile}) "--device-review" ];
                 runtimePackages = [ packages.${profile} ];
                 modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
+                reviewSession = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
                 deviceTimings = true;
               });
             };
@@ -132,6 +133,7 @@
               ./pi-runtime/model-pipe.mjs
               ./pi-runtime/central-client.mjs
               ./pi-runtime/review.ts
+              ./pi-runtime/review-session.ts
               ./pi-runtime/device-review.ts
               ./pi-runtime/source-snapshot.ts
               ./pi-runtime/roles.toml
@@ -159,7 +161,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir -p "$out"
-                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts device-review.ts source-snapshot.ts roles.toml package.json "$out/"
+                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts source-snapshot.ts roles.toml package.json "$out/"
                 runHook postInstall
               '';
             };

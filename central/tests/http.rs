@@ -7883,6 +7883,488 @@ async fn device_claims_match_required_capabilities_within_the_job_profile() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_sessions_resume_approved_lead_across_devices_without_public_transcript() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    const INITIAL: SessionDevice = SessionDevice {
+        id: "review-session-original",
+        token: DEVICE,
+    };
+    const NEXT: SessionDevice = SessionDevice {
+        id: "review-session-replacement",
+        token: REPLACEMENT,
+    };
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LEAD_SESSION: &str = "10000000-0000-4000-8000-000000000001";
+    const ABANDONED_SESSION: &str = "10000000-0000-4000-8000-000000000002";
+    const TIMESTAMP: &str = "2026-12-01T00:00:00.000Z";
+    const FIRST_MARKER: &str = "private transcript from the approved plan";
+    const NEXT_MARKER: &str = "private transcript from the resumed plan";
+
+    struct SessionDevice {
+        id: &'static str,
+        token: &'static str,
+    }
+
+    impl SessionDevice {
+        async fn request(
+            &self,
+            app: &Router,
+            method: &str,
+            action: &str,
+            body: Value,
+            status: StatusCode,
+        ) -> Value {
+            call(
+                app,
+                method,
+                &format!("/v1/devices/{}/{action}", self.id),
+                self.token,
+                body,
+                status,
+            )
+            .await
+        }
+    }
+
+    fn checkpoint(session: &str, messages: &[&str]) -> Value {
+        checkpoint_at(session, "/work", messages)
+    }
+
+    fn checkpoint_at(session: &str, cwd: &str, messages: &[&str]) -> Value {
+        let mut entries = vec![json!({"type":"session","version":3,"id":session,
+            "timestamp":TIMESTAMP,"cwd":cwd})];
+        let mut parent = Value::Null;
+        for (index, content) in messages.iter().enumerate() {
+            let id = format!("{:08x}", index + 1);
+            entries.push(
+                json!({"type":"message","id":id,"parentId":parent,"timestamp":TIMESTAMP,
+                "message":{"role":"user","content":content,"timestamp":0}}),
+            );
+            parent = json!(id);
+        }
+        let bytes = serde_json::to_vec(&json!({"version":1,"entries":entries})).unwrap();
+        json!({"sessionId":session,"bodyBase64":STANDARD.encode(&bytes),
+            "sha256":hex::encode(Sha256::digest(&bytes))})
+    }
+
+    fn save(key: &Value, mut snapshot: Value) -> Value {
+        snapshot["key"] = key.clone();
+        snapshot
+    }
+
+    fn completion(assignment: &Value, session: &str, mut data: Value) -> Value {
+        let artifact = &assignment["job"]["input"]["artifact"];
+        let input: Value = serde_json::from_slice(
+            &STANDARD
+                .decode(artifact["content_base64"].as_str().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        data["revision"] = json!(REVISION);
+        data["artifactSha256"] = artifact["sha256"].clone();
+        data["sessionId"] = json!(session);
+        data["span"] = json!({"spanId":"5555555555555555","traceId":input["traceId"]});
+        json!({"key":assignment["key"],"result":{"state":"succeeded","output":data}})
+    }
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(
+            r#"
+[workflows.session-review]
+coordinator = "orchestrator"
+workers = [{ slot = "behavior", agent = "correctness" }]
+concurrency = 1
+aggregation = "review-findings"
+resumeSession = true
+"#,
+        )
+        .unwrap();
+    let app = service.router();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/session-project",
+        ADMIN,
+        json!({"name":"Review session project"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for (device, grant) in [(INITIAL, GRANT), (NEXT, OTHER)] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/admin/devices/{}", device.id),
+            ADMIN,
+            json!({"enrollment_token":grant,"projects":["session-project"],
+                "profiles":["orchestrator","correctness"],"capacity":1}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "POST",
+            &format!("/v1/devices/{}/enroll", device.id),
+            grant,
+            json!({"credential":device.token}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    call(&app, "POST", "/v1/tasks", ADMIN,
+        json!({"requestId":"session-resume","project":"session-project","outcome":"Review safely.",
+          "criteria":["Check the proposed change."],"review":{"revision":REVISION,"workflow":"session-review",
+          "patch":"diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n"}}),
+        StatusCode::ACCEPTED).await;
+    service.advance_reviews().await.unwrap();
+    let without_capability = json!({"worker":"lead","profiles":["orchestrator"],"capacity":1});
+    let lead = json!({"worker":"lead","profiles":["orchestrator"],"capacity":1,
+        "profile_capabilities":{"orchestrator":["review.session"]}});
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "claim",
+            without_capability,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let abandoned = INITIAL
+        .request(&app, "POST", "claim", lead.clone(), StatusCode::OK)
+        .await;
+    assert_eq!(
+        abandoned["job"]["required_capabilities"],
+        json!(["review.session"])
+    );
+    let abandoned_key = &abandoned["key"];
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "review-sessions",
+            json!({"key":abandoned_key}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let abandoned_snapshot = checkpoint(ABANDONED_SESSION, &["discarded expired transcript"]);
+    INITIAL
+        .request(
+            &app,
+            "PUT",
+            "review-sessions",
+            save(abandoned_key, abandoned_snapshot.clone()),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    sqlx::query("UPDATE pika_queue_attempts SET expires_at=clock_timestamp() WHERE job_id=$1 AND generation=$2")
+        .bind(abandoned_key["job"].as_str().unwrap())
+        .bind(abandoned_key["generation"].as_i64().unwrap() as i32)
+        .execute(&database).await.unwrap();
+    assert_eq!(service.reap_expired().await.unwrap(), 1);
+    INITIAL
+        .request(
+            &app,
+            "PUT",
+            "review-sessions",
+            save(abandoned_key, abandoned_snapshot),
+            StatusCode::CONFLICT,
+        )
+        .await;
+
+    let initial = INITIAL
+        .request(&app, "POST", "claim", lead.clone(), StatusCode::OK)
+        .await;
+    let initial_key = &initial["key"];
+    assert_eq!(initial_key["job"], abandoned_key["job"]);
+    assert_eq!(initial_key["generation"], 2);
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "review-sessions",
+            json!({"key":initial_key}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/devices/{}/review-sessions", INITIAL.id),
+        REPLACEMENT,
+        json!({"key":initial_key}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let first = checkpoint(LEAD_SESSION, &[FIRST_MARKER]);
+    let mut invalid_digest = first.clone();
+    invalid_digest["sha256"] = json!("0".repeat(64));
+    INITIAL
+        .request(
+            &app,
+            "PUT",
+            "review-sessions",
+            save(initial_key, invalid_digest),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    for _ in 0..2 {
+        INITIAL
+            .request(
+                &app,
+                "PUT",
+                "review-sessions",
+                save(initial_key, first.clone()),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+    }
+    INITIAL
+        .request(
+            &app,
+            "PUT",
+            "review-sessions",
+            save(
+                initial_key,
+                checkpoint(LEAD_SESSION, &["altered transcript"]),
+            ),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    INITIAL.request(&app, "POST", "complete",
+        completion(&initial, LEAD_SESSION, json!({"actions":[{"type":"ask",
+          "question":"Which behavior should be checked?","reason":"The supported clients differ."}]})),
+        StatusCode::NO_CONTENT).await;
+    service.advance_reviews().await.unwrap();
+    let review = "/v1/tasks/task-session-resume";
+    let waiting = call(&app, "GET", review, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(waiting["phase"], "waiting");
+    let age_checkpoint = || {
+        sqlx::query(
+            "UPDATE pika_review_workflows SET checked_at=clock_timestamp()-interval '2 days'
+             WHERE id='task-session-resume'",
+        )
+        .execute(&database)
+    };
+    age_checkpoint().await.unwrap();
+    service.prune_review_sessions().await.unwrap();
+    drop(app);
+    drop(service);
+
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = restarted.router();
+    call(
+        &app,
+        "POST",
+        &format!("{review}/answer"),
+        ADMIN,
+        json!({"questionId":waiting["question"]["id"],"answer":"Check the new client."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let resumed = NEXT
+        .request(&app, "POST", "claim", lead.clone(), StatusCode::OK)
+        .await;
+    let resumed_key = &resumed["key"];
+    assert_eq!(resumed_key["device"], NEXT.id);
+    assert!(resumed_key["job"].as_str().unwrap().ends_with("plan.r1"));
+    assert_eq!(
+        NEXT.request(
+            &app,
+            "POST",
+            "review-sessions",
+            json!({"key":resumed_key}),
+            StatusCode::OK
+        )
+        .await,
+        first
+    );
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "review-sessions",
+            json!({"key":resumed_key}),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    NEXT.request(
+        &app,
+        "PUT",
+        "review-sessions",
+        save(
+            resumed_key,
+            checkpoint(ABANDONED_SESSION, &[FIRST_MARKER, NEXT_MARKER]),
+        ),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    NEXT.request(
+        &app,
+        "PUT",
+        "review-sessions",
+        save(
+            resumed_key,
+            checkpoint(LEAD_SESSION, &["changed prior turn", NEXT_MARKER]),
+        ),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let next = checkpoint_at(
+        LEAD_SESSION,
+        "/new-device-work",
+        &[FIRST_MARKER, NEXT_MARKER],
+    );
+    NEXT.request(
+        &app,
+        "PUT",
+        "review-sessions",
+        save(resumed_key, next.clone()),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    NEXT.request(
+        &app,
+        "POST",
+        "complete",
+        completion(
+            &resumed,
+            LEAD_SESSION,
+            json!({"actions":[{"type":"swarm","workflow":"session-review",
+          "workers":[review_brief("behavior","Review the proposed behavior.")]}]}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let worker = NEXT
+        .request(
+            &app,
+            "POST",
+            "claim",
+            json!({"worker":"worker","profiles":["correctness"],"capacity":1}),
+            StatusCode::OK,
+        )
+        .await;
+    assert!(
+        worker["job"]["required_capabilities"].is_null()
+            || worker["job"]["required_capabilities"] == json!([])
+    );
+    NEXT.request(
+        &app,
+        "POST",
+        "review-sessions",
+        json!({"key":worker["key"]}),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    NEXT.request(
+        &app,
+        "POST",
+        "complete",
+        completion(
+            &worker,
+            "independent-worker-session",
+            json!({"report":{"profile":"correctness","evidence":[],"findings":[]}}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    restarted.advance_reviews().await.unwrap();
+    let synthesis = INITIAL
+        .request(&app, "POST", "claim", lead, StatusCode::OK)
+        .await;
+    let synthesis_key = &synthesis["key"];
+    assert!(
+        synthesis_key["job"]
+            .as_str()
+            .unwrap()
+            .ends_with("synthesis")
+    );
+    assert_eq!(
+        INITIAL
+            .request(
+                &app,
+                "POST",
+                "review-sessions",
+                json!({"key":synthesis_key}),
+                StatusCode::OK
+            )
+            .await,
+        next
+    );
+    INITIAL
+        .request(
+            &app,
+            "PUT",
+            "review-sessions",
+            save(
+                synthesis_key,
+                checkpoint(
+                    LEAD_SESSION,
+                    &[FIRST_MARKER, NEXT_MARKER, "private synthesis turn"],
+                ),
+            ),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "complete",
+            completion(
+                &synthesis,
+                LEAD_SESSION,
+                json!({"actions":[{"type":"finalize","findings":[]}]}),
+            ),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    restarted.advance_reviews().await.unwrap();
+    let final_review = call(&app, "GET", review, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(final_review["phase"], "completed");
+    let job_id = synthesis_key["job"].as_str().unwrap();
+    for path in [
+        review.to_owned(),
+        format!("{review}/events"),
+        format!("/v1/jobs/{job_id}"),
+        format!("/v1/jobs/{job_id}/events"),
+    ] {
+        let public = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK)
+            .await
+            .to_string();
+        for marker in [
+            FIRST_MARKER,
+            NEXT_MARKER,
+            "private synthesis turn",
+            first["bodyBase64"].as_str().unwrap(),
+            next["bodyBase64"].as_str().unwrap(),
+        ] {
+            assert!(
+                !public.contains(marker),
+                "{path} exposed a private checkpoint"
+            );
+        }
+    }
+    age_checkpoint().await.unwrap();
+    restarted.prune_review_sessions().await.unwrap();
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM pika_review_sessions")
+        .fetch_one(&database)
+        .await
+        .unwrap();
+    assert_eq!(retained, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn runtime_checkpoints_resume_only_on_live_matching_replacement_leases() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};

@@ -184,6 +184,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .merge(review_snapshots::routes::<Q>())
             .merge(model_checkpoints::routes::<Q>())
             .merge(runtime_checkpoints::routes::<Q>())
+            .merge(reviews::sessions::routes::<Q>())
             .with_state(self.clone())
     }
 
@@ -197,6 +198,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
 
     pub async fn prune_runtime_checkpoints(&self) -> Result<(), sqlx::Error> {
         runtime_checkpoints::prune(self.reviews.pool()).await
+    }
+
+    pub async fn prune_review_sessions(&self) -> Result<(), sqlx::Error> {
+        reviews::sessions::prune(self.reviews.pool()).await
     }
 
     pub async fn advance_reviews(&self) -> Result<(), &'static str> {

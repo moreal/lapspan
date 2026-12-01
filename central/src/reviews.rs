@@ -22,6 +22,7 @@ mod criteria;
 mod dispatches;
 mod evidence;
 mod questions;
+pub(super) mod sessions;
 mod swarm;
 pub(super) mod tasks;
 mod trace;
@@ -151,6 +152,7 @@ const SWARM_PLAN_ERROR: &str =
 const NO_VALID_REPORT: &str = "No reviewer returned a valid report";
 const SYNTHESIS_ERROR: &str =
     "Synthesis did not match the findings supported by the review reports";
+const SESSION_ERROR: &str = "Review lead did not save a matching Pi session checkpoint";
 
 impl Reviews {
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
@@ -225,6 +227,7 @@ impl Reviews {
             (23, include_str!("../migrations/023_review_questions.sql")),
             (24, include_str!("../migrations/024_review_criteria.sql")),
             (25, include_str!("../migrations/025_review_dispatches.sql")),
+            (26, include_str!("../migrations/026_review_sessions.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -760,11 +763,15 @@ impl Request {
         if let Some(sha256) = source_snapshot {
             input["sourceSnapshotSha256"] = json!(sha256);
         }
+        let mut required_capabilities = schedule.required_capabilities.clone();
+        if schedule.resume_session && profile == "orchestrator" {
+            required_capabilities.push(sessions::CAPABILITY.into());
+        }
         Job {
             id: child_id(&self.id, stage),
             project: self.project.clone(),
             profile: profile.into(),
-            required_capabilities: schedule.required_capabilities.clone(),
+            required_capabilities,
             input,
             max_attempts: 3,
         }
@@ -824,10 +831,14 @@ impl Request {
         {
             let question = questions::Question { question, reason };
             if question.valid() {
+                if schedule.resume_session && !sessions::accept(db, &self.id, &plan, output).await?
+                {
+                    return Ok(Decision::Failed(SESSION_ERROR));
+                }
                 return Ok(Decision::Ask(question));
             }
         }
-        let Some((plan, assignment)) = self
+        let Some((plan_output, assignment)) = self
             .output(&plan)
             .and_then(|plan| planned_scopes(plan, schedule).map(|scopes| (plan, scopes)))
         else {
@@ -836,6 +847,13 @@ impl Request {
                 PlanProtocol::Named | PlanProtocol::NamedBrief => SWARM_PLAN_ERROR,
             }));
         };
+        if phase == "planning"
+            && schedule.resume_session
+            && !sessions::accept(db, &self.id, &plan, plan_output).await?
+        {
+            return Ok(Decision::Failed(SESSION_ERROR));
+        }
+        let plan = plan_output;
         let effective = if may_propose {
             &assignment.proposed
         } else {
@@ -997,6 +1015,9 @@ impl Request {
         let actual: std::collections::HashSet<_> = final_findings.iter().cloned().collect();
         if actual != expected || actual.len() != final_findings.len() {
             return Ok(Decision::Failed(SYNTHESIS_ERROR));
+        }
+        if schedule.resume_session && !sessions::accept(db, &self.id, &synthesis, output).await? {
+            return Ok(Decision::Failed(SESSION_ERROR));
         }
         Ok(Decision::Done {
             partial: !failures.is_empty(),

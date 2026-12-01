@@ -79,6 +79,25 @@ test("runtime checkpoint profiles opt in without sharing the model broker pipe",
   assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "runtime.checkpoint"]);
 });
 
+test("review session profiles require the model broker and count toward the capability budget", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  const argv = [defaultExecutable];
+  for (const overrides of [
+    { reviewSession: 1, modelBroker: true },
+    { reviewSession: true },
+    { reviewSession: true, modelBroker: true, runtimeCheckpoint: true },
+  ]) {
+    await writeFile(path, JSON.stringify({ orchestrator: { argv, ...overrides } }));
+    await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: orchestrator/);
+  }
+  const capabilities = Array.from({ length: 30 }, (_, index) => `toolchain.${index}`);
+  await writeFile(path, JSON.stringify({ orchestrator: { argv, modelBroker: true, reviewSession: true, capabilities } }));
+  await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile capabilities: orchestrator/);
+  await writeFile(path, JSON.stringify({ orchestrator: { argv, modelBroker: true, reviewSession: true } }));
+  const profile = (await loadProfiles(path, "darwin")).get("orchestrator");
+  assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "model.broker", "review.session"]);
+});
+
 test("Device rejects profile commands that cannot be executed", async (context) => {
   const root = await temporary(context);
   const config = join(root, "profiles.json");

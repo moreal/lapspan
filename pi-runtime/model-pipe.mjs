@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
+
 const maxFrame = 1024 * 1024;
 const maxResponse = 2 * 1024 * 1024;
 const maxRequests = 64;
 const chunkSize = 16 * 1024;
+const maxReviewSessionBytes = 512 * 1024;
+const maxReviewSessionEncodedBytes = 4 * Math.ceil(maxReviewSessionBytes / 3);
 
 export async function* readFrames(stream, limit = maxFrame) {
   let segments = [];
@@ -40,6 +44,23 @@ function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function reviewSessionPayload(value) {
+  if (!object(value)) throw new Error("Invalid review session");
+  const { sessionId, bodyBase64, sha256 } = value;
+  if (typeof sessionId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(sessionId) ||
+      typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256) ||
+      typeof bodyBase64 !== "string" || bodyBase64.length > maxReviewSessionEncodedBytes) {
+    throw new Error("Invalid review session");
+  }
+  const bytes = Buffer.from(bodyBase64, "base64");
+  if (!bytes.length || bytes.length > maxReviewSessionBytes || bytes.toString("base64") !== bodyBase64 ||
+      createHash("sha256").update(bytes).digest("hex") !== sha256) {
+    throw new Error("Invalid review session payload");
+  }
+  return { sessionId, bodyBase64, sha256 };
+}
+
 export async function openModelPipe(input = process.stdin, output = process.stdout) {
   const iterator = readFrames(input)[Symbol.asyncIterator]();
   async function next() {
@@ -54,11 +75,13 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       !Number.isSafeInteger(model.maxTokens) || model.maxTokens < 1 || model.maxTokens > model.contextWindow) {
     throw new Error("Invalid model pipe descriptor");
   }
+  const reviewSession = hello.reviewSession == null ? hello.reviewSession : reviewSessionPayload(hello.reviewSession);
   let pending = false;
   let broken = false;
+  let saved = false;
   const fetch = async (resource, options) => {
     const request = new Request(resource, options);
-    if (broken || pending || request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
+    if (broken || pending || saved || request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
       throw new Error("Unsupported model pipe request");
     }
     request.signal.throwIfAborted();
@@ -117,21 +140,64 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       throw error;
     }
   };
-  return { model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens }, fetch, close: () => input.destroy() };
+  const saveReviewSession = reviewSession === undefined ? undefined : async (snapshot) => {
+    if (broken || pending || saved) throw new Error("Unsupported review session save");
+    pending = true;
+    try {
+      const { sessionId, bodyBase64, sha256 } = snapshot;
+      await writeFrame(output, { kind: "review_session_save", sessionId, bodyBase64, sha256 });
+      const frame = await next();
+      if (frame.kind !== "review_session_saved") throw new Error("Invalid review session acknowledgement");
+      saved = true;
+    } catch (error) {
+      broken = true;
+      throw error;
+    } finally {
+      pending = false;
+    }
+  };
+  return {
+    model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens },
+    fetch, close: () => input.destroy(),
+    ...(reviewSession !== undefined && { reviewSession, saveReviewSession }),
+  };
 }
 
 export async function exchangeModelFrames(child, model, signal, outputLimit, onBudgetDenied) {
-  await writeFrame(child.stdin, { kind: "hello", model: model.descriptor });
+  const session = model.reviewSession;
+  signal.throwIfAborted();
+  const reviewSession = session && await session.load(signal);
+  signal.throwIfAborted();
+  await writeFrame(child.stdin, { kind: "hello", model: model.descriptor, ...(session && { reviewSession }) });
   let result;
   let count = 0;
+  let savedSessionId;
   for await (const frame of readFrames(child.stdout)) {
     if (!object(frame) || result !== undefined) throw new Error("Invalid model pipe frame");
+    if (frame.kind === "review_session_save") {
+      if (!session || savedSessionId) throw new Error("Invalid review session save");
+      signal.throwIfAborted();
+      const snapshot = reviewSessionPayload(frame);
+      if (reviewSession && reviewSession.sessionId !== snapshot.sessionId) {
+        throw new Error("Review session ID changed");
+      }
+      await session.save(snapshot, signal);
+      signal.throwIfAborted();
+      await writeFrame(child.stdin, { kind: "review_session_saved" });
+      savedSessionId = snapshot.sessionId;
+      continue;
+    }
     if (frame.kind !== "model") {
+      if ((session && (!savedSessionId || frame.sessionId !== savedSessionId ||
+          Object.hasOwn(frame, "reviewSession") || Object.hasOwn(frame, "bodyBase64"))) ||
+          (typeof frame.kind === "string" && frame.kind.startsWith("review_session_"))) {
+        throw new Error("Invalid review session result");
+      }
       result = JSON.stringify(frame);
       if (Buffer.byteLength(result) > outputLimit) throw new Error("Model pipe result exceeds its limit");
       continue;
     }
-    if (!object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
+    if (savedSessionId || !object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
     signal.throwIfAborted();
     const response = await model.request(frame.body, signal);
     if (response.status === 402) onBudgetDenied(response.headers.get("x-pika-required-nano-usd"));

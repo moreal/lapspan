@@ -4,8 +4,8 @@ from threading import Event, Lock
 
 
 def text(message):
-    content = message["content"]
-    return content if isinstance(content, str) else "".join(part.get("text", "") for part in content)
+    content = message.get("content")
+    return content if isinstance(content, str) else "".join(part.get("text", "") for part in (content or []))
 
 
 briefs = [
@@ -39,6 +39,8 @@ question = {
     "reason": "The criterion does not specify what the operator needs from a rejection.",
 }
 answer = "Prioritize a useful error for empty patches and unchanged inputs."
+initial_marker = "pika-review-resume-private-initial"
+follow_up_marker = "pika-review-resume-private-follow-up"
 stalled = Event()
 release_stall = Event()
 stall_lock = Lock()
@@ -48,18 +50,26 @@ def next_call(payload):
     assert payload["model"] == "review-fixture" and payload["stream"] is True
     tools = {tool["function"]["name"] for tool in payload["tools"]}
     messages = payload["messages"]
-    user = next(text(message) for message in messages if message["role"] == "user")
-    results = [text(message) for message in messages if message["role"] == "tool"]
+    user_index = max(index for index, message in enumerate(messages) if message["role"] == "user")
+    user = text(messages[user_index])
+    assert initial_marker not in user and follow_up_marker not in user
+    history = [text(message) for message in messages[:user_index] if message["role"] == "assistant"]
+    results = [text(message) for message in messages[user_index + 1:] if message["role"] == "tool"]
     step = len(results)
     if "swarm" in tools:
         assert user.startswith("Review pika-pi patch admission.") and step <= 1
-        if step == 0:
-            if "Operator clarifications for this review" not in user:
-                assert "ask" in tools
+        if "Operator clarifications for this review" not in user:
+            assert "ask" in tools and initial_marker not in history
+            if step == 0:
                 return "ask", question
-            assert f'Question: {question["question"]}\nReason: {question["reason"]}\nAnswer: {answer}' in user
+            return initial_marker
+        assert initial_marker in history and follow_up_marker not in history
+        assert f'Question: {question["question"]}\nReason: {question["reason"]}\nAnswer: {answer}' in user
+        if step == 0:
             return "swarm", {"workflow": "release-check", "workers": briefs}
+        return follow_up_marker
     elif "read_patch" in tools:
+        assert initial_marker not in history and follow_up_marker not in history
         review = json.loads(user)
         assert review["criteria"] == [criterion]
         prompt = review["prompt"]
@@ -81,6 +91,7 @@ def next_call(payload):
             return "submit_review", {"findings": [finding], "assessments": [assessment]}
     else:
         assert "finalize" in tools and step <= 1
+        assert initial_marker in history and follow_up_marker in history
         if step == 0:
             synthesis = json.loads(user)
             assert synthesis["failedSlots"] == []
@@ -123,7 +134,8 @@ class ReviewProvider(BaseHTTPRequestHandler):
             self.send_error(400)
             return
 
-        if call:
+        tool_call = isinstance(call, tuple)
+        if tool_call:
             name, args = call
             if name == "read_patch" and any(
                 briefs[0]["scope"] in text(message) for message in payload["messages"] if message["role"] == "user"
@@ -140,10 +152,10 @@ class ReviewProvider(BaseHTTPRequestHandler):
                 "function": {"name": name, "arguments": json.dumps(args)},
             }]}
         else:
-            delta = {"content": "Review stage complete."}
+            delta = {"content": call or "Review stage complete."}
         events = [
             {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if call else "stop"}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if tool_call else "stop"}]},
             {"choices": [], "usage": {
                 "prompt_tokens": 25, "completion_tokens": 7, "total_tokens": 32,
                 "prompt_tokens_details": {"cached_tokens": 5},

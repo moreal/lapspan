@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { runDeviceReview, runDeviceReviewLead } from "./device-review.ts";
+import type { ReviewSessionSnapshot } from "./review-session.ts";
 import { parseRequest } from "./runtime.ts";
 import { loadSourceSnapshot } from "./source-snapshot.ts";
 
@@ -50,7 +51,7 @@ type ProviderMessage =
 
 function reviewModel(respond: (messages: ProviderMessage[], tools: string[]) => {
   name: string; arguments: object;
-} | undefined) {
+} | undefined, replyText = "Reviewed.") {
   let sequence = 0;
   return {
     model: { id: "test-model", contextWindow: 8_192, maxTokens: 512 },
@@ -59,7 +60,7 @@ function reviewModel(respond: (messages: ProviderMessage[], tools: string[]) => 
       const call = respond(body.messages, body.tools.map(({ function: tool }: { function: { name: string } }) => tool.name));
       const delta = call ? { tool_calls: [{ index: 0, id: `call_${++sequence}`, type: "function", function: {
         name: call.name, arguments: JSON.stringify(call.arguments),
-      } }] } : { content: "Reviewed." };
+      } }] } : { content: replyText };
       const chunks = [
         { choices: [{ index: 0, delta, finish_reason: null }] },
         { choices: [{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }] },
@@ -399,6 +400,81 @@ test("the Device lead synthesizes the successful report and keeps its severity",
 });
 
 const plan = { version: 1, role: "orchestrator", command: "review", phase: "plan", revision, prompt: "Plan this review." };
+
+test("a Device lead restores the same Pi conversation through clarification and synthesis", async () => {
+  const snapshots: ReviewSessionSnapshot[] = [];
+  const saveReviewSession = async (snapshot: ReviewSessionSnapshot) => { snapshots.push(snapshot); };
+  const workflow = "review";
+  const workers = [{ slot: "behavior", agent: "correctness" }];
+  const planRequest = { ...plan, workflow, workers, structuredBriefs: true, allowClarification: true };
+  const marker = "This assistant message exists only in the saved Pi conversation.";
+  const initialPipe = { ...reviewModel((messages) => !messages.some(({ role }) => role === "tool")
+    ? { name: "ask", arguments: { question: "Should we retry?", reason: "The desired behavior changes." } }
+    : undefined, marker), reviewSession: null, saveReviewSession };
+  const initial = await runDeviceReviewLead(JSON.stringify(planRequest), undefined, initialPipe);
+  assert.equal(initial.actions[0].type, "ask");
+  const [asked] = snapshots;
+  assert.ok(asked);
+  assert.equal(asked.sessionId, initial.sessionId);
+  assert.doesNotMatch(JSON.stringify(initial), /exists only in the saved/);
+
+  const resumed = await runDeviceReviewLead(JSON.stringify({ ...planRequest, prompt: "Retry once." }), undefined, {
+    ...reviewModel((messages) => {
+      assert.ok(messages.some(({ role, content }) => role === "assistant" && content === marker));
+      return messages.filter(({ role }) => role === "tool").length === 1 ? { name: "swarm", arguments: { workflow, workers: [{
+        slot: "behavior", scope: "Check retries.", evidence: "Return the changed line.", verification: "Read the diff.",
+      }] } } : undefined;
+    }),
+    reviewSession: asked, saveReviewSession,
+  });
+  assert.equal(resumed.sessionId, initial.sessionId);
+  assert.equal(resumed.usage.modelCalls, 2);
+  assert.equal(resumed.actions[0].type, "swarm");
+  const planned = snapshots[1];
+  assert.ok(planned);
+  assert.equal(planned.sessionId, initial.sessionId);
+  const previousEntries = JSON.parse(Buffer.from(asked.bodyBase64, "base64").toString("utf8")).entries;
+  const resumedEntries = JSON.parse(Buffer.from(planned.bodyBase64, "base64").toString("utf8")).entries;
+  assert.deepEqual(resumedEntries.slice(1, previousEntries.length), previousEntries.slice(1));
+
+  const synthesized = await runDeviceReviewLead(JSON.stringify({
+    ...planRequest, phase: "synthesize", prompt: "Summarize.", structuredBriefs: undefined, allowClarification: undefined,
+    reports: [{ slot: "behavior", profile: "correctness", evidence: [], findings: [] }], failedSlots: [],
+  }), undefined, {
+    ...reviewModel((messages, tools) => {
+      assert.ok(messages.some(({ role, content }) => role === "assistant" && content === marker));
+      assert.deepEqual(tools.sort(), ["finalize", "read"]);
+      return messages.filter(({ role }) => role === "tool").length === 2
+        ? { name: "finalize", arguments: { findings: [] } } : undefined;
+    }),
+    reviewSession: planned, saveReviewSession,
+  });
+  assert.equal(synthesized.sessionId, initial.sessionId);
+  assert.equal(synthesized.usage.modelCalls, 2);
+  assert.deepEqual(synthesized.actions, [{ type: "finalize", findings: [] }]);
+  assert.equal(snapshots.length, 3);
+  assert.doesNotMatch(JSON.stringify(synthesized), /exists only in the saved/);
+});
+
+test("the Device rejects malformed and mis-scoped review sessions before a model call", async () => {
+  const provider = reviewModel(() => assert.fail("the checkpoint must be rejected before starting the model"));
+  const saveReviewSession = async () => assert.fail("the rejected checkpoint must never be saved");
+  const sessionId = "01a2327e-7001-7542-97de-16faff6b8b6f";
+  const header = { type: "session", version: 3, id: sessionId, cwd: "/pika-review", timestamp: "2026-01-01T00:00:00.000Z" };
+  const body = Buffer.from(JSON.stringify({ version: 1, entries: [header, {
+    type: "message", id: "disconnected", parentId: "no-such-entry", timestamp: header.timestamp,
+    message: { role: "user", content: [], timestamp: 1 },
+  }] }));
+  const reviewSession = { sessionId, bodyBase64: body.toString("base64"), sha256: createHash("sha256").update(body).digest("hex") };
+  await assert.rejects(runDeviceReviewLead(JSON.stringify(plan), undefined, { ...provider, reviewSession, saveReviewSession }),
+    /Invalid Device review session checkpoint/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify(plan), undefined, {
+    ...provider, reviewSession: { ...reviewSession, sha256: "0".repeat(64) }, saveReviewSession,
+  }), /Invalid Device review session checkpoint/);
+  await assert.rejects(runDeviceReview(JSON.stringify(request), "correctness", undefined, {
+    ...provider, reviewSession: null, saveReviewSession,
+  }), /Only the Device review lead/);
+});
 
 test("an enabled Device lead records one bounded clarification before delegating", async () => {
   const workers = [{ slot: "behavior", agent: "correctness" }];

@@ -9,7 +9,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createReviewTurn, hasNamedReviewFields, isRecord, parseReview } from "./review.ts";
 import { observeModelRequests, type ModelRequestRecord } from "./model-requests.ts";
 import { modelBudget, reconcileModelBudget } from "./model-budget.ts";
-import type { openModelPipe } from "./model-pipe.mjs";
+import { decodeReviewSession, encodeReviewSession, type DeviceModelPipe, type ReviewSessionPersistence } from "./review-session.ts";
 import type { SourceSnapshot } from "./source-snapshot.ts";
 import { sessionTelemetry, startSpan, type Span, type TraceContext } from "./telemetry.ts";
 
@@ -205,7 +205,8 @@ type ResolvedSessionOptions = {
   modelSource?: "provider" | "fixture";
   budgetRunId?: string;
   delegatedBudgetDirectories?: () => Promise<string[]>;
-  modelPipe?: Awaited<ReturnType<typeof openModelPipe>>;
+  modelPipe?: DeviceModelPipe;
+  reviewSession?: ReviewSessionPersistence;
   signal?: AbortSignal;
   traceParent?: TraceContext;
   persistence?: { id: string; directory: string; file?: string };
@@ -227,6 +228,10 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
     const { openTools, signal } = options;
     signal?.throwIfAborted();
     if (options.persistence && !openTools) throw new Error("Foreground sessions require sandboxed tools");
+    if (options.reviewSession && (openTools || options.persistence || !options.modelPipe || request.review?.role !== "orchestrator" ||
+        (request.review.phase !== "plan" && request.review.phase !== "synthesize"))) {
+      throw new Error("Only a sandboxed Device review lead can restore a review session");
+    }
     const pending = options.profile;
     const profile = pending && "resolve" in pending ? await pending.resolve() : pending;
     signal?.throwIfAborted();
@@ -686,12 +691,16 @@ async function runSessionTurn(
       },
     }));
     const persistence = options.persistence;
+    const restored = options.reviewSession?.restored;
     const sessionManager = persistence?.file
       ? sdk.SessionManager.open(persistence.file, persistence.directory, cwd)
       : persistence
         ? sdk.SessionManager.create(options.profile?.projectRoot ?? cwd, persistence.directory, { id: persistence.id })
-        : sdk.SessionManager.inMemory(cwd);
-    if (persistence && sessionManager.getSessionId() !== persistence.id) {
+        : restored
+          ? sdk.SessionManager.inMemory(cwd, { id: restored.sessionId }, decodeReviewSession(restored, sdk))
+          : sdk.SessionManager.inMemory(cwd);
+    const requestedSessionId = persistence?.id ?? restored?.sessionId;
+    if (requestedSessionId !== undefined && sessionManager.getSessionId() !== requestedSessionId) {
       throw new Error("Saved Pi conversation ID does not match the requested session");
     }
     if (!fixture && persistence?.file) {
@@ -717,6 +726,7 @@ async function runSessionTurn(
       customTools: [...(canRead ? [read] : []), ...customTools],
     });
 
+    const previousEntryCount = options.reviewSession ? sessionManager.getEntryCount() : undefined;
     const previousTurns = session.messages.filter((message) => message.role === "assistant").length;
     const toolCalls: RunResult["toolCalls"] = [];
     const toolEvents: ToolEvent[] = [];
@@ -775,10 +785,20 @@ async function runSessionTurn(
       if (reply?.role !== "assistant" || reply.stopReason !== "stop") {
         throw new Error(reply?.role === "assistant" ? reply.errorMessage ?? "Pi turn failed" : "Pi returned no assistant reply");
       }
+      const reviewOutput = turn?.output();
+      if (options.reviewSession) {
+        if (!reviewOutput?.actions?.length) throw new Error("Pi returned no review lead actions");
+        await options.reviewSession.save(encodeReviewSession(sessionManager));
+        signal?.throwIfAborted();
+      }
       const usage: RunResult["usage"] = {
         source: fixture ? "fixture" : "provider", currency: "USD", modelCalls: 0, ...zeroUsage, cost: 0,
       };
-      for (const message of session.messages.filter((entry) => entry.role === "assistant").slice(previousTurns)) {
+      const newReplies = previousEntryCount === undefined
+        ? session.messages.filter((message) => message.role === "assistant").slice(previousTurns)
+        : sessionManager.getEntries().slice(previousEntryCount).flatMap((entry) =>
+          entry.type === "message" && entry.message.role === "assistant" ? [entry.message] : []);
+      for (const message of newReplies) {
         usage.modelCalls++;
         usage.input += message.usage.input;
         usage.output += message.usage.output;
@@ -825,7 +845,7 @@ async function runSessionTurn(
         span: turnSpan.finish(),
         toolEvents,
         usage,
-        ...turn?.output(),
+        ...reviewOutput,
       };
     } finally {
       signal?.removeEventListener("abort", abort);
