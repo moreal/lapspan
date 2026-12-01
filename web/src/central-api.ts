@@ -1,5 +1,5 @@
 import {
-  isImplementationReview, isImplementationReviewPlan, isOperatorSessionId, isVerificationEvidence,
+  isImplementationReview, isImplementationReviewPlan, isOperatorSessionId, isVerificationEvidence, RunRequestError,
   type ImplementationReview, type ImplementationReviewPlan, type VerificationEvidence, type VerificationReport,
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
@@ -286,9 +286,13 @@ export function centralClient(token: string) {
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
     const text = await response.text();
-    const value: unknown = response.headers.get("content-type")?.includes("application/json") ? JSON.parse(text) : null;
-    if (!response.ok) throw new Error(record(value) && typeof value.error === "string"
-      ? value.error : `Central request failed (HTTP ${response.status}).`);
+    let value: unknown = null;
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      try { value = JSON.parse(text); }
+      catch (error) { if (response.ok) throw error; }
+    }
+    if (!response.ok) throw new RunRequestError(record(value) && typeof value.error === "string"
+      ? value.error : `Central request failed (HTTP ${response.status}).`, response.status);
     return value;
   }
 
