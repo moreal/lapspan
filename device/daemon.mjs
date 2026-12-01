@@ -1,7 +1,7 @@
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
-import { link, mkdir, open, readFile, rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { link, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { parseLeaseKey, runLease } from "./lease.mjs";
@@ -13,6 +13,12 @@ import { createCgroups } from "../sandbox/cgroup.mjs";
 
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;
 const tokenPattern = /^[0-9a-f]{64}$/i;
+
+class DeviceAuthenticationRejected extends Error {
+  constructor() {
+    super("Central refused Device claims (HTTP 401)");
+  }
+}
 
 function settings(env) {
   const url = new URL(env.PIKA_CENTRAL_URL ?? "");
@@ -34,7 +40,7 @@ function settings(env) {
   return { url, device, capacity, state, profilesFile, enrollmentFile };
 }
 
-async function storeOnce(path, data) {
+async function storeFile(path, data, { replace = false } = {}) {
   const scratch = path + "." + randomBytes(12).toString("hex");
   const file = await open(scratch, "wx", 0o600);
   try {
@@ -44,28 +50,34 @@ async function storeOnce(path, data) {
     } finally {
       await file.close();
     }
-    try { await link(scratch, path); }
-    catch (error) { if (error.code !== "EEXIST") throw error; }
+    if (replace) await rename(scratch, path);
+    else {
+      try { await link(scratch, path); }
+      catch (error) { if (error.code !== "EEXIST") throw error; }
+    }
+    const directory = await open(dirname(path), "r");
+    try { await directory.sync(); }
+    finally { await directory.close(); }
   } finally {
     await rm(scratch, { force: true });
   }
 }
 
 async function loadIdentity(config) {
-  await mkdir(config.state, { recursive: true, mode: 0o700 });
   const path = join(config.state, "identity.json");
   const read = async () => JSON.parse(await readFile(path, "utf8"));
   let identity;
   try { identity = await read(); }
   catch (error) {
     if (error.code !== "ENOENT") throw error;
-    await storeOnce(path, JSON.stringify({ origin: config.url.origin, device: config.device, token: randomBytes(32).toString("hex") }));
+    await storeFile(path, JSON.stringify({ origin: config.url.origin, device: config.device, token: randomBytes(32).toString("hex") }));
     identity = await read();
   }
-  if (identity.origin !== config.url.origin || identity.device !== config.device || !tokenPattern.test(identity.token)) {
+  if (identity.origin !== config.url.origin || identity.device !== config.device || !tokenPattern.test(identity.token) ||
+      (identity.enrollmentDigest !== undefined && !tokenPattern.test(identity.enrollmentDigest))) {
     throw new Error("Saved Device identity does not match this Central and Device ID");
   }
-  return identity.token;
+  return identity;
 }
 
 async function request(base, endpoint, token, command, body, signal, readStatus, method = "POST") {
@@ -84,30 +96,68 @@ async function request(base, endpoint, token, command, body, signal, readStatus,
   return { status: response.status };
 }
 
-async function enrollIfNeeded(config, token, signal) {
-  const marker = join(config.state, "enrolled");
-  try { await readFile(marker); return; }
-  catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (!config.enrollmentFile) throw new Error("Device has no enrollment token file");
-  const enrollment = (await readFile(config.enrollmentFile, "utf8")).trim();
+async function readEnrollment(config) {
+  if (!config.enrollmentFile) return undefined;
+  let enrollment;
+  try { enrollment = (await readFile(config.enrollmentFile, "utf8")).trim(); }
+  catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
   if (!tokenPattern.test(enrollment)) throw new Error("Invalid enrollment token");
+  return { token: enrollment, digest: createHash("sha256").update(Buffer.from(enrollment, "hex")).digest("hex") };
+}
+
+async function enroll(config, token, enrollment, signal) {
   const endpoint = `/v1/devices/${config.device}/`;
   const maxAttempts = 3;
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) await sleep(500 * (attempt - 1), undefined, { signal });
     let status;
     try {
-      ({ status } = await request(config.url, endpoint, enrollment, "enroll", { credential: token }, signal));
+      ({ status } = await request(config.url, endpoint, enrollment.token, "enroll", { credential: token }, signal));
     } catch (error) {
       if (signal.aborted || attempt === maxAttempts || !(error instanceof TypeError || error.name === "TimeoutError")) throw error;
       continue;
     }
-    if (status === 204) break;
+    if (status === 204) return;
     if (attempt === maxAttempts || (status < 500 && status !== 408 && status !== 429)) {
       throw new Error(`Central refused Device enrollment (HTTP ${status})`);
     }
   }
-  await storeOnce(marker, "");
+}
+
+async function replaceIdentity(config, identity) {
+  await storeFile(join(config.state, "identity.json"), JSON.stringify(identity), { replace: true });
+}
+
+async function rotateIdentity(config, identity, enrollment, signal) {
+  const keyPath = join(config.state, "rotation-key");
+  await storeFile(keyPath, randomBytes(32));
+  const key = await readFile(keyPath);
+  if (key.length !== 32) throw new Error("Invalid Device rotation key");
+  const token = createHmac("sha256", key)
+    .update(JSON.stringify([config.url.origin, config.device, enrollment.digest])).digest("hex");
+  const replacement = { ...identity, token, enrollmentDigest: enrollment.digest };
+  await enroll(config, token, enrollment, signal);
+  await replaceIdentity(config, replacement);
+  return replacement;
+}
+
+async function enrollIfNeeded(config, identity, signal) {
+  const marker = join(config.state, "enrolled");
+  try { await readFile(marker); return identity; }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  const enrollment = await readEnrollment(config);
+  if (!enrollment) throw new Error("Device has no enrollment token file");
+  if (identity.enrollmentDigest && identity.enrollmentDigest !== enrollment.digest) {
+    identity = await rotateIdentity(config, identity, enrollment, signal);
+  } else {
+    if (identity.enrollmentDigest === undefined) {
+      identity = { ...identity, enrollmentDigest: enrollment.digest };
+      await replaceIdentity(config, identity);
+    }
+    await enroll(config, identity.token, enrollment, signal);
+  }
+  await storeFile(marker, "");
+  return identity;
 }
 
 function validateAssignment({ key, job, lease_for_ms: ttl }, sandboxes) {
@@ -178,6 +228,7 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
       continue;
     }
     const status = claim?.status;
+    if (status === 401) throw new DeviceAuthenticationRejected();
     if (status && status < 500 && ![204, 408, 429].includes(status)) {
       throw new Error(`Central refused Device claims (HTTP ${status})`);
     }
@@ -225,20 +276,32 @@ async function main() {
     throw new Error("Metered Device profiles require PIKA_DEVICE_MODEL_CONFIG_FILE");
   }
   const sandboxes = await openProfileSandboxes(profiles, config.state, process.env, shutdown.signal);
-  const token = await loadIdentity(config);
-  await enrollIfNeeded(config, token, shutdown.signal);
-
+  let identity = await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
   const outbox = await openCleanupOutbox({ state: config.state, origin: config.url.origin, device: config.device });
   await notifyReady(process.env, shutdown.signal);
+  try {
+    await runWorkers(config, sandboxes, identity.token, broker, outbox, shutdown.signal);
+  } catch (error) {
+    if (!(error instanceof DeviceAuthenticationRejected) || shutdown.signal.aborted) throw error;
+    const enrollment = await readEnrollment(config);
+    if (!enrollment || identity.enrollmentDigest === enrollment.digest) throw error;
+    identity = await rotateIdentity(config, identity, enrollment, shutdown.signal);
+    await runWorkers(config, sandboxes, identity.token, broker, outbox, shutdown.signal);
+  }
+}
+
+async function runWorkers(config, sandboxes, token, broker, outbox, shutdownSignal) {
+  const workersLifetime = new AbortController();
+  const signal = AbortSignal.any([shutdownSignal, workersLifetime.signal]);
   const endpoint = `/v1/devices/${config.device}/`;
   const delivery = outbox.deliver(async (key, signal) =>
-    (await request(config.url, endpoint, token, "cleanup", key, signal)).status, shutdown.signal);
+    (await request(config.url, endpoint, token, "cleanup", key, signal)).status, signal);
   const workers = Array.from({ length: config.capacity }, (_, index) =>
-    work(config, `worker-${index + 1}`, sandboxes, token, broker, outbox.record, shutdown.signal));
+    work(config, `worker-${index + 1}`, sandboxes, token, broker, outbox.record, signal));
   const tasks = [delivery, ...workers];
   try { await Promise.all(tasks); }
   finally {
-    stop();
+    workersLifetime.abort();
     await Promise.allSettled(tasks);
   }
 }

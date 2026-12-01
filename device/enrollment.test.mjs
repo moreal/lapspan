@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ const token = "2".repeat(64);
 const supported = process.platform === "darwin" || (process.platform === "linux" &&
   process.env.PIKA_BWRAP && process.env.PIKA_SANDBOX_PROBE && process.env.PIKA_SANDBOX_PROBE_CLOSURE);
 
-async function startDevice(context, enrollmentStatuses) {
+async function deviceFixture(context, statusFor) {
   const directory = await mkdtemp(join(tmpdir(), "pika-enrollment-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const state = join(directory, "state");
@@ -25,12 +25,11 @@ async function startDevice(context, enrollmentStatuses) {
   await writeFile(enrollment, token, { mode: 0o600 });
 
   const requests = [];
-  let submitted = 0;
   const server = createServer(async (request, reply) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     requests.push({ path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
-    const status = request.url.endsWith("/enroll") ? enrollmentStatuses[submitted++] ?? 400 : 401;
+    const status = statusFor(requests.at(-1));
     if (status === "timeout") return;
     if (status === "disconnect") request.socket.destroy();
     else reply.writeHead(status).end();
@@ -43,16 +42,24 @@ async function startDevice(context, enrollmentStatuses) {
   await once(server, "listening");
 
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PIKA_DEVICE_")));
-  const result = run(process.execPath, [daemon], { timeout: 10_000, env: {
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const start = () => run(process.execPath, [daemon], { timeout: 10_000, env: {
     ...env,
-    PIKA_CENTRAL_URL: `http://127.0.0.1:${server.address().port}`,
+    PIKA_CENTRAL_URL: origin,
     PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
     PIKA_DEVICE_ID: "worker",
     STATE_DIRECTORY: state,
     PIKA_DEVICE_PROFILES_FILE: profiles,
     PIKA_ENROLLMENT_TOKEN_FILE: enrollment,
   } });
-  return { result, state, requests };
+  return { start, state, origin, enrollment, requests };
+}
+
+async function startDevice(context, enrollmentStatuses) {
+  let submitted = 0;
+  const fixture = await deviceFixture(context, ({ path }) =>
+    path.endsWith("/enroll") ? enrollmentStatuses[submitted++] ?? 400 : 401);
+  return { ...fixture, result: fixture.start() };
 }
 
 for (const failure of ["disconnect", "timeout"]) {
@@ -82,4 +89,41 @@ test("Device stops after three transient enrollment failures", { skip: !supporte
   await assert.rejects(result, { code: 1, stderr: /Central refused Device enrollment \(HTTP 503\)/ });
   assert.equal(requests.length, 3);
   await assert.rejects(readFile(join(state, "enrolled")), { code: "ENOENT" });
+});
+
+test("a legacy Device retries the same replacement credential after a lost enrollment response", { skip: !supported }, async context => {
+  const former = "3".repeat(64);
+  const freshGrant = "4".repeat(64);
+  let credential;
+  let failReply = true;
+  const { start, state, origin, enrollment, requests } = await deviceFixture(context, ({ path, auth, body }) => {
+    if (path.endsWith("/enroll")) {
+      assert.equal(auth, `Bearer ${freshGrant}`);
+      assert.notEqual(body.credential, former);
+      credential ??= body.credential;
+      assert.equal(body.credential, credential);
+      return failReply ? "disconnect" : 204;
+    }
+    return auth === `Bearer ${former}` ? 401 : 403;
+  });
+  await writeFile(enrollment, freshGrant);
+  await mkdir(state);
+  const identityPath = join(state, "identity.json");
+  await writeFile(identityPath, JSON.stringify({ origin, device: "worker", token: former }));
+  await writeFile(join(state, "enrolled"), "");
+  await writeFile(join(state, "preserved-state"), "keep");
+
+  await assert.rejects(start(), { code: 1 });
+  assert.equal(requests.filter(({ path }) => path.endsWith("/enroll")).length, 3);
+  assert.equal(JSON.parse(await readFile(identityPath, "utf8")).token, former);
+  failReply = false;
+  await assert.rejects(start(), { code: 1, stderr: /Central refused Device claims \(HTTP 403\)/ });
+  assert.equal(JSON.parse(await readFile(identityPath, "utf8")).token, credential);
+  assert.equal(await readFile(join(state, "preserved-state"), "utf8"), "keep");
+
+  const beforeRestart = requests.length;
+  await assert.rejects(start(), { code: 1, stderr: /Central refused Device claims \(HTTP 403\)/ });
+  assert.deepEqual(requests.slice(beforeRestart).map(({ path, auth }) => ({ path, auth })), [
+    { path: "/v1/devices/worker/claim", auth: `Bearer ${credential}` },
+  ]);
 });

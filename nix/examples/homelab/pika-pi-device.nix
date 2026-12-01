@@ -30,6 +30,7 @@ in
     pika-pi-enrollment-token = {
       sopsFile = credentials;
       key = "enrollment_token";
+      restartUnits = [ "pika-pi-device.service" ];
     };
   } // lib.optionalAttrs (model != null) {
     pika-pi-model-token = {

@@ -474,3 +474,23 @@ pika-pi checkout with a Linux builder for the target architecture.
 ```sh
 nix build .#checks.x86_64-linux.device-vm
 ```
+
+### Re-enroll a revoked Device
+
+Keep the same Device ID and preserve the systemd state directory at
+`/var/lib/pika-pi-device`. Use the administrator credential for the Central
+requests in this procedure.
+
+1. Revoke the current Device grant with `DELETE /v1/admin/devices/{device}`.
+   Central requeues active attempts if they have retries left.
+2. Generate a fresh enrollment token with `openssl rand -hex 32`. Use
+   `PUT /v1/admin/devices/{device}` to create a grant with the new token,
+   allowed projects, profiles, and capacity.
+3. Replace `enrollment_token` in the host's encrypted
+   `secrets/hosts/<name>/pika-pi.yaml` file. Run `just deploy <name>` from the
+   homelab checkout with the updated role and pika-pi flake input. SOPS restarts
+   `pika-pi-device.service` when the decrypted enrollment token changes.
+4. Check that `GET /v1/admin/devices/{device}/workers` reports
+   `enrolled: true` and lists a worker with a recent `last_seen_at_ms`.
+
+[Central Device API](../central/README.md)

@@ -73,7 +73,7 @@
     in {
       imports = [ pika.nixosModules.device ];
 
-      environment.systemPackages = [ pkgs.curl ];
+      environment.systemPackages = [ pkgs.curl pkgs.jq ];
       security.pki.certificateFiles = [ nodes.central.environment.etc."pika-test-tls.pem".source ];
 
       services.pika-pi.device = {
@@ -162,6 +162,53 @@
         group = device.succeed("systemctl show -p ControlGroup --value pika-pi-device.service").strip()
         controls = device.succeed("cat " + shlex.quote("/sys/fs/cgroup" + group + "/cgroup.subtree_control"))
         assert set(controls.split()) == {"cpu", "memory", "pids"}, controls
+
+    with subtest("Rotate the Device credential without replacing its state directory"):
+        identity = "/var/lib/pika-pi-device/identity.json"
+        previous = "/run/pika-test-previous-identity.json"
+        device.succeed("systemctl stop pika-pi-device.service")
+        device.succeed(f"install -m 600 {identity} {previous}")
+        device.succeed("touch /var/lib/pika-pi-device/rotation-fixture")
+        central.succeed(request("/v1/admin/devices/worker", "DELETE"))
+        grant = "3" * 64
+        central.succeed(request("/v1/admin/devices/worker", "PUT", {
+            "enrollment_token": grant,
+            "projects": ["fixture"],
+            "profiles": ["orchestrator", "correctness", "tests"],
+            "capacity": 2,
+        }))
+        workers_status = request("/v1/admin/devices/worker/workers")
+        snapshot = json.loads(central.succeed(workers_status))
+        assert not snapshot["enrolled"] and not snapshot["workers"], snapshot
+        device.succeed("umask 077; printf '%s\\n' " + shlex.quote(grant) + " > /run/pika-test-enrollment")
+        device.succeed("systemctl start pika-pi-device.service")
+        device.wait_for_unit("pika-pi-device.service")
+
+        def replacement_workers_present(_last):
+            code, output = central.execute(workers_status)
+            if code != 0:
+                return False
+            observation = json.loads(output)
+            return observation["enrolled"] and {
+                worker["worker"] for worker in observation["workers"]
+            } == {"worker-1", "worker-2"}
+
+        retry(replacement_workers_present, timeout_seconds=60)
+        compare = f'set -eu; before=$(jq -er .token {previous}); after=$(jq -er .token {identity}); '
+        device.succeed(compare + 'test "$before" != "$after"')
+        device.succeed("test -f /var/lib/pika-pi-device/rotation-fixture")
+        old_claim = (
+            "curl --silent --show-error --connect-timeout 4 --max-time 10 "
+            "--output /dev/null --write-out '%{http_code}' "
+            f'-H "Authorization: Bearer $(jq -er .token {previous})" '
+            "-H 'Content-Type: application/json' "
+            "--data " + shlex.quote(json.dumps({"worker": "old", "profiles": ["tests"], "capacity": 1}))
+            + " https://central/v1/devices/worker/claim"
+        )
+        assert device.succeed(old_claim) == "401"
+        device.succeed(f"install -m 600 {identity} {previous}")
+        device.succeed("systemctl restart pika-pi-device.service")
+        device.succeed(compare + 'test "$before" = "$after"')
 
     with subtest("Complete and meter a named review through the packaged Pi profiles"):
         revision = "a" * 40
