@@ -113,6 +113,7 @@
         in {
           default = pkgs.mkShell ({
             packages = with pkgs; [ nodejs_24 yarn-berry_4 cargo rustc rustfmt clippy git sqlite ];
+            PIKA_TEST_DEVICE_NODE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.nodejs_24 ]; }}/store-paths";
           } // foregroundSandboxEnv pkgs);
         });
       packages = forSystems (system:

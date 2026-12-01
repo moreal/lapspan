@@ -63,6 +63,12 @@ closure list path in `PIKA_TEST_WORKER_CLOSURE`.
 Set `PIKA_TEST_DEVICE_RESOURCES=1` and run the verifier in a delegated Linux
 cgroup to check resource-limited claims and cancellation.
 
+Run `nix develop --command node --test device/sandbox-boundary.test.mjs` on a
+macOS or Linux Device host with its sandbox available. The test checks private
+scratch directories, verified read-only inputs, rejection of malformed output,
+and denial of access to unrelated host files, TCP listeners, and service sockets.
+It stops a running worker and checks that its permitted descendants are gone.
+
 ## Runtime checkpoints
 
 Set `"runtimeCheckpoint": true` on a standalone Device profile, or set
