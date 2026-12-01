@@ -82,7 +82,7 @@ function reviewTranscriptPayload(value) {
   return { sessionId, transcript };
 }
 
-export async function openModelPipe(input = process.stdin, output = process.stdout) {
+export async function openModelPipe(input = process.stdin, output = process.stdout, { project = false } = {}) {
   const iterator = readFrames(input)[Symbol.asyncIterator]();
   async function next() {
     const frame = await iterator.next();
@@ -96,6 +96,8 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       !Number.isSafeInteger(model.maxTokens) || model.maxTokens < 1 || model.maxTokens > model.contextWindow) {
     throw new Error("Invalid model pipe descriptor");
   }
+  if (project !== Object.hasOwn(hello, "projectRequest")) throw new Error("Invalid project model pipe mode");
+  const endpoint = project ? "/v1/responses" : "/v1/chat/completions";
   const reviewSession = hello.reviewSession == null ? hello.reviewSession : reviewSessionPayload(hello.reviewSession);
   const recordTranscript = hello.reviewTranscript === true;
   if (hello.reviewTranscript !== undefined && (!recordTranscript || reviewSession !== undefined)) {
@@ -106,7 +108,7 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
   let saved = false;
   const fetch = async (resource, options) => {
     const request = new Request(resource, options);
-    if (broken || pending || saved || request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
+    if (broken || pending || saved || request.method !== "POST" || new URL(request.url).pathname !== endpoint) {
       throw new Error("Unsupported model pipe request");
     }
     request.signal.throwIfAborted();
@@ -185,6 +187,7 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
   return {
     model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens },
     fetch, close: () => input.destroy(),
+    ...(project && { projectRequest: hello.projectRequest }),
     ...(reviewSession !== undefined && {
       reviewSession,
       saveReviewSession: (snapshot) => savePrivate(
@@ -211,7 +214,8 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   const reviewSession = session && await session.load(signal);
   signal.throwIfAborted();
   await writeFrame(child.stdin, { kind: "hello", model: model.descriptor,
-    ...(session && { reviewSession }), ...(transcript && { reviewTranscript: true }) });
+    ...(session && { reviewSession }), ...(transcript && { reviewTranscript: true }),
+    ...(model.projectRequest !== undefined && { projectRequest: model.projectRequest }) });
   let result;
   let commandFailed = false;
   let count = 0;

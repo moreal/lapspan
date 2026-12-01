@@ -366,12 +366,16 @@ impl App {
         requirements: Value,
         central: bool,
     ) -> Outcome<Value> {
-        let (revision, project_key, target_ref) = super::implementation::baseline(central)?;
-        let operator_session_id = self.operator_session_id(&project_key)?;
+        let baseline = super::implementation::baseline(central)?;
+        let operator_session_id = self.operator_session_id(&baseline.project_key)?;
         let mut run = json!({"id":id,"kind":"implementation","project":self.project,"issueId":issue_id,
-            "revision":revision,"projectKey":project_key,"targetRef":target_ref,
+            "revision":baseline.revision,"projectKey":baseline.project_key,"targetRef":baseline.target_ref,
+            "implementationBackend":baseline.backend,
             "operatorSessionId":operator_session_id,"patchSha256":"","prompt":prompt,"phase":"queued",
             "requirements":requirements,"submittedAtMs":unix_ms()?});
+        if let Some(model) = baseline.model {
+            run["implementationModel"] = json!(model);
+        }
         run["implementationVerification"] =
             super::implementation::verification::Policy::configured()?.initial();
         Ok(run)

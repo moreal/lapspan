@@ -64,7 +64,7 @@ pub(super) fn command(
     )
 }
 
-fn directory(path: &Path) -> Outcome<fs::Metadata> {
+pub(super) fn directory(path: &Path) -> Outcome<fs::Metadata> {
     if !path.is_absolute() || path.canonicalize()? != path {
         return Err("Verification requires canonical absolute directories".into());
     }
@@ -75,7 +75,7 @@ fn directory(path: &Path) -> Outcome<fs::Metadata> {
     Ok(metadata)
 }
 
-fn executable(path: &Path, allow_alias: bool) -> Outcome<PathBuf> {
+pub(super) fn executable(path: &Path, allow_alias: bool) -> Outcome<PathBuf> {
     if !path.is_absolute()
         || path
             .as_os_str()
@@ -96,7 +96,7 @@ fn executable(path: &Path, allow_alias: bool) -> Outcome<PathBuf> {
     Ok(resolved)
 }
 
-fn store_root(path: &Path) -> bool {
+pub(super) fn store_root(path: &Path) -> bool {
     let Ok(name) = path.strip_prefix("/nix/store") else {
         return false;
     };

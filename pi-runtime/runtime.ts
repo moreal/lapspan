@@ -157,7 +157,7 @@ const fixtureModel = "skill-reader";
 const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-async function loadPi(installed: string | undefined) {
+export async function loadPi(installed: string | undefined) {
   const sdkEntry = installed
     ? pathToFileURL(await realpath(resolve(installed, "dist/index.js"))).href
     : import.meta.resolve(sdkPackage);

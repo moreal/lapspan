@@ -1,3 +1,4 @@
+use super::project_runner::ProjectRunner;
 use super::swarm::{self, Workflows};
 use super::{AgentAttempt, Cancellation, Outcome, agent, checkout, string, unix_ms};
 use crate::storage::Store;
@@ -178,6 +179,7 @@ pub(super) struct Planner<'a> {
     pub root: &'a Path,
     pub work: &'a Path,
     pub revision: &'a str,
+    pub(super) runner: &'a ProjectRunner,
     pub(super) meter: Option<&'a super::ModelMeter>,
     pub cancellation: &'a Cancellation,
 }
@@ -219,6 +221,7 @@ impl Planner<'_> {
         )?;
         let result = execution.spans.measure("checkout", || checkout(self.root, &workspace, self.revision, self.cancellation))
         .and_then(|()| agent(
+            self.runner,
             &workspace,
             super::agent_permissions::Access::Read,
             &self.work.join("operator.json"),
@@ -230,7 +233,7 @@ impl Planner<'_> {
             self.meter,
             &mut execution,
             self.cancellation,
-        )).and_then(|(output, _)| {
+        )).and_then(|(output, messages)| {
             let document: Value = serde_json::from_str(&output)?;
             let decision = Decision::parse(&document)?;
             let review_swarm = match &decision {
@@ -241,10 +244,10 @@ impl Planner<'_> {
                 ),
                 _ => None,
             };
-            Ok((document, decision, review_swarm))
+            Ok((document, decision, review_swarm, messages))
         });
         let finished = unix_ms()?.max(execution.started_at_ms);
-        let (document, decision, review_swarm) = match result {
+        let (document, decision, review_swarm, messages) = match result {
             Ok(result) => result,
             Err(error) => {
                 execution.checkpoint(self.database, run, finished, false)?;
@@ -280,6 +283,15 @@ impl Planner<'_> {
             .as_array_mut()
             .ok_or("Invalid saved project operator turns.")?
             .push(turn);
+        if matches!(self.runner, ProjectRunner::Pi(_)) {
+            if run["implementationSessions"].is_null() {
+                run["implementationSessions"] = json!([]);
+            }
+            run["implementationSessions"]
+                .as_array_mut()
+                .ok_or("Invalid saved implementation sessions.")?
+                .push(json!({"sessionId":execution.session_id,"profile":"operator","messages":messages}));
+        }
 
         match decision {
             Decision::Delegate { scope, .. } => {

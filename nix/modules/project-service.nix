@@ -29,7 +29,7 @@ in
     };
     user = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      description = "Existing unprivileged user that owns the checkout and Codex home.";
+      description = "Existing unprivileged user that owns the checkout.";
     };
     project = lib.mkOption {
       type = lib.types.strMatching "[A-Za-z0-9._-]{1,128}";
@@ -45,12 +45,19 @@ in
       description = "Absolute runtime path to the project Git checkout.";
     };
     codexHome = lib.mkOption {
-      type = lib.types.nonEmptyStr;
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
       description = "Absolute runtime path to a private directory with the service user's Codex authentication.";
     };
     codexExecutable = lib.mkOption {
-      type = lib.types.nonEmptyStr;
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
       description = "Absolute path to an authenticated Codex CLI 0.172.0 or later.";
+    };
+    implementationBackend = lib.mkOption {
+      type = lib.types.enum [ "codex" "pi" ];
+      default = "codex";
+      description = "Backend pinned when the project service accepts an implementation task.";
     };
     profilesFile = lib.mkOption {
       type = lib.types.nonEmptyStr;
@@ -75,7 +82,7 @@ in
         };
       });
       default = null;
-      description = "Required model gateway for implementation tasks assigned by Central.";
+      description = "Required model gateway for Pi or for implementation tasks assigned by Central.";
     };
     resources = {
       cpuPercent = lib.mkOption {
@@ -108,13 +115,22 @@ in
         message = "services.pika-pi.project-service.user must be an unprivileged user.";
       }
       {
-        assertion = runtimePath cfg.checkout && runtimePath cfg.codexHome
-          && separate cfg.checkout cfg.codexHome;
+        assertion = runtimePath cfg.checkout && (cfg.codexHome == null ||
+          (runtimePath cfg.codexHome && separate cfg.checkout cfg.codexHome));
         message = "The pika-pi project checkout and Codex home must be separate absolute runtime directories.";
       }
       {
-        assertion = lib.all (lib.hasPrefix "/") [ cfg.codexExecutable cfg.snapshotExecutable cfg.profilesFile ];
+        assertion = lib.all (lib.hasPrefix "/") ([ cfg.snapshotExecutable cfg.profilesFile ]
+          ++ lib.optional (cfg.codexExecutable != null) cfg.codexExecutable);
         message = "The pika-pi executables and profile configuration must use absolute paths.";
+      }
+      {
+        assertion = cfg.implementationBackend != "codex" || (cfg.codexExecutable != null && cfg.codexHome != null);
+        message = "The Codex implementation backend requires an executable and private Codex home.";
+      }
+      {
+        assertion = cfg.implementationBackend != "pi" || cfg.modelGateway != null;
+        message = "The Pi implementation backend requires a Responses model gateway.";
       }
       {
         assertion = cfg.modelGateway == null || (
@@ -134,14 +150,17 @@ in
       path = [ pkgs.bubblewrap ];
 
       environment = {
-        CODEX_HOME = cfg.codexHome;
         PIKA_PROJECT_ID = cfg.project;
         PIKA_PROJECT_ROOT = cfg.checkout;
-        PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
+        PIKA_PROJECT_IMPLEMENTATION_BACKEND = cfg.implementationBackend;
         PIKA_IMPLEMENTATION_MODEL = "gpt-6.2-sol";
         PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
         PIKA_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
         PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+      } // lib.optionalAttrs (cfg.codexHome != null) {
+        CODEX_HOME = cfg.codexHome;
+      } // lib.optionalAttrs (cfg.codexExecutable != null) {
+        PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
       } // lib.optionalAttrs (cfg.modelGateway != null) {
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
@@ -184,7 +203,7 @@ in
         PrivateTmp = true;
         ProtectControlGroups = true;
         ProtectSystem = "strict";
-        ReadWritePaths = map writablePath [ cfg.checkout cfg.codexHome ];
+        ReadWritePaths = map writablePath ([ cfg.checkout ] ++ lib.optional (cfg.codexHome != null) cfg.codexHome);
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";

@@ -134,16 +134,30 @@ node service/verify-launch-agent.mjs \
 
 ### Implement an issue
 
-Set `PIKA_CODEX_EXECUTABLE` to the absolute path of the platform's native
-Codex CLI 0.172.0 or later before serving the web UI. Local-only tasks use
-the configured Codex authentication. Configure `PIKA_PROJECT_ROOT` as the clean
-Git worktree that you authorize pika-pi to update. It must have a baseline
-commit. Keep the service state directory outside that worktree.
+Configure `PIKA_PROJECT_ROOT` as the clean Git worktree that pika-pi can update.
+It must have a baseline commit. Keep the service state directory outside that
+worktree.
 
-Set `PIKA_IMPLEMENTATION_MODEL` to the supported exact Codex model ID,
-`gpt-6.2-sol`. **Run issue** submits implementation work against the baseline. Codex edits
-a private checkout and reports its verification. Two independent Codex
-reviews inspect the same candidate patch in separate read-only checkouts.
+Set `PIKA_PROJECT_IMPLEMENTATION_BACKEND=pi` or use `implementationBackend = "pi"`
+in the NixOS module. The service package supplies the Pi runtime and its sandbox
+closure. Configure the Responses model gateway with a provider URL, exact model
+ID, and private credential files. Central assignments reserve and settle usage
+through Central. Local-only requests use the same provider connection directly
+through the project service. Accepted Pi runs keep their selected backend and
+model across restarts.
+
+On Linux the Pi implementation and review roles also have a sandboxed shell.
+On macOS those roles use file tools, and reviewers receive the staged diff as a
+read-only file. Required checks still run separately under the verification policy.
+
+The default `codex` backend requires `PIKA_CODEX_EXECUTABLE` to point to native
+Codex CLI 0.172.0 or later and `PIKA_IMPLEMENTATION_MODEL=gpt-6.2-sol`. Local-only
+Codex tasks use the configured Codex authentication.
+
+**Run issue** submits implementation work against the baseline. The project
+operator can request clarification before delegating. The implementer edits a
+private checkout and reports its verification. Two independent reviewers inspect
+the same candidate patch in separate read-only checkouts.
 After both reviews approve the patch and all configured required checks pass,
 the service creates a local commit on the saved branch and records its SHA.
 A moved baseline, dirty target, rejected review, or failed required check stops

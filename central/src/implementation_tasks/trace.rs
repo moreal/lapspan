@@ -106,7 +106,7 @@ pub(super) fn application_times(observation: &Value) -> Option<(i64, i64)> {
 }
 
 const TIMED_SPANS: [(&str, usize, &[&str]); 2] = [
-    ("toolSpans", 16, &["command", "edit"]),
+    ("toolSpans", 16, &["command", "edit", "read"]),
     ("preparationSpans", 2, &["checkout", "apply_review_patch"]),
 ];
 
@@ -574,6 +574,7 @@ mod tests {
                 "startedAtMs":50,"finishedAtMs":75,"prompt":"private","result":"private",
                 "toolSpans":[
                     {"name":"command","state":"failed","startedAtMs":52,"finishedAtMs":64,"output":"private"},
+                    {"name":"read","state":"succeeded","startedAtMs":65,"finishedAtMs":67,"path":"private"},
                     {"name":"edit","state":"succeeded","startedAtMs":60,"finishedAtMs":80},
                     {"name":"private command","state":"succeeded","startedAtMs":60,"finishedAtMs":65}
                 ],
@@ -591,7 +592,10 @@ mod tests {
             json!([{
                 "role":"implementation","sessionId":session,"state":"succeeded",
                 "startedAtMs":50,"finishedAtMs":75,
-                "toolSpans":[{"name":"command","state":"failed","startedAtMs":52,"finishedAtMs":64}],
+                "toolSpans":[
+                    {"name":"command","state":"failed","startedAtMs":52,"finishedAtMs":64},
+                    {"name":"read","state":"succeeded","startedAtMs":65,"finishedAtMs":67}
+                ],
                 "preparationSpans":[{"name":"checkout","state":"succeeded","startedAtMs":50,"finishedAtMs":52}],
             }]),
         );

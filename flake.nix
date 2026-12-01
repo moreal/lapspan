@@ -112,6 +112,7 @@
         in {
           device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { pika = self; });
           project-service-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-service-vm.nix { pika = self; });
+          project-pi-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix { pika = self; });
         });
 
       devShells = forSystems (system:
@@ -141,6 +142,9 @@
               ./pi-runtime/review-session.ts
               ./pi-runtime/device-review.ts
               ./pi-runtime/group-plan.ts
+              ./pi-runtime/project-turn.ts
+              ./pi-runtime/project-entry.mjs
+              ./pi-runtime/project-broker.mjs
               ./pi-runtime/source-snapshot.ts
               ./pi-runtime/roles.toml
               ./pi-runtime/package.json
@@ -167,7 +171,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir -p "$out"
-                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts source-snapshot.ts roles.toml package.json "$out/"
+                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts project-turn.ts project-entry.mjs project-broker.mjs source-snapshot.ts roles.toml package.json "$out/"
                 runHook postInstall
               '';
             };
@@ -267,6 +271,15 @@
             '';
             meta.mainProgram = "pika-pi-central";
           };
+          projectPi = pkgs.runCommand "pika-pi-project-runtime" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+            mkdir -p "$out/bin"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-project-turn" \
+              --add-flags "--experimental-import-meta-resolve ${cliRuntime}/project-entry.mjs" \
+              --set PIKA_PROJECT_BASH ${pkgs.bash}/bin/bash
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-project-broker" \
+              --add-flags "${cliRuntime}/project-broker.mjs"
+          '';
+          projectPiClosure = pkgs.closureInfo { rootPaths = [ projectPi pkgs.bash pkgs.git pkgs.coreutils ]; };
           projectService = pkgs.rustPlatform.buildRustPackage {
             pname = "pika-pi-service";
             version = "0.1.0";
@@ -287,6 +300,10 @@
             nativeCheckInputs = [ pkgs.git pkgs.sqlite ];
             postInstall = ''
               wrapProgram "$out/bin/pika-pi-service" \
+                --set-default PIKA_PROJECT_PI_RUNTIME ${projectPi}/bin/pika-pi-project-turn \
+                --set-default PIKA_PROJECT_PI_BROKER ${projectPi}/bin/pika-pi-project-broker \
+                --set-default PIKA_PROJECT_PI_RUNTIME_CLOSURE ${projectPiClosure}/store-paths \
+                ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap"} \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.sqlite ]}
             '' + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
               install -Dm644 ${./nix/examples/macos/pika-pi-project-service.plist} \

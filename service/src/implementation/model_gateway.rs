@@ -284,6 +284,23 @@ impl Gateway {
         {
             return Err("Invalid implementation model gateway scope".into());
         }
+        Self::open(
+            config,
+            Some(Scope {
+                project: project.to_owned(),
+                local_request_id: local_request_id.to_owned(),
+                instance: instance.to_owned(),
+                session_id: session_id.to_owned(),
+                settlements: settlements.clone(),
+            }),
+        )
+    }
+
+    pub(super) fn start_local(config: &GatewayConfig) -> Outcome<Self> {
+        Self::open(config, None)
+    }
+
+    fn open(config: &GatewayConfig, scope: Option<Scope>) -> Outcome<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let base_url = format!("http://{}/v1", listener.local_addr()?);
@@ -291,11 +308,7 @@ impl Gateway {
         let (stop, stopped) = watch::channel(false);
         let state = Arc::new(Session {
             config: config.clone(),
-            project: project.to_owned(),
-            local_request_id: local_request_id.to_owned(),
-            instance: instance.to_owned(),
-            session_id: session_id.to_owned(),
-            settlements: settlements.clone(),
+            scope,
             bearer: random_hex::<32>()?,
             client,
             hold: Mutex::new(None),
@@ -377,6 +390,12 @@ impl Gateway {
     pub(super) fn hold(&self) -> Option<String> {
         self.state.hold()
     }
+
+    pub(super) fn project_pi_access(&self) -> Value {
+        json!({"endpoint":format!("{}/responses", self.base_url),"token":self.state.bearer,
+            "model":{"id":self.state.config.model,"contextWindow":self.state.config.context_window,
+                "maxTokens":self.state.config.max_output_tokens}})
+    }
 }
 
 impl Drop for Gateway {
@@ -436,13 +455,17 @@ async fn stopped_once(mut signal: watch::Receiver<bool>) {
     let _ = signal.wait_for(|stopped| *stopped).await;
 }
 
-struct Session {
-    config: GatewayConfig,
+struct Scope {
     project: String,
     local_request_id: String,
     instance: String,
     session_id: String,
     settlements: Arc<SettlementJournal>,
+}
+
+struct Session {
+    config: GatewayConfig,
+    scope: Option<Scope>,
     bearer: String,
     client: Client,
     hold: Mutex<Option<String>>,
@@ -464,10 +487,15 @@ impl Session {
             .then(|| failure(StatusCode::BAD_GATEWAY))
     }
 
-    fn settlement(&self, usage: Option<Units>, timing: Option<ModelTiming>) -> Value {
+    fn settlement(
+        scope: &Scope,
+        executor_id: &str,
+        usage: Option<Units>,
+        timing: Option<ModelTiming>,
+    ) -> Value {
         let mut payload = json!({
-            "executorId": self.config.executor_id, "localInstance": self.instance,
-            "localRequestId": self.local_request_id, "sessionId": self.session_id, "usage": usage,
+            "executorId": executor_id, "localInstance": scope.instance,
+            "localRequestId": scope.local_request_id, "sessionId": scope.session_id, "usage": usage,
         });
         if let Some(timing) = timing {
             payload["telemetry"] = json!(timing);
@@ -476,8 +504,11 @@ impl Session {
     }
 
     async fn settle(&self, id: &str, usage: Option<Units>, timing: Option<ModelTiming>) -> bool {
-        let payload = self.settlement(usage, timing);
-        let recorded = match self.settlements.record(id, &self.project, &payload) {
+        let Some(scope) = &self.scope else {
+            return true;
+        };
+        let payload = Self::settlement(scope, &self.config.executor_id, usage, timing);
+        let recorded = match scope.settlements.record(id, &scope.project, &payload) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("record model settlement: {error}");
@@ -486,7 +517,13 @@ impl Session {
         };
         let accepted = self
             .config
-            .deliver_settlement(&self.client, &self.settlements, &self.project, id, &payload)
+            .deliver_settlement(
+                &self.client,
+                &scope.settlements,
+                &scope.project,
+                id,
+                &payload,
+            )
             .await;
         if !accepted && !recorded {
             self.unavailable.store(true, Ordering::Relaxed);
@@ -574,10 +611,10 @@ enum Reservation {
     Uncertain,
 }
 
-async fn reserve(state: &Session, id: &str, estimate: Units) -> Reservation {
-    match state.config.central(&state.client, &state.project, id, "reservation", &json!({
-        "executorId": state.config.executor_id, "localInstance": state.instance,
-        "localRequestId": state.local_request_id, "sessionId": state.session_id, "provider": state.config.provider, "model": state.config.model,
+async fn reserve(state: &Session, scope: &Scope, id: &str, estimate: Units) -> Reservation {
+    match state.config.central(&state.client, &scope.project, id, "reservation", &json!({
+        "executorId": state.config.executor_id, "localInstance": scope.instance,
+        "localRequestId": scope.local_request_id, "sessionId": scope.session_id, "provider": state.config.provider, "model": state.config.model,
         "version": state.config.version, "estimate": estimate,
     })).await {
         Ok(response) => match response.status() {
@@ -695,27 +732,29 @@ async fn relay(
     if reply.is_closed() || *state.stopped.borrow() {
         return;
     }
-    match reserve(state, id, estimate).await {
-        Reservation::Accepted => {}
-        Reservation::Denied(value) => {
-            *state.hold.lock().expect("model hold lock") = Some(value);
-            let _ = reply.send(denied());
-            return;
-        }
-        Reservation::Uncertain => {
-            state.unavailable.store(true, Ordering::Relaxed);
-            let payload = state.settlement(None, None);
-            let _ = state
-                .config
-                .central(&state.client, &state.project, id, "settlement", &payload)
-                .await;
-            let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
-            return;
-        }
-        Reservation::Rejected => {
-            state.unavailable.store(true, Ordering::Relaxed);
-            let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
-            return;
+    if let Some(scope) = &state.scope {
+        match reserve(state, scope, id, estimate).await {
+            Reservation::Accepted => {}
+            Reservation::Denied(value) => {
+                *state.hold.lock().expect("model hold lock") = Some(value);
+                let _ = reply.send(denied());
+                return;
+            }
+            Reservation::Uncertain => {
+                state.unavailable.store(true, Ordering::Relaxed);
+                let payload = Session::settlement(scope, &state.config.executor_id, None, None);
+                let _ = state
+                    .config
+                    .central(&state.client, &scope.project, id, "settlement", &payload)
+                    .await;
+                let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
+                return;
+            }
+            Reservation::Rejected => {
+                state.unavailable.store(true, Ordering::Relaxed);
+                let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
+                return;
+            }
         }
     }
     let mut call = None;
