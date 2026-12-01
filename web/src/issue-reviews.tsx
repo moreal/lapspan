@@ -88,6 +88,10 @@ interface ReviewStage {
   attempts: ReviewAttempt[];
 }
 
+type ReviewWait = {
+  stage: string;
+} & ({ slot: string; deadlineMs: number | null } | { slot: null; deadlineMs: number });
+
 export interface ReviewDetail extends ReviewSummary {
   traceId: string;
   findings: Finding[] | null;
@@ -97,6 +101,7 @@ export interface ReviewDetail extends ReviewSummary {
   effectiveCriteria?: ReviewCriterion[] | null;
   criterionResults?: CriterionResult[] | null;
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
+  waitingOn?: ReviewWait | null;
   stageOrder?: string[];
   stages: Record<string, ReviewStage>;
 }
@@ -126,6 +131,13 @@ export function summary(value: unknown): value is ReviewSummary {
 function timestamp(value: unknown): boolean {
   return value == null || (typeof value === "number" && Number.isSafeInteger(value) &&
     value >= 0 && value <= 8_640_000_000_000_000);
+}
+
+function isReviewWait(value: unknown): value is ReviewWait {
+  return record(value) && isReviewIdentifier(value.stage) &&
+    (value.slot === null || isReviewIdentifier(value.slot)) &&
+    (value.deadlineMs === null || (typeof value.deadlineMs === "number" && timestamp(value.deadlineMs))) &&
+    (value.slot !== null || value.deadlineMs !== null);
 }
 
 function reviewAttempt(value: unknown): value is ReviewAttempt {
@@ -169,6 +181,7 @@ export function detail(value: unknown): value is ReviewDetail {
   return record(value) && typeof value.traceId === "string" &&
     (value.error === null || typeof value.error === "string") && record(value.stages) &&
     (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
+    (value.waitingOn == null || (value.phase === "reviewing" && isReviewWait(value.waitingOn))) &&
     (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
     (value.effectiveCriteria == null || (Array.isArray(value.effectiveCriteria) && value.effectiveCriteria.every(isReviewCriterion))) &&
     (value.criterionResults == null || (Array.isArray(value.criterionResults) && value.criterionResults.every(isCriterionResult))) &&
@@ -349,7 +362,20 @@ const attemptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short", tim
 
 function reviewStageLabel(stage: string) {
   const planningRound = /^plan\.r([1-9]\d*)$/.exec(stage);
-  return planningRound ? `Plan round ${Number(planningRound[1]) + 1}` : stageLabels.get(stage) ?? stage;
+  if (planningRound) return `Plan round ${Number(planningRound[1]) + 1}`;
+  const wakeRound = /^wake\.r([1-9]\d*)$/.exec(stage);
+  return wakeRound ? `Resume round ${wakeRound[1]}` : stageLabels.get(stage) ?? stage;
+}
+
+function ReviewWaitStatus(props: { condition: ReviewWait }) {
+  const deadline = () => props.condition.deadlineMs == null ? null : new Date(props.condition.deadlineMs);
+  return <span>{props.condition.slot ? "Waiting for " : "Waiting until "}
+    <Show when={props.condition.slot}>{(slot) => reviewStageLabel(slot())}</Show>
+    <Show when={deadline()}>{(date) => <>
+      {props.condition.slot ? " or until " : ""}
+      <time dateTime={date().toISOString()}>{attemptDate.format(date())}</time>
+    </>}</Show>
+  </span>;
 }
 
 function reviewStage(review: ReviewDetail, id: string) {
@@ -457,8 +483,12 @@ export function ReviewDetails(props: {
           const entry = () => reviewStage(current(), id);
           const worker = () => entry()?.attempts.at(-1)?.key;
           const verdict = () => entry()?.reportVerdict;
+          const waiting = () => current().waitingOn?.stage === id ? current().waitingOn : undefined;
           return <li><strong class="implementation-summary">{reviewStageLabel(id)}</strong>
-            <Show when={verdict()} fallback={<span>{reviewStateLabel(entry()?.state ?? "Pending")}</span>}>{(key) => {
+            <Show when={verdict()} fallback={<Show when={waiting()}
+              fallback={<span>{reviewStateLabel(entry()?.state ?? "Pending")}</span>}>
+              {(condition) => <ReviewWaitStatus condition={condition()} />}
+            </Show>}>{(key) => {
               const description = (): { label: string; reason?: string } => reportVerdicts[key()];
               return <><span>{description().label}</span><Show when={description().reason}>{(reason) => <small>{reason()}</small>}</Show></>;
             }}</Show>

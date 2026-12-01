@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { exchangeModelFrames } from "../pi-runtime/model-pipe.mjs";
 import { InputVerificationError, sourceSnapshotLimit, stageInput } from "../sandbox/inputs.mjs";
 import { LeaseInterrupted } from "./lease.mjs";
-import { exchangeCheckpointFrames, reviewSessionCapability } from "./runtime-checkpoints.mjs";
+import { exchangeCheckpointFrames, reviewSessionCapability, reviewWaitCapability } from "./runtime-checkpoints.mjs";
 
 const macLauncher = fileURLToPath(new URL("../sandbox/launch.mjs", import.meta.url));
 const artifactPath = "/input/artifact";
@@ -30,6 +30,7 @@ export function profileCapabilities(profile, platform = process.platform) {
   if (profile.modelBroker) names.push("model.broker");
   if (profile.runtimeCheckpoint) names.push("runtime.checkpoint");
   if (profile.reviewSession) names.push(reviewSessionCapability);
+  if (profile.reviewWait) names.push(reviewWaitCapability);
   for (const [limit, name] of Object.entries(resourceCapabilities)) {
     if (profile.resources?.[limit] !== undefined) names.push(name);
   }
@@ -60,27 +61,30 @@ export async function loadProfiles(path, platform = process.platform) {
   }
   const profiles = new Map();
   const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker",
-    "runtimeCheckpoint", "reviewSession", "deviceTimings", "resources", "capabilities"]);
+    "runtimeCheckpoint", "reviewSession", "reviewWait", "deviceTimings", "resources", "capabilities"]);
   for (const [name, value] of Object.entries(document)) {
     const { argv, timeoutMs = 120_000, runtimePathsFile, runtimeDirs = [], runtimeFiles = [],
-      modelBroker = false, runtimeCheckpoint = false, reviewSession = false, deviceTimings = false,
+      modelBroker = false, runtimeCheckpoint = false, reviewSession = false, reviewWait = false, deviceTimings = false,
       resources, capabilities = [] } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000 ||
         typeof modelBroker !== "boolean" || typeof runtimeCheckpoint !== "boolean" ||
         typeof reviewSession !== "boolean" || (reviewSession && !modelBroker) ||
+        typeof reviewWait !== "boolean" || (reviewWait && !reviewSession) ||
         typeof deviceTimings !== "boolean" || (modelBroker && runtimeCheckpoint)) {
       throw new Error(`Invalid Device profile: ${name}`);
     }
     if (Object.keys(value).some((key) => !supported.has(key))) throw new Error(`Unsupported sandbox setting: ${name}`);
     validateResources(resources, name, platform);
+    const profile = { modelBroker, runtimeCheckpoint, reviewSession, reviewWait, resources, capabilities };
     if (!validCapabilities(capabilities) || !capabilities.every(label => label.startsWith("toolchain.")) ||
-        profileCapabilities({ modelBroker, runtimeCheckpoint, reviewSession, resources, capabilities }, platform).length > maxCapabilities) {
+        profileCapabilities(profile, platform).length > maxCapabilities) {
       throw new Error(`Invalid Device profile capabilities: ${name}`);
     }
     const manual = capabilities.length ? { capabilities } : {};
-    const persistence = { ...(runtimeCheckpoint && { runtimeCheckpoint }), ...(reviewSession && { reviewSession }) };
+    const persistence = { ...(runtimeCheckpoint && { runtimeCheckpoint }), ...(reviewSession && { reviewSession }),
+      ...(reviewWait && { reviewWait }) };
     if (!(await stat(argv[0])).isFile()) throw new Error(`Device profile executable must be a file: ${name}`);
     await access(argv[0], constants.X_OK);
     if (platform === "linux") {

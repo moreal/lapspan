@@ -39,8 +39,8 @@ export async function runDeviceReviewLead(
   artifact: string | Buffer, sdkDir?: string, modelPipe?: DeviceModelPipe, sourceSnapshotPath?: string,
 ) {
   const { value, revision } = parseArtifact(artifact);
-  if (value.role !== "orchestrator" || (value.phase !== "plan" && value.phase !== "synthesize")) {
-    throw new Error("Device review lead requires a planning or synthesis request");
+  if (value.role !== "orchestrator" || (value.phase !== "plan" && value.phase !== "wake" && value.phase !== "synthesize")) {
+    throw new Error("Device review lead requires a coordinator plan, wake, or synthesis request");
   }
   if (value.sourceSnapshotSha256 !== undefined || sourceSnapshotPath !== undefined) {
     throw new Error("Device review lead received an unexpected source snapshot");

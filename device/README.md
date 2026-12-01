@@ -48,6 +48,9 @@ advertised capabilities of that exact profile and applies the Device grant.
 The daemon advertises `sandbox.bubblewrap` on Linux and `sandbox.seatbelt` on
 macOS. Profiles also advertise `model.broker` when configured and `limit.cpu`,
 `limit.memory`, or `limit.processes` for configured and verified cgroup controls.
+A metered profile can enable `review.session` with `"reviewSession": true`.
+For a runtime that handles durable review waits, also set `"reviewWait": true`
+to advertise `review.wait`.
 
 Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
 additional runtime tools. In NixOS the array is

@@ -43,6 +43,12 @@ pub(super) struct Schedule {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub resume_session: bool,
+    #[serde(
+        default,
+        rename = "durableWaits",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub durable_waits: bool,
 }
 
 impl Default for Schedule {
@@ -55,6 +61,7 @@ impl Default for Schedule {
             plan_protocol: PlanProtocol::Legacy,
             required_capabilities: Vec::new(),
             resume_session: false,
+            durable_waits: false,
         }
     }
 }
@@ -136,6 +143,8 @@ struct Definition {
     required_capabilities: Vec<String>,
     #[serde(default, rename = "resumeSession")]
     resume_session: bool,
+    #[serde(default, rename = "durableWaits")]
+    durable_waits: bool,
 }
 
 #[derive(Deserialize)]
@@ -197,11 +206,19 @@ impl Catalog {
                     ));
                 }
                 let mut capabilities = HashSet::new();
-                if definition.required_capabilities.len() > 32
-                    || (definition.resume_session && definition.required_capabilities.len() == 32)
+                if definition.durable_waits && !definition.resume_session {
+                    return Err(problem("durableWaits requires resumeSession"));
+                }
+                if definition.required_capabilities.len()
+                    + usize::from(definition.resume_session)
+                    + usize::from(definition.durable_waits)
+                    > 32
                     || definition.required_capabilities.iter().any(|capability| {
                         !valid_capability(capability)
-                            || capability == super::sessions::CAPABILITY
+                            || matches!(
+                                capability.as_str(),
+                                super::sessions::CAPABILITY | super::waits::CAPABILITY
+                            )
                             || !capabilities.insert(capability)
                     })
                 {
@@ -236,6 +253,7 @@ impl Catalog {
                     plan_protocol: PlanProtocol::NamedBrief,
                     required_capabilities: definition.required_capabilities,
                     resume_session: definition.resume_session,
+                    durable_waits: definition.durable_waits,
                 };
                 Ok((name, Workflow { schedule, projects }))
             })

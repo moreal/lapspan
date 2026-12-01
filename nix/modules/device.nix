@@ -26,6 +26,8 @@ let
     inherit (profile) runtimeCheckpoint;
   } // lib.optionalAttrs profile.reviewSession {
     inherit (profile) reviewSession;
+  } // lib.optionalAttrs profile.reviewWait {
+    inherit (profile) reviewWait;
   }) cfg.profiles));
 in
 {
@@ -119,6 +121,7 @@ in
             default = false;
             description = "Enable cross-Device Pi review sessions through the metered model pipe.";
           };
+          reviewWait = lib.mkEnableOption "durable review waits for this Pi review session runtime";
           deviceTimings = lib.mkOption {
             type = lib.types.bool;
             default = false;
@@ -160,7 +163,8 @@ in
         && builtins.length (lib.unique profile.capabilities) == builtins.length profile.capabilities
         && builtins.length profile.capabilities + builtins.length (builtins.attrNames (limitsFor profile))
           + (if profile.modelBroker || profile.runtimeCheckpoint then 2 else 1)
-          + (if profile.reviewSession then 1 else 0) <= 32;
+          + (if profile.reviewSession then 1 else 0)
+          + (if profile.reviewWait then 1 else 0) <= 32;
       message = "Device profile ${name} must use unique toolchain.* capability labels and declare at most 32 total capabilities including its built-ins.";
     }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
       assertion = !(profile.modelBroker && profile.runtimeCheckpoint);
@@ -168,6 +172,9 @@ in
     }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
       assertion = !profile.reviewSession || profile.modelBroker;
       message = "Device profile ${name} must enable the model broker to continue Pi review sessions.";
+    }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
+      assertion = !profile.reviewWait || profile.reviewSession;
+      message = "Device profile ${name} must enable Pi review sessions to support durable review waits.";
     }) cfg.profiles;
 
     users.groups.pika-pi-device = {};

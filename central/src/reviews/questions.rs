@@ -4,10 +4,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Json, response::IntoResponse};
 use pika_pi_queue::Queue;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-use super::review_detail;
+use super::{review_detail, waits};
 use crate::{ApiError, Central, Reply};
 
 pub(super) const MAX_ROUNDS: i16 = 4;
@@ -110,8 +110,9 @@ pub(super) async fn answer<Q: Queue>(
         ));
     }
     let mut tx = central.reviews.pool().begin().await?;
-    let (phase, current) = sqlx::query_as::<_, (String, i16)>(
-        "SELECT phase,plan_round FROM pika_review_workflows WHERE id=$1 FOR UPDATE",
+    let (phase, current, durable_waits) = sqlx::query_as::<_, (String, i16, bool)>(
+        "SELECT phase,plan_round,COALESCE(swarm_schedule->'durableWaits'='true'::jsonb,false)
+         FROM pika_review_workflows WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
     .fetch_one(&mut *tx)
@@ -133,6 +134,18 @@ pub(super) async fn answer<Q: Queue>(
             .bind(&input.answer)
             .execute(&mut *tx)
             .await?;
+        if durable_waits {
+            waits::record(
+                &mut tx,
+                id,
+                &format!("answer:{round}"),
+                None,
+                json!({
+                    "kind":"answer","questionId":input.question_id,
+                }),
+            )
+            .await?;
+        }
         sqlx::query("UPDATE pika_review_workflows SET phase='planning',plan_round=$2,checked_at='-infinity' WHERE id=$1")
             .bind(id).bind(round).execute(&mut *tx).await?;
     }

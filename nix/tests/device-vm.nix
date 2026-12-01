@@ -9,7 +9,7 @@
     let
       reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" (builtins.replaceStrings
         [ "[workflows.release-check]\n" ]
-        [ "[workflows.release-check]\nresumeSession = true\n" ]
+        [ "[workflows.release-check]\nresumeSession = true\ndurableWaits = true\n" ]
         (builtins.readFile ../review-swarms.example.toml));
       tls = pkgs.runCommand "pika-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
@@ -43,7 +43,12 @@
         adminTokenFile = "/run/pika-test-admin";
         reviewSwarmConfigFile = "${reviewCatalog}";
       };
-      systemd.services.pika-pi-central.environment.PIKA_LEASE_MS = "120000";
+      systemd.services.pika-pi-central.environment = {
+        PIKA_LEASE_MS = "120000";
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://127.0.0.1:18786/v1/traces";
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = "http/json";
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS = "authorization=Bearer%20fixture-trace-token";
+      };
       systemd.services.review-provider = {
         wantedBy = [ "multi-user.target" ];
         serviceConfig = {
@@ -231,7 +236,7 @@
         device.succeed("systemctl restart pika-pi-device.service")
         device.succeed(compare + 'test "$before" = "$after"')
 
-    with subtest("Move a Pi review session to another Device and recover a lost worker lease"):
+    with subtest("Resume a Pi review on another Device, wake on a worker result, and recover a lost lease"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
         private_marker = "pika-review-resume-private-"
         follow_up = "pika-pi-device-follow-up.service"
@@ -303,12 +308,21 @@
         assert replied["clarifications"] == clarifications, replied
         central.wait_until_succeeds("curl -fs http://127.0.0.1:18786/fixture/stalled")
 
-        def sibling_finished(_last):
+        def parallel_work_finished(_last):
             code, text = central.execute(status)
-            return code == 0 and json.loads(text)["stages"]["regression-coverage"]["state"] == "succeeded"
+            if code != 0:
+                return False
+            stages = json.loads(text)["stages"]
+            return (
+                stages.get("wake.r1", {}).get("state") == "succeeded"
+                and stages.get("second-look", {}).get("state") == "failed"
+            )
 
-        retry(sibling_finished, timeout_seconds=90)
-        active = json.loads(central.succeed(status))["stages"]["behavior"]
+        retry(parallel_work_finished, timeout_seconds=90)
+        running = json.loads(central.succeed(status))
+        assert running["phase"] == "reviewing", running
+        assert running["stages"]["regression-coverage"]["state"] == "succeeded", running
+        active = running["stages"]["behavior"]
         [original] = active["attempts"]
         old_key = original["key"]
         assert original["state"] == "leased" and old_key["generation"] == 1, original
@@ -354,19 +368,21 @@
 
         retry(workflow_finished, timeout_seconds=300)
         result = json.loads(central.succeed(status))
-        if result["phase"] != "completed":
+        if result["phase"] != "partial":
             log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
-        assert result["phase"] == "completed", result
+        assert result["phase"] == "partial", result
         assert private_marker not in json.dumps(result)
-        central.wait_until_succeeds("grep -q '\"phase\":\"completed\"' /run/pika-review-resume.log")
+        central.wait_until_succeeds("grep -q '\"phase\":\"partial\"' /run/pika-review-resume.log")
         after = [json.loads(line) for line in central.succeed("cat /run/pika-review-resume.log").splitlines()]
-        assert [event["phase"] for event in after] == ["planning", "reviewing", "synthesizing", "completed"], after
+        assert [event["phase"] for event in after] == ["planning", "reviewing", "synthesizing", "partial"], after
         cursors = [event["cursor"] for event in before + after]
         assert cursors == sorted(set(cursors)), cursors
         assert result["revision"] == revision and result["id"] == run, result
         assert result["question"] is None and result["clarifications"] == clarifications, result
         assert result["workflow"] == "release-check", result
-        assert result["stageOrder"] == ["plan", "plan.r1", "behavior", "regression-coverage", "second-look", "synthesis"], result
+        assert result["stageOrder"] == [
+            "plan", "plan.r1", "behavior", "regression-coverage", "second-look", "wake.r1", "synthesis",
+        ], result
         assert len(result["findings"]) == 2, result
         assert {(item["file"], item["line"], item["evidence"]) for item in result["findings"]} == {
             ("central/src/reviews.rs", 302, "let valid_patch = evidence::is_review_patch(&request.patch);"),
@@ -393,6 +409,16 @@
         [plan] = result["stages"]["plan.r1"]["attempts"][0]["output"]["actions"]
         briefs = {worker["slot"]: worker for worker in plan["workers"]}
         assert set(briefs) == {"behavior", "regression-coverage", "second-look"}, briefs
+        wait = plan["wait"]
+        assert wait["slot"] == "regression-coverage" and wait["afterCursor"] > 0, wait
+        wake = result["stages"]["wake.r1"]
+        [wake_attempt] = wake["attempts"]
+        assert wake_attempt["output"]["actions"] == [{"type": "continue"}], wake
+        wake_job = json.loads(central.succeed(request("/v1/jobs/" + wake["id"])))["job"]
+        wake_artifact = json.loads(base64.b64decode(wake_job["input"]["artifact"]["content_base64"]))
+        event = wake_artifact["event"]
+        assert wait["afterCursor"] < event["cursor"] == wake_artifact["waitCursor"], wake_artifact
+        assert event["kind"] == "child_result" and event["slot"] == "regression-coverage", event
         lead_sessions = set()
         worker_sessions = set()
         model_calls = 0
@@ -404,8 +430,14 @@
             else:
                 [attempt] = stage["attempts"]
             expected_device = "worker" if name == "plan" else "worker-follow-up"
-            assert attempt["state"] == "succeeded" and attempt["key"]["device"] == expected_device, attempt
+            assert attempt["key"]["device"] == expected_device, attempt
             output = attempt["output"]
+            if name == "second-look":
+                assert stage["state"] == attempt["state"] == "failed", stage
+                assert output["reason"] == "sandbox_command_failed", output
+                model_calls += 1
+                continue
+            assert attempt["state"] == "succeeded", attempt
             assert output["revision"] == revision and output["usage"]["source"] == "provider", output
             assert output["usage"]["modelCalls"] == (3 if name in briefs else 2), output["usage"]
             model_calls += output["usage"]["modelCalls"]
@@ -424,7 +456,7 @@
             else:
                 lead_sessions.add(output["sessionId"])
         assert len(lead_sessions) == 1, lead_sessions
-        assert len(worker_sessions) == 3 and lead_sessions.isdisjoint(worker_sessions), worker_sessions
+        assert len(worker_sessions) == 2 and lead_sessions.isdisjoint(worker_sessions), worker_sessions
         report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=" + run)))
         assert report["run"] == run and int(report["budget"]["reservedNanoUsd"]) > 0, report
         assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report
@@ -434,5 +466,54 @@
             "input": str(20 * model_calls), "output": str(7 * model_calls),
             "cacheRead": str(5 * model_calls), "cacheWrite": "0",
         }, usage
+
+        traces_url = "http://127.0.0.1:18786/fixture/traces"
+        central.wait_until_succeeds("curl -fs " + traces_url + " | grep -q '\"name\": \"pika.review\"'")
+        batches = json.loads(central.succeed("curl -fs " + traces_url))
+        spans = [
+            span
+            for batch in batches
+            for resource in batch["resourceSpans"]
+            for scope in resource["scopeSpans"]
+            for span in scope["spans"]
+            if span["traceId"] == result["traceId"]
+        ]
+        trace_body = json.dumps(spans)
+        for private in (
+            private_marker, answer, question["question"], "Review pika-pi patch admission.",
+            "central/src/reviews.rs", "let valid_patch", "Quote the added patch validation",
+            "fixture-review-token", "fixture-trace-token",
+        ):
+            assert private not in trace_body, private
+
+        def tag(span, key):
+            return next((item["value"]["stringValue"] for item in span["attributes"] if item["key"] == key), None)
+
+        def find_span(name, stage=None, outcome=None):
+            [match] = [
+                span for span in spans
+                if span["name"] == name
+                and (stage is None or tag(span, "pika.stage") == stage)
+                and (outcome is None or tag(span, "pika.outcome") == outcome)
+            ]
+            return match
+
+        root = find_span("pika.review", outcome="partial")
+        span_by_id = {span["spanId"]: span for span in spans}
+        assert len(span_by_id) == len(spans), spans
+        swarm = find_span("pika.swarm", "plan")
+        planned = span_by_id[swarm["parentSpanId"]]
+        assert span_by_id[planned["parentSpanId"]]["parentSpanId"] == root["spanId"]
+        failed = find_span("pika.device.attempt", "second-look", "failed")
+        assert failed["status"]["code"] == 2 and failed["parentSpanId"] == swarm["spanId"], failed
+        assert find_span("gen_ai.chat", "second-look")["parentSpanId"] == failed["spanId"]
+        sibling = find_span("pika.device.attempt", "behavior", "expired")
+        assert sibling["parentSpanId"] == swarm["spanId"], sibling
+        assert int(sibling["startTimeUnixNano"]) <= int(failed["startTimeUnixNano"]) < int(sibling["endTimeUnixNano"])
+        wake_span = find_span("pika.agent", "wake")
+        assert wake_span["spanId"] == wake_attempt["output"]["span"]["spanId"], wake_span
+        assert span_by_id[wake_span["parentSpanId"]]["parentSpanId"] == planned["spanId"]
+        synthesis_span = find_span("pika.device.attempt", "synthesis")
+        assert synthesis_span["parentSpanId"] == wake_span["spanId"], synthesis_span
   '';
 }

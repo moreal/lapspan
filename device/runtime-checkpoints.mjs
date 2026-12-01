@@ -10,6 +10,7 @@ const maxSaves = 64;
 const formatPattern = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const sha256Pattern = /^[0-9a-f]{64}$/;
 export const reviewSessionCapability = "review.session";
+export const reviewWaitCapability = "review.wait";
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);

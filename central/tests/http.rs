@@ -7881,34 +7881,20 @@ async fn device_claims_match_required_capabilities_within_the_job_profile() {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
-async fn review_sessions_resume_approved_lead_across_devices_without_public_transcript() {
+mod review_session_helpers {
+    use super::{Router, StatusCode, Value, call, json};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
 
-    const INITIAL: SessionDevice = SessionDevice {
-        id: "review-session-original",
-        token: DEVICE,
-    };
-    const NEXT: SessionDevice = SessionDevice {
-        id: "review-session-replacement",
-        token: REPLACEMENT,
-    };
-    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const LEAD_SESSION: &str = "10000000-0000-4000-8000-000000000001";
-    const ABANDONED_SESSION: &str = "10000000-0000-4000-8000-000000000002";
     const TIMESTAMP: &str = "2026-12-01T00:00:00.000Z";
-    const FIRST_MARKER: &str = "private transcript from the approved plan";
-    const NEXT_MARKER: &str = "private transcript from the resumed plan";
 
-    struct SessionDevice {
-        id: &'static str,
-        token: &'static str,
+    pub(super) struct SessionDevice {
+        pub(super) id: &'static str,
+        pub(super) token: &'static str,
     }
 
     impl SessionDevice {
-        async fn request(
+        pub(super) async fn request(
             &self,
             app: &Router,
             method: &str,
@@ -7928,11 +7914,11 @@ async fn review_sessions_resume_approved_lead_across_devices_without_public_tran
         }
     }
 
-    fn checkpoint(session: &str, messages: &[&str]) -> Value {
+    pub(super) fn checkpoint(session: &str, messages: &[&str]) -> Value {
         checkpoint_at(session, "/work", messages)
     }
 
-    fn checkpoint_at(session: &str, cwd: &str, messages: &[&str]) -> Value {
+    pub(super) fn checkpoint_at(session: &str, cwd: &str, messages: &[&str]) -> Value {
         let mut entries = vec![json!({"type":"session","version":3,"id":session,
             "timestamp":TIMESTAMP,"cwd":cwd})];
         let mut parent = Value::Null;
@@ -7949,25 +7935,50 @@ async fn review_sessions_resume_approved_lead_across_devices_without_public_tran
             "sha256":hex::encode(Sha256::digest(&bytes))})
     }
 
-    fn save(key: &Value, mut snapshot: Value) -> Value {
+    pub(super) fn save(key: &Value, mut snapshot: Value) -> Value {
         snapshot["key"] = key.clone();
         snapshot
     }
 
-    fn completion(assignment: &Value, session: &str, mut data: Value) -> Value {
+    pub(super) fn artifact_input(assignment: &Value) -> Value {
         let artifact = &assignment["job"]["input"]["artifact"];
-        let input: Value = serde_json::from_slice(
+        serde_json::from_slice(
             &STANDARD
                 .decode(artifact["content_base64"].as_str().unwrap())
                 .unwrap(),
         )
-        .unwrap();
-        data["revision"] = json!(REVISION);
+        .unwrap()
+    }
+
+    pub(super) fn completion(assignment: &Value, session: &str, mut data: Value) -> Value {
+        let artifact = &assignment["job"]["input"]["artifact"];
+        let input = artifact_input(assignment);
+        data["revision"] = input["revision"].clone();
         data["artifactSha256"] = artifact["sha256"].clone();
         data["sessionId"] = json!(session);
         data["span"] = json!({"spanId":"5555555555555555","traceId":input["traceId"]});
         json!({"key":assignment["key"],"result":{"state":"succeeded","output":data}})
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_sessions_resume_approved_lead_across_devices_without_public_transcript() {
+    use review_session_helpers::{SessionDevice, checkpoint, checkpoint_at, completion, save};
+
+    const INITIAL: SessionDevice = SessionDevice {
+        id: "review-session-original",
+        token: DEVICE,
+    };
+    const NEXT: SessionDevice = SessionDevice {
+        id: "review-session-replacement",
+        token: REPLACEMENT,
+    };
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LEAD_SESSION: &str = "10000000-0000-4000-8000-000000000001";
+    const ABANDONED_SESSION: &str = "10000000-0000-4000-8000-000000000002";
+    const FIRST_MARKER: &str = "private transcript from the approved plan";
+    const NEXT_MARKER: &str = "private transcript from the resumed plan";
 
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -8361,6 +8372,414 @@ resumeSession = true
         .await
         .unwrap();
     assert_eq!(retained, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_waits_resume_same_session_after_buffered_child_and_idle_deadline() {
+    use review_session_helpers::{SessionDevice, artifact_input, checkpoint, completion, save};
+
+    const INITIAL: SessionDevice = SessionDevice {
+        id: "wait-device-initial",
+        token: DEVICE,
+    };
+    const NEXT: SessionDevice = SessionDevice {
+        id: "wait-device-next",
+        token: REPLACEMENT,
+    };
+    const SESSION: &str = "20000000-0000-4000-8000-000000000001";
+    const HISTORY: [&str; 5] = [
+        "Plan the review",
+        "Read the behavior result",
+        "Read the regression result",
+        "Handle the deadline",
+        "Synthesize the findings",
+    ];
+    const PROJECT: &str = "wait-project";
+    const WORKFLOW: &str = "task-durable-wait";
+
+    const SWARM: &str = r#"
+[workflows.wait-review]
+coordinator = "orchestrator"
+workers = [{ slot = "behavior", agent = "correctness" }, { slot = "regression", agent = "tests" }]
+concurrency = 2
+aggregation = "review-findings"
+resumeSession = true
+durableWaits = true
+"#;
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(SWARM)
+        .unwrap();
+    let app = service.router();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{PROJECT}"),
+        ADMIN,
+        json!({"name":"Durable review waits"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for (device, grant) in [(INITIAL, GRANT), (NEXT, OTHER)] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/admin/devices/{}", device.id),
+            ADMIN,
+            json!({"enrollment_token":grant,"projects":[PROJECT],
+                "profiles":["orchestrator","correctness","tests"],"capacity":3}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &app,
+            "POST",
+            &format!("/v1/devices/{}/enroll", device.id),
+            grant,
+            json!({"credential":device.token}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let submit = async |app: &Router, request_id: &str| {
+        call(app, "POST", "/v1/tasks", ADMIN,
+            json!({"requestId":request_id,"project":PROJECT,"outcome":"Review the change.",
+                "criteria":["Check the proposed change."],"review":{"workflow":"wait-review",
+                "revision":"a".repeat(40),
+                "patch":"diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n"}}),
+            StatusCode::ACCEPTED).await
+    };
+    assert_eq!(submit(&app, "durable-wait").await["id"], WORKFLOW);
+    let lead = json!({"worker":"lead","profiles":["orchestrator"],"capacity":1,
+        "profile_capabilities":{"orchestrator":["review.session","review.wait"]}});
+    let claim_lead = async |app: &Router, device: SessionDevice, status| {
+        device
+            .request(app, "POST", "claim", lead.clone(), status)
+            .await
+    };
+    let load = async |app: &Router, device: &SessionDevice, assignment: &Value, status| {
+        device
+            .request(
+                app,
+                "POST",
+                "review-sessions",
+                json!({"key":assignment["key"]}),
+                status,
+            )
+            .await
+    };
+    let finish_lead =
+        async |app: &Router, device: &SessionDevice, assignment: &Value, turns: usize, action| {
+            device
+                .request(
+                    app,
+                    "PUT",
+                    "review-sessions",
+                    save(&assignment["key"], checkpoint(SESSION, &HISTORY[..turns])),
+                    StatusCode::NO_CONTENT,
+                )
+                .await;
+            device
+                .request(
+                    app,
+                    "POST",
+                    "complete",
+                    completion(assignment, SESSION, json!({"actions":[action]})),
+                    StatusCode::NO_CONTENT,
+                )
+                .await;
+        };
+    let claim_worker = async |app: &Router, profile: &str| {
+        INITIAL
+            .request(
+                app,
+                "POST",
+                "claim",
+                json!({"worker":profile,"profiles":[profile],"capacity":3}),
+                StatusCode::OK,
+            )
+            .await
+    };
+    let finish_worker = async |app: &Router, assignment: &Value, profile| {
+        INITIAL
+            .request(
+                app,
+                "POST",
+                "complete",
+                completion(
+                    assignment,
+                    profile,
+                    json!({"report":{"profile":profile,"evidence":[],"findings":[]}}),
+                ),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+    };
+
+    service.advance_reviews().await.unwrap();
+    INITIAL
+        .request(
+            &app,
+            "POST",
+            "claim",
+            json!({"worker":"lead","profiles":["orchestrator"],"capacity":1,
+        "profile_capabilities":{"orchestrator":["review.session"]}}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    let plan = claim_lead(&app, INITIAL, StatusCode::OK).await;
+    assert_eq!(
+        plan["job"]["required_capabilities"],
+        json!(["review.session", "review.wait"])
+    );
+    let plan_input = artifact_input(&plan);
+    let initial_cursor = plan_input["waitCursor"].as_u64().unwrap();
+    assert_eq!(
+        load(&app, &INITIAL, &plan, StatusCode::NO_CONTENT).await,
+        Value::Null
+    );
+    let wait_for_behavior = |cursor| {
+        json!({"type":"swarm","workflow":"wait-review","workers":[
+        review_brief("behavior","Review behavior."), review_brief("regression","Review regression coverage.")
+    ],"wait":{"afterCursor":cursor,"slot":"behavior"}})
+    };
+    finish_lead(&app, &INITIAL, &plan, 1, wait_for_behavior(initial_cursor)).await;
+    service.advance_reviews().await.unwrap();
+    let waiting = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{WORKFLOW}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        waiting["waitingOn"],
+        json!({"stage":"wake.r1","slot":"behavior","deadlineMs":null})
+    );
+    claim_lead(&app, NEXT, StatusCode::NO_CONTENT).await;
+
+    let behavior = claim_worker(&app, "correctness").await;
+    let regression = claim_worker(&app, "tests").await;
+    finish_worker(&app, &behavior, "correctness").await;
+    service.advance_reviews().await.unwrap();
+    let first = claim_lead(&app, NEXT, StatusCode::OK).await;
+    assert!(first["key"]["job"].as_str().unwrap().ends_with("wake.r1"));
+    let first_input = artifact_input(&first);
+    assert_eq!(first_input["phase"], "wake");
+    assert_eq!(first_input["event"]["kind"], "child_result");
+    assert_eq!(first_input["event"]["slot"], "behavior");
+    assert_eq!(first_input["event"]["state"], "succeeded");
+    assert_eq!(first_input["event"]["report"]["profile"], "correctness");
+    let first_cursor = first_input["event"]["cursor"].as_u64().unwrap();
+    assert_eq!(
+        first_input["completed"],
+        json!([{"slot":"behavior","state":"succeeded","cursor":first_cursor}])
+    );
+    assert_eq!(first_input["waitCursor"], first_cursor);
+    assert!(first_cursor > initial_cursor);
+    assert_eq!(
+        load(&app, &NEXT, &first, StatusCode::OK).await,
+        checkpoint(SESSION, &HISTORY[..1])
+    );
+
+    finish_worker(&app, &regression, "tests").await;
+    service.advance_reviews().await.unwrap();
+    let buffered_cursor: i64 = sqlx::query_scalar(
+        "SELECT cursor FROM pika_review_wake_events WHERE workflow_id=$1 AND source='child:regression'",
+    )
+    .bind(WORKFLOW)
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    claim_lead(&app, INITIAL, StatusCode::NO_CONTENT).await;
+    finish_lead(
+        &app,
+        &NEXT,
+        &first,
+        2,
+        json!({"type":"wait","afterCursor":first_cursor,"slot":"regression"}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    drop(app);
+    drop(service);
+
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    tokio::try_join!(service.advance_reviews(), service.advance_reviews()).unwrap();
+    let second = claim_lead(&app, INITIAL, StatusCode::OK).await;
+    assert!(second["key"]["job"].as_str().unwrap().ends_with("wake.r2"));
+    let second_input = artifact_input(&second);
+    assert_eq!(second_input["phase"], "wake");
+    assert_eq!(second_input["event"]["kind"], "child_result");
+    assert_eq!(second_input["event"]["slot"], "regression");
+    assert_eq!(second_input["event"]["state"], "succeeded");
+    assert_eq!(second_input["event"]["report"]["profile"], "tests");
+    assert_eq!(
+        second_input["completed"],
+        json!([
+            {"slot":"behavior","state":"succeeded","cursor":first_cursor},
+            {"slot":"regression","state":"succeeded","cursor":buffered_cursor},
+        ])
+    );
+    let second_cursor = second_input["event"]["cursor"].as_u64().unwrap();
+    assert_eq!(second_input["event"]["cursor"], buffered_cursor);
+    assert_eq!(second_input["waitCursor"], second_cursor);
+    assert!(second_cursor > first_cursor);
+    assert_eq!(
+        load(&app, &INITIAL, &second, StatusCode::OK).await,
+        checkpoint(SESSION, &HISTORY[..2])
+    );
+    finish_lead(
+        &app,
+        &INITIAL,
+        &second,
+        3,
+        json!({"type":"wait","afterCursor":second_cursor,"timeoutMs":86400000}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    claim_lead(&app, NEXT, StatusCode::NO_CONTENT).await;
+
+    let due = sqlx::query("UPDATE pika_review_waits SET due_at=clock_timestamp() WHERE workflow_id=$1 AND due_at IS NOT NULL")
+        .bind(WORKFLOW).execute(&database).await.unwrap();
+    assert_eq!(due.rows_affected(), 1);
+    service.advance_reviews().await.unwrap();
+    let deadline = claim_lead(&app, NEXT, StatusCode::OK).await;
+    assert!(
+        deadline["key"]["job"]
+            .as_str()
+            .unwrap()
+            .ends_with("wake.r3")
+    );
+    let deadline_input = artifact_input(&deadline);
+    assert_eq!(deadline_input["phase"], "wake");
+    assert_eq!(deadline_input["event"]["kind"], "deadline");
+    assert!(deadline_input["event"]["slot"].is_null());
+    assert!(deadline_input["event"]["cursor"].as_u64().unwrap() > second_cursor);
+    assert_eq!(
+        deadline_input["waitCursor"],
+        deadline_input["event"]["cursor"]
+    );
+    assert_eq!(
+        load(&app, &NEXT, &deadline, StatusCode::OK).await,
+        checkpoint(SESSION, &HISTORY[..3])
+    );
+    finish_lead(&app, &NEXT, &deadline, 4, json!({"type":"continue"})).await;
+    service.advance_reviews().await.unwrap();
+
+    let synthesis = claim_lead(&app, INITIAL, StatusCode::OK).await;
+    assert!(
+        synthesis["key"]["job"]
+            .as_str()
+            .unwrap()
+            .ends_with("synthesis")
+    );
+    assert_eq!(
+        load(&app, &INITIAL, &synthesis, StatusCode::OK).await,
+        checkpoint(SESSION, &HISTORY[..4])
+    );
+    finish_lead(
+        &app,
+        &INITIAL,
+        &synthesis,
+        5,
+        json!({"type":"finalize","findings":[]}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    claim_lead(&app, NEXT, StatusCode::NO_CONTENT).await;
+    let task = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{WORKFLOW}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(task["phase"], "completed");
+
+    for assignment in [&first, &second, &deadline] {
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pika_queue_events WHERE job_id=$1 AND kind='queued'",
+        )
+        .bind(assignment["key"]["job"].as_str().unwrap())
+        .fetch_one(&database)
+        .await
+        .unwrap();
+        assert_eq!(queued, 1);
+    }
+
+    let app = service.clone().with_review_swarm(SWARM).unwrap().router();
+    let task = submit(&app, "cancel-durable-wake").await;
+    let path = format!("/v1/tasks/{}", task["id"].as_str().unwrap());
+    service.advance_reviews().await.unwrap();
+    let plan = claim_lead(&app, INITIAL, StatusCode::OK).await;
+    let cursor = artifact_input(&plan)["waitCursor"].as_u64().unwrap();
+    let mut condition = wait_for_behavior(cursor);
+    condition["wait"]["timeoutMs"] = json!(86_400_000);
+    finish_lead(&app, &INITIAL, &plan, 1, condition).await;
+    service.advance_reviews().await.unwrap();
+    let behavior = claim_worker(&app, "correctness").await;
+    let expired = sqlx::query(
+        "UPDATE pika_review_waits SET due_at=clock_timestamp()-interval '1 second' WHERE workflow_id=$1",
+    )
+    .bind(task["id"].as_str().unwrap())
+    .execute(&database)
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+    finish_worker(&app, &behavior, "correctness").await;
+    service.advance_reviews().await.unwrap();
+    let wake = claim_lead(&app, NEXT, StatusCode::OK).await;
+    assert!(wake["key"]["job"].as_str().unwrap().ends_with("wake.r1"));
+    let wake_input = artifact_input(&wake);
+    assert_eq!(wake_input["event"]["kind"], "deadline");
+    let completed = wake_input["completed"].as_array().unwrap();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["slot"], "behavior");
+    assert_eq!(completed[0]["state"], "succeeded");
+    assert!(completed[0]["cursor"].as_u64().unwrap() < wake_input["waitCursor"].as_u64().unwrap());
+    call(
+        &app,
+        "POST",
+        &format!("{path}/cancel"),
+        ADMIN,
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    NEXT.request(
+        &app,
+        "POST",
+        "complete",
+        completion(&wake, SESSION, json!({"actions":[{"type":"continue"}]})),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    NEXT.request(
+        &app,
+        "POST",
+        "cleanup",
+        wake["key"].clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let task = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(task["phase"], "cancelled");
+    assert_eq!(task["stages"]["wake.r1"]["state"], "cancelled");
+    claim_lead(&app, NEXT, StatusCode::NO_CONTENT).await;
 }
 
 #[tokio::test]

@@ -79,23 +79,33 @@ test("runtime checkpoint profiles opt in without sharing the model broker pipe",
   assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "runtime.checkpoint"]);
 });
 
-test("review session profiles require the model broker and count toward the capability budget", async (context) => {
+test("review session and wait capabilities require the model broker and count toward the capability budget", async (context) => {
   const path = join(await temporary(context), "profiles.json");
   const argv = [defaultExecutable];
   for (const overrides of [
     { reviewSession: 1, modelBroker: true },
     { reviewSession: true },
     { reviewSession: true, modelBroker: true, runtimeCheckpoint: true },
+    { modelBroker: true, reviewWait: true },
+    { modelBroker: true, reviewSession: true, reviewWait: 1 },
   ]) {
     await writeFile(path, JSON.stringify({ orchestrator: { argv, ...overrides } }));
     await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: orchestrator/);
   }
-  const capabilities = Array.from({ length: 30 }, (_, index) => `toolchain.${index}`);
-  await writeFile(path, JSON.stringify({ orchestrator: { argv, modelBroker: true, reviewSession: true, capabilities } }));
+  const capabilities = Array.from({ length: 29 }, (_, index) => `toolchain.${index}`);
+  const legacy = { argv, modelBroker: true, reviewSession: true, capabilities };
+  await writeFile(path, JSON.stringify({ orchestrator: legacy }));
+  const legacyProfile = (await loadProfiles(path, "darwin")).get("orchestrator");
+  assert.deepEqual(profileCapabilities(legacyProfile, "darwin"),
+    ["sandbox.seatbelt", "model.broker", "review.session", ...capabilities]);
+  const current = { ...legacy, reviewWait: true };
+  await writeFile(path, JSON.stringify({ orchestrator: current }));
   await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile capabilities: orchestrator/);
-  await writeFile(path, JSON.stringify({ orchestrator: { argv, modelBroker: true, reviewSession: true } }));
+  capabilities.pop();
+  await writeFile(path, JSON.stringify({ orchestrator: current }));
   const profile = (await loadProfiles(path, "darwin")).get("orchestrator");
-  assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "model.broker", "review.session"]);
+  assert.deepEqual(profileCapabilities(profile, "darwin"),
+    ["sandbox.seatbelt", "model.broker", "review.session", "review.wait", ...capabilities]);
 });
 
 test("Device rejects profile commands that cannot be executed", async (context) => {
@@ -117,6 +127,7 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
   const review = { modelBroker: false, capabilities: ["toolchain.rust"] };
   const basic = { modelBroker: false };
   const resumable = { modelBroker: false, runtimeCheckpoint: true };
+  const session = { modelBroker: true, reviewSession: true };
   let profileName;
   let required;
   let shutdown;
@@ -129,7 +140,7 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
     confirmCleanup();
     return result;
   };
-  const profiles = { basic, review, resumable };
+  const profiles = { basic, review, resumable, session };
   const sandboxes = new Map(Object.entries(profiles).map(([name, profile]) =>
     [name, { profile, capabilities: profileCapabilities(profile, "linux"), execute }]));
   context.mock.method(globalThis, "fetch", (url, init) => {
@@ -146,6 +157,7 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
     ["basic", ["toolchain.rust"], false], ["basic", ["sandbox.bubblewrap", "sandbox.bubblewrap"], false],
     ["basic", null, false], ["basic", ["runtime.checkpoint"], false],
     ["resumable", undefined, true], ["resumable", ["runtime.checkpoint"], true, 1],
+    ["session", ["review.session", "review.wait"], false],
   ]) {
     profileName = name;
     required = capabilities;
@@ -166,10 +178,11 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
     }
     assert.deepEqual(cleanups, [key]);
     assert.deepEqual(calls[0], { route: "claim", body: {
-      worker, profiles: ["basic", "review", "resumable"], capacity: 1,
+      worker, profiles: ["basic", "review", "resumable", "session"], capacity: 1,
       profile_capabilities: {
         basic: ["sandbox.bubblewrap"], review: ["sandbox.bubblewrap", "toolchain.rust"],
         resumable: ["sandbox.bubblewrap", "runtime.checkpoint"],
+        session: ["sandbox.bubblewrap", "model.broker", "review.session"],
       },
     } });
   }

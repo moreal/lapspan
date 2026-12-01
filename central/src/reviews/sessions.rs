@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};
 
-use super::{CHILD_PREFIX, child_id, questions};
+use super::{CHILD_PREFIX, child_id, questions, waits};
 use crate::{ApiError, Central, Reply, check_lease, registry::DeviceAccess};
 
 pub(super) const CAPABILITY: &str = "review.session";
@@ -103,24 +103,28 @@ async fn workflow(
         .strip_prefix(CHILD_PREFIX)
         .and_then(|suffix| suffix.split_at_checked(64))
         .ok_or(ApiError::Unauthorized)?;
-    let (id, phase, round, source_job, generation) = sqlx::query_as::<_, (String, String, i16, Option<String>, Option<i32>)>(
-        "SELECT id, phase, plan_round, lead_session_job, lead_session_generation FROM pika_review_workflows
+    let (id, phase, round, wake_round, source_job, generation) = sqlx::query_as::<_, (String, String, i16, i16, Option<String>, Option<i32>)>(
+        "SELECT id, phase, plan_round, wake_round, lead_session_job, lead_session_generation FROM pika_review_workflows
          WHERE encode(sha256(id::bytea),'hex')=$1 AND request->>'project'=$2 AND swarm_schedule->'resumeSession'='true'::jsonb",
     ).bind(digest).bind(project).fetch_optional(db).await?.ok_or(ApiError::Unauthorized)?;
 
     let prior = match stage {
-        "synthesis" if phase == "synthesizing" => Some(round),
+        "synthesis" if phase == "synthesizing" && wake_round > 0 => Some(waits::stage(wake_round)),
+        "synthesis" if phase == "synthesizing" => Some(questions::plan_stage(round)),
+        _ if phase == "reviewing" && waits::round(stage) == Some(wake_round) => {
+            Some(if wake_round > 1 {
+                waits::stage(wake_round - 1)
+            } else {
+                questions::plan_stage(round)
+            })
+        }
         _ if phase == "planning" && questions::plan_round(stage) == Some(round) => {
-            round.checked_sub(1).filter(|&round| round >= 0)
+            (round > 0).then(|| questions::plan_stage(round - 1))
         }
         _ => return Err(ApiError::Conflict),
     };
     let source = source_job.zip(generation);
-    if source.as_ref().map(|(job, _)| job)
-        != prior
-            .map(|round| child_id(&id, &questions::plan_stage(round)))
-            .as_ref()
-    {
+    if source.as_ref().map(|(job, _)| job) != prior.map(|stage| child_id(&id, &stage)).as_ref() {
         return Err(ApiError::Conflict);
     }
     Ok(Workflow { id, source })

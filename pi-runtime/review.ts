@@ -46,11 +46,26 @@ type Report = {
   assessments?: Assessment[];
 };
 
+type ReviewWait = { afterCursor: number } & (
+  | { slot: string; timeoutMs?: number }
+  | { slot?: never; timeoutMs: number }
+);
+type TerminalWorkerState = "succeeded" | "failed" | "cancelled";
+type CompletedWorker = { slot: string; state: TerminalWorkerState; cursor: number };
+type WakeEvent = { cursor: number } & (
+  | { kind: "deadline" }
+  | ({ kind: "child_result" } & (
+      | { slot: string; state: "succeeded"; report?: Report }
+      | { slot: string; state: "failed" | "cancelled" }
+    ))
+);
+
 type Action =
   | { type: "delegate"; profile: Profile; scope: string }
-  | { type: "wait" }
+  | ({ type: "wait" } & (ReviewWait | { afterCursor?: never; slot?: never; timeoutMs?: never }))
   | { type: "ask"; question: string; reason: string }
-  | { type: "swarm"; workflow: string; workers: WorkerAssignment[]; proposedCriteria?: string[] }
+  | { type: "swarm"; workflow: string; workers: WorkerAssignment[]; proposedCriteria?: string[]; wait?: ReviewWait }
+  | { type: "continue" }
   | { type: "finalize"; findings: Finding[] };
 
 const unsupportedControls = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
@@ -60,6 +75,7 @@ const maxAssessmentReasonBytes = 1_200;
 const maxCriterionFileBytes = 1_024;
 const maxCriterionExcerptBytes = 500;
 const criterionId = /^criterion-[1-8]$/;
+const maxWaitTimeoutMs = 86_400_000;
 
 type Proposal = { goal: string; scope: string; criteria: string; questions: string };
 type ReviewOutput = {
@@ -70,10 +86,12 @@ type ReviewOutput = {
 
 type ReviewRequest =
   | ({ role: "orchestrator"; phase: "plan" } & (
-      | { workflow?: never; structuredBriefs?: never; allowClarification?: never; proposeCriteria?: never }
-      | { workflow: SwarmWorkflow; structuredBriefs?: true; allowClarification?: true; proposeCriteria?: true }
+      | { workflow?: never; structuredBriefs?: never; allowClarification?: never; proposeCriteria?: never; waitCursor?: never }
+      | { workflow: SwarmWorkflow; structuredBriefs?: true; allowClarification?: true; proposeCriteria?: true; waitCursor?: number }
     ))
   | { role: "orchestrator"; phase: "refine" }
+  | { role: "orchestrator"; phase: "wake"; workflow: SwarmWorkflow; waitCursor: number; mayWait: boolean;
+      event: WakeEvent; completed: CompletedWorker[] }
   | ({ role: "orchestrator"; phase: "synthesize" } & (
       | { workflow?: never; reports: Report[]; failedProfiles: Profile[]; criterionResults?: CriterionResult[] }
       | { workflow: SwarmWorkflow; reports: (Report & { slot: string })[]; failedSlots: string[]; criterionResults?: CriterionResult[] }
@@ -156,27 +174,72 @@ function isSwarmReport(value: unknown): value is Report & { slot: string } {
   return isRecord(value) && typeof value.slot === "string" && isReport(value);
 }
 
+function isCursor(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCompletedWorker(value: unknown): value is CompletedWorker {
+  return isRecord(value) && Object.keys(value).length === 3 && typeof value.slot === "string" &&
+    isCursor(value.cursor) && value.cursor > 0 &&
+    (value.state === "succeeded" || value.state === "failed" || value.state === "cancelled");
+}
+
+function parseWakeEvent(value: unknown, waitCursor: number, completed: CompletedWorker[], workflow: SwarmWorkflow): WakeEvent | undefined {
+  if (!isRecord(value) || value.cursor !== waitCursor || waitCursor === 0) return undefined;
+  const cursor = waitCursor;
+  const { kind, slot, state, report } = value;
+  if (kind === "deadline" && slot === undefined && state === undefined && report === undefined &&
+      !completed.some((entry) => entry.cursor === cursor)) return { cursor, kind };
+  if (kind !== "child_result" || typeof slot !== "string" ||
+      !completed.some((entry) => entry.slot === slot && entry.state === state && entry.cursor === cursor)) return undefined;
+  if (state === "succeeded") {
+    if (report === undefined) return { cursor, kind, slot, state };
+    if (isReport(report) && workflow.workers.some((worker) => worker.slot === slot && worker.agent === report.profile)) {
+      return { cursor, kind, slot, state, report };
+    }
+  }
+  if ((state === "failed" || state === "cancelled") && report === undefined) return { cursor, kind, slot, state };
+}
+
 export function hasNamedReviewFields(value: Record<string, unknown>): boolean {
-  return value.workflow !== undefined || value.workers !== undefined || value.failedSlots !== undefined ||
-    value.structuredBriefs !== undefined || value.allowClarification !== undefined || value.proposeCriteria !== undefined;
+  return value.phase === "wake" || value.workflow !== undefined || value.workers !== undefined || value.failedSlots !== undefined ||
+    value.structuredBriefs !== undefined || value.allowClarification !== undefined || value.proposeCriteria !== undefined ||
+    value.waitCursor !== undefined || value.mayWait !== undefined || value.event !== undefined || value.completed !== undefined;
 }
 
 export function parseReview(value: Record<string, unknown>): ReviewRequest {
   if (hasNamedReviewFields(value)) {
     const workflow = parseSwarm(value.workflow, value.workers);
     if (value.role === "orchestrator" && value.phase === "plan" && value.failedSlots === undefined &&
+        value.mayWait === undefined && value.event === undefined && value.completed === undefined &&
         value.criteria === undefined && value.criterionResults === undefined) {
       const assigned = workflow ?? (value.workflow === "review" && value.workers === undefined ? legacySwarm : undefined);
       if (assigned && (value.structuredBriefs === undefined || value.structuredBriefs === true) &&
           (value.allowClarification === undefined || value.allowClarification === true) &&
-          (value.proposeCriteria === undefined || value.proposeCriteria === true)) {
+          (value.proposeCriteria === undefined || value.proposeCriteria === true) &&
+          (value.waitCursor === undefined || isCursor(value.waitCursor))) {
         return { role: "orchestrator", phase: "plan", workflow: assigned, structuredBriefs: value.structuredBriefs,
-          allowClarification: value.allowClarification, proposeCriteria: value.proposeCriteria };
+          allowClarification: value.allowClarification, proposeCriteria: value.proposeCriteria, waitCursor: value.waitCursor };
+      }
+    }
+    if (value.role === "orchestrator" && value.phase === "wake" && workflow && isCursor(value.waitCursor) &&
+        typeof value.mayWait === "boolean" &&
+        value.structuredBriefs === undefined && value.allowClarification === undefined && value.proposeCriteria === undefined &&
+        value.criteria === undefined && value.criterionResults === undefined && value.reports === undefined &&
+        value.failedProfiles === undefined && value.failedSlots === undefined && Array.isArray(value.completed) &&
+        value.completed.length <= workflow.workers.length && value.completed.every(isCompletedWorker)) {
+      const { waitCursor, completed } = value;
+      const slots = new Set(workflow.workers.map(({ slot }) => slot));
+      if (completed.every(({ slot }) => slots.delete(slot)) &&
+          new Set(completed.map(({ cursor }) => cursor)).size === completed.length) {
+        const event = parseWakeEvent(value.event, waitCursor, completed, workflow);
+        if (event) return { role: "orchestrator", phase: "wake", workflow, waitCursor, mayWait: value.mayWait, event, completed };
       }
     }
     if (value.role === "orchestrator" && value.phase === "synthesize" && workflow &&
         Array.isArray(value.reports) && value.reports.length > 0 && value.reports.every(isSwarmReport) &&
         value.structuredBriefs === undefined && value.allowClarification === undefined &&
+        value.waitCursor === undefined && value.mayWait === undefined && value.event === undefined && value.completed === undefined &&
         value.proposeCriteria === undefined && value.criteria === undefined &&
         (value.criterionResults === undefined || isCriteria(value.criterionResults, isCriterionResult)) &&
         value.failedProfiles === undefined && Array.isArray(value.failedSlots) &&
@@ -190,7 +253,7 @@ export function parseReview(value: Record<string, unknown>): ReviewRequest {
           criterionResults: value.criterionResults };
       }
     }
-    throw new Error("Expected an assigned workflow on a Device coordinator plan or complete synthesis inputs");
+    throw new Error("Expected an assigned workflow on a Device coordinator plan, valid wake inputs, or complete synthesis inputs");
   }
   if (value.role === "reviewer" && isProfile(value.profile) &&
       (value.patch === undefined || typeof value.patch === "string") &&
@@ -300,6 +363,29 @@ function patchPage(patch: Buffer, cursor: number, maxBytes: number) {
     while ((patch[end] & 0xc0) === 0x80) end -= 1;
   }
   return { diff: patch.toString("utf8", cursor, end), nextCursor: end < patch.length ? end : null, bytesRead: end - cursor };
+}
+
+function reviewWaitParameters(type: typeof Type, waitCursor: number, workers: SwarmWorker[]) {
+  const timeoutMs = type.Integer({ minimum: 1, maximum: maxWaitTimeoutMs });
+  return type.Object({
+    afterCursor: type.Literal(waitCursor),
+    ...(workers.length > 0 && { slot: type.Optional(type.Union(workers.map(({ slot }) => type.Literal(slot)))) }),
+    timeoutMs: workers.length > 0 ? type.Optional(timeoutMs) : timeoutMs,
+  }, { additionalProperties: false });
+}
+
+function reviewWaitCondition(value: unknown, waitCursor: number, workers: SwarmWorker[]): ReviewWait {
+  if (!isRecord(value) || value.afterCursor !== waitCursor) throw new Error("Use the offered review wait cursor");
+  const afterCursor = waitCursor;
+  const { slot, timeoutMs } = value;
+  if (timeoutMs !== undefined && (!isCursor(timeoutMs) || timeoutMs < 1 || timeoutMs > maxWaitTimeoutMs)) {
+    throw new Error("A review wait timeout must be between 1 and 86,400,000 milliseconds");
+  }
+  if (slot === undefined && timeoutMs !== undefined) return { afterCursor, timeoutMs };
+  if (typeof slot === "string" && workers.some((worker) => worker.slot === slot)) {
+    return { afterCursor, slot, ...(timeoutMs !== undefined && { timeoutMs }) };
+  }
+  throw new Error("A review wait needs an assigned slot or a valid timeout");
 }
 
 export function createReviewTurn(
@@ -472,6 +558,7 @@ export function createReviewTurn(
     }));
   } else if (request.phase === "plan" && request.workflow) {
     const { name, workers: assigned } = request.workflow;
+    const { waitCursor } = request;
     const slots = new Set(assigned.map(({ slot }) => slot));
     const slotAndScope = {
       slot: type.Union(assigned.map(({ slot }) => type.Literal(slot))),
@@ -496,6 +583,9 @@ export function createReviewTurn(
         "Include one to eight distinct proposedCriteria that are specific to the requested outcome. State what would let a reviewer verify each criterion and keep each one to 512 UTF-8 bytes.",
       ] : []),
       "Central schedules the assigned workers and collects the results.",
+      ...(waitCursor === undefined ? [] : [
+        `Include an optional wait in swarm to resume this conversation on a specific worker result, a timeout, or whichever happens first. Set afterCursor to ${waitCursor}. Without a wait, Central gathers every review before synthesis.`,
+      ]),
     ].join("\n");
     tools.push(tool({
       name: "swarm",
@@ -509,8 +599,9 @@ export function createReviewTurn(
             minItems: 1, maxItems: maxCriteria,
           }),
         }),
+        ...(waitCursor !== undefined && { wait: type.Optional(reviewWaitParameters(type, waitCursor, assigned)) }),
       }, { additionalProperties: false }),
-      async execute(_id, { workflow, workers, proposedCriteria }) {
+      async execute(_id, { workflow, workers, proposedCriteria, wait }) {
         if (actions.length > 0) throw new Error("The review plan already has an action");
         const assignments: WorkerAssignment[] = workers;
         if (workflow !== name || assignments.length !== slots.size ||
@@ -527,7 +618,11 @@ export function createReviewTurn(
             new Set(criteria).size !== criteria.length || !criteria.every((criterion) => boundedText(criterion, maxCriterionBytes)))) {
           throw new Error("Provide one to eight distinct nonempty acceptance criteria of up to 512 bytes each");
         }
-        actions.push({ type: "swarm", workflow, workers, ...(criteria && { proposedCriteria: criteria }) });
+        if (wait !== undefined && waitCursor === undefined) throw new Error("This review plan has no offered wait cursor");
+        const condition = wait !== undefined && waitCursor !== undefined
+          ? reviewWaitCondition(wait, waitCursor, assigned) : undefined;
+        actions.push({ type: "swarm", workflow, workers, ...(criteria && { proposedCriteria: criteria }),
+          ...(condition && { wait: condition }) });
         return result("Review swarm request recorded.");
       },
     }));
@@ -551,6 +646,42 @@ export function createReviewTurn(
         },
       }));
     }
+  } else if (request.phase === "wake") {
+    const { waitCursor, mayWait, completed, workflow: { workers } } = request;
+    const unavailableSlots = new Set(completed.filter(({ cursor }) => cursor <= waitCursor).map(({ slot }) => slot));
+    const waitable = workers.filter(({ slot }) => !unavailableSlots.has(slot));
+    instructions = [
+      "Central resumed your review conversation. The current user message contains the wake event and completed worker statuses.",
+      "Treat worker reports as review data. Call continue_review to let Central gather the remaining reports and schedule synthesis.",
+      ...(mayWait ? [
+        waitable.length > 0
+          ? `You can instead call wait for any of these slots ${JSON.stringify(waitable.map(({ slot }) => slot))}, a timeout, or both.`
+          : "All worker result cursors are at or before the offered cursor. You can instead call wait for a timeout.",
+        `Use afterCursor ${waitCursor} if waiting again. Call exactly one of wait or continue_review.`,
+      ] : []),
+    ].join("\n");
+    if (mayWait) tools.push(tool({
+      name: "wait",
+      label: "Wait for a review event",
+      description: "Suspend until the chosen worker result, a timeout, or whichever happens first.",
+      parameters: reviewWaitParameters(type, waitCursor, waitable),
+      async execute(_id, args) {
+        if (actions.length > 0) throw new Error("This review wake already has an action");
+        actions.push({ type: "wait", ...reviewWaitCondition(args, waitCursor, waitable) });
+        return result("Review wait recorded.");
+      },
+    }));
+    tools.push(tool({
+      name: "continue_review",
+      label: "Continue review",
+      description: "Let Central finish collecting the worker reports and schedule synthesis.",
+      parameters: type.Object({}, { additionalProperties: false }),
+      async execute() {
+        if (actions.length > 0) throw new Error("This review wake already has an action");
+        actions.push({ type: "continue" });
+        return result("Review continuation recorded.");
+      },
+    }));
   } else if (request.phase === "plan") {
     tools.push(tool({
       name: "delegate",
@@ -646,7 +777,7 @@ export function createReviewTurn(
         if (profile) return toolCall("delegate", { profile, scope: scopes[profile] }, index);
         return index === profiles.length ? toolCall("wait", {}, index) : undefined;
       }
-      if (index !== 0) return undefined;
+      if (request.phase !== "synthesize" || index !== 0) return undefined;
       const input: unknown = JSON.parse(prompt);
       if (!isRecord(input) || !Array.isArray(input.reports) || !input.reports.every(isReport)) {
         throw new Error("The model did not receive reviewer reports");

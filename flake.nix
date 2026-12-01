@@ -95,6 +95,7 @@
                 runtimePackages = [ packages.${profile} ];
                 modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
                 reviewSession = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
+                reviewWait = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.reviewSession);
                 deviceTimings = true;
               });
             };

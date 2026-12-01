@@ -228,9 +228,17 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
     const { openTools, signal } = options;
     signal?.throwIfAborted();
     if (options.persistence && !openTools) throw new Error("Foreground sessions require sandboxed tools");
-    if (options.reviewSession && (openTools || options.persistence || !options.modelPipe || request.review?.role !== "orchestrator" ||
-        (request.review.phase !== "plan" && request.review.phase !== "synthesize"))) {
+    const lead = request.review?.role === "orchestrator" ? request.review : undefined;
+    const reviewPhase = lead?.phase;
+    if (options.reviewSession && (openTools || options.persistence || !options.modelPipe ||
+        (reviewPhase !== "plan" && reviewPhase !== "wake" && reviewPhase !== "synthesize"))) {
       throw new Error("Only a sandboxed Device review lead can restore a review session");
+    }
+    if (reviewPhase === "wake" && !options.reviewSession?.restored) {
+      throw new Error("A Device review wake requires a restored Pi conversation");
+    }
+    if (lead?.phase === "plan" && lead.waitCursor !== undefined && !options.reviewSession) {
+      throw new Error("A Device plan with a review wait requires Pi conversation persistence");
     }
     const pending = options.profile;
     const profile = pending && "resolve" in pending ? await pending.resolve() : pending;
@@ -764,17 +772,29 @@ async function runSessionTurn(
     const abort = () => { void session.abort().catch(() => {}); };
     try {
       signal?.throwIfAborted();
-      const prompt = review?.role === "orchestrator" && review.phase === "synthesize"
-        ? JSON.stringify({
+      let prompt = request.prompt;
+      if (review?.role === "orchestrator" && review.phase === "synthesize") {
+        prompt = JSON.stringify({
           prompt: request.prompt,
           reports: review.reports,
           criterionResults: review.criterionResults,
           ...(review.workflow
             ? { workflow: review.workflow.name, failedSlots: review.failedSlots }
             : { failedProfiles: review.failedProfiles }),
-        }) : review?.role === "reviewer" && review.criteria
-          ? JSON.stringify({ prompt: request.prompt, criteria: review.criteria })
-          : request.prompt;
+        });
+      } else if (review?.role === "orchestrator" && review.phase === "wake") {
+        prompt = JSON.stringify({
+          prompt: request.prompt,
+          workflow: review.workflow.name,
+          workers: review.workflow.workers,
+          waitCursor: review.waitCursor,
+          mayWait: review.mayWait,
+          event: review.event,
+          completed: review.completed,
+        });
+      } else if (review?.role === "reviewer" && review.criteria) {
+        prompt = JSON.stringify({ prompt: request.prompt, criteria: review.criteria });
+      }
       signal?.addEventListener("abort", abort, { once: true });
       await session.prompt(prompt, {
         expandPromptTemplates: false,

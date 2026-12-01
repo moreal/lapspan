@@ -456,6 +456,117 @@ test("a Device lead restores the same Pi conversation through clarification and 
   assert.doesNotMatch(JSON.stringify(synthesized), /exists only in the saved/);
 });
 
+test("a Device lead waits and continues in the same Pi conversation after child and deadline events", async () => {
+  let checkpoint: ReviewSessionSnapshot | null = null;
+  const saveReviewSession = async (snapshot: ReviewSessionSnapshot) => { checkpoint = snapshot; };
+  const workflow = "review";
+  const workers = [{ slot: "behavior", agent: "correctness" }, { slot: "coverage", agent: "tests" }];
+  const assignments = workers.map(({ slot }) => ({ slot, scope: "Inspect the assigned behavior and cite the changed line." }));
+  const marker = "The lead remembers its earlier review plan.";
+  const wait = { afterCursor: 0, slot: "behavior", timeoutMs: 60_000 };
+  const planned = await runDeviceReviewLead(JSON.stringify({ ...plan, workflow, workers, waitCursor: 0 }), undefined, {
+    ...reviewModel((messages, tools) => {
+      assert.deepEqual(tools.sort(), ["read", "swarm"]);
+      const attempted = messages.filter(({ role }) => role === "tool").length;
+      const conditions = [
+        { afterCursor: 0 },
+        { afterCursor: 1, slot: "behavior" },
+        { afterCursor: 0, slot: "unassigned" },
+        { afterCursor: 0, timeoutMs: 0 },
+        { afterCursor: 0, timeoutMs: 86_400_001 },
+        wait,
+      ];
+      if (attempted < conditions.length) {
+        return { name: "swarm", arguments: { workflow, workers: assignments, wait: conditions[attempted] } };
+      }
+    }, marker),
+    reviewSession: checkpoint, saveReviewSession,
+  });
+  assert.deepEqual(planned.actions, [{ type: "swarm", workflow, workers: assignments, wait }]);
+  assert.deepEqual(planned.toolCalls.map(({ ok }) => ok), [false, false, false, false, false, true]);
+  assert.equal(planned.usage.modelCalls, 7);
+
+  const completed = [
+    { slot: "behavior", state: "succeeded", cursor: 1 },
+    { slot: "coverage", state: "succeeded", cursor: 2 },
+  ];
+  const child = {
+    kind: "child_result", ...completed[0],
+    report: { profile: "correctness", evidence: [], findings: [] },
+  };
+  const wakeArtifact = { ...plan, phase: "wake", workflow, workers, completed, prompt: "Resume this review." };
+  const runWake = (event: object, waitCursor: number, actions: { name: string; arguments: object }[], mayWait = true) =>
+    runDeviceReviewLead(JSON.stringify({ ...wakeArtifact, event, waitCursor, mayWait }), undefined, {
+      ...reviewModel((messages, tools) => {
+        assert.ok(messages.some(({ role, content }) => role === "assistant" && content === marker));
+        assert.deepEqual(tools.sort(), ["continue_review", "read", ...(mayWait ? ["wait"] : [])]);
+        const lastUser = messages.findLastIndex(({ role }) => role === "user");
+        const user = messages[lastUser];
+        assert.ok(user?.role === "user");
+        assert.deepEqual(JSON.parse(user.content[0].text), {
+          prompt: wakeArtifact.prompt, workflow, workers, event, completed, waitCursor, mayWait,
+        });
+        return actions[messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length];
+      }),
+      reviewSession: checkpoint, saveReviewSession,
+    });
+
+  const waitingForBufferedWorker = await runWake(child, 1, [
+    { name: "wait", arguments: { afterCursor: 1, slot: "behavior" } },
+    { name: "wait", arguments: { afterCursor: 1, slot: "coverage" } },
+  ]);
+  assert.deepEqual(waitingForBufferedWorker.actions, [{ type: "wait", afterCursor: 1, slot: "coverage" }]);
+  assert.deepEqual(waitingForBufferedWorker.toolCalls.map(({ ok }) => ok), [false, true]);
+  assert.equal(waitingForBufferedWorker.sessionId, planned.sessionId);
+  assert.equal(waitingForBufferedWorker.usage.modelCalls, 3);
+
+  const waitingForDeadline = await runWake({ kind: "child_result", ...completed[1] }, 2, [
+    { name: "wait", arguments: { afterCursor: 2, slot: "coverage", timeoutMs: 250 } },
+    { name: "wait", arguments: { afterCursor: 2, timeoutMs: 250 } },
+  ]);
+  assert.deepEqual(waitingForDeadline.actions, [{ type: "wait", afterCursor: 2, timeoutMs: 250 }]);
+  assert.deepEqual(waitingForDeadline.toolCalls.map(({ ok }) => ok), [false, true]);
+  assert.equal(waitingForDeadline.sessionId, planned.sessionId);
+
+  const continued = await runWake({ cursor: 3, kind: "deadline" }, 3, [{ name: "continue_review", arguments: {} }], false);
+  assert.deepEqual(continued.actions, [{ type: "continue" }]);
+  assert.equal(continued.sessionId, planned.sessionId);
+  assert.equal(continued.usage.modelCalls, 2);
+  assert.doesNotMatch(JSON.stringify(continued), /remembers its earlier review plan/);
+});
+
+test("review waits are scoped to assigned Device turns with valid cursors and worker events", async () => {
+  const workers = [{ slot: "behavior", agent: "correctness" }, { slot: "coverage", agent: "tests" }];
+  const namedPlan = { ...plan, workflow: "review", workers };
+  assert.throws(() => parseRequest({ ...namedPlan, waitCursor: 0 }), /assigned Device review plan/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...namedPlan, waitCursor: 0 })), /requires Pi conversation persistence/);
+  assert.equal(parseRequest({ ...plan, workflow: "review", waitCursor: 0 }, { allowReviewSwarm: true }).review?.phase, "plan");
+  for (const waitCursor of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...namedPlan, waitCursor })), /coordinator plan/);
+  }
+  const event = { cursor: 1, kind: "child_result", slot: "behavior", state: "failed" };
+  const completed = [{ slot: "behavior", state: "failed", cursor: 1 }];
+  const wake = { ...namedPlan, phase: "wake", waitCursor: 1, mayWait: true, completed, event };
+  assert.throws(() => parseRequest(wake), /assigned Device review plan/);
+  for (const invalid of [
+    { waitCursor: 2 },
+    { mayWait: undefined },
+    { mayWait: "true" },
+    { completed: [] },
+    { completed: [...completed, ...completed] },
+    { completed: [...completed, { slot: "coverage", state: "failed", cursor: 1 }] },
+    { completed: [{ ...completed[0], cursor: 0 }] },
+    { completed: [{ ...completed[0], cursor: 2 }] },
+    { event: { ...event, slot: "other" } },
+    { event: { ...event, state: "succeeded" } },
+    { event: { ...event, kind: "deadline" } },
+    { event: { cursor: 1, kind: "deadline" } },
+  ]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...wake, ...invalid })), /valid wake inputs/);
+  }
+  await assert.rejects(runDeviceReviewLead(JSON.stringify(wake)), /requires a restored Pi conversation/);
+});
+
 test("the Device rejects malformed and mis-scoped review sessions before a model call", async () => {
   const provider = reviewModel(() => assert.fail("the checkpoint must be rejected before starting the model"));
   const saveReviewSession = async () => assert.fail("the rejected checkpoint must never be saved");

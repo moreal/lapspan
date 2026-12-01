@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{
     Request, Schedule, TraceParent, child_id, delegation_span, questions, review_stages,
-    valid_span, workflow_trace_id,
+    valid_span, waits, workflow_trace_id,
 };
 use crate::budget::ModelCall;
 use crate::telemetry::{Span, span_id};
@@ -13,6 +13,9 @@ fn review_stage<'a>(run: &str, job: &str, schedule: &'a Schedule) -> Option<(&'a
     let name = job.strip_prefix(&prefix)?;
     if questions::plan_round(name).is_some() {
         return Some(("plan", "orchestrator"));
+    }
+    if schedule.durable_waits && waits::round(name).is_some() {
+        return Some(("wake", "orchestrator"));
     }
     let stage = schedule.stages().find(|stage| *stage == name)?;
     let role = match stage {
@@ -55,9 +58,10 @@ pub(super) async fn review<Q: Queue>(
     created: i64,
     finished: i64,
     round: i16,
+    wake_round: i16,
 ) -> Result<Value, QueueError> {
     let mut stages = Vec::new();
-    for stage in review_stages(schedule, round) {
+    for stage in review_stages(schedule, round, wake_round) {
         if let Some(job) = queue.inspect(&child_id(&request.id, &stage)).await? {
             stages.push((stage, job));
         }
@@ -89,32 +93,39 @@ pub(super) async fn review<Q: Queue>(
         .find(|(stage, _)| *stage == plan_stage)
         .and_then(|(_, job)| request.output(job))
         .filter(|output| timing(&output["span"]).is_some());
+    let mut prior_wake = None;
     for (stage, job) in &stages {
         let stage = if questions::plan_round(stage).is_some() {
             "plan"
+        } else if waits::round(stage).is_some() {
+            "wake"
         } else {
             stage.as_str()
         };
-        let parent = planner
-            .filter(|_| !matches!(stage, "plan" | "synthesis"))
-            .and_then(|plan| delegation_span(plan, schedule.plan_protocol, stage))
-            .filter(|span| timing(span).is_some())
-            .and_then(|span| span["spanId"].as_str())
+        let parent = prior_wake
+            .filter(|_| matches!(stage, "wake" | "synthesis"))
+            .or_else(|| {
+                planner
+                    .filter(|_| !matches!(stage, "plan" | "synthesis" | "wake"))
+                    .and_then(|plan| delegation_span(plan, schedule.plan_protocol, stage))
+                    .filter(|span| timing(span).is_some())
+                    .and_then(|span| span["spanId"].as_str())
+            })
             .or_else(|| {
                 planner
                     .filter(|_| stage != "plan")
                     .and_then(|plan| plan["span"]["spanId"].as_str())
             })
             .unwrap_or(&root);
-        record_stage(
-            &mut spans,
-            &trace,
-            parent,
-            stage,
-            job,
-            request.output(job),
-            finished,
-        );
+        let output = request.output(job);
+        record_stage(&mut spans, &trace, parent, stage, job, output, finished);
+        if stage == "wake"
+            && let Some(span) = output
+                .map(|value| &value["span"])
+                .filter(|span| timing(span).is_some())
+        {
+            prior_wake = span["spanId"].as_str();
+        }
     }
     Ok(Value::Array(spans))
 }
@@ -365,7 +376,7 @@ fn record_pi(
         };
         let Some(
             name @ ("read" | "read_patch" | "read_source" | "review_patch" | "submit_review"
-            | "delegate" | "swarm" | "wait" | "finalize"),
+            | "delegate" | "swarm" | "wait" | "continue_review" | "finalize"),
         ) = tool["name"].as_str()
         else {
             continue;

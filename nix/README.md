@@ -37,6 +37,15 @@ Set `resumeSession = true` on a workflow to continue its Pi lead conversation
 across Device assignments. This workflow requires the `review.session` Device
 capability for lead jobs. The packaged `orchestrator` advertises it when the
 metered model broker is enabled.
+Set `durableWaits = true` alongside `resumeSession = true` to let the lead
+wait for reviewers or a deadline and resume on any compatible Device. These
+lead jobs also require `review.wait`, which the current packaged `orchestrator`
+advertises with the metered model broker enabled. For a custom profile whose
+runtime supports durable waits, set `reviewWait = true` and `reviewSession = true`
+on that profile.
+The lead can wait for a worker slot, a deadline, or whichever arrives first.
+The task detail exposes the active condition in `waitingOn`. After 16 wake
+rounds, the lead continues to synthesis when the remaining reviewers finish.
 
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.

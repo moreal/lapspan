@@ -153,7 +153,7 @@ test("Device rejects interrupted, invalid, or unauthorized checkpoint responses 
 });
 
 test("Device attaches the private review session transport only to leases requiring the capability", async (context) => {
-  const profile = { modelBroker: true, reviewSession: true };
+  const profile = { modelBroker: true, reviewSession: true, reviewWait: true };
   const capabilities = profileCapabilities(profile, "linux");
   const broker = { forLease: () => ({ descriptor }) };
   const result = { state: "succeeded", output: { sessionId } };
@@ -181,7 +181,7 @@ test("Device attaches the private review session transport only to leases requir
     if (route === "complete") shutdown.abort();
     return new Response(null, { status: 204 });
   });
-  for (required of [[], ["review.session"]]) {
+  for (required of [[], ["review.session"], ["review.session", "review.wait"]]) {
     shutdown = new AbortController();
     sent = [];
     const cleaned = [];
@@ -190,7 +190,7 @@ test("Device attaches the private review session transport only to leases requir
     assert.deepEqual(cleaned, [key]);
     assert.deepEqual(sent, [
       ["claim", "POST", { worker: key.worker, profiles: ["orchestrator"], capacity: 1,
-        profile_capabilities: { orchestrator: ["sandbox.bubblewrap", "model.broker", "review.session"] } }],
+        profile_capabilities: { orchestrator: ["sandbox.bubblewrap", "model.broker", "review.session", "review.wait"] } }],
       ...(required.length ? [["review-sessions", "POST", { key }], ["review-sessions", "PUT", { key, ...snapshot }]] : []),
       ["complete", "POST", { key, result }],
     ]);

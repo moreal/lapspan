@@ -41,18 +41,22 @@ question = {
 answer = "Prioritize a useful error for empty patches and unchanged inputs."
 initial_marker = "pika-review-resume-private-initial"
 follow_up_marker = "pika-review-resume-private-follow-up"
+wake_marker = "pika-review-resume-private-wake"
+failure_marker = "pika-review-resume-private-incomplete"
 stalled = Event()
 release_stall = Event()
 stall_lock = Lock()
+traces = []
+trace_lock = Lock()
 
 
 def next_call(payload):
     assert payload["model"] == "review-fixture" and payload["stream"] is True
-    tools = {tool["function"]["name"] for tool in payload["tools"]}
+    tools = {tool["function"]["name"]: tool["function"] for tool in payload["tools"]}
     messages = payload["messages"]
     user_index = max(index for index, message in enumerate(messages) if message["role"] == "user")
     user = text(messages[user_index])
-    assert initial_marker not in user and follow_up_marker not in user
+    assert all(marker not in user for marker in (initial_marker, follow_up_marker, wake_marker))
     history = [text(message) for message in messages[:user_index] if message["role"] == "assistant"]
     results = [text(message) for message in messages[user_index + 1:] if message["role"] == "tool"]
     step = len(results)
@@ -63,18 +67,26 @@ def next_call(payload):
             if step == 0:
                 return "ask", question
             return initial_marker
-        assert initial_marker in history and follow_up_marker not in history
+        assert initial_marker in history and follow_up_marker not in history and wake_marker not in history
         assert f'Question: {question["question"]}\nReason: {question["reason"]}\nAnswer: {answer}' in user
         if step == 0:
-            return "swarm", {"workflow": "release-check", "workers": briefs}
+            cursor = tools["swarm"]["parameters"]["properties"]["wait"]["properties"]["afterCursor"]["const"]
+            assert type(cursor) is int and cursor > 0
+            return "swarm", {
+                "workflow": "release-check", "workers": briefs,
+                "wait": {"afterCursor": cursor, "slot": "regression-coverage"},
+            }
         return follow_up_marker
     elif "read_patch" in tools:
-        assert initial_marker not in history and follow_up_marker not in history
+        assert all(marker not in history for marker in (initial_marker, follow_up_marker, wake_marker))
         review = json.loads(user)
         assert review["criteria"] == [criterion]
         prompt = review["prompt"]
         [brief] = [brief for brief in briefs if brief["scope"] in prompt]
         assert answer in prompt and all(brief[key] in prompt for key in ("evidence", "verification"))
+        if brief["slot"] == "second-look":
+            assert step == 0
+            return failure_marker
         assert step <= 2
         if step == 0:
             return "read_patch", {}
@@ -89,15 +101,29 @@ def next_call(payload):
             else:
                 assessment.update(status="unverified", reason="This slot did not establish how the scheduler rejects the input.")
             return "submit_review", {"findings": [finding], "assessments": [assessment]}
+    elif "continue_review" in tools:
+        assert "wait" in tools and step <= 1
+        assert initial_marker in history and follow_up_marker in history and wake_marker not in history
+        wake = json.loads(user)
+        event = wake["event"]
+        assert event["kind"] == "child_result" and event["cursor"] == wake["waitCursor"]
+        assert event["slot"] == "regression-coverage" and event["state"] == "succeeded"
+        assert event["report"]["profile"] == "tests" and event["report"]["findings"] == [regression]
+        assert {"slot": "regression-coverage", "state": "succeeded", "cursor": event["cursor"]} in wake["completed"]
+        assert all(result["slot"] != "behavior" for result in wake["completed"])
+        assert wake["workflow"] == "release-check" and answer in wake["prompt"]
+        if step == 0:
+            return "continue_review", {}
+        return wake_marker
     else:
         assert "finalize" in tools and step <= 1
-        assert initial_marker in history and follow_up_marker in history
+        assert all(marker in history for marker in (initial_marker, follow_up_marker, wake_marker))
         if step == 0:
             synthesis = json.loads(user)
-            assert synthesis["failedSlots"] == []
+            assert synthesis["failedSlots"] == ["second-look"]
             assert answer in synthesis["prompt"]
             findings = [finding for report in synthesis["reports"] for finding in report["findings"]]
-            assert findings.count(behavior) == 2 and findings.count(regression) == 1 and len(findings) == 3
+            assert findings == [behavior, regression]
             assert synthesis["criterionResults"] == [{
                 **criterion, "status": "passed", "reason": criterion_reason,
                 "evidence": [{"slot": "behavior", **criterion_citation}],
@@ -108,6 +134,14 @@ def next_call(payload):
 
 class ReviewProvider(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/fixture/traces":
+            with trace_lock:
+                body = json.dumps(traces).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != "/fixture/stalled" or not stalled.is_set():
             self.send_error(404)
             return
@@ -115,6 +149,16 @@ class ReviewProvider(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path == "/v1/traces":
+            if self.headers.get("Authorization") != "Bearer fixture-trace-token":
+                self.send_error(401)
+                return
+            batch = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            with trace_lock:
+                traces.append(batch)
+            self.send_response(200)
+            self.end_headers()
+            return
         if self.path == "/fixture/release":
             release_stall.set()
             self.send_response(204)
