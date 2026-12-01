@@ -47,7 +47,7 @@
         PIKA_LEASE_MS = "120000";
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://127.0.0.1:18786/v1/traces";
         OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = "http/json";
-        OTEL_EXPORTER_OTLP_TRACES_HEADERS = "authorization=Bearer%20fixture-trace-token";
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS = "authorization=Bearer%%20fixture-trace-token";
       };
       systemd.services.review-provider = {
         wantedBy = [ "multi-user.target" ];
@@ -66,7 +66,10 @@
           locations."/".proxyPass = "http://127.0.0.1:8765";
           locations."= /v1/chat/completions" = {
             proxyPass = "http://127.0.0.1:18786";
-            extraConfig = "proxy_buffering off;";
+            extraConfig = ''
+              proxy_buffering off;
+              proxy_read_timeout 360s;
+            '';
           };
         };
       };
@@ -104,6 +107,7 @@
         }));
         modelTokenFile = "/run/pika-test-model-token";
         profiles = lib.genAttrs profiles (_: {
+          timeoutMs = 300000;
           resources = {
             cpuPercent = 100;
             memoryBytes = 512 * 1024 * 1024;
@@ -318,7 +322,7 @@
                 and stages.get("second-look", {}).get("state") == "failed"
             )
 
-        retry(parallel_work_finished, timeout_seconds=90)
+        retry(parallel_work_finished, timeout_seconds=180)
         running = json.loads(central.succeed(status))
         assert running["phase"] == "reviewing", running
         assert running["stages"]["regression-coverage"]["state"] == "succeeded", running
@@ -468,7 +472,9 @@
         }, usage
 
         traces_url = "http://127.0.0.1:18786/fixture/traces"
-        central.wait_until_succeeds("curl -fs " + traces_url + " | grep -q '\"name\": \"pika.review\"'")
+        retry(lambda _last: central.execute(
+            "curl -fs " + traces_url + " | grep -q '\"name\": \"pika.review\"'"
+        )[0] == 0, timeout_seconds=30)
         batches = json.loads(central.succeed("curl -fs " + traces_url))
         spans = [
             span

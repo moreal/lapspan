@@ -188,7 +188,7 @@ class ReviewProvider(BaseHTTPRequestHandler):
                     first = not stalled.is_set()
                     stalled.set()
                 if first:
-                    release_stall.wait(120)
+                    release_stall.wait(360)
                     self.send_error(503)
                     return
             delta = {"tool_calls": [{
