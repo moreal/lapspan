@@ -70,7 +70,7 @@ def next_call(payload):
         if "swarm" in tools:
             if step == 0:
                 return "swarm", {"workflow": "snapshot-check", "workers": [
-                    {"slot": slot, "scope": "Inspect the retry limit.", "evidence": "Cite the constant definition.",
+                    {"slot": slot, "scope": f"Inspect the retry limit for {slot}.", "evidence": "Cite the constant definition.",
                      "verification": "Read the committed settings before submitting a finding."}
                     for slot in ("source-behavior", "source-tests")
                 ]}
@@ -83,7 +83,10 @@ def next_call(payload):
             if step == 1:
                 page = json.loads(results[0])
                 assert page["kind"] == "text" and snapshot_private in page["text"]
-                return "submit_review", {"findings": [snapshot_finding], "assessments": [{
+                finding = snapshot_finding if "source-behavior" in user else {
+                    **snapshot_finding, "severity": "info", "message": "The committed default disables retries.",
+                }
+                return "submit_review", {"findings": [finding], "assessments": [{
                     "criterionId": "criterion-1", "status": "passed", "reason": "The source defines a default limit.",
                     "evidence": {"file": snapshot_finding["file"], "line": 2, "excerpt": snapshot_finding["evidence"]},
                 }]}
@@ -92,10 +95,17 @@ def next_call(payload):
         assert "finalize" in tools
         if step == 0:
             result = json.loads(user)
-            assert result["failedSlots"] == [] and len(result["reports"]) == 2
-            assert all(report["findings"] == [snapshot_finding] for report in result["reports"])
+            assert result["groundedSynthesis"] is True and result["failedSlots"] == []
+            assert result["limitationsRequired"] == []
+            assert {entry["slot"]: (entry["index"], entry["finding"]["severity"]) for entry in result["synthesisEvidence"]} == {
+                "source-behavior": (0, "warning"), "source-tests": (0, "info"),
+            }
             assert snapshot_private not in user
-            return "finalize", {"findings": [snapshot_finding]}
+            return "finalize", {"evidenceGroups": [{
+                "canonical": {"slot": "source-behavior", "index": 0},
+                "evidence": [{"slot": slot, "index": 0} for slot in ("source-behavior", "source-tests")],
+                "disagreementReason": "The code shows the same default; the reviewers differ on its practical impact.",
+            }], "limitations": []}
         assert step == 1
         return "Snapshot review complete."
     if "plan_group" in tools:

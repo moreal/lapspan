@@ -34,6 +34,7 @@ export function profileCapabilities(profile, platform = process.platform) {
   if (profile.reviewWait) names.push(reviewWaitCapability);
   if (profile.reviewTranscript) names.push(reviewTranscriptCapability);
   if (profile.reviewSnapshotOnly) names.push("review.snapshot-only");
+  if (profile.reviewGroundedSynthesis) names.push("review.grounded-synthesis");
   for (const [limit, name] of Object.entries(resourceCapabilities)) {
     if (profile.resources?.[limit] !== undefined) names.push(name);
   }
@@ -64,11 +65,13 @@ export async function loadProfiles(path, platform = process.platform) {
   }
   const profiles = new Map();
   const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker",
-    "runtimeCheckpoint", "implementationGroupPlan", "reviewSession", "reviewWait", "reviewTranscript", "reviewSnapshotOnly", "deviceTimings", "resources", "capabilities"]);
+    "runtimeCheckpoint", "implementationGroupPlan", "reviewSession", "reviewWait", "reviewTranscript",
+    "reviewSnapshotOnly", "reviewGroundedSynthesis", "deviceTimings", "resources", "capabilities"]);
   for (const [name, value] of Object.entries(document)) {
     const { argv, timeoutMs = 120_000, runtimePathsFile, runtimeDirs = [], runtimeFiles = [],
       modelBroker = false, runtimeCheckpoint = false, implementationGroupPlan = false,
-      reviewSession = false, reviewWait = false, reviewTranscript = false, reviewSnapshotOnly = false, deviceTimings = false,
+      reviewSession = false, reviewWait = false, reviewTranscript = false, reviewSnapshotOnly = false,
+      reviewGroundedSynthesis = false, deviceTimings = false,
       resources, capabilities = [] } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
@@ -79,12 +82,16 @@ export async function loadProfiles(path, platform = process.platform) {
         typeof reviewWait !== "boolean" || (reviewWait && !reviewSession) ||
         typeof reviewTranscript !== "boolean" || (reviewTranscript && (!modelBroker || reviewSession)) ||
         typeof reviewSnapshotOnly !== "boolean" ||
+        typeof reviewGroundedSynthesis !== "boolean" ||
         typeof deviceTimings !== "boolean" || (modelBroker && runtimeCheckpoint)) {
       throw new Error(`Invalid Device profile: ${name}`);
     }
     if (Object.keys(value).some((key) => !supported.has(key))) throw new Error(`Unsupported sandbox setting: ${name}`);
     validateResources(resources, name, platform);
-    const profile = { modelBroker, runtimeCheckpoint, implementationGroupPlan, reviewSession, reviewWait, reviewTranscript, reviewSnapshotOnly, resources, capabilities };
+    const profile = {
+      modelBroker, runtimeCheckpoint, implementationGroupPlan, reviewSession, reviewWait,
+      reviewTranscript, reviewSnapshotOnly, reviewGroundedSynthesis, resources, capabilities,
+    };
     if (!validCapabilities(capabilities) || !capabilities.every(label => label.startsWith("toolchain.")) ||
         profileCapabilities(profile, platform).length > maxCapabilities) {
       throw new Error(`Invalid Device profile capabilities: ${name}`);
@@ -93,7 +100,7 @@ export async function loadProfiles(path, platform = process.platform) {
     const planning = implementationGroupPlan ? { implementationGroupPlan } : {};
     const persistence = { ...(runtimeCheckpoint && { runtimeCheckpoint }), ...(reviewSession && { reviewSession }),
       ...(reviewWait && { reviewWait }), ...(reviewTranscript && { reviewTranscript }),
-      ...(reviewSnapshotOnly && { reviewSnapshotOnly }) };
+      ...(reviewSnapshotOnly && { reviewSnapshotOnly }), ...(reviewGroundedSynthesis && { reviewGroundedSynthesis }) };
     if (!(await stat(argv[0])).isFile()) throw new Error(`Device profile executable must be a file: ${name}`);
     await access(argv[0], constants.X_OK);
     if (platform === "linux") {

@@ -71,6 +71,12 @@ pub(super) struct ResultEntry {
     evidence: Vec<Evidence>,
 }
 
+impl ResultEntry {
+    pub(super) fn unverified_id(&self) -> Option<&str> {
+        (self.status == Status::Unverified).then_some(self.criterion.id.as_str())
+    }
+}
+
 pub(super) fn settle(
     criteria: &[Criterion],
     assessments: &[(String, Value)],

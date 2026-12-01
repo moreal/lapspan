@@ -188,6 +188,13 @@ All stages require `review.snapshot-only`. Findings and criterion evidence
 cite text from the pinned commit by file and line. With a patch, evidence
 cites the diff's added or removed lines.
 
+Workflows with `groundedSynthesis = true` present a fixed list of accepted
+findings to the review lead. The lead groups findings that cite the same
+location and excerpt, selects a canonical finding from each group, and
+explains differences in severity. It also records a limitation for every
+failed slot and unverified criterion. The synthesis stage requires the
+`review.grounded-synthesis` capability.
+
 A source manifest contains `version` (1), `revision` (the full Git commit
 ID), and `files`. Each entry has a repository-relative UTF-8 `path` and a Git
 `mode`. Modes `100644`, `100755`, and `120000` carry `contentBase64` with

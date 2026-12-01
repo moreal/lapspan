@@ -24,6 +24,7 @@ mod evidence;
 mod questions;
 pub(super) mod sessions;
 mod swarm;
+mod synthesis;
 pub(super) mod tasks;
 mod trace;
 pub(super) mod transcript;
@@ -35,7 +36,6 @@ use swarm::{Catalog, PlanProtocol, REVIEW_WORKFLOW, Schedule};
 const PROFILES: [&str; 2] = ["correctness", "tests"];
 const ACTIVE: [&str; 4] = ["planning", "reviewing", "synthesizing", "cancelling"];
 const CLEANUP_GRACE_MS: i64 = 2_000;
-const SOURCE_ONLY_CAPABILITY: &str = "review.snapshot-only";
 pub const CHILD_PREFIX: &str = "review-workflow-";
 
 #[derive(Clone)]
@@ -160,12 +160,6 @@ struct CheckedReport<'a> {
 
 type ReportVerdicts = BTreeMap<String, ReportVerdict>;
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum SynthesisAction {
-    Finalize { findings: Vec<Finding> },
-}
-
 const PLAN_ERROR: &str = "Planner did not return two valid review assignments and a wait action";
 const SWARM_PLAN_ERROR: &str =
     "Planner did not request the assigned review workflow with a valid brief for every slot";
@@ -258,6 +252,10 @@ impl Reviews {
             (
                 30,
                 include_str!("../migrations/030_implementation_group_plans.sql"),
+            ),
+            (
+                31,
+                include_str!("../migrations/031_review_synthesis_summary.sql"),
             ),
         ] {
             let pending = sqlx::query(
@@ -368,6 +366,8 @@ impl Reviews {
             .patch
             .as_deref()
             .is_none_or(evidence::is_review_patch);
+        let valid_capabilities =
+            schedule.is_none_or(|schedule| schedule.fits_capabilities(request.patch.is_none()));
         let valid_criteria = !validate_review_criteria
             || (criteria::valid(request.authored_criteria())
                 && request.review_prompt().len() <= 8192);
@@ -379,7 +379,7 @@ impl Reviews {
         .bind(DbJson(request))
         .bind(request.upstream.as_ref().map(TraceParent::header))
         .bind(schedule.map(DbJson))
-        .bind(schedule.is_some() && valid_patch && valid_criteria)
+        .bind(schedule.is_some() && valid_patch && valid_criteria && valid_capabilities)
         .execute(&mut *db)
         .await
         .map_err(|error| {
@@ -413,6 +413,11 @@ impl Reviews {
                 None if !valid_criteria => {
                     return Err(ApiError::Invalid(
                         "review requires up to eight distinct criteria of at most 512 bytes each within the review instruction limit",
+                    ));
+                }
+                None if !valid_capabilities => {
+                    return Err(ApiError::Invalid(
+                        "source-only review exceeds the workflow's 32 capability limit",
                     ));
                 }
                 None => return Err(ApiError::ReviewSwarmForbidden),
@@ -513,9 +518,11 @@ impl Reviews {
                         partial,
                         findings,
                         criterion_results,
+                        synthesis_summary,
                     } => Transition {
                         findings: Some(findings),
                         criterion_results: Some(criterion_results),
+                        synthesis_summary,
                         ..Transition::at(if partial { "partial" } else { "completed" })
                     },
                 }
@@ -671,6 +678,7 @@ struct Transition<'a> {
     verdicts: Option<ReportVerdicts>,
     criteria: Option<Vec<criteria::Criterion>>,
     criterion_results: Option<Vec<criteria::ResultEntry>>,
+    synthesis_summary: Option<synthesis::Summary>,
 }
 
 impl<'a> Transition<'a> {
@@ -690,7 +698,8 @@ async fn save(
     sqlx::query_scalar(
         "UPDATE pika_review_workflows SET phase=$2, findings=$3, error=$4,
          report_verdicts=COALESCE($5, report_verdicts), effective_criteria=COALESCE($6,effective_criteria),
-         criterion_results=COALESCE($7,criterion_results), checked_at=clock_timestamp() WHERE id=$1
+         criterion_results=COALESCE($7,criterion_results), synthesis_summary=COALESCE($8,synthesis_summary),
+         checked_at=clock_timestamp() WHERE id=$1
          RETURNING (extract(epoch FROM checked_at) * 1000)::bigint",
     )
     .bind(id)
@@ -700,6 +709,7 @@ async fn save(
     .bind(change.verdicts.map(DbJson))
     .bind(change.criteria.map(DbJson))
     .bind(change.criterion_results.map(DbJson))
+    .bind(change.synthesis_summary.map(DbJson))
     .fetch_one(&mut **tx)
     .await
 }
@@ -717,6 +727,7 @@ enum Decision {
         partial: bool,
         findings: Vec<Finding>,
         criterion_results: Vec<criteria::ResultEntry>,
+        synthesis_summary: Option<synthesis::Summary>,
     },
 }
 
@@ -828,28 +839,11 @@ impl Request {
         if let Some(sha256) = source_snapshot {
             input["sourceSnapshotSha256"] = json!(sha256);
         }
-        let mut required_capabilities = schedule.required_capabilities.clone();
-        if self.patch.is_none()
-            && !required_capabilities
-                .iter()
-                .any(|capability| capability == SOURCE_ONLY_CAPABILITY)
-        {
-            required_capabilities.push(SOURCE_ONLY_CAPABILITY.into());
-        }
-        if schedule.resume_session && profile == "orchestrator" {
-            required_capabilities.push(sessions::CAPABILITY.into());
-        }
-        if schedule.durable_waits && profile == "orchestrator" {
-            required_capabilities.push(waits::CAPABILITY.into());
-        }
-        if schedule.record_worker_transcripts && PROFILES.contains(&profile) {
-            required_capabilities.push(transcript::CAPABILITY.into());
-        }
         Job {
             id: child_id(&self.id, stage),
             project: self.project.clone(),
             profile: profile.into(),
-            required_capabilities,
+            required_capabilities: schedule.job_capabilities(stage, profile, self.patch.is_none()),
             input,
             max_attempts: 3,
         }
@@ -1057,6 +1051,7 @@ impl Request {
                         schedule.agent(slot),
                         changed.as_ref(),
                         source.as_ref(),
+                        schedule.grounded_synthesis,
                     ) {
                         let report = json!({"profile":report["profile"],"evidence":report["evidence"],"findings":report["findings"]});
                         if report.to_string().len() <= MAX_REPORT_BYTES {
@@ -1106,6 +1101,7 @@ impl Request {
         let mut assessments = Vec::new();
         let mut failures = Vec::new();
         let mut verdicts = ReportVerdicts::new();
+        let mut ledger = synthesis::Ledger::default();
         for (slot, worker) in slots {
             if worker.state != JobState::Succeeded {
                 failures.push(slot);
@@ -1116,6 +1112,7 @@ impl Request {
                 schedule.agent(slot),
                 changed.as_ref(),
                 source.as_ref(),
+                schedule.grounded_synthesis,
             ) {
                 Ok(checked) => {
                     let mut report = checked.report.into_owned();
@@ -1127,6 +1124,9 @@ impl Request {
                     }
                     if schedule.uses_slots() {
                         report["slot"] = json!(slot);
+                    }
+                    if schedule.grounded_synthesis {
+                        ledger.record(slot, findings(&report).ok_or(ApiError::Storage)?);
                     }
                     reports.push(report);
                     verdicts.insert(slot.clone(), ReportVerdict::Accepted);
@@ -1152,6 +1152,9 @@ impl Request {
                 Decision::Failed(NO_VALID_REPORT)
             });
         }
+        let grounded = schedule
+            .grounded_synthesis
+            .then(|| ledger.grounded(&failures, &criterion_results));
         if phase == "reviewing" {
             let wake_span = self.wake_span(queue, wake_round).await?;
             let parent = wake_span.as_ref().unwrap_or(&plan["span"]["spanId"]);
@@ -1161,6 +1164,9 @@ impl Request {
             });
             if structured_criteria {
                 input["criterionResults"] = json!(criterion_results);
+            }
+            if let Some(grounded) = grounded {
+                grounded.add_input(&mut input);
             }
             if schedule.uses_slots() {
                 input["workflow"] = json!(schedule.name);
@@ -1188,31 +1194,24 @@ impl Request {
         let Some(output) = self.output(&synthesis) else {
             return Ok(Decision::Failed(SYNTHESIS_ERROR));
         };
-        let Ok(actions) = serde_json::from_value::<Vec<SynthesisAction>>(output["actions"].clone())
-        else {
+        let result = match grounded {
+            Some(grounded) => grounded
+                .settle(&output["actions"])
+                .map(|(findings, summary)| (findings, Some(summary))),
+            None => synthesis::legacy_findings(&output["actions"], &reports)
+                .map(|findings| (findings, None)),
+        };
+        let Some((findings, synthesis_summary)) = result else {
             return Ok(Decision::Failed(SYNTHESIS_ERROR));
         };
-        let [
-            SynthesisAction::Finalize {
-                findings: final_findings,
-            },
-        ] = actions.as_slice()
-        else {
-            return Ok(Decision::Failed(SYNTHESIS_ERROR));
-        };
-        let expected: std::collections::HashSet<_> =
-            reports.iter().filter_map(findings).flatten().collect();
-        let actual: std::collections::HashSet<_> = final_findings.iter().cloned().collect();
-        if actual != expected || actual.len() != final_findings.len() {
-            return Ok(Decision::Failed(SYNTHESIS_ERROR));
-        }
         if schedule.resume_session && !sessions::accept(db, &self.id, &synthesis, output).await? {
             return Ok(Decision::Failed(SESSION_ERROR));
         }
         Ok(Decision::Done {
             partial: !failures.is_empty(),
-            findings: final_findings.clone(),
+            findings,
             criterion_results,
+            synthesis_summary,
         })
     }
 
@@ -1297,6 +1296,7 @@ impl Request {
         profile: &str,
         changed: Option<&ChangedLines<'_>>,
         source: Option<&review_snapshots::SnapshotLines>,
+        grounded_synthesis: bool,
     ) -> Result<CheckedReport<'a>, ReportVerdict> {
         let report = self
             .output(worker)
@@ -1304,9 +1304,15 @@ impl Request {
             .filter(|report| report["profile"] == profile && report["evidence"].is_array())
             .ok_or(ReportVerdict::InvalidReport)?;
         let assessments = report.get("assessments");
-        if self.patch.is_none() {
+        if self.patch.is_none() || grounded_synthesis {
             let report = SourceReport::parse(report).ok_or(ReportVerdict::InvalidReport)?;
-            if !source.is_some_and(|source| report.supported_by(source)) {
+            if grounded_synthesis && report.findings.len() > synthesis::MAX_FINDINGS_PER_WORKER {
+                return Err(ReportVerdict::InvalidReport);
+            }
+            let lines = source
+                .map(|source| source as &dyn LineEvidence)
+                .or_else(|| changed.map(|changed| changed as &dyn LineEvidence));
+            if !lines.is_some_and(|lines| report.supported_by(lines)) {
                 return Err(ReportVerdict::UnsupportedCitation);
             }
             return Ok(CheckedReport {
@@ -1640,7 +1646,7 @@ pub(super) async fn workflows<Q: Queue + Clone>(
     Ok(Json(json!({"workflows":workflows})).into_response())
 }
 
-fn public_source_attempts(job: &JobSnapshot, verdict: Option<&ReportVerdict>) -> Vec<Attempt> {
+fn public_review_attempts(job: &JobSnapshot, verdict: Option<&ReportVerdict>) -> Vec<Attempt> {
     let accepted = matches!(verdict, Some(ReportVerdict::Accepted));
     job.attempts
         .iter()
@@ -1720,7 +1726,7 @@ async fn review_detail<Q: Queue>(
                 COALESCE(request->'task'->>'outcome', request->>'prompt'),
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
                 request->>'sourceSnapshotSha256', report_verdicts, plan_round, wake_round, history.details,
-                jsonb_build_object('sourceOnly', NOT (request ? 'patch'),
+                jsonb_build_object('sourceOnly', NOT (request ? 'patch'), 'synthesisSummary', synthesis_summary,
                     'authored', COALESCE(request->'task'->'criteria',request->'criteria','[]'::jsonb),
                     'effective', effective_criteria, 'results', criterion_results,
                     'waitingOn', (SELECT jsonb_build_object('stage', 'wake.r' || round, 'slot', slot,
@@ -1776,8 +1782,8 @@ async fn review_detail<Q: Queue>(
             let verdict = report_verdicts
                 .as_ref()
                 .and_then(|verdicts| verdicts.0.get(stage));
-            let attempts = if source_only {
-                json!(public_source_attempts(&job, verdict))
+            let attempts = if source_only || schedule.grounded_synthesis {
+                json!(public_review_attempts(&job, verdict))
             } else {
                 json!(job.attempts)
             };
@@ -1823,6 +1829,9 @@ async fn review_detail<Q: Queue>(
     }
     if source_only {
         result["sourceOnly"] = json!(true);
+    }
+    if !progress.0["synthesisSummary"].is_null() {
+        result["synthesisSummary"] = progress.0["synthesisSummary"].clone();
     }
     if task_view {
         tasks::add_fields(&mut result)?;

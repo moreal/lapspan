@@ -54,6 +54,10 @@ setting `reviewTranscript = true` on its model-broker profile.
 The packaged Pi review profiles support snapshot-only reviews. Set
 `reviewSnapshotOnly = true` on a compatible custom profile to advertise
 `review.snapshot-only`.
+Set `groundedSynthesis = true` on a workflow to group findings by reviewed
+evidence and report disagreements and verification limits. The packaged
+orchestrator advertises `review.grounded-synthesis`. A compatible custom
+orchestrator can enable it with `reviewGroundedSynthesis = true`.
 
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.

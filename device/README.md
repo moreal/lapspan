@@ -59,6 +59,8 @@ plain-text replies. Snapshot-only reviews retain the user's instructions.
 Tool activity remains in the review attempt metadata.
 Set `"reviewSnapshotOnly": true` on a compatible profile to advertise
 `review.snapshot-only`. The packaged Pi review profiles enable this capability.
+A compatible orchestrator can set `"reviewGroundedSynthesis": true` to
+advertise `review.grounded-synthesis`.
 
 Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
 additional runtime tools. In NixOS the array is

@@ -983,6 +983,104 @@ test("named Device synthesis combines reports by assigned slot and keeps partial
   }
 });
 
+test("grounded Device synthesis finalizes only offered references and required limitations", async () => {
+  const workers = [
+    { slot: "behavior", agent: "correctness" },
+    { slot: "coverage", agent: "tests" },
+    { slot: "second-look", agent: "correctness" },
+  ];
+  const finding = { file: "src/settings.rs", line: 2, evidence: "save();", message: "The result is ignored.", severity: "warning" };
+  const nextFinding = { ...finding, line: 4, evidence: "reopen();", message: "Reopening can fail." };
+  const disagreeingFinding = { ...finding, message: "A failed write appears to succeed.", severity: "error" };
+  const behavior = { slot: "behavior", index: 0 };
+  const second = { slot: "behavior", index: 1 };
+  const coverage = { slot: "coverage", index: 0 };
+  const synthesisEvidence = [
+    { ...behavior, finding }, { ...second, finding: nextFinding }, { ...coverage, finding: disagreeingFinding },
+  ];
+  const limitationsRequired = [
+    { kind: "failed_slot", id: "second-look" },
+    { kind: "unverified_criterion", id: "criterion-1" },
+  ];
+  const criterion = {
+    id: "criterion-1", criterion: "Verify a retry is performed.", status: "unverified", reason: "The accepted evidence is insufficient.",
+    evidence: [],
+  };
+  const rawReportEvidence = "This otherwise unused source line belongs to the raw report.";
+  const artifact = {
+    ...plan, phase: "synthesize", workflow: "release-check", workers, failedSlots: ["second-look"],
+    reports: [
+      { slot: "behavior", profile: "correctness", findings: [finding, nextFinding],
+        evidence: [{ file: "src/settings.rs", line: 1, evidence: rawReportEvidence }] },
+      { slot: "coverage", profile: "tests", findings: [disagreeingFinding], evidence: [] },
+    ],
+    criterionResults: [{ ...criterion, private: rawReportEvidence }],
+    groundedSynthesis: true, synthesisEvidence, limitationsRequired,
+  };
+  const shared = {
+    canonical: coverage, evidence: [coverage, behavior],
+    disagreementReason: "The effects are the same, but coverage found callers receive a false success.",
+  };
+  const separate = { canonical: second, evidence: [second] };
+  const limitations = limitationsRequired.map((entry) => ({ ...entry, reason: "No accepted conclusion was available." }));
+  const answer = { evidenceGroups: [shared, separate], limitations };
+  const attempts = [
+    { findings: [{ ...finding, message: rawReportEvidence }] },
+    { ...answer, evidenceGroups: [{ ...shared, canonical: { slot: "missing", index: 0 } }, separate] },
+    { ...answer, evidenceGroups: [{ ...shared, canonical: behavior, evidence: [coverage] }, separate] },
+    { ...answer, evidenceGroups: [{ ...shared, evidence: [coverage, behavior, second] }, separate] },
+    { ...answer, evidenceGroups: [{ ...shared, evidence: [coverage, behavior, behavior] }, separate] },
+    { ...answer, evidenceGroups: [{ canonical: coverage, evidence: [coverage, behavior] }, separate] },
+    { ...answer, evidenceGroups: [shared, { ...separate, disagreementReason: "A singleton cannot disagree." }] },
+    { ...answer, evidenceGroups: [shared] },
+    { ...answer, limitations: [limitations[0], limitations[0]] },
+    { ...answer, limitations: [limitations[0], { ...limitations[1], reason: "   " }] },
+    answer,
+    answer,
+  ];
+  const model = reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["finalize", "read"]);
+    const user = messages.find(({ role }) => role === "user");
+    assert.ok(user?.role === "user");
+    assert.deepEqual(JSON.parse(user.content[0].text), {
+      prompt: artifact.prompt, groundedSynthesis: true, synthesisEvidence, limitationsRequired,
+      criterionResults: [criterion], workflow: artifact.workflow, failedSlots: artifact.failedSlots,
+    });
+    const choice = attempts[messages.filter(({ role }) => role === "tool").length];
+    if (choice) return { name: "finalize", arguments: choice };
+  });
+  const reviewed = await runDeviceReviewLead(JSON.stringify(artifact), undefined, model);
+  assert.deepEqual(reviewed.actions, [{ type: "finalize", ...answer }]);
+  assert.deepEqual(reviewed.toolCalls.map(({ ok }) => ok), attempts.map((_, index) => index === attempts.length - 2));
+  assert.ok(reviewed.toolEvents.every(({ request, response }) => request === null && response === null));
+  assert.doesNotMatch(JSON.stringify(reviewed), /otherwise unused source line/);
+  const fixture = await runDeviceReviewLead(JSON.stringify(artifact));
+  assert.equal(fixture.toolCalls[0].ok, true);
+  assert.equal("findings" in fixture.actions[0], false);
+
+  assert.throws(() => parseRequest(artifact), /assigned Device review plan/);
+  for (const invalid of [
+    { groundedSynthesis: false },
+    { synthesisEvidence: undefined },
+    { synthesisEvidence: [synthesisEvidence[0], synthesisEvidence[1]] },
+    { synthesisEvidence: [synthesisEvidence[0], synthesisEvidence[1], { ...synthesisEvidence[2], finding }] },
+    { limitationsRequired: [limitationsRequired[0], limitationsRequired[0]] },
+  ]) {
+    await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...artifact, ...invalid })), /Central-verified evidence and limitations/);
+  }
+});
+
+test("grounded synthesis handles an empty evidence ledger and remains Device-scoped", async () => {
+  const artifact = {
+    ...plan, phase: "synthesize", groundedSynthesis: true, synthesisEvidence: [], limitationsRequired: [],
+    reports: ["correctness", "tests"].map((profile) => ({ profile, findings: [], evidence: [] })),
+  };
+  assert.throws(() => parseRequest(artifact), /assigned Device synthesis request/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...artifact, phase: "plan" })), /requires a Device synthesis request/);
+  const result = await runDeviceReviewLead(JSON.stringify(artifact));
+  assert.deepEqual(result.actions, [{ type: "finalize", evidenceGroups: [], limitations: [] }]);
+});
+
 test("the Device lead rejects source declarations and staged snapshots", async () => {
   await assert.rejects(runDeviceReviewLead(JSON.stringify(plan), undefined, undefined, "/input/source"),
     /unexpected source snapshot/);

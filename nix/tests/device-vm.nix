@@ -21,6 +21,7 @@
           concurrency = 2
           aggregation = "review-findings"
           recordWorkerTranscripts = true
+          groundedSynthesis = true
         '');
       executors = pkgs.writeText "pika-pi-test-executors.json" (builtins.toJSON {
         fixture = { executorId = "producer"; token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; };
@@ -630,6 +631,14 @@
         assert len(result["findings"]) == 1 and result["findings"][0]["line"] == 2, result
         assert result["findings"][0]["evidence"] == "DEFAULT_RETRY_LIMIT = 0", result
         assert result["criterionResults"][0]["status"] == "passed", result
+        assert result["synthesisSummary"] == {
+            "evidenceGroups": [{
+                "canonical": {"slot": "source-behavior", "index": 0},
+                "evidence": [{"slot": slot, "index": 0} for slot in ("source-behavior", "source-tests")],
+                "disagreementReason": "The code shows the same default; the reviewers differ on its practical impact.",
+            }],
+            "limitations": [],
+        }, result
         assert private_source not in json.dumps(result), result
         [source_attempt] = result["stages"]["source-behavior"]["attempts"]
         assert source_attempt["transcriptAvailable"] is True, source_attempt

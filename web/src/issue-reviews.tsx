@@ -74,6 +74,28 @@ interface Finding {
   severity: string;
 }
 
+interface ReviewFindingReference {
+  slot: string;
+  index: number;
+}
+
+interface ReviewEvidenceGroup {
+  canonical: ReviewFindingReference;
+  evidence: ReviewFindingReference[];
+  disagreementReason?: string;
+}
+
+interface ReviewLimitation {
+  kind: "failed_slot" | "unverified_criterion";
+  id: string;
+  reason: string;
+}
+
+interface ReviewSynthesisSummary {
+  evidenceGroups: ReviewEvidenceGroup[];
+  limitations: ReviewLimitation[];
+}
+
 interface ReviewAttempt {
   key: { job?: string; generation?: number; device: string; worker: string };
   state?: string;
@@ -107,6 +129,7 @@ export interface ReviewDetail extends ReviewSummary {
   waitingOn?: ReviewWait | null;
   sourceOnly?: boolean;
   sourceSnapshotSha256?: string | null;
+  synthesisSummary?: ReviewSynthesisSummary | null;
   stageOrder?: string[];
   stages: Record<string, ReviewStage>;
 }
@@ -180,6 +203,41 @@ function finding(value: unknown): boolean {
     typeof value.message === "string" && typeof value.severity === "string";
 }
 
+function isReviewFindingReference(value: unknown): value is ReviewFindingReference {
+  return record(value) && isReviewIdentifier(value.slot) && typeof value.index === "number" &&
+    Number.isSafeInteger(value.index) && value.index >= 0 && value.index < 20;
+}
+
+function sameReference(left: ReviewFindingReference, right: ReviewFindingReference) {
+  return left.slot === right.slot && left.index === right.index;
+}
+
+function isSynthesisReason(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && new TextEncoder().encode(value).length <= 1200;
+}
+
+function isReviewEvidenceGroup(value: unknown): value is ReviewEvidenceGroup {
+  if (!record(value) || !isReviewFindingReference(value.canonical) ||
+      !Array.isArray(value.evidence) || value.evidence.length === 0 || value.evidence.length > 320 ||
+      !value.evidence.every(isReviewFindingReference)) return false;
+  const canonical = value.canonical;
+  return value.evidence.some((ref) => sameReference(ref, canonical)) &&
+    (value.disagreementReason === undefined || isSynthesisReason(value.disagreementReason));
+}
+
+function isReviewLimitation(value: unknown): value is ReviewLimitation {
+  return record(value) && (value.kind === "failed_slot" || value.kind === "unverified_criterion") &&
+    isReviewIdentifier(value.id) && isSynthesisReason(value.reason);
+}
+
+function isReviewSynthesisSummary(value: unknown, findings: number): value is ReviewSynthesisSummary {
+  if (!record(value) || !Array.isArray(value.evidenceGroups) || value.evidenceGroups.length !== findings ||
+      value.evidenceGroups.length > 320 || !value.evidenceGroups.every(isReviewEvidenceGroup) ||
+      !Array.isArray(value.limitations) || value.limitations.length > 24 || !value.limitations.every(isReviewLimitation)) return false;
+  const refs = value.evidenceGroups.flatMap((group) => group.evidence);
+  return refs.length <= 320 && new Set(refs.map(({ slot, index }) => `${slot}:${index}`)).size === refs.length;
+}
+
 function isCriterionEvidence(value: unknown): value is CriterionEvidence {
   return record(value) && isReviewIdentifier(value.slot) && typeof value.file === "string" &&
     typeof value.line === "number" && Number.isSafeInteger(value.line) && value.line > 0 &&
@@ -202,6 +260,8 @@ export function detail(value: unknown): value is ReviewDetail {
     (value.sourceOnly === undefined || typeof value.sourceOnly === "boolean") &&
     (value.sourceSnapshotSha256 == null || (typeof value.sourceSnapshotSha256 === "string" &&
       /^[a-f0-9]{64}$/.test(value.sourceSnapshotSha256))) &&
+    (value.synthesisSummary == null || Array.isArray(value.findings) &&
+      isReviewSynthesisSummary(value.synthesisSummary, value.findings.length)) &&
     (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
     (value.waitingOn == null || (value.phase === "reviewing" && isReviewWait(value.waitingOn))) &&
     (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
@@ -511,6 +571,26 @@ function ReviewCriterionResults(props: { results: CriterionResult[] }) {
   </ol>;
 }
 
+function ReviewFindingSource(props: { reference: ReviewFindingReference }) {
+  return <><code>{props.reference.slot}</code> · Finding #{props.reference.index + 1}</>;
+}
+
+function ReviewFindingEvidence(props: { group: ReviewEvidenceGroup }) {
+  const related = () => props.group.evidence.filter((reference) => !sameReference(reference, props.group.canonical));
+  return <div class="review-finding-evidence">
+    <p><span class="muted">Primary reviewer finding</span>{" "}<ReviewFindingSource reference={props.group.canonical} /></p>
+    <Show when={related().length}>
+      <p class="muted">Related reviewer findings</p>
+      <ul aria-label="Related reviewer findings">
+        <For each={related()}>{(reference) => <li><ReviewFindingSource reference={reference} /></li>}</For>
+      </ul>
+    </Show>
+    <Show when={props.group.disagreementReason}>{(reason) =>
+      <p class="central-copy"><strong>Reviewer disagreement</strong>{" "}{reason()}</p>
+    }</Show>
+  </div>;
+}
+
 export function ReviewDetails(props: {
   review: ReviewDetail;
   busy: boolean;
@@ -599,13 +679,29 @@ export function ReviewDetails(props: {
           </ol>}>{(results) => <ReviewCriterionResults results={results()} />}</Show>
         </section>
       </Show>
+      <Show when={current().synthesisSummary?.limitations.length}>
+        <section aria-label="Review limitations">
+          <h4>Review limitations</h4>
+          <ul class="review-criteria">
+            <For each={current().synthesisSummary?.limitations}>{(limitation) => <li>
+              <strong>{limitation.kind === "failed_slot" ? "Unavailable reviewer" : "Unverified criterion"}</strong>{" "}
+              <code>{limitation.id}</code>
+              <p class="central-copy">{limitation.reason}</p>
+            </li>}</For>
+          </ul>
+        </section>
+      </Show>
       <Show when={current().findings}>{(findings) =>
         <section aria-label="Findings">
           <h4>Findings</h4>
           <Show when={findings().length} fallback={<p>No findings.</p>}>
             <ul>
-              <For each={findings()}>{(item) =>
-                <li><strong>{item.severity}</strong> <code>{item.file}:{item.line}</code><p>{item.message}</p></li>
+              <For each={findings()}>{(item, index) =>
+                <li><strong>{item.severity}</strong> <code>{item.file}:{item.line}</code><p>{item.message}</p>
+                  <Show when={current().synthesisSummary?.evidenceGroups[index()]}>{(group) =>
+                    <ReviewFindingEvidence group={group()} />
+                  }</Show>
+                </li>
               }</For>
             </ul>
           </Show>

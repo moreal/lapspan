@@ -144,10 +144,13 @@ test("snapshot-only review profiles advertise their capability only when enabled
   const argv = [defaultExecutable];
   await writeFile(path, JSON.stringify({
     correctness: { argv, reviewSnapshotOnly: true },
+    orchestrator: { argv, reviewSnapshotOnly: true, reviewGroundedSynthesis: true },
     tests: { argv },
   }));
   const profiles = await loadProfiles(path, "darwin");
   assert.deepEqual(profileCapabilities(profiles.get("correctness"), "darwin"), ["sandbox.seatbelt", "review.snapshot-only"]);
+  assert.deepEqual(profileCapabilities(profiles.get("orchestrator"), "darwin"),
+    ["sandbox.seatbelt", "review.snapshot-only", "review.grounded-synthesis"]);
   assert.deepEqual(profileCapabilities(profiles.get("tests"), "darwin"), ["sandbox.seatbelt"]);
   await writeFile(path, JSON.stringify({ correctness: { argv, reviewSnapshotOnly: "true" } }));
   await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: correctness/);

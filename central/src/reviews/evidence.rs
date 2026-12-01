@@ -47,7 +47,7 @@ pub(super) struct SourceReport<'a> {
     profile: &'a str,
     #[serde(borrow)]
     evidence: Vec<Citation<'a>>,
-    findings: Vec<Finding>,
+    pub(super) findings: Vec<Finding>,
 }
 
 impl<'a> SourceReport<'a> {

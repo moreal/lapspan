@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { ResourceLoader } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { DeviceGroupPlanTurn } from "./group-plan.ts";
-import { createReviewTurn, hasNamedReviewFields, isRecord, parseReview } from "./review.ts";
+import { createReviewTurn, hasGroundedSynthesisFields, hasNamedReviewFields, isRecord, parseReview } from "./review.ts";
 import { observeModelRequests, type ModelRequestRecord } from "./model-requests.ts";
 import { modelBudget, reconcileModelBudget } from "./model-budget.ts";
 import { decodeReviewSession, encodeReviewSession, type DeviceModelPipe, type ReviewSessionPersistence } from "./review-session.ts";
@@ -98,6 +98,9 @@ export function parseRequest(value: unknown, { allowReviewSwarm = false, allowSo
   }
   if (hasNamedReviewFields(value) && (!allowReviewSwarm || value.command !== "review")) {
     throw new Error("A named review workflow requires an assigned Device review plan");
+  }
+  if (hasGroundedSynthesisFields(value) && (!allowReviewSwarm || value.command !== "review")) {
+    throw new Error("Grounded evidence requires an assigned Device synthesis request");
   }
   if (value.sourceOnly !== undefined && (!allowSourceReview || value.command !== "review")) {
     throw new Error("A snapshot-only review requires an assigned Device review");
@@ -475,6 +478,7 @@ async function runSessionTurn(
   const { sdk, piAi, events, Type, sdkEntry } = pi;
   const { skillName, tools, reviewTools } = await readRole(request.role);
   const review = request.review;
+  const groundedSynthesis = review?.role === "orchestrator" && review.phase === "synthesize" && review.groundedSynthesis;
   const groupPlan = options.deviceGroupPlan;
   const sourceSnapshot = options.sourceSnapshot;
   const pipe = options.modelPipe;
@@ -762,7 +766,8 @@ async function runSessionTurn(
       if (event.type === "tool_execution_start") {
         const parent = event.parentToolCallId ? pendingTools.get(event.parentToolCallId) : undefined;
         pendingTools.set(event.toolCallId, {
-          request: groupPlan || sourceSnapshot || event.toolName === "ask" ? null : capturePayload(event.args),
+          request: groupPlan || sourceSnapshot || event.toolName === "ask" || (groundedSynthesis && event.toolName === "finalize")
+            ? null : capturePayload(event.args),
           timing: startSpan(turnSpan.span.traceId, parent?.timing.span.spanId ?? turnSpan.span.spanId),
         });
       } else if (event.type === "tool_execution_end") {
@@ -771,7 +776,8 @@ async function runSessionTurn(
         if (pending) {
           const span = pending.timing.finish();
           telemetry?.recordTool(span, event.toolName, !event.isError);
-          let response = groupPlan || event.toolName === "ask" || (sourceSnapshot && event.isError) ? null : event.result;
+          let response = groupPlan || event.toolName === "ask" || (sourceSnapshot && event.isError) ||
+            (groundedSynthesis && event.toolName === "finalize") ? null : event.result;
           if (event.toolName === "read_source" || (event.toolName === "read_patch" && !event.isError)) {
             response = !event.isError && isRecord(event.result) ? { details: event.result.details } : null;
           }
@@ -821,8 +827,15 @@ async function runSessionTurn(
       if (review?.role === "orchestrator" && review.phase === "synthesize") {
         prompt = JSON.stringify({
           prompt: request.prompt,
-          reports: review.reports,
-          criterionResults: review.criterionResults,
+          ...(review.groundedSynthesis ? {
+            groundedSynthesis: true,
+            synthesisEvidence: review.synthesisEvidence,
+            limitationsRequired: review.limitationsRequired,
+            criterionResults: review.criterionResults?.map(({ id, criterion, status, reason, evidence }) => ({
+              id, criterion, status, reason,
+              evidence: evidence.map(({ file, line, excerpt, slot }) => ({ file, line, excerpt, slot })),
+            })),
+          } : { reports: review.reports, criterionResults: review.criterionResults }),
           ...(review.workflow
             ? { workflow: review.workflow.name, failedSlots: review.failedSlots }
             : { failedProfiles: review.failedProfiles }),

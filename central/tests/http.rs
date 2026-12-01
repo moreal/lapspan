@@ -5135,6 +5135,299 @@ aggregation = "review-findings"
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn grounded_synthesis_preserves_evidence_and_keeps_existing_reviews_compatible() {
+    use review_session_helpers::{SessionDevice, artifact_input, completion};
+
+    const PROJECT: &str = "grounded-synthesis-project";
+    const WORKFLOW: &str = "grounded";
+    const CAPABILITY: &str = "review.grounded-synthesis";
+    const REVIEWER: SessionDevice = SessionDevice {
+        id: "grounded-synthesis-device",
+        token: DEVICE,
+    };
+    const SWARM: &str = r#"
+[workflows.grounded]
+coordinator = "orchestrator"
+workers = [{ slot = "api", agent = "correctness" }, { slot = "coverage", agent = "tests" }, { slot = "unavailable", agent = "correctness" }]
+concurrency = 3
+aggregation = "review-findings"
+"#;
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let open = async |grounded: bool| {
+        let config = if grounded {
+            format!("{SWARM}\ngroundedSynthesis = true")
+        } else {
+            SWARM.to_owned()
+        };
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_review_swarm(&config)
+            .unwrap()
+    };
+    let service = open(false).await;
+    let app = service.router();
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{PROJECT}"),
+        ADMIN,
+        json!({"name":"Grounded synthesis"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/admin/devices/{}", REVIEWER.id),
+        ADMIN,
+        json!({"enrollment_token":GRANT,"projects":[PROJECT],
+               "profiles":["orchestrator","correctness","tests"],"capacity":3}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/devices/{}/enroll", REVIEWER.id),
+        GRANT,
+        json!({"credential":REVIEWER.token}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let submit = async |app: &Router, request_id: &str| {
+        call(
+            app, "POST", "/v1/tasks", ADMIN,
+            json!({
+                "requestId":request_id,"project":PROJECT,"outcome":"Review the configured limit.",
+                "criteria":["The fallback is explicit.","Existing clients use the new setting."],
+                "review":{"workflow":WORKFLOW,"revision":"d".repeat(40),
+                    "patch":"diff --git a/limits.txt b/limits.txt\n--- a/limits.txt\n+++ b/limits.txt\n@@ -1,2 +1,2 @@\n-limit = 100\n-retry = 0\n+limit = 42\n+retry = 3\n"}
+            }),
+            StatusCode::ACCEPTED,
+        ).await;
+    };
+    let claim = async |app: &Router,
+                       (worker, profile): (&str, &str),
+                       capabilities: &[&str],
+                       status| {
+        REVIEWER.request(
+            app, "POST", "claim",
+            json!({"worker":worker,"profiles":[profile],"capacity":3,"profile_capabilities":{profile:capabilities}}),
+            status,
+        ).await
+    };
+    let finish = async |app: &Router, assignment: &Value, result: Value| {
+        REVIEWER
+            .request(
+                app,
+                "POST",
+                "complete",
+                completion(assignment, "grounded-fixture", result),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+    };
+    let read = async |app: &Router, request_id: &str| {
+        call(
+            app,
+            "GET",
+            &format!("/v1/tasks/task-{request_id}"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let warning = json!({"file":"limits.txt","line":1,"evidence":"limit = 42","severity":"warning",
+                         "message":"Check whether 42 preserves the default."});
+    let error = json!({"file":"limits.txt","line":1,"evidence":"limit = 42","severity":"error",
+                       "message":"This default excludes previously allowed input."});
+    let retry = json!({"file":"limits.txt","line":2,"evidence":"retry = 3","severity":"info",
+                       "message":"Retries now occur automatically."});
+    submit(&app, "synthesis-legacy").await;
+    service.advance_reviews().await.unwrap();
+    drop(app);
+    drop(service);
+    let service = open(true).await;
+    let app = service.router();
+
+    let to_synthesis = async |grounded: bool| {
+        service.advance_reviews().await.unwrap();
+        let plan = claim(&app, ("lead", "orchestrator"), &[], StatusCode::OK).await;
+        finish(
+            &app,
+            &plan,
+            json!({"actions":[{"type":"swarm","workflow":WORKFLOW,"workers":[
+                review_brief("api","Verify the API behavior."),
+                review_brief("coverage","Check the boundary coverage."),
+                review_brief("unavailable","Check deployed configuration."),
+            ]}]}),
+        )
+        .await;
+        service.advance_reviews().await.unwrap();
+
+        let first = claim(&app, ("api-reviewer", "correctness"), &[], StatusCode::OK).await;
+        let second = claim(&app, ("other-reviewer", "correctness"), &[], StatusCode::OK).await;
+        let (api, unavailable) = if first["key"]["job"].as_str().unwrap().ends_with("api") {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert!(api["key"]["job"].as_str().unwrap().ends_with("api"));
+        assert!(
+            unavailable["key"]["job"]
+                .as_str()
+                .unwrap()
+                .ends_with("unavailable")
+        );
+        let coverage = claim(&app, ("coverage-reviewer", "tests"), &[], StatusCode::OK).await;
+        finish(&app, &api, json!({"report":{
+            "profile":"correctness","evidence":[],"findings":[warning,retry],
+            "assessments":[{"criterionId":"criterion-1","status":"passed","reason":"The fallback is configured.",
+                "evidence":{"file":"limits.txt","line":1,"excerpt":"limit = 42"}}],
+        }})).await;
+        finish(
+            &app,
+            &coverage,
+            json!({"report":{"profile":"tests","evidence":[],"findings":[error]}}),
+        )
+        .await;
+        REVIEWER.request(
+            &app, "POST", "complete",
+            json!({"key":unavailable["key"],"result":{"state":"failed","output":{"reason":"sandbox_command_failed"}}}),
+            StatusCode::NO_CONTENT,
+        ).await;
+        service.advance_reviews().await.unwrap();
+        if grounded {
+            claim(&app, ("lead", "orchestrator"), &[], StatusCode::NO_CONTENT).await;
+            claim(
+                &app,
+                ("lead", "orchestrator"),
+                &[CAPABILITY],
+                StatusCode::OK,
+            )
+            .await
+        } else {
+            claim(&app, ("lead", "orchestrator"), &[], StatusCode::OK).await
+        }
+    };
+
+    let legacy = to_synthesis(false).await;
+    assert!(artifact_input(&legacy).get("groundedSynthesis").is_none());
+    finish(
+        &app,
+        &legacy,
+        json!({"actions":[{"type":"finalize","findings":[warning,retry,error]}]}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let result = read(&app, "synthesis-legacy").await;
+    assert_eq!(result["phase"], "partial");
+    assert_eq!(result["findings"], json!([warning, retry, error]));
+    assert!(result["synthesisSummary"].is_null());
+
+    let api = json!({"slot":"api","index":0});
+    let different_anchor = json!({"slot":"api","index":1});
+    let coverage = json!({"slot":"coverage","index":0});
+    let disagreement = "The API reviewer treated the limit change as a warning, while the coverage reviewer reproduced a rejected input.";
+    let action = json!({
+        "type":"finalize",
+        "evidenceGroups":[
+            {"canonical":coverage,"evidence":[api,coverage],"disagreementReason":disagreement},
+            {"canonical":different_anchor,"evidence":[different_anchor]},
+        ],
+        "limitations":[
+            {"kind":"failed_slot","id":"unavailable","reason":"The deployed configuration could not be examined."},
+            {"kind":"unverified_criterion","id":"criterion-2","reason":"No existing client was exercised."},
+        ],
+    });
+
+    submit(&app, "synthesis-grounded").await;
+    let grounded = to_synthesis(true).await;
+    let input = artifact_input(&grounded);
+    assert_eq!(input["groundedSynthesis"], true);
+    assert_eq!(
+        input["synthesisEvidence"],
+        json!([
+            {"slot":"api","index":0,"finding":warning},
+            {"slot":"api","index":1,"finding":retry},
+            {"slot":"coverage","index":0,"finding":error},
+        ])
+    );
+    assert_eq!(
+        input["limitationsRequired"],
+        json!([
+            {"kind":"failed_slot","id":"unavailable"},
+            {"kind":"unverified_criterion","id":"criterion-2"},
+        ])
+    );
+    finish(&app, &grounded, json!({"actions":[action]})).await;
+    service.advance_reviews().await.unwrap();
+    let result = read(&app, "synthesis-grounded").await;
+    assert_eq!(result["phase"], "partial");
+    assert_eq!(result["findings"], json!([error, retry]));
+    let summary = &result["synthesisSummary"];
+    assert_eq!(summary["evidenceGroups"], action["evidenceGroups"]);
+    assert_eq!(summary["limitations"], action["limitations"]);
+    assert_eq!(result["criterionResults"][0]["status"], "passed");
+    assert_eq!(result["criterionResults"][1]["status"], "unverified");
+
+    for mutation in [
+        "unknown-reference",
+        "dropped-evidence",
+        "duplicate-evidence",
+        "mixed-anchors",
+        "missing-disagreement",
+        "missing-limitation",
+        "criterion-upgrade",
+    ] {
+        submit(&app, mutation).await;
+        let assignment = to_synthesis(true).await;
+        let mut invalid = action.clone();
+        match mutation {
+            "unknown-reference" => invalid["evidenceGroups"][0]["evidence"][0]["index"] = json!(5),
+            "dropped-evidence" => invalid["evidenceGroups"][0]["evidence"] = json!([coverage]),
+            "duplicate-evidence" => {
+                invalid["evidenceGroups"][0]["evidence"] = json!([api, api, coverage])
+            }
+            "mixed-anchors" => {
+                invalid["evidenceGroups"][0]["evidence"] = json!([api, coverage, different_anchor]);
+                invalid["evidenceGroups"].as_array_mut().unwrap().pop();
+            }
+            "missing-disagreement" => {
+                invalid["evidenceGroups"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("disagreementReason");
+            }
+            "missing-limitation" => {
+                invalid["limitations"].as_array_mut().unwrap().pop();
+            }
+            "criterion-upgrade" => {
+                invalid["criterionResults"] = json!([{"id":"criterion-2","status":"passed"}])
+            }
+            _ => unreachable!(),
+        }
+        finish(&app, &assignment, json!({"actions":[invalid]})).await;
+        service.advance_reviews().await.unwrap();
+        let rejected = read(&app, mutation).await;
+        assert_eq!(rejected["phase"], "failed", "{mutation}: {rejected}");
+        assert!(rejected["findings"].is_null(), "{mutation}: {rejected}");
+        assert!(
+            rejected["synthesisSummary"].is_null(),
+            "{mutation}: {rejected}"
+        );
+    }
+    drop(app);
+    drop(service);
+    let service = open(false).await;
+    assert_eq!(read(&service.router(), "synthesis-grounded").await, result);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn review_criteria_require_grounded_evidence_and_survive_restart() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

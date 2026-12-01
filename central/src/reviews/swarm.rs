@@ -7,6 +7,8 @@ use super::PROFILES;
 use crate::{StartupError, check_identifier};
 
 pub(super) const REVIEW_WORKFLOW: &str = "review";
+const SOURCE_ONLY_CAPABILITY: &str = "review.snapshot-only";
+const MAX_CAPABILITIES: usize = 32;
 
 fn default_workflow() -> String {
     REVIEW_WORKFLOW.into()
@@ -55,6 +57,12 @@ pub(super) struct Schedule {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub record_worker_transcripts: bool,
+    #[serde(
+        default,
+        rename = "groundedSynthesis",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub grounded_synthesis: bool,
 }
 
 impl Default for Schedule {
@@ -69,6 +77,7 @@ impl Default for Schedule {
             resume_session: false,
             durable_waits: false,
             record_worker_transcripts: false,
+            grounded_synthesis: false,
         }
     }
 }
@@ -99,6 +108,41 @@ impl Schedule {
                 agent: self.agent(slot),
             })
             .collect()
+    }
+
+    pub fn job_capabilities(&self, stage: &str, profile: &str, source_only: bool) -> Vec<String> {
+        let mut required = self.required_capabilities.clone();
+        if source_only
+            && !required
+                .iter()
+                .any(|capability| capability == SOURCE_ONLY_CAPABILITY)
+        {
+            required.push(SOURCE_ONLY_CAPABILITY.into());
+        }
+        if profile == "orchestrator" {
+            if self.resume_session {
+                required.push(super::sessions::CAPABILITY.into());
+            }
+            if self.durable_waits {
+                required.push(super::waits::CAPABILITY.into());
+            }
+            if self.grounded_synthesis && stage == "synthesis" {
+                required.push(super::synthesis::CAPABILITY.into());
+            }
+        } else if self.record_worker_transcripts && PROFILES.contains(&profile) {
+            required.push(super::transcript::CAPABILITY.into());
+        }
+        required
+    }
+
+    pub fn fits_capabilities(&self, source_only: bool) -> bool {
+        self.job_capabilities("synthesis", "orchestrator", source_only)
+            .len()
+            .max(
+                self.job_capabilities("reviewer", PROFILES[0], source_only)
+                    .len(),
+            )
+            <= MAX_CAPABILITIES
     }
 }
 
@@ -154,6 +198,8 @@ struct Definition {
     durable_waits: bool,
     #[serde(default, rename = "recordWorkerTranscripts")]
     record_worker_transcripts: bool,
+    #[serde(default, rename = "groundedSynthesis")]
+    grounded_synthesis: bool,
 }
 
 #[derive(Deserialize)]
@@ -218,21 +264,17 @@ impl Catalog {
                 if definition.durable_waits && !definition.resume_session {
                     return Err(problem("durableWaits requires resumeSession"));
                 }
-                let reserved_capabilities = (usize::from(definition.resume_session)
-                    + usize::from(definition.durable_waits))
-                .max(usize::from(definition.record_worker_transcripts));
-                if definition.required_capabilities.len() + reserved_capabilities > 32
-                    || definition.required_capabilities.iter().any(|capability| {
-                        !valid_capability(capability)
-                            || matches!(
-                                capability.as_str(),
-                                super::sessions::CAPABILITY
-                                    | super::waits::CAPABILITY
-                                    | super::transcript::CAPABILITY
-                            )
-                            || !capabilities.insert(capability)
-                    })
-                {
+                if definition.required_capabilities.iter().any(|capability| {
+                    !valid_capability(capability)
+                        || matches!(
+                            capability.as_str(),
+                            super::sessions::CAPABILITY
+                                | super::waits::CAPABILITY
+                                | super::transcript::CAPABILITY
+                                | super::synthesis::CAPABILITY
+                        )
+                        || !capabilities.insert(capability)
+                }) {
                     return Err(problem(
                         "expected up to 32 distinct valid sandbox capabilities",
                     ));
@@ -266,7 +308,13 @@ impl Catalog {
                     resume_session: definition.resume_session,
                     durable_waits: definition.durable_waits,
                     record_worker_transcripts: definition.record_worker_transcripts,
+                    grounded_synthesis: definition.grounded_synthesis,
                 };
+                if !schedule.fits_capabilities(false) {
+                    return Err(problem(
+                        "expected up to 32 distinct valid sandbox capabilities",
+                    ));
+                }
                 Ok((name, Workflow { schedule, projects }))
             })
             .collect::<Result<_, String>>()?;
@@ -372,6 +420,43 @@ aggregation = "review-findings"
                 Catalog::parse(&format!("{REVIEW}requiredCapabilities = {requirements}")).is_err()
             );
         }
+    }
+
+    #[test]
+    fn counts_capabilities_by_stage_before_admitting_source_only_reviews() {
+        let capabilities: Vec<_> = (0..30).map(|index| format!("capability.{index}")).collect();
+        let config = format!(
+            "{REVIEW}requiredCapabilities = {}\nresumeSession = true\ngroundedSynthesis = true\nrecordWorkerTranscripts = true",
+            serde_json::json!(capabilities)
+        );
+        let catalog = Catalog::parse(&config).unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        assert!(schedule.fits_capabilities(false));
+        assert!(!schedule.fits_capabilities(true));
+        assert_eq!(
+            schedule
+                .job_capabilities("plan", "orchestrator", true)
+                .len(),
+            32
+        );
+        assert_eq!(schedule.job_capabilities("tests", "tests", true).len(), 32);
+        assert_eq!(
+            schedule
+                .job_capabilities("synthesis", "orchestrator", true)
+                .len(),
+            33
+        );
+
+        let config = config.replace("capability.29", super::SOURCE_ONLY_CAPABILITY);
+        let catalog = Catalog::parse(&config).unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        assert!(schedule.fits_capabilities(true));
+        assert_eq!(
+            schedule
+                .job_capabilities("synthesis", "orchestrator", true)
+                .len(),
+            32
+        );
     }
 
     #[test]
