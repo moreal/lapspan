@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod criteria;
+mod dispatches;
 mod evidence;
 mod questions;
 mod swarm;
@@ -223,6 +224,7 @@ impl Reviews {
             ),
             (23, include_str!("../migrations/023_review_questions.sql")),
             (24, include_str!("../migrations/024_review_criteria.sql")),
+            (25, include_str!("../migrations/025_review_dispatches.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -392,7 +394,8 @@ impl Reviews {
                 error = Some(err);
             }
         }
-        error.map_or(Ok(()), Err)
+        let published = dispatches::publish(&self.pool, queue).await;
+        error.map_or(published, Err)
     }
 
     async fn advance_one<Q: Queue>(&self, queue: &Q, id: &str) -> Result<(), ApiError> {
@@ -422,6 +425,7 @@ impl Reviews {
                 };
                 match request
                     .advance(
+                        &mut tx,
                         queue,
                         &phase,
                         &schedule,
@@ -471,6 +475,9 @@ impl Reviews {
                 }
             };
             let final_phase = transition.phase;
+            if final_phase == "waiting" || !ACTIVE.contains(&final_phase) {
+                dispatches::discard(&mut tx, id).await?;
+            }
             let finished = save(&mut tx, id, transition).await?;
             if self.trace_sender.is_some()
                 && final_phase != "waiting"
@@ -498,32 +505,53 @@ impl Reviews {
     }
 
     async fn cancel(&self, id: &str) -> Result<Option<(Schedule, i16)>, ApiError> {
-        let schedule = sqlx::query_as::<_, (Option<DbJson<Schedule>>, i16)>(
+        let mut tx = self.pool.begin().await?;
+        let schedule = begin_cancellation(&mut tx, id).await?;
+        if schedule.is_none() {
+            let phase = sqlx::query_scalar::<_, String>(
+                "SELECT phase FROM pika_review_workflows WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+            if phase != "cancelled" {
+                return Err(ApiError::Conflict);
+            }
+        }
+        tx.commit().await?;
+        Ok(schedule)
+    }
+}
+
+pub(super) async fn cancel_implementation_in(
+    db: &mut PgConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    begin_cancellation(db, id).await?;
+    Ok(())
+}
+
+async fn begin_cancellation(
+    db: &mut PgConnection,
+    id: &str,
+) -> Result<Option<(Schedule, i16)>, ApiError> {
+    let schedule = sqlx::query_as::<_, (Option<DbJson<Schedule>>, i16)>(
             "UPDATE pika_review_workflows SET phase = 'cancelling', checked_at = '-infinity'
              WHERE id = $1 AND (phase = ANY($2) OR phase = 'waiting') RETURNING swarm_schedule, plan_round",
         )
         .bind(id)
         .bind(&ACTIVE[..])
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *db)
         .await?;
-        if let Some((schedule, round)) = schedule {
-            return Ok(Some((
-                schedule.map(|value| value.0).unwrap_or_default(),
-                round,
-            )));
-        }
-        let phase = sqlx::query_scalar::<_, String>(
-            "SELECT phase FROM pika_review_workflows WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-        if phase != "cancelled" {
-            return Err(ApiError::Conflict);
-        }
-        Ok(None)
+    if let Some((schedule, round)) = schedule {
+        dispatches::discard(db, id).await?;
+        return Ok(Some((
+            schedule.map(|value| value.0).unwrap_or_default(),
+            round,
+        )));
     }
+    Ok(None)
 }
 
 fn review_stages(schedule: &Schedule, round: i16) -> impl Iterator<Item = String> {
@@ -744,6 +772,7 @@ impl Request {
 
     async fn advance<Q: Queue>(
         &self,
+        db: &mut PgConnection,
         queue: &Q,
         phase: &str,
         schedule: &Schedule,
@@ -757,8 +786,10 @@ impl Request {
         let may_ask = phase == "planning"
             && matches!(plan_protocol, PlanProtocol::NamedBrief)
             && round < questions::MAX_ROUNDS;
-        let plan = queue.inspect(&child_id(&self.id, &plan_stage)).await?;
-        if phase == "planning" && plan.is_none() {
+        let pending = dispatches::pending(db, &self.id).await?;
+        let plan_id = child_id(&self.id, &plan_stage);
+        let plan = queue.inspect(&plan_id).await?;
+        if phase == "planning" && plan.is_none() && !pending.contains(&plan_id) {
             let mut input = json!({"role":"orchestrator","phase":"plan","prompt":prompt});
             if !matches!(plan_protocol, PlanProtocol::Legacy) {
                 input["workflow"] = json!(schedule.name);
@@ -775,9 +806,12 @@ impl Request {
                     input["proposeCriteria"] = json!(true);
                 }
             }
-            queue
-                .submit(&self.job(schedule, &plan_stage, "orchestrator", input))
-                .await?;
+            dispatches::stage(
+                db,
+                &self.id,
+                self.job(schedule, &plan_stage, "orchestrator", input),
+            )
+            .await?;
             return Ok(Decision::Pending);
         }
         let Some(plan) = plan.filter(is_finished) else {
@@ -814,20 +848,21 @@ impl Request {
 
         let mut workers = Vec::with_capacity(schedule.workers.len());
         for slot in &schedule.workers {
-            workers.push(queue.inspect(&child_id(&self.id, slot)).await?);
+            let id = child_id(&self.id, slot);
+            let job = queue.inspect(&id).await?;
+            workers.push((job, pending.contains(&id)));
         }
         if matches!(phase, "planning" | "reviewing") {
-            let active = workers
+            let occupied = workers
                 .iter()
-                .flatten()
-                .filter(|worker| !is_finished(worker))
+                .filter(|(job, pending)| job.as_ref().map_or(*pending, |job| !is_finished(job)))
                 .count();
-            let mut available = schedule.concurrency.saturating_sub(active);
-            for (slot, job) in schedule.workers.iter().zip(&workers) {
+            let mut available = schedule.concurrency.saturating_sub(occupied);
+            for (slot, (job, waiting)) in schedule.workers.iter().zip(&workers) {
                 if available == 0 {
                     break;
                 }
-                if job.is_some() {
+                if job.is_some() || *waiting {
                     continue;
                 }
                 let profile = schedule.agent(slot);
@@ -846,9 +881,7 @@ impl Request {
                 if structured_criteria {
                     input["criteria"] = json!(criteria);
                 }
-                queue
-                    .submit(&self.job(schedule, slot, profile, input))
-                    .await?;
+                dispatches::stage(db, &self.id, self.job(schedule, slot, profile, input)).await?;
                 available -= 1;
             }
         }
@@ -860,7 +893,7 @@ impl Request {
             .workers
             .iter()
             .zip(workers)
-            .map(|(slot, worker)| worker.filter(is_finished).map(|worker| (slot, worker)))
+            .map(|(slot, (worker, _))| worker.filter(is_finished).map(|worker| (slot, worker)))
             .collect::<Option<Vec<_>>>()
         else {
             return Ok(Decision::Pending);
@@ -926,14 +959,14 @@ impl Request {
             } else {
                 input["failedProfiles"] = json!(failures);
             }
-            if queue
-                .inspect(&child_id(&self.id, "synthesis"))
-                .await?
-                .is_none()
-            {
-                queue
-                    .submit(&self.job(schedule, "synthesis", "orchestrator", input))
-                    .await?;
+            let synthesis_id = child_id(&self.id, "synthesis");
+            if !pending.contains(&synthesis_id) && queue.inspect(&synthesis_id).await?.is_none() {
+                dispatches::stage(
+                    db,
+                    &self.id,
+                    self.job(schedule, "synthesis", "orchestrator", input),
+                )
+                .await?;
             }
             return Ok(Decision::ReportsChecked {
                 verdicts,

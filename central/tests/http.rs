@@ -4509,6 +4509,286 @@ aggregation = "review-findings"
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_outbox_commits_before_publish_and_recovers_without_duplicate_jobs() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use pika_pi_queue::{Job, PgQueue, Queue};
+    use sqlx::types::Json as DbJson;
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(
+            r#"
+[workflows.outbox-review]
+coordinator = "orchestrator"
+workers = [{ slot = "behavior", agent = "correctness" }, { slot = "regression", agent = "tests" }]
+concurrency = 1
+aggregation = "review-findings"
+"#,
+        )
+        .unwrap();
+    let app = service.router();
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/outbox-project",
+        ADMIN,
+        json!({"name":"Outbox project"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/devices/outbox-device",
+        ADMIN,
+        json!({"enrollment_token":GRANT,"projects":["outbox-project"],
+            "profiles":["orchestrator","correctness","tests"],"capacity":2}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/outbox-device/enroll",
+        GRANT,
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let revision = "a".repeat(40);
+    let criterion = "The status is explicit.";
+    let submitted = call(&app, "POST", "/v1/tasks", ADMIN, json!({
+        "requestId":"outbox","project":"outbox-project","outcome":"Review the status change.",
+        "criteria":[criterion],"review":{"workflow":"outbox-review","revision":revision,
+            "patch":"diff --git a/status b/status\n--- a/status\n+++ b/status\n@@ -1 +1 @@\n-old\n+new\n"}
+        }), StatusCode::ACCEPTED).await;
+    let id = submitted["id"].as_str().unwrap();
+    let status_path = format!("/v1/tasks/{id}");
+    let dispatches = async || -> Vec<(String, DbJson<Job>)> {
+        sqlx::query_as(
+            "SELECT job_id, job FROM pika_review_dispatches WHERE workflow_id=$1 ORDER BY position",
+        )
+        .bind(id)
+        .fetch_all(&database)
+        .await
+        .unwrap()
+    };
+    let claim = async |app: &Router, profile: &str, status: StatusCode| {
+        call(
+            app,
+            "POST",
+            "/v1/devices/outbox-device/claim",
+            DEVICE,
+            json!({"worker":profile,"profiles":[profile],"capacity":2}),
+            status,
+        )
+        .await
+    };
+    let finish = async |app: &Router, assignment: &Value, mut output: Value| {
+        let artifact = &assignment["job"]["input"]["artifact"];
+        let bytes = STANDARD
+            .decode(artifact["content_base64"].as_str().unwrap())
+            .unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        output["revision"] = json!(revision);
+        output["sessionId"] = json!("outbox-session");
+        output["artifactSha256"] = artifact["sha256"].clone();
+        output["span"] = json!({"spanId":"eeeeeeeeeeeeeeee","traceId":request["traceId"]});
+        call(
+            app,
+            "POST",
+            "/v1/devices/outbox-device/complete",
+            DEVICE,
+            json!({"key":assignment["key"],"result":{"state":"succeeded","output":output}}),
+            StatusCode::NO_CONTENT,
+        )
+        .await
+    };
+
+    service.advance_reviews().await.unwrap();
+    let planner = claim(&app, "orchestrator", StatusCode::OK).await;
+    finish(&app, &planner, json!({"actions":[{"type":"swarm","workflow":"outbox-review","workers":[
+        review_brief("behavior", "Review behavior."), review_brief("regression", "Review regression coverage.")
+    ]}]})).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_outbox_workflow_update() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'test reviewing transition unavailable';
+        END;
+        $$;
+        CREATE TRIGGER reject_outbox_workflow_update BEFORE UPDATE ON pika_review_workflows
+            FOR EACH ROW WHEN (OLD.phase = 'planning' AND NEW.phase = 'reviewing')
+            EXECUTE FUNCTION reject_outbox_workflow_update();",
+    )
+    .execute(&database)
+    .await
+    .unwrap();
+    let _ = service.advance_reviews().await;
+    let review = call(
+        &app,
+        "GET",
+        &status_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["phase"], "planning", "{review}");
+    assert!(review["effectiveCriteria"].is_null());
+    assert!(dispatches().await.is_empty());
+    claim(&app, "correctness", StatusCode::NO_CONTENT).await;
+    claim(&app, "tests", StatusCode::NO_CONTENT).await;
+
+    sqlx::raw_sql("DROP TRIGGER reject_outbox_workflow_update ON pika_review_workflows;
+        CREATE FUNCTION reject_outbox_worker_publish() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'test queue publication unavailable';
+        END;
+        $$;
+        CREATE TRIGGER reject_outbox_worker_publish BEFORE INSERT ON pika_queue_jobs
+            FOR EACH ROW WHEN (NEW.project = 'outbox-project' AND NEW.profile IN ('correctness','tests'))
+            EXECUTE FUNCTION reject_outbox_worker_publish();")
+        .execute(&database).await.unwrap();
+    let _ = service.advance_reviews().await;
+    let review = call(
+        &app,
+        "GET",
+        &status_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["phase"], "reviewing", "{review}");
+    assert_eq!(
+        review["effectiveCriteria"],
+        json!([{"id":"criterion-1","criterion":criterion}])
+    );
+
+    let pending = dispatches().await;
+    let [(first_id, DbJson(first))] = pending.as_slice() else {
+        panic!("expected one pending dispatch at concurrency one, got {pending:?}");
+    };
+    assert_eq!(first.profile, "correctness");
+    assert_eq!(first_id, &first.id);
+    let queue = PgQueue::connect(&url).await.unwrap();
+    assert!(queue.inspect(&first.id).await.unwrap().is_none());
+    claim(&app, "correctness", StatusCode::NO_CONTENT).await;
+    claim(&app, "tests", StatusCode::NO_CONTENT).await;
+    drop(app);
+    drop(service);
+
+    sqlx::query("ALTER TABLE pika_queue_jobs DISABLE TRIGGER reject_outbox_worker_publish")
+        .execute(&database)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION reject_outbox_acknowledgement() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'test queue acknowledgement unavailable';
+        END;
+        $$;
+        CREATE TRIGGER reject_outbox_acknowledgement BEFORE DELETE ON pika_review_dispatches
+            FOR EACH ROW WHEN (OLD.job->>'profile' = 'correctness')
+            EXECUTE FUNCTION reject_outbox_acknowledgement();",
+    )
+    .execute(&database)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE pika_review_dispatches SET retry_at='-infinity' WHERE job_id=$1")
+        .bind(&first.id)
+        .execute(&database)
+        .await
+        .unwrap();
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let _ = restarted.advance_reviews().await;
+    let published = queue.inspect(&first.id).await.unwrap().unwrap();
+    assert_eq!(&published.job, first);
+    assert_eq!(dispatches().await.len(), 1);
+    drop(restarted);
+
+    sqlx::query("DROP TRIGGER reject_outbox_acknowledgement ON pika_review_dispatches")
+        .execute(&database)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pika_review_dispatches SET retry_at='-infinity' WHERE job_id=$1")
+        .bind(&first.id)
+        .execute(&database)
+        .await
+        .unwrap();
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = restarted.router();
+    restarted.advance_reviews().await.unwrap();
+    assert!(dispatches().await.is_empty());
+    let queued_events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pika_queue_events WHERE job_id=$1 AND kind='queued'",
+    )
+    .bind(&first.id)
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    assert_eq!(queued_events, 1);
+    claim(&app, "tests", StatusCode::NO_CONTENT).await;
+    let worker = claim(&app, "correctness", StatusCode::OK).await;
+    assert_eq!(worker["job"]["id"], first.id);
+    claim(&app, "correctness", StatusCode::NO_CONTENT).await;
+    finish(
+        &app,
+        &worker,
+        json!({"report":{"profile":"correctness","evidence":[],"findings":[]}}),
+    )
+    .await;
+
+    sqlx::query("ALTER TABLE pika_queue_jobs ENABLE TRIGGER reject_outbox_worker_publish")
+        .execute(&database)
+        .await
+        .unwrap();
+    let _ = restarted.advance_reviews().await;
+    let pending = dispatches().await;
+    let [(unpublished, DbJson(second))] = pending.as_slice() else {
+        panic!("expected the remaining review dispatch, got {pending:?}");
+    };
+    assert_eq!(second.profile, "tests");
+    assert!(queue.inspect(unpublished).await.unwrap().is_none());
+    call(
+        &app,
+        "POST",
+        &format!("{status_path}/cancel"),
+        ADMIN,
+        Value::Null,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert!(dispatches().await.is_empty());
+    sqlx::query("ALTER TABLE pika_queue_jobs DISABLE TRIGGER reject_outbox_worker_publish")
+        .execute(&database)
+        .await
+        .unwrap();
+    restarted.advance_reviews().await.unwrap();
+    assert!(queue.inspect(unpublished).await.unwrap().is_none());
+    claim(&app, "tests", StatusCode::NO_CONTENT).await;
+    let review = call(
+        &app,
+        "GET",
+        &status_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(review["phase"], "cancelled", "{review}");
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn review_criteria_require_grounded_evidence_and_survive_restart() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

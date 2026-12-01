@@ -206,14 +206,15 @@ pub(super) async fn submit<Q>(
 }
 
 pub(super) async fn cancel_in(db: &mut PgConnection, id: &str) -> Result<(), ApiError> {
-    sqlx::query(
-        "UPDATE pika_review_workflows SET phase='cancelling',checked_at='-infinity'
-         WHERE id=(SELECT review_id FROM pika_implementation_remote_reviews WHERE task_id=$1)
-         AND phase IN ('planning','waiting','reviewing','synthesizing')",
+    let review = sqlx::query_scalar::<_, String>(
+        "SELECT review_id FROM pika_implementation_remote_reviews WHERE task_id=$1",
     )
     .bind(id)
-    .execute(db)
+    .fetch_optional(&mut *db)
     .await?;
+    if let Some(review) = review {
+        reviews::cancel_implementation_in(db, &review).await?;
+    }
     Ok(())
 }
 
