@@ -12,8 +12,9 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const daemon = fileURLToPath(new URL("./daemon.mjs", import.meta.url));
 const token = "2".repeat(64);
+const runtimePathsFile = process.env.PIKA_TEST_DEVICE_NODE_CLOSURE;
 const supported = process.platform === "darwin" || (process.platform === "linux" &&
-  process.env.PIKA_BWRAP && process.env.PIKA_SANDBOX_PROBE && process.env.PIKA_SANDBOX_PROBE_CLOSURE);
+  runtimePathsFile && process.env.PIKA_BWRAP && process.env.PIKA_SANDBOX_PROBE && process.env.PIKA_SANDBOX_PROBE_CLOSURE);
 
 async function deviceFixture(context, statusFor) {
   const directory = await mkdtemp(join(tmpdir(), "pika-enrollment-"));
@@ -21,7 +22,9 @@ async function deviceFixture(context, statusFor) {
   const state = join(directory, "state");
   const profiles = join(directory, "profiles.json");
   const enrollment = join(directory, "enrollment-token");
-  await writeFile(profiles, JSON.stringify({ review: { argv: [process.execPath] } }));
+  const review = { argv: [process.execPath] };
+  if (process.platform === "linux") review.runtimePathsFile = runtimePathsFile;
+  await writeFile(profiles, JSON.stringify({ review }));
   await writeFile(enrollment, token, { mode: 0o600 });
 
   const requests = [];
