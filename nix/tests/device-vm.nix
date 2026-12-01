@@ -39,6 +39,13 @@
         reviewSwarmConfigFile = "${../review-swarms.example.toml}";
       };
       systemd.services.pika-pi-central.environment.PIKA_LEASE_MS = "120000";
+      systemd.services.review-provider = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          DynamicUser = true;
+          ExecStart = "${pkgs.python3}/bin/python ${./device-review-provider.py}";
+        };
+      };
 
       services.nginx = {
         enable = true;
@@ -47,6 +54,10 @@
           sslCertificate = "${tls}/server-cert.pem";
           sslCertificateKey = "${tls}/server-key.pem";
           locations."/".proxyPass = "http://127.0.0.1:8765";
+          locations."= /v1/chat/completions" = {
+            proxyPass = "http://127.0.0.1:18786";
+            extraConfig = "proxy_buffering off;";
+          };
         };
       };
 
@@ -72,7 +83,15 @@
         enrollmentTokenFile = "/run/pika-test-enrollment";
         capacity = 2;
         piReviewProfiles = profiles;
-        allowFixtureReviews = true;
+        modelConfigFile = toString (pkgs.writeText "pika-test-review-model.json" (builtins.toJSON {
+          endpoint = "https://central/v1/chat/completions";
+          provider = "vm-test";
+          id = "review-fixture";
+          version = "v1";
+          contextWindow = 8192;
+          maxTokens = 256;
+        }));
+        modelTokenFile = "/run/pika-test-model-token";
         profiles = lib.genAttrs profiles (_: {
           resources = {
             cpuPercent = 100;
@@ -84,6 +103,7 @@
 
       systemd.tmpfiles.rules = [
         "f /run/pika-test-enrollment 0600 root root - 2222222222222222222222222222222222222222222222222222222222222222"
+        "f /run/pika-test-model-token 0600 root root - fixture-review-token"
       ];
     };
 
@@ -108,6 +128,7 @@
         central.wait_for_unit("postgresql.service")
         central.wait_for_unit("pika-pi-central.service")
         central.wait_for_unit("nginx.service")
+        central.wait_for_open_port(18786)
         central.wait_until_succeeds(request("/v1/projects"))
         setup_finished = int(central.succeed(
             "systemctl show --value -p ActiveEnterTimestampMonotonic postgresql-setup.service"
@@ -118,6 +139,11 @@
         assert 0 < setup_finished <= central_started, (setup_finished, central_started)
         central.succeed('test "$(systemctl show --value -p NRestarts pika-pi-central.service)" = 0')
         central.succeed(request("/v1/projects/fixture", "PUT", {"name": "Device VM verification"}))
+        central.succeed(request("/v1/admin/model-rates", "PUT", {
+            "provider": "vm-test", "model": "review-fixture", "version": "v1",
+            "nanoUsdPerToken": {"input": 10, "output": 20, "cacheRead": 2, "cacheWrite": 4},
+        }))
+        central.succeed(request("/v1/projects/fixture/budget", "PUT", {"limitNanoUsd": 1000000}))
         catalog = json.loads(central.succeed(request("/v1/projects/fixture/review-workflows")))
         assert "release-check" in catalog["workflows"], catalog
         central.succeed(request("/v1/admin/devices/worker", "PUT", {
@@ -132,11 +158,12 @@
         device.wait_for_unit("pika-pi-device.service")
         device.wait_until_succeeds("test -f /var/lib/pika-pi-device/enrolled")
         device.fail('runuser -u nobody -- test -r /run/pika-test-enrollment')
+        device.fail('runuser -u nobody -- test -r /run/pika-test-model-token')
         group = device.succeed("systemctl show -p ControlGroup --value pika-pi-device.service").strip()
         controls = device.succeed("cat " + shlex.quote("/sys/fs/cgroup" + group + "/cgroup.subtree_control"))
         assert set(controls.split()) == {"cpu", "memory", "pids"}, controls
 
-    with subtest("Complete a named review through the packaged Pi profiles"):
+    with subtest("Complete and meter a named review through the packaged Pi profiles"):
         revision = "a" * 40
         patch = "\n".join([
             "diff --git a/src/settings.rs b/src/settings.rs",
@@ -174,10 +201,13 @@
                     return True
             if last:
                 log.error(device.succeed("journalctl -u pika-pi-device.service -n 25 --no-pager"))
+                log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
             return False
 
         retry(workflow_finished, timeout_seconds=300)
         result = json.loads(central.succeed(status))
+        if result["phase"] != "completed":
+            log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
         assert result["phase"] == "completed", result
         assert result["workflow"] == "release-check", result
         assert result["stageOrder"] == ["plan", "behavior", "regression-coverage", "second-look", "synthesis"], result
@@ -189,11 +219,14 @@
         briefs = {worker["slot"]: worker for worker in plan["workers"]}
         assert set(briefs) == {"behavior", "regression-coverage", "second-look"}, briefs
         sessions = set()
+        model_calls = 0
         for name, stage in result["stages"].items():
             [attempt] = stage["attempts"]
             assert attempt["state"] == "succeeded" and attempt["key"]["device"] == "worker", attempt
             output = attempt["output"]
-            assert output["revision"] == revision and output["usage"]["source"] == "fixture", output
+            assert output["revision"] == revision and output["usage"]["source"] == "provider", output
+            assert output["usage"]["modelCalls"] == (3 if name in briefs else 2), output["usage"]
+            model_calls += output["usage"]["modelCalls"]
             sessions.add(output["sessionId"])
             if name in briefs:
                 assert stage["reportVerdict"] == "accepted", stage
@@ -206,5 +239,14 @@
                     f'\nVerification procedure: {brief["verification"]}'
                 ), name
         assert len(sessions) == 5, sessions
+        report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=vm-check")))
+        assert report["budget"]["reservedNanoUsd"] == "0", report
+        assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report
+        usage = report["usage"]
+        assert usage["reportedRequests"] == model_calls and usage["unknownRequests"] == 0, usage
+        assert usage["tokens"] == {
+            "input": str(20 * model_calls), "output": str(7 * model_calls),
+            "cacheRead": str(5 * model_calls), "cacheWrite": "0",
+        }, usage
   '';
 }

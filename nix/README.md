@@ -446,9 +446,10 @@ then run `just nixos-install pika-device`. The Device connects to Central
 through the VM's existing private egress path.
 
 The Device VM integration check starts isolated NixOS Central and Device
-guests, registers the Device over HTTPS, and runs a named review with the
-packaged Pi profiles. Run it from the pika-pi checkout with a Linux builder
-for the target architecture.
+guests and registers the Device over HTTPS. The packaged Pi profiles complete
+a named review through a local streaming provider fixture. The check verifies
+the findings and the settled tokens and cost in Central. Run it from the
+pika-pi checkout with a Linux builder for the target architecture.
 
 ```sh
 nix build .#checks.x86_64-linux.device-vm
