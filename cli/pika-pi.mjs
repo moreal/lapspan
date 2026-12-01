@@ -32,6 +32,7 @@ const usage = `Usage:
   pika-pi task operator-session <project>
   pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> --patch=<path|-> [--workflow=<name>]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
+  pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
 ${deviceReviewUsage}
 ${reviewUsage}
@@ -180,13 +181,14 @@ async function task(inputs) {
   const remote = inputs[0] === "--central";
   const [action, ...args] = remote ? inputs.slice(1) : inputs;
   if (action === "verification-artifact") {
-    if (remote || args.length !== 2) throw new Error(usage);
+    if (args.length !== 2) throw new Error(usage);
     const [id, sha256] = args;
     if (!id.length || id.length > 100 || /[^A-Za-z0-9-]/.test(id) ||
         sha256.length !== 64 || /[^a-f0-9]/.test(sha256)) {
       throw new Error("Expected a task identifier and a lowercase SHA-256 digest.");
     }
-    print(await request(`/v1/tasks/${id}/verification-artifacts/${sha256}`));
+    const send = remote ? await centralClient(process.env) : request;
+    print(await send(`/v1/tasks/${id}/verification-artifacts/${sha256}`));
     return;
   }
   if (action === "operator-session") {

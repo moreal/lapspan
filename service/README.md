@@ -195,6 +195,9 @@ Open the download link in the local task detail or use
 appears on the check in task status. Task events and telemetry carry check
 metadata only.
 
+For Central-assigned tasks the executor can transfer that same JSON to Central.
+[Central verification artifact access](../central/README.md#implementation-tasks)
+
 For a proof check, supply a `proof` object with `assumptions` and `properties`
 as arrays of strings. Include at least one property. An unconditional proof
 can use an empty assumptions array. Keep credentials in private runtime files.

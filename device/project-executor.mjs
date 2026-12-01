@@ -28,6 +28,7 @@ const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const maxArtifactBytes = 64 * 1024;
 const maxPollResponseBytes = 5 * 1024 * 1024;
 const maxReviewSnapshotBytes = 32 * 1024 * 1024;
+const maxVerificationArtifactBytes = 320 * 1024;
 const maxRemoteReviewBytes = 1024 * 1024;
 const snapshotTimeoutMs = 120_000;
 const remoteReviewActive = new Set(["planning", "reviewing", "synthesizing", "cancelling", "awaiting-resume"]);
@@ -160,8 +161,8 @@ function taskAction(value) {
   throw new Error("Invalid project task action.");
 }
 
-async function readDocument(response, maxBytes, scope, snapshot) {
-  const invalid = `Invalid ${scope} ${snapshot ? "snapshot" : "JSON"} response.`;
+async function readDocument(response, maxBytes, scope, format) {
+  const invalid = `Invalid ${scope} ${format === "json" ? "JSON" : format} response.`;
   if (!response.body) throw new Error(invalid);
   const reader = response.body.getReader();
   const chunks = [];
@@ -175,7 +176,7 @@ async function readDocument(response, maxBytes, scope, snapshot) {
       chunks.push(value);
     }
     const content = Buffer.concat(chunks, bytes);
-    return snapshot ? content : JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(content));
+    return format === "json" ? JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(content)) : content;
   } catch {
     await reader.cancel().catch(() => {});
     throw new Error(invalid);
@@ -186,17 +187,17 @@ async function readDocument(response, maxBytes, scope, snapshot) {
 
 function client(base, scope, signal, fetcher, trustedHeaders = {}) {
   return async (path, body, statuses = [200], maxBytes = 4 * 1024 * 1024, requestHeaders, format = "json") => {
-    const snapshot = format === "snapshot";
+    const raw = format !== "json";
     const headers = { accept: "application/json", ...trustedHeaders, ...requestHeaders };
     if (body !== undefined) headers["content-type"] = "application/json";
     let response;
     try {
       response = await fetcher(base + path, {
-        method: body === undefined ? "GET" : snapshot ? "PUT" : "POST",
+        method: body === undefined ? "GET" : raw ? "PUT" : "POST",
         headers,
-        body: body === undefined || snapshot ? body : JSON.stringify(body),
+        body: body === undefined || raw ? body : JSON.stringify(body),
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(snapshot ? snapshotTimeoutMs : 5_000)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(format === "snapshot" ? snapshotTimeoutMs : 5_000)]),
       });
     } catch {
       throw new Error(`${scope} request did not complete.`);
@@ -209,7 +210,7 @@ function client(base, scope, signal, fetcher, trustedHeaders = {}) {
       await response.body?.cancel().catch(() => {});
       return { status: response.status };
     }
-    return { status: response.status, document: await readDocument(response, maxBytes, scope, snapshot) };
+    return { status: response.status, document: await readDocument(response, maxBytes, scope, format) };
   };
 }
 
@@ -254,7 +255,7 @@ function localDetail(document, localId, manifest) {
   return { ...document, budgetHold: localBudgetHold(document) };
 }
 
-function verificationCheck(value) {
+function verificationCheck(value, includeArtifact = false) {
   if (!object(value) || !text(value.id, 100) ||
       !["running", "interrupted", "passed", "failed", "timed_out"].includes(value.status) ||
       !natural(value.attempt) || value.attempt === 0 || !natural(value.startedAtMs) ||
@@ -262,11 +263,20 @@ function verificationCheck(value) {
       typeof value.patchSha256 !== "string" || !digestPattern.test(value.patchSha256)) {
     throw new Error("Invalid local verification check.");
   }
-  const { id, status, attempt, startedAtMs, revision, resultTree, patchSha256, durationMs } = value;
-  return {
+  const { id, status, attempt, startedAtMs, revision, resultTree, patchSha256, durationMs, artifact } = value;
+  const check = {
     id, status, attempt, startedAtMs, revision, resultTree, patchSha256,
     ...(natural(durationMs) ? { durationMs } : {}),
   };
+  if (includeArtifact && artifact !== undefined) {
+    if (!["passed", "failed", "timed_out"].includes(status) || !natural(durationMs) ||
+        !object(artifact) || typeof artifact.sha256 !== "string" || !digestPattern.test(artifact.sha256) ||
+        !natural(artifact.sizeBytes) || artifact.sizeBytes === 0 || artifact.sizeBytes > maxVerificationArtifactBytes) {
+      throw new Error("Invalid local verification artifact reference.");
+    }
+    check.artifact = { sha256: artifact.sha256, sizeBytes: artifact.sizeBytes };
+  }
+  return check;
 }
 
 function implementationSpan(value) {
@@ -358,7 +368,7 @@ function implementationReviewPlan(value) {
   return { name, concurrency, slots: roster };
 }
 
-function observation(detail) {
+function observation(detail, includeVerificationArtifacts) {
   const result = phaseAndState(detail);
   if (detail.remoteReview?.state === "pending") result.remoteReviewRequested = true;
   if (detail.resumeProtected === true) result.resumeProtected = true;
@@ -430,7 +440,7 @@ function observation(detail) {
     result.implementationVerification = {
       policySha256: value.policySha256,
       requiredChecks: value.requiredChecks,
-      checks: value.checks.map(verificationCheck),
+      checks: value.checks.map(check => verificationCheck(check, includeVerificationArtifacts)),
     };
   }
   return result;
@@ -489,6 +499,34 @@ async function syncRemoteReview(config, central, local, remotePath, privatePath,
   }
   const receipt = remoteReviewReceipt(remote.document);
   if (receipt) await sendReceipt(receipt);
+}
+
+async function uploadVerificationArtifacts(config, checks, central, local, remotePath, privatePath, resume) {
+  const references = new Map();
+  for (const { artifact } of checks) {
+    if (!artifact) continue;
+    const { sha256, sizeBytes } = artifact;
+    if (references.has(sha256) && references.get(sha256) !== sizeBytes) {
+      throw new Error("Conflicting local verification artifact references.");
+    }
+    references.set(sha256, sizeBytes);
+  }
+  if (references.size && !resume) {
+    throw new Error("Central project task verification evidence is missing its resume token.");
+  }
+  const headers = {
+    "x-pika-executor-id": config.executorId,
+    "x-pika-project-instance": config.localInstance,
+  };
+  for (const [sha256, sizeBytes] of references) {
+    const suffix = `/verification-artifacts/${sha256}`;
+    const { document: bytes } = await local(privatePath + suffix, undefined,
+      [200], maxVerificationArtifactBytes, resume, "verification artifact");
+    if (bytes.length !== sizeBytes || createHash("sha256").update(bytes).digest("hex") !== sha256) {
+      throw new Error("Local verification artifact does not match its reference.");
+    }
+    await central(remotePath + suffix, bytes, [201, 204], 0, headers, "verification artifact");
+  }
 }
 
 function eventPage(document, after, runId) {
@@ -611,9 +649,15 @@ async function syncTask(raw, config, central, local, prefix) {
   const fresh = localDetail((await readDetail()).document, localId, manifest);
   if (fresh.phase !== latest.phase || fresh.state !== latest.state) return;
   if (fresh.state === "cancelled" && fresh.cleanupPending === true) return;
+  const verificationArtifacts = config.verificationArtifacts && fresh.resumeProtected === true;
+  const synchronized = observation(fresh, verificationArtifacts);
+  if (verificationArtifacts && synchronized.implementationVerification) {
+    await uploadVerificationArtifacts(config, synchronized.implementationVerification.checks,
+      central, local, `${prefix}/${id}`, privatePath, resume);
+  }
   await publish({
     events,
-    observation: observation(fresh),
+    observation: synchronized,
     ...(actionId ? { actionId } : {}),
   });
   if (action?.kind !== "cancel" && fresh.state === "running" && fresh.remoteReview?.state === "pending") {
@@ -641,7 +685,8 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
   for (const task of document.tasks) {
     if (signal.aborted) break;
     try {
-      await syncTask(task, { ...config, localInstance }, central, local, prefix);
+      await syncTask(task, { ...config, localInstance, verificationArtifacts: document.verificationArtifacts === true },
+        central, local, prefix);
     } catch (error) {
       if (!signal.aborted) report(error.message);
     }

@@ -131,7 +131,12 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
         <Show when={current().implementationVerification}>{(verification) =>
           <section aria-labelledby="central-implementation-verification">
             <h3 id="central-implementation-verification">Required verification</h3>
-            <VerificationResults verification={verification()} finished={!active(current())} heading="h4" />
+            <VerificationResults
+              verification={verification()}
+              finished={!active(current())}
+              heading="h4"
+              loadArtifact={(artifact, signal) => props.client.verificationArtifact(current().id, artifact, signal)}
+            />
           </section>
         }</Show>
         <Show when={current().resultDiff}>{(patch) => <details>

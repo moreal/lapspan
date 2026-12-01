@@ -4988,6 +4988,180 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn verification_artifact_publication_is_bound_to_the_assigned_check() {
+    use sha2::{Digest, Sha256};
+
+    const PROJECT: &str = "verification-artifacts";
+    const INSTANCE: &str = "11111111111111111111111111111111";
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({PROJECT:{"executorId":"solver","token":GRANT}}).to_string(),
+        )
+        .unwrap()
+        .router();
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{PROJECT}"),
+        ADMIN,
+        json!({"name":"Verification artifacts"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":PROJECT,"requestId":"verification-artifact","outcome":"Verify a candidate."}),
+        StatusCode::ACCEPTED,
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let executor_path = format!("/v1/project-executor/{PROJECT}");
+    let assignment = call(
+        &app,
+        "POST",
+        &format!("{executor_path}/poll"),
+        GRANT,
+        json!({"executorId":"solver","localInstance":INSTANCE}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(assignment["verificationArtifacts"], true);
+    let local_request = assignment["tasks"][0]["localRequest"]["requestId"]
+        .as_str()
+        .unwrap();
+    let policy =
+        json!({"checks":[],"executables":[],"linuxRunner":null,"linuxRunnerIdentity":null});
+    let policy_sha256 = hex::encode(Sha256::digest(policy.to_string().as_bytes()));
+    let mut check = json!({
+        "id":"contract","status":"passed","attempt":1,"startedAtMs":20,"durationMs":15,
+        "revision":"a".repeat(40),"resultTree":"b".repeat(40),"patchSha256":"c".repeat(64)
+    });
+    let bytes = json!({
+        "version":1,"taskId":format!("task-{local_request}"),"check":check,
+        "policy":{"sha256":policy_sha256,"definition":policy},
+        "execution":{"stdout":{"encoding":"utf-8","data":"Private check bytes","truncated":false},
+            "stderr":{"encoding":"utf-8","data":"","truncated":false}}
+    })
+    .to_string();
+    let sha256 = hex::encode(Sha256::digest(bytes.as_bytes()));
+    check["artifact"] = json!({"sha256":sha256,"sizeBytes":bytes.len()});
+    let sync = |check: &Value| {
+        json!({
+            "executorId":"solver","localInstance":INSTANCE,"after":0,
+            "events":[{"cursor":1,"phase":"delegated","state":"running"}],
+            "observation":{"phase":"delegated","state":"running",
+                "revision":"a".repeat(40),"resultTree":"b".repeat(40),"patchSha256":"c".repeat(64),
+                "implementationVerification":{"policySha256":policy_sha256,"requiredChecks":["contract"],"checks":[check]}}
+        })
+    };
+    let sync_path = format!("{executor_path}/{id}/sync");
+    call(
+        &app,
+        "POST",
+        &sync_path,
+        GRANT,
+        sync(&check),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let read = format!("/v1/tasks/{id}/verification-artifacts/{sha256}");
+    let upload = format!("{executor_path}/{id}/verification-artifacts/{sha256}");
+    for (token, instance, body, expected) in [
+        (OTHER, INSTANCE, bytes.as_str(), StatusCode::UNAUTHORIZED),
+        (
+            GRANT,
+            "22222222222222222222222222222222",
+            bytes.as_str(),
+            StatusCode::CONFLICT,
+        ),
+        (GRANT, INSTANCE, "{}", StatusCode::BAD_REQUEST),
+        (GRANT, INSTANCE, bytes.as_str(), StatusCode::CREATED),
+        (GRANT, INSTANCE, bytes.as_str(), StatusCode::NO_CONTENT),
+    ] {
+        let request = Request::builder()
+            .method("PUT")
+            .uri(&upload)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .header("x-pika-executor-id", "solver")
+            .header("x-pika-project-instance", instance)
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected, "upload {upload}");
+    }
+    call(
+        &app,
+        "GET",
+        &read,
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let mut mismatched = check.clone();
+    mismatched["attempt"] = json!(2);
+    call(
+        &app,
+        "POST",
+        &sync_path,
+        GRANT,
+        sync(&mismatched),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &sync_path,
+        GRANT,
+        sync(&check),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let mut older_executor = sync(&check);
+    older_executor["after"] = json!(1);
+    older_executor["events"][0]["cursor"] = json!(2);
+    older_executor["observation"]["implementationVerification"]["checks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("artifact");
+    call(
+        &app,
+        "POST",
+        &sync_path,
+        GRANT,
+        older_executor,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", &read, ADMIN, Value::Null, StatusCode::OK).await,
+        serde_json::from_str::<Value>(&bytes).unwrap()
+    );
+    let events = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{id}/events"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!events.to_string().contains("Private check bytes"));
+    assert!(!events.to_string().contains(&sha256));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};

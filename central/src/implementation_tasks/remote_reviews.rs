@@ -6,9 +6,11 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, Postgres, Transaction, types::Json as DbJson};
+use sqlx::{PgConnection, types::Json as DbJson};
 
-use super::{bind_instance, git_oid, lock_task, lowercase_hex, reply, sanitize, trace};
+use super::{
+    authorize_executor_headers, git_oid, lock_executor_task, lowercase_hex, reply, sanitize, trace,
+};
 use crate::{ApiError, Central, Reply, review_snapshots, reviews, reviews::TraceParent};
 
 const MAX_RECEIPT_FINDINGS_BYTES: usize = 64 * 1024;
@@ -39,40 +41,6 @@ pub(super) fn has_local_review_activity(observation: &Value) -> bool {
 
 pub(super) fn quiescent_pending(observation: &Value) -> bool {
     observation["remoteReviewRequested"] == true && !has_local_review_activity(observation)
-}
-
-fn executor_headers(headers: &HeaderMap) -> Result<(&str, &str), ApiError> {
-    let value = |key: &str| headers.get(key).and_then(|value| value.to_str().ok());
-    Ok((
-        value("x-pika-executor-id").ok_or(ApiError::Unauthorized)?,
-        value("x-pika-project-instance").ok_or(ApiError::Unauthorized)?,
-    ))
-}
-
-async fn authorize<Q>(
-    central: &Central<Q>,
-    project: &str,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    let (executor, instance) = executor_headers(headers)?;
-    central
-        .implementation_executors
-        .authorize(project, executor, headers)?;
-    bind_instance(central.reviews.pool(), project, executor, instance, false).await
-}
-
-async fn parent(
-    tx: &mut Transaction<'_, Postgres>,
-    project: &str,
-    id: &str,
-    headers: &HeaderMap,
-) -> Result<Value, ApiError> {
-    let (executor, _) = executor_headers(headers)?;
-    let task = lock_task(tx, id, false).await?;
-    if task["project"] != project || task["executorId"] != executor || task["dispatched"] != true {
-        return Err(ApiError::NotFound);
-    }
-    Ok(task)
 }
 
 async fn linked(db: &mut PgConnection, id: &str) -> Result<Option<Value>, ApiError> {
@@ -127,9 +95,9 @@ pub(super) async fn status<Q>(
     Path((project, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Reply {
-    authorize(&central, &project, &headers).await?;
+    let executor = authorize_executor_headers(&central, &project, &headers).await?;
     let mut tx = central.reviews.pool().begin().await?;
-    let task = parent(&mut tx, &project, &id, &headers).await?;
+    let task = lock_executor_task(&mut tx, &project, &id, executor).await?;
     let link = linked(&mut tx, &id).await?.ok_or(ApiError::NotFound)?;
     tx.commit().await?;
     reply(StatusCode::OK, executor_status(&task, &link))
@@ -141,14 +109,14 @@ pub(super) async fn submit<Q>(
     request: Request,
 ) -> Reply {
     let headers = request.headers().clone();
-    authorize(&central, &project, &headers).await?;
+    let executor = authorize_executor_headers(&central, &project, &headers).await?;
     let bytes = match Bytes::from_request(request, &()).await {
         Ok(bytes) => bytes,
         Err(error) => return Ok(error.into_response()),
     };
     let hash = hex::encode(Sha256::digest(&bytes));
     let mut tx = central.reviews.pool().begin().await?;
-    let task = parent(&mut tx, &project, &id, &headers).await?;
+    let task = lock_executor_task(&mut tx, &project, &id, executor).await?;
     if let Some(link) = linked(&mut tx, &id).await? {
         if link["snapshot"] != hash {
             return Err(ApiError::Conflict);

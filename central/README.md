@@ -223,6 +223,20 @@ that database across restarts. A new owner needs a new executor ID and only rece
 new tasks. A task already dispatched to the prior owner stays with that owner.
 Central records cancellation requests until the local service reports what happened.
 
+For completed required checks, the executor sends the verification artifacts
+before publishing their references. Each artifact records the checked revision,
+candidate tree, patch digest, policy, and captured output. Download an artifact
+from the implementation panel or use the digest shown in task status.
+
+```sh
+pika-pi task --central verification-artifact implementation-request-123 "$sha256"
+```
+
+Workspace operators can read artifacts for issue-linked tasks. Central verifies
+the exact bytes against the digest and retains them across restarts. Task events
+and telemetry carry check metadata only. Upgrade Central, the project executor,
+and the project service to enable transfers for new tasks.
+
 To allow a project service to delegate a review to Central, add a
 `"remoteReviewWorkflows": ["review"]` array to the project's executor
 entry. Central also checks the named workflow's project grant in its review

@@ -5,7 +5,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
+    routing::{post, put},
 };
 use pika_pi_queue::Queue;
 use serde::Deserialize;
@@ -21,6 +21,7 @@ use crate::{
 pub(super) mod attempts;
 mod remote_reviews;
 pub(super) mod trace;
+pub(crate) mod verification_artifacts;
 
 pub(crate) const ID_PREFIX: &str = "implementation-";
 const MAX_INSTRUCTIONS: usize = 16_384;
@@ -395,6 +396,39 @@ async fn lock_task(
         .bind(id).bind(restricted).fetch_optional(&mut **tx).await?.ok_or(ApiError::NotFound)?.0)
 }
 
+async fn authorize_executor_headers<'a, Q>(
+    central: &Central<Q>,
+    project: &str,
+    headers: &'a HeaderMap,
+) -> Result<&'a str, ApiError> {
+    let value = |key: &str| {
+        headers
+            .get(key)
+            .and_then(|header| header.to_str().ok())
+            .ok_or(ApiError::Unauthorized)
+    };
+    let executor = value("x-pika-executor-id")?;
+    let instance = value("x-pika-project-instance")?;
+    central
+        .implementation_executors
+        .authorize(project, executor, headers)?;
+    bind_instance(central.reviews.pool(), project, executor, instance, false).await?;
+    Ok(executor)
+}
+
+async fn lock_executor_task(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    id: &str,
+    executor: &str,
+) -> Result<Value, ApiError> {
+    let task = lock_task(tx, id, false).await?;
+    if task["project"] != project || task["executorId"] != executor || task["dispatched"] != true {
+        return Err(ApiError::NotFound);
+    }
+    Ok(task)
+}
+
 async fn next_action_id(tx: &mut Transaction<'_, Postgres>) -> Result<String, ApiError> {
     Ok(sqlx::query_scalar("SELECT gen_random_uuid()::text")
         .fetch_one(&mut **tx)
@@ -513,6 +547,11 @@ pub(crate) fn executor_routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>
                 .layer(DefaultBodyLimit::max(
                     crate::review_snapshots::MAX_SNAPSHOT_BYTES,
                 )),
+        )
+        .route(
+            "/v1/project-executor/{project}/{id}/verification-artifacts/{sha256}",
+            put(verification_artifacts::upload::<Q>)
+                .layer(DefaultBodyLimit::max(verification_artifacts::MAX_BYTES)),
         )
 }
 
@@ -647,7 +686,10 @@ async fn poll<Q: Queue + Clone>(
         tasks.push(task);
     }
     tx.commit().await?;
-    reply(StatusCode::OK, json!({"tasks":tasks}))
+    reply(
+        StatusCode::OK,
+        json!({"tasks":tasks,"verificationArtifacts":true}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -692,16 +734,6 @@ fn bounded_object(value: &Value, fields: &[&str]) -> Result<Value, ApiError> {
         return Err(ApiError::Invalid("invalid executor evidence object"));
     }
     Ok(sanitize(value, fields))
-}
-
-fn bounded_objects(value: &Value, fields: &[&str]) -> Result<Value, ApiError> {
-    value
-        .as_array()
-        .ok_or(ApiError::Invalid("expected an executor evidence list"))?
-        .iter()
-        .map(|entry| bounded_object(entry, fields))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
 }
 
 fn reviewer_assignment_id(id: &str) -> bool {
@@ -946,13 +978,7 @@ async fn sync<Q: Queue + Clone>(
     }
     let pool = central.reviews.pool();
     let mut tx = pool.begin().await?;
-    let task = lock_task(&mut tx, &id, false).await?;
-    if task["project"] != project
-        || task["executorId"] != input.executor_id
-        || task["dispatched"] != true
-    {
-        return Err(ApiError::NotFound);
-    }
+    let task = lock_executor_task(&mut tx, &project, &id, &input.executor_id).await?;
     let remote_review_linked = remote_reviews::exists(&mut tx, &id).await?;
     let old_state = task["state"].as_str().ok_or(ApiError::Storage)?;
     if terminal(old_state) || task["after"] != input.after {
@@ -1106,7 +1132,14 @@ async fn sync<Q: Queue + Clone>(
         {
             return Err(ApiError::Invalid("invalid required verification checks"));
         }
-        projected["checks"] = bounded_objects(&verification["checks"], CHECK_FIELDS)?;
+        projected["checks"] = verification_artifacts::report_checks(
+            &mut tx,
+            &id,
+            verification,
+            &observation,
+            previous,
+        )
+        .await?;
         observation["implementationVerification"] = projected;
     }
     if let Some(spans) = trace::accepted_spans(&task, &input.observation) {

@@ -54,7 +54,7 @@ export interface Session {
 const verificationStatuses = ["running", "passed", "failed", "timed_out", "interrupted"] as const;
 export type VerificationStatus = (typeof verificationStatuses)[number];
 
-interface VerificationArtifactReference {
+export interface VerificationArtifactReference {
   sha256: string;
   sizeBytes: number;
 }

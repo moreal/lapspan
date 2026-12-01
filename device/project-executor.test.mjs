@@ -98,7 +98,8 @@ function fixture(handle, expectedResumeToken) {
     }
     if (request.path === "/v1/tasks" || request.path === privatePath || request.path === `${taskPath}/answer` ||
         request.path === `${privatePath}/cancel-before-start` || request.path === `${privatePath}/review-snapshot` ||
-        request.path === `${privatePath}/remote-review` || request.path === `${privatePath}/resume-budget`) {
+        request.path === `${privatePath}/remote-review` || request.path === `${privatePath}/resume-budget` ||
+        request.path.startsWith(`${privatePath}/verification-artifacts/`)) {
       assert.equal(request.resumeToken, expectedResumeToken);
     } else {
       assert.equal(request.resumeToken, undefined);
@@ -107,7 +108,8 @@ function fixture(handle, expectedResumeToken) {
       assert.equal(request.instance, undefined);
       return Response.json({ project: config.project, instanceId });
     }
-    if (request.path.startsWith(prefix) && request.path.endsWith("/remote-review")) {
+    if (request.path.startsWith(prefix) &&
+        (request.path.endsWith("/remote-review") || request.path.startsWith(`${prefix}/${id}/verification-artifacts/`))) {
       assert.equal(request.instance, instanceId);
       assert.equal(request.executor, config.executorId);
     } else if (request.path.startsWith(prefix)) {
@@ -134,6 +136,96 @@ const remoteSnapshot = Buffer.from('{"patch":"+Example\u000A"}\n');
 const remoteFinding = {
   file: "example", line: 1, severity: "warning", message: "Check the boundary.", evidence: "+Example",
 };
+
+const proofBytes = Buffer.from('{"execution":{"stdout":"fixture only — not task metadata"},"version":1}\n');
+const proofReference = {
+  sha256: createHash("sha256").update(proofBytes).digest("hex"),
+  sizeBytes: proofBytes.length,
+};
+const localProof = `${privatePath}/verification-artifacts/${proofReference.sha256}`;
+const centralProof = `${prefix}/${id}/verification-artifacts/${proofReference.sha256}`;
+const verificationCheck = {
+  id: "test", status: "passed", attempt: 1, startedAtMs: 10, durationMs: 2,
+  revision, resultTree, patchSha256,
+};
+
+function verificationFixture({
+  supported = true, resumeProtected = true, artifact = proofReference, body = proofBytes, upload, token = resumeToken,
+} = {}) {
+  const check = { ...verificationCheck, artifact };
+  return fixture(request => {
+    if (request.path === `${prefix}/poll`) {
+      return {
+        tasks: [{ id, after: 0, localRequest, ...(token === null ? {} : { resumeToken: token }) }],
+        ...(supported ? { verificationArtifacts: true } : {}),
+      };
+    }
+    if (request.path === privatePath) {
+      return detail("completed", "succeeded", {
+        commitSha, resumeProtected,
+        implementationVerification: { policySha256: patchSha256, requiredChecks: ["test"], checks: [check] },
+      });
+    }
+    if (request.path === `${taskPath}/events?after=0`) {
+      return { phase: "completed", state: "succeeded", events: [
+        { ...event(1, "delegated", "running"), kind: "verification_progress", verification: check },
+        event(2, "completed", "succeeded"),
+      ] };
+    }
+    if (request.path === localProof) return new Response(body);
+    if (request.path === centralProof) return upload?.(request) ?? 201;
+    assert.equal(request.path, `${prefix}/${id}/sync`);
+    return 204;
+  }, token ?? undefined);
+}
+
+test("uploads verified artifact bytes before synchronizing task evidence and retries a refused upload", async () => {
+  let uploads = 0;
+  const bridge = verificationFixture({ upload(request) {
+    assert.equal(request.method, "PUT");
+    assert.equal(request.contentType, "application/json");
+    assert.deepEqual(request.body, proofBytes);
+    return ++uploads === 1 ? 503 : 204;
+  } });
+  await bridge.run();
+  assert.deepEqual(bridge.errors, ["Central returned HTTP 503."]);
+  assert.equal(bridge.calls.some(request => request.path.endsWith("/sync")), false);
+  await bridge.run();
+  assert.equal(bridge.errors.length, 1);
+  assert.deepEqual(bridge.calls.slice(-3).map(({ path, method }) => [path, method]), [
+    [localProof, "GET"], [centralProof, "PUT"], [`${prefix}/${id}/sync`, "POST"],
+  ]);
+  const { body } = bridge.calls.at(-1);
+  assert.deepEqual(body.observation.implementationVerification.checks, [{ ...verificationCheck, artifact: proofReference }]);
+  assert.deepEqual(body.events[0].verification, verificationCheck);
+  assert.equal(JSON.stringify(body).includes("fixture only"), false);
+});
+
+test("omits artifact transfers for older Central versions and unprotected legacy local tasks", async () => {
+  for (const options of [{ supported: false }, { resumeProtected: false }]) {
+    const bridge = verificationFixture({ ...options, artifact: { malformed: true } });
+    await bridge.run();
+    assert.deepEqual(bridge.errors, []);
+    assert.equal(bridge.calls.some(request => request.path.includes("/verification-artifacts/")), false);
+    const { body } = bridge.calls.at(-1);
+    assert.deepEqual(body.observation.implementationVerification.checks, [verificationCheck]);
+    assert.deepEqual(body.events[0].verification, verificationCheck);
+  }
+});
+
+test("does not synchronize an unverifiable artifact or fetch it without its resume token", async () => {
+  for (const [options, error] of [
+    [{ body: Buffer.alloc(proofBytes.length, 65) }, "Local verification artifact does not match its reference."],
+    [{ body: Buffer.alloc(320 * 1024 + 1) }, "Invalid Local project service verification artifact response."],
+    [{ artifact: { ...proofReference, sizeBytes: proofBytes.length + 1 } }, "Local verification artifact does not match its reference."],
+    [{ token: null }, "Central project task verification evidence is missing its resume token."],
+  ]) {
+    const bridge = verificationFixture(options);
+    await bridge.run();
+    assert.deepEqual(bridge.errors, [error]);
+    assert.equal(bridge.calls.some(request => request.path === centralProof || request.path.endsWith("/sync")), false);
+  }
+});
 
 test("starts remote review only after local synchronization and sends bounded opaque bytes and a terminal receipt", async () => {
   let remotePhase;

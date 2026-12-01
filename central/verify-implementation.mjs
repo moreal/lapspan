@@ -45,6 +45,7 @@ const issueDescription = "Keep the checked-out stylesheet valid";
 const issueCriterion = "Use exactly one CSS rule";
 const taskCriterion = "Apply the selected color";
 const privateTranscript = "fixture-private-transcript";
+const verificationOutput = "private fixture verification output";
 const verifyStyle = process.platform === "darwin";
 const modelRate = { provider: "fixture", model: "fixture/configured-model", version: "test-v1" };
 const upstreamToken = randomBytes(32).toString("hex");
@@ -315,7 +316,10 @@ exec "$PIKA_TEST_GIT" "$@"
     PIKA_PROJECT_EXECUTOR_TOKEN_FILE: await credential("executor-token", executorToken),
   };
   const checks = verifyStyle ? [{ id: "stylesheet", argv: ["/bin/bash", "-c",
-    'IFS= read -r line < theme.css && [[ $line == "body { color: indigo; }" ]]'], timeoutMs: 2_000 }] : [];
+    'printf "%s\\n" "$1"; IFS= read -r line < theme.css && [[ $line == "body { color: indigo; }" ]]',
+    "stylesheet", verificationOutput], timeoutMs: 2_000,
+    proof: { assumptions: ["The candidate has a stylesheet."], properties: ["The CSS color is indigo."] },
+  }] : [];
   const localEnv = {
     ...processEnv, PIKA_PROJECT_ID: project, PIKA_PROJECT_ROOT: target,
     PIKA_CODEX_EXECUTABLE: runner,
@@ -381,7 +385,7 @@ exec "$PIKA_TEST_GIT" "$@"
   const otherPoll = `/v1/project-executor/${otherProject}/poll`;
   const otherPollRequest = { executorId, localInstance: otherInstance };
   await centralRequest(otherPoll, post(otherPollRequest, 401, executorToken));
-  assert.deepEqual(await centralRequest(otherPoll, post(otherPollRequest, 200, otherToken)), { tasks: [] });
+  assert.deepEqual((await centralRequest(otherPoll, post(otherPollRequest, 200, otherToken))).tasks, []);
   await centralRequest(taskPath, { token: executorToken, expect: 401 });
   await centralRequest(`/v1/project-executor/${otherProject}/${accepted.id}/sync`, post({
     executorId, localInstance: otherInstance, after: 0, events: [], observation: { phase: "queued", state: "queued" },
@@ -495,6 +499,42 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.ok(JSON.stringify(result).includes(privateTranscript));
   assert.ok(!JSON.stringify(completed).includes(privateTranscript));
   assert.ok(!JSON.stringify(events).includes(privateTranscript));
+  let verificationArtifact;
+  if (verifyStyle) {
+    const [check] = completed.implementationVerification.checks;
+    const { sha256, sizeBytes } = result.implementationVerification.checks[0].artifact;
+    assert.deepEqual(check.artifact, { sha256, sizeBytes });
+    const suffix = `/verification-artifacts/${sha256}`;
+    const path = taskPath + suffix;
+    const response = await fetch(centralOrigin + path, { headers: { Authorization: `Bearer ${operator}` } });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.equal(bytes.length, sizeBytes);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), sha256);
+    const localResponse = await fetch(localOrigin + `/v1/tasks/${localTask.id}` + suffix);
+    assert.equal(localResponse.status, 200);
+    assert.deepEqual(Buffer.from(await localResponse.arrayBuffer()), bytes);
+    const document = JSON.parse(bytes);
+    assert.equal(document.taskId, localTask.id);
+    assert.equal(document.check.resultTree, completed.resultTree);
+    assert.deepEqual(document.policy.definition.checks[0].proof, checks[0].proof);
+    assert.equal(document.execution.stdout.data, verificationOutput + "\n");
+    assert.ok(!JSON.stringify(completed).includes(verificationOutput));
+    assert.ok(!JSON.stringify(events).includes(verificationOutput));
+    await centralRequest(path, { token: null, expect: 401 });
+    await centralRequest(path, { token: executorToken, expect: 401 });
+    await centralRequest(taskPath + "/verification-artifacts/" + "0".repeat(64), { expect: 404 });
+    const cliArtifact = execFileSync(process.execPath, [
+      fileURLToPath(new URL("cli/pika-pi.mjs", repository)),
+      "task", "--central", "verification-artifact", completed.id, sha256,
+    ], { encoding: "utf8", env: {
+      ...processEnv, PIKA_CENTRAL_URL: centralOrigin, PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+      PIKA_ADMIN_TOKEN_FILE: centralEnv.PIKA_OPERATOR_TOKEN_FILE,
+    } });
+    assert.deepEqual(JSON.parse(cliArtifact), document);
+    verificationArtifact = { path, document };
+  }
   const traceTools = await waitFor("implementation tool spans", () => {
     const tools = traces.filter((span) =>
       span.name === "pika.tool" && attribute(span, "pika.run.id")?.stringValue === completed.id);
@@ -502,6 +542,7 @@ exec "$PIKA_TEST_GIT" "$@"
     return roles.size === 4 && tools;
   });
   const roles = traceTools.map((span) => attribute(span, "pika.agent.role").stringValue);
+  assert.ok(!JSON.stringify(traces).includes(verificationOutput));
   assert.deepEqual(new Set(roles), new Set(["operator", "implementation", "correctness", "tests"]));
   for (const tool of traceTools) {
     const parent = traces.find((span) => span.spanId === tool.parentSpanId && span.traceId === tool.traceId);
@@ -660,6 +701,10 @@ exec "$PIKA_TEST_GIT" "$@"
   await Promise.all([stop(central), stop(local), stop(bridge)]);
   await Promise.all([startCentral(), startLocal()]);
   assert.deepEqual((await centralRequest(meteredPath)).budgetHold, held.budgetHold);
+  if (verificationArtifact) {
+    assert.deepEqual(await centralRequest(verificationArtifact.path), verificationArtifact.document);
+    console.log("PASS verification artifact bytes survived upload, scoped CLI retrieval, and Central restart");
+  }
   await setBudget(100_000);
   blockSettlement = true;
   startBridge();

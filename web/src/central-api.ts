@@ -1,6 +1,7 @@
 import {
   isImplementationReview, isImplementationReviewPlan, isOperatorSessionId, isVerificationEvidence, RunRequestError,
-  type ImplementationReview, type ImplementationReviewPlan, type VerificationEvidence, type VerificationReport,
+  type ImplementationReview, type ImplementationReviewPlan, type VerificationArtifactReference,
+  type VerificationEvidence, type VerificationReport,
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
 import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
@@ -278,13 +279,16 @@ function list<T>(value: unknown, check: (value: unknown) => value is T): T[] {
 export type CentralClient = ReturnType<typeof centralClient>;
 
 export function centralClient(token: string) {
-  async function request(path: string, method = "GET", payload?: unknown, signal?: AbortSignal): Promise<unknown> {
+  function fetchResponse(path: string, method = "GET", payload?: unknown, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(10_000);
-    const response = await fetch(path, {
+    return fetch(path, {
       method, redirect: "error", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
+  }
+
+  async function readJson(response: Response): Promise<unknown> {
     const text = await response.text();
     let value: unknown = null;
     if (response.headers.get("content-type")?.includes("application/json")) {
@@ -294,6 +298,10 @@ export function centralClient(token: string) {
     if (!response.ok) throw new RunRequestError(record(value) && typeof value.error === "string"
       ? value.error : `Central request failed (HTTP ${response.status}).`, response.status);
     return value;
+  }
+
+  async function request(path: string, method = "GET", payload?: unknown, signal?: AbortSignal) {
+    return readJson(await fetchResponse(path, method, payload, signal));
   }
 
   const projectPath = (project: string) => `/v1/projects/${encodeURIComponent(project)}`;
@@ -346,6 +354,16 @@ export function centralClient(token: string) {
     cancelReview: async (id: string) => decode(await request(`${taskPath(id)}/cancel`, "POST"), detail),
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
+    verificationArtifact: async (id: string, artifact: VerificationArtifactReference, signal: AbortSignal) => {
+      const path = `${taskPath(id)}/verification-artifacts/${encodeURIComponent(artifact.sha256)}`;
+      const response = await fetchResponse(path, "GET", undefined, signal);
+      if (!response.ok) await readJson(response);
+      const file = await response.blob();
+      if (file.size !== artifact.sizeBytes || file.type.split(";")[0] !== "application/json") {
+        throw new Error("Central returned an unexpected verification artifact.");
+      }
+      return file;
+    },
     implementation: async (id: string, scope: { project: string; issueId: string }): Promise<ImplementationDetail> => {
       const task = decode(await request(taskPath(id)), isImplementationDetail);
       if (task.project !== scope.project || task.issueId !== scope.issueId) {

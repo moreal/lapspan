@@ -24,6 +24,10 @@ pub(crate) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/v1/tasks", get(list::<Q>).post(submit::<Q>))
         .route("/v1/tasks/{id}", get(detail::<Q>))
         .route("/v1/tasks/{id}/events", get(events::<Q>))
+        .route(
+            "/v1/tasks/{id}/verification-artifacts/{sha256}",
+            get(implementation_tasks::verification_artifacts::download::<Q>),
+        )
         .route("/v1/tasks/{id}/answer", post(answer::<Q>))
         .route("/v1/tasks/{id}/cancel", post(cancel::<Q>))
 }
