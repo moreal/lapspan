@@ -406,6 +406,7 @@ To manage Central issues with the CLI, set `PIKA_CENTRAL_URL` and
 pika-pi project register my-project 'My project'
 pika-pi issue create my-project save-errors issue.json
 pika-pi issue comment my-project save-errors note-1 'Keep the form editable.'
+git diff --no-ext-diff --no-textconv --no-color "$base" "$revision" -- > changes.patch
 pika-pi review submit my-project "$revision" changes.patch 'Check save errors.' review-001 save-errors
 pika-pi issue status my-project save-errors
 ```

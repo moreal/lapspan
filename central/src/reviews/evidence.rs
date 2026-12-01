@@ -20,6 +20,23 @@ struct Side<'a> {
     lines: Range<u32>,
 }
 
+pub(super) fn is_review_patch(patch: &str) -> bool {
+    let metadata_change = patch
+        .lines()
+        .skip_while(|line| !line.starts_with("diff --git "))
+        .skip(1)
+        .any(|line| {
+            line.starts_with("new file mode ")
+                || line.starts_with("deleted file mode ")
+                || line.starts_with("new mode ")
+                || line.starts_with("rename to ")
+                || line.starts_with("copy to ")
+                || line == "GIT binary patch"
+                || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+        });
+    metadata_change || !ChangedLines::from_patch(patch).0.is_empty()
+}
+
 impl<'a> ChangedLines<'a> {
     pub(super) fn from_patch(patch: &'a str) -> Self {
         let mut changes = Self(HashMap::new());

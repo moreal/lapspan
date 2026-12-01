@@ -81,7 +81,7 @@ async fn model_checkpoints_are_immutable_and_follow_only_a_live_replacement_leas
         StatusCode::NO_CONTENT,
     )
     .await;
-    let review = |id: &str| json!({"id":id,"project":project,"revision":"a".repeat(40),"patch":"diff --git a/a b/a","prompt":"Review."});
+    let review = |id: &str| json!({"id":id,"project":project,"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Review."});
     call(
         &app,
         "POST",
@@ -486,7 +486,7 @@ async fn budget_holds_review_until_a_reservation_settles() {
     )
     .await;
     call(&app, "POST", "/v1/reviews", ADMIN,
-        json!({"id":"budget-held","project":"hold-review","revision":"a".repeat(40),"patch":"diff --git a/a b/a","prompt":"Review."}), StatusCode::CREATED).await;
+        json!({"id":"budget-held","project":"hold-review","revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Review."}), StatusCode::CREATED).await;
     service.advance_reviews().await.unwrap();
     let plan = call(&app, "POST", claim, &device, worker.clone(), StatusCode::OK).await;
     let mut request = estimate(3, 2);
@@ -823,7 +823,7 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
         ADMIN,
         json!({
             "id":"billing-review", "project":project, "revision":"a".repeat(40),
-            "patch":"diff --git a/a b/a", "prompt":"Review save handling."
+            "patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n", "prompt":"Review save handling."
         }),
         StatusCode::CREATED,
     )
@@ -1540,6 +1540,85 @@ async fn call(
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_admission_rejects_display_only_diffs_without_reserving_a_task() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let project = "review-patch-format";
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":"Review patch format"}),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let revision = "a".repeat(40);
+    let external = "settings --- Text\n1 old  1 new\n";
+    let patch = "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1 @@\n-old\n+new\n";
+    for (input, expected) in [
+        (external, StatusCode::BAD_REQUEST),
+        (
+            "diff --git a/settings b/settings\n",
+            StatusCode::BAD_REQUEST,
+        ),
+        (patch, StatusCode::ACCEPTED),
+    ] {
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({
+                "requestId":"patch-format-retry", "project":project, "outcome":"Review settings",
+                "review":{"revision":revision,"patch":input}
+            }),
+            expected,
+        )
+        .await;
+    }
+
+    for (id, patch, expected) in [
+        ("external", external, StatusCode::BAD_REQUEST),
+        (
+            "plain-unified",
+            "--- settings\n+++ settings\n@@ -1 +1 @@\n-old\n+new\n",
+            StatusCode::CREATED,
+        ),
+        (
+            "format-patch",
+            "From: Author <author@example.test>\nSubject: [PATCH] Update settings\n\n---\n settings | 2 +-\n\ndiff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1 @@\n-old\n+new\n",
+            StatusCode::CREATED,
+        ),
+        (
+            "renamed",
+            "diff --git a/settings b/config\nsimilarity index 100%\nrename from settings\nrename to config\n",
+            StatusCode::CREATED,
+        ),
+        (
+            "mode",
+            "diff --git a/settings b/settings\nold mode 100644\nnew mode 100755\n",
+            StatusCode::CREATED,
+        ),
+    ] {
+        call(
+            &app,
+            "POST",
+            "/v1/reviews",
+            ADMIN,
+            json!({"id":id,"project":project,"revision":revision,"patch":patch,"prompt":"Review."}),
+            expected,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
@@ -1649,7 +1728,7 @@ async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
     }
 
     let mut review = json!({"id":"snapshot-review","project":project,"revision":revision,
-        "patch":"diff --git a/a b/a","prompt":"Check behavior.","sourceSnapshotSha256":sha});
+        "patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check behavior.","sourceSnapshotSha256":sha});
     let mut other_review = review.clone();
     other_review["project"] = json!("other-snapshot-project");
     let review_path = "/v1/reviews";
@@ -2720,7 +2799,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
         .unwrap();
     let app = service.router();
     let revision = "a".repeat(40);
-    let request = json!({"id":"recover-review","project":"pika","revision":revision,"patch":"diff --git a/a b/a","prompt":"Check the patch."});
+    let request = json!({"id":"recover-review","project":"pika","revision":revision,"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check the patch."});
     let review = "/v1/reviews/recover-review";
     let post = "POST";
     let trace = "0123456789abcdef0123456789abcdef";
@@ -2930,7 +3009,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
     )
     .await;
 
-    let cancel = json!({"id":"cancel-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b","prompt":"Cancel this."});
+    let cancel = json!({"id":"cancel-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."});
     call(
         &app,
         post,
@@ -3103,7 +3182,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
             post,
             "/v1/reviews",
             ADMIN,
-            json!({"id":id,"project":"pika","revision":revision,"patch":"diff --git a/b b/b","prompt":"Cancel this."}),
+            json!({"id":id,"project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}),
             StatusCode::CREATED,
         )
         .await;
@@ -3164,7 +3243,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
 
     let review = "/v1/reviews/cancel-disconnected-review";
     call(&app, post, "/v1/reviews", ADMIN,
-        json!({"id":"cancel-disconnected-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b","prompt":"Cancel this."}), StatusCode::CREATED).await;
+        json!({"id":"cancel-disconnected-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}), StatusCode::CREATED).await;
     short_lease.advance_reviews().await.unwrap();
     let disconnected = call(
         &app,
@@ -3350,7 +3429,7 @@ async fn central_issues_preserve_criteria_discussion_and_project_scope() {
     .await;
     let review = |id: &str, project: &str, issue: &str| {
         json!({
-            "id":id,"project":project,"issueId":issue,"revision":"a".repeat(40),"patch":"patch","prompt":"Review the change.",
+            "id":id,"project":project,"issueId":issue,"revision":"a".repeat(40),"patch":"diff --git a/change b/change\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Review the change.",
         })
     };
     call(
@@ -3482,7 +3561,7 @@ async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
     )
     .await;
     let request = json!({"id":"operator-unlinked","project":"operator-project","revision":"a".repeat(40),
-                         "patch":"test","prompt":"Check the work"});
+                         "patch":"diff --git a/settings b/settings\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check the work"});
     call(
         &app,
         "POST",
@@ -3531,7 +3610,7 @@ async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
         )
         .body(Body::from(
             json!({"id":"operator-linked","project":"operator-project",
-            "issueId":"first","revision":"a".repeat(40),"patch":"test","prompt":"Check issue"})
+            "issueId":"first","revision":"a".repeat(40),"patch":"diff --git a/settings b/settings\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check issue"})
             .to_string(),
         ))
         .unwrap();
@@ -3593,7 +3672,7 @@ async fn review_tasks_share_durable_state_and_operator_permissions() {
     .await;
     let request = json!({"requestId":"review-run","project":"task-project","issueId":"safety",
         "outcome":"# Audit behavior", "constraints":["Inspect only this revision"],
-        "criteria":["Cite a changed line"],"review":{"revision":"a".repeat(40),"patch":"diff --git a/x b/x"}});
+        "criteria":["Cite a changed line"],"review":{"revision":"a".repeat(40),"patch":"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n"}});
     let mut unlinked = request.clone();
     unlinked.as_object_mut().unwrap().remove("issueId");
     call(
@@ -3777,7 +3856,7 @@ async fn review_tasks_share_durable_state_and_operator_permissions() {
         "/v1/reviews",
         ADMIN,
         json!({"id":"old-task-review","project":"task-project",
-        "revision":"a".repeat(40),"patch":"diff --git a/x b/x","prompt":"Legacy admission"}),
+        "revision":"a".repeat(40),"patch":"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Legacy admission"}),
         StatusCode::CREATED,
     )
     .await;
@@ -3882,7 +3961,7 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
             ADMIN,
             json!({"id":format!("page-review-{number:02}"),
             "project":"page-project", "issueId":"page-issue", "revision":revision,
-            "patch":"diff --git a/x b/x", "prompt":"Read change"}),
+            "patch":"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n", "prompt":"Read change"}),
             StatusCode::CREATED,
         )
         .await;
@@ -3894,7 +3973,7 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
         ADMIN,
         json!({"id":"page-hidden-review",
         "project":"page-project", "revision":revision,
-        "patch":"diff --git a/x b/x", "prompt":"Read hidden change"}),
+        "patch":"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n", "prompt":"Read hidden change"}),
         StatusCode::CREATED,
     )
     .await;
@@ -4465,7 +4544,7 @@ async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
         .await;
     }
     let mut review = request.clone();
-    review["review"] = json!({"revision":"a".repeat(40),"patch":"diff --git a/r b/r"});
+    review["review"] = json!({"revision":"a".repeat(40),"patch":"diff --git a/r b/r\nnew file mode 100644\nindex 0000000..e69de29\n"});
     call(
         &app,
         "POST",

@@ -299,6 +299,7 @@ impl Reviews {
             request.workflow.as_deref().unwrap_or(REVIEW_WORKFLOW),
             &request.project,
         );
+        let valid_patch = evidence::is_review_patch(&request.patch);
         let inserted = sqlx::query(
             "INSERT INTO pika_review_workflows (id, request, upstream_traceparent, swarm_schedule)
              SELECT $1, $2, $3, $4 WHERE $5 ON CONFLICT DO NOTHING",
@@ -307,7 +308,7 @@ impl Reviews {
         .bind(DbJson(request))
         .bind(request.upstream.as_ref().map(TraceParent::header))
         .bind(schedule.map(DbJson))
-        .bind(schedule.is_some())
+        .bind(schedule.is_some() && valid_patch)
         .execute(&mut *db)
         .await
         .map_err(|error| {
@@ -333,6 +334,11 @@ impl Reviews {
             match same {
                 Some(true) => {}
                 Some(false) => return Err(ApiError::Conflict),
+                None if !valid_patch => {
+                    return Err(ApiError::Invalid(
+                        "review requires a unified patch with changes; use git diff --no-ext-diff --no-textconv --no-color",
+                    ));
+                }
                 None => return Err(ApiError::ReviewSwarmForbidden),
             }
         }
@@ -1338,7 +1344,8 @@ mod transaction_tests {
             source_snapshot_sha256: Some(digest.clone()),
             issue_id: None,
             workflow: None,
-            patch: "diff --git a/file b/file\n".into(),
+            patch: "diff --git a/file b/file\nnew file mode 100644\nindex 0000000..e69de29\n"
+                .into(),
             prompt: "Review the fixture.".into(),
             task: None,
             upstream: None,
