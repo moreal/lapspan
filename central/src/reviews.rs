@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use axum::{
     Json,
@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
+use pika_pi_queue::{Attempt, AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,12 +29,13 @@ mod trace;
 pub(super) mod transcript;
 mod waits;
 
-use evidence::ChangedLines;
+use evidence::{ChangedLines, LineEvidence, MAX_REPORT_BYTES, SourceReport};
 use swarm::{Catalog, PlanProtocol, REVIEW_WORKFLOW, Schedule};
 
 const PROFILES: [&str; 2] = ["correctness", "tests"];
 const ACTIVE: [&str; 4] = ["planning", "reviewing", "synthesizing", "cancelling"];
 const CLEANUP_GRACE_MS: i64 = 2_000;
+const SOURCE_ONLY_CAPABILITY: &str = "review.snapshot-only";
 pub const CHILD_PREFIX: &str = "review-workflow-";
 
 #[derive(Clone)]
@@ -59,7 +60,12 @@ pub struct Request {
         rename = "sourceSnapshotSha256"
     )]
     source_snapshot_sha256: Option<String>,
-    patch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_patch"
+    )]
+    patch: Option<String>,
     prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     criteria: Vec<String>,
@@ -67,6 +73,12 @@ pub struct Request {
     task: Option<tasks::Instructions>,
     #[serde(skip)]
     upstream: Option<TraceParent>,
+}
+
+fn deserialize_patch<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -139,6 +151,11 @@ enum ReportVerdict {
     Accepted,
     InvalidReport,
     UnsupportedCitation,
+}
+
+struct CheckedReport<'a> {
+    report: Cow<'a, Value>,
+    assessments: Option<&'a Value>,
 }
 
 type ReportVerdicts = BTreeMap<String, ReportVerdict>;
@@ -347,7 +364,10 @@ impl Reviews {
             request.workflow.as_deref().unwrap_or(REVIEW_WORKFLOW),
             &request.project,
         );
-        let valid_patch = evidence::is_review_patch(&request.patch);
+        let valid_patch = request
+            .patch
+            .as_deref()
+            .is_none_or(evidence::is_review_patch);
         let valid_criteria = !validate_review_criteria
             || (criteria::valid(request.authored_criteria())
                 && request.review_prompt().len() <= 8192);
@@ -719,7 +739,7 @@ impl Request {
             revision,
             workflow: Some(workflow),
             source_snapshot_sha256: Some(source_snapshot_sha256),
-            patch,
+            patch: Some(patch),
             prompt: "Review the linked implementation candidate.".into(),
             criteria: Vec::new(),
             task: Some(serde_json::from_value(instructions).map_err(|_| ApiError::Storage)?),
@@ -760,11 +780,18 @@ impl Request {
         if !review_snapshots::is_full_revision(&self.revision)
             || self.prompt.trim().is_empty()
             || self.prompt.len() > 8_192
-            || self.patch.trim().is_empty()
-            || serde_json::to_vec(&self.patch).map_or(true, |bytes| bytes.len() > 900_000)
+            || self.patch.as_deref().is_some_and(|patch| {
+                patch.trim().is_empty()
+                    || serde_json::to_vec(patch).map_or(true, |bytes| bytes.len() > 900_000)
+            })
         {
             return Err(ApiError::Invalid(
-                "review requires a full Git revision, patch and instructions within size limits",
+                "review requires a full Git revision and instructions within size limits",
+            ));
+        }
+        if self.patch.is_none() && self.source_snapshot_sha256.is_none() {
+            return Err(ApiError::Invalid(
+                "review requires a patch or source snapshot",
             ));
         }
         Ok(())
@@ -774,6 +801,9 @@ impl Request {
         value["revision"] = json!(self.revision);
         value["version"] = json!(1);
         value["command"] = json!("review");
+        if self.patch.is_none() {
+            value["sourceOnly"] = json!(true);
+        }
         let trace = self.trace_id();
         value["traceId"] = json!(trace);
         if self.upstream.is_some() {
@@ -799,6 +829,13 @@ impl Request {
             input["sourceSnapshotSha256"] = json!(sha256);
         }
         let mut required_capabilities = schedule.required_capabilities.clone();
+        if self.patch.is_none()
+            && !required_capabilities
+                .iter()
+                .any(|capability| capability == SOURCE_ONLY_CAPABILITY)
+        {
+            required_capabilities.push(SOURCE_ONLY_CAPABILITY.into());
+        }
         if schedule.resume_session && profile == "orchestrator" {
             required_capabilities.push(sessions::CAPABILITY.into());
         }
@@ -956,9 +993,12 @@ impl Request {
                     .map(|span| &span["spanId"])
                     .unwrap_or(&plan["span"]["spanId"]);
                 let mut input = json!({
-                    "role":"reviewer","profile":profile,"patch":self.patch,
+                    "role":"reviewer","profile":profile,
                     "prompt":format!("{prompt}\n\n{worker_instructions}"),"parentSpanId":parent,
                 });
+                if let Some(patch) = &self.patch {
+                    input["patch"] = json!(patch);
+                }
                 if structured_criteria {
                     input["criteria"] = json!(criteria);
                 }
@@ -970,19 +1010,56 @@ impl Request {
             return Ok(Decision::Planned(criteria));
         }
 
-        let changed = matches!(plan_protocol, PlanProtocol::NamedBrief)
-            .then(|| ChangedLines::from_patch(&self.patch));
+        let synthesis = if phase == "synthesizing" {
+            let Some(job) = finished(queue, &self.id, "synthesis").await? else {
+                return Ok(Decision::Pending);
+            };
+            Some(job)
+        } else {
+            None
+        };
+        if awaiting.is_none()
+            && workers
+                .iter()
+                .any(|(job, _)| !job.as_ref().is_some_and(is_finished))
+        {
+            return Ok(Decision::Pending);
+        }
+        let source = if self.patch.is_none()
+            && workers.iter().any(|(job, _)| {
+                job.as_ref()
+                    .is_some_and(|job| job.state == JobState::Succeeded)
+            }) {
+            let sha256 = self
+                .source_snapshot_sha256
+                .as_deref()
+                .ok_or(ApiError::Storage)?;
+            Some(
+                review_snapshots::SnapshotLines::load(db, &self.project, &self.revision, sha256)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let changed = self
+            .patch
+            .as_deref()
+            .filter(|_| matches!(plan_protocol, PlanProtocol::NamedBrief))
+            .map(ChangedLines::from_patch);
         if let Some(wait) = awaiting {
             let mut completed = Vec::new();
             for (slot, (job, _)) in schedule.workers.iter().zip(&workers) {
                 if let Some(job) = job.as_ref().filter(|job| is_finished(job)) {
                     let state = json!(job.state);
                     let mut event = json!({"kind":"child_result","slot":slot,"state":state});
-                    if let Ok(report) =
-                        self.review_report(job, schedule.agent(slot), changed.as_ref())
-                    {
+                    if let Ok(CheckedReport { report, .. }) = self.review_report(
+                        job,
+                        schedule.agent(slot),
+                        changed.as_ref(),
+                        source.as_ref(),
+                    ) {
                         let report = json!({"profile":report["profile"],"evidence":report["evidence"],"findings":report["findings"]});
-                        if report.to_string().len() <= 32 * 1024 {
+                        if report.to_string().len() <= MAX_REPORT_BYTES {
                             event["report"] = report;
                         }
                     }
@@ -1034,14 +1111,19 @@ impl Request {
                 failures.push(slot);
                 continue;
             }
-            match self.review_report(&worker, schedule.agent(slot), changed.as_ref()) {
-                Ok(report) => {
-                    let mut report = report.clone();
-                    if let Some(entries) = report
-                        .as_object_mut()
-                        .and_then(|fields| fields.remove("assessments"))
-                    {
-                        assessments.push((slot.clone(), entries));
+            match self.review_report(
+                &worker,
+                schedule.agent(slot),
+                changed.as_ref(),
+                source.as_ref(),
+            ) {
+                Ok(checked) => {
+                    let mut report = checked.report.into_owned();
+                    if let Some(entries) = checked.assessments {
+                        assessments.push((slot.clone(), entries.clone()));
+                        if let Some(fields) = report.as_object_mut() {
+                            fields.remove("assessments");
+                        }
                     }
                     if schedule.uses_slots() {
                         report["slot"] = json!(slot);
@@ -1055,7 +1137,11 @@ impl Request {
                 }
             }
         }
-        let criterion_results = criteria::settle(&criteria, &assessments, changed.as_ref());
+        let lines = source
+            .as_ref()
+            .map(|source| source as &dyn LineEvidence)
+            .or_else(|| changed.as_ref().map(|changed| changed as &dyn LineEvidence));
+        let criterion_results = criteria::settle(&criteria, &assessments, lines);
         if reports.is_empty() {
             return Ok(if phase == "reviewing" {
                 Decision::ReportsChecked {
@@ -1098,9 +1184,7 @@ impl Request {
             });
         }
 
-        let Some(synthesis) = finished(queue, &self.id, "synthesis").await? else {
-            return Ok(Decision::Pending);
-        };
+        let synthesis = synthesis.ok_or(ApiError::Storage)?;
         let Some(output) = self.output(&synthesis) else {
             return Ok(Decision::Failed(SYNTHESIS_ERROR));
         };
@@ -1212,17 +1296,32 @@ impl Request {
         worker: &'a JobSnapshot,
         profile: &str,
         changed: Option<&ChangedLines<'_>>,
-    ) -> Result<&'a Value, ReportVerdict> {
+        source: Option<&review_snapshots::SnapshotLines>,
+    ) -> Result<CheckedReport<'a>, ReportVerdict> {
         let report = self
             .output(worker)
             .map(|output| &output["report"])
             .filter(|report| report["profile"] == profile && report["evidence"].is_array())
             .ok_or(ReportVerdict::InvalidReport)?;
+        let assessments = report.get("assessments");
+        if self.patch.is_none() {
+            let report = SourceReport::parse(report).ok_or(ReportVerdict::InvalidReport)?;
+            if !source.is_some_and(|source| report.supported_by(source)) {
+                return Err(ReportVerdict::UnsupportedCitation);
+            }
+            return Ok(CheckedReport {
+                report: Cow::Owned(json!(report)),
+                assessments: assessments.filter(|entries| entries.to_string().len() <= 16 * 1024),
+            });
+        }
         let findings = findings(report).ok_or(ReportVerdict::InvalidReport)?;
         if changed.is_some_and(|changed| !changed.supports(&report["evidence"], &findings)) {
             return Err(ReportVerdict::UnsupportedCitation);
         }
-        Ok(report)
+        Ok(CheckedReport {
+            report: Cow::Borrowed(report),
+            assessments,
+        })
     }
 
     fn output<'a>(&self, snapshot: &'a JobSnapshot) -> Option<&'a Value> {
@@ -1541,6 +1640,36 @@ pub(super) async fn workflows<Q: Queue + Clone>(
     Ok(Json(json!({"workflows":workflows})).into_response())
 }
 
+fn public_source_attempts(job: &JobSnapshot, verdict: Option<&ReportVerdict>) -> Vec<Attempt> {
+    let accepted = matches!(verdict, Some(ReportVerdict::Accepted));
+    job.attempts
+        .iter()
+        .enumerate()
+        .map(|(index, attempt)| {
+            let output = (accepted && index + 1 == job.attempts.len())
+                .then(|| {
+                    attempt
+                        .output
+                        .as_ref()?
+                        .get("report")
+                        .and_then(SourceReport::parse)
+                })
+                .flatten()
+                .map(|report| json!({"report":report}));
+            Attempt {
+                key: attempt.key.clone(),
+                state: attempt.state,
+                output,
+                started_at_ms: attempt.started_at_ms,
+                expires_at_ms: attempt.expires_at_ms,
+                finished_at_ms: attempt.finished_at_ms,
+                resumed_at_ms: attempt.resumed_at_ms,
+                cleanup_confirmed_at_ms: attempt.cleanup_confirmed_at_ms,
+            }
+        })
+        .collect()
+}
+
 async fn review_detail<Q: Queue>(
     central: &Central<Q>,
     headers: &HeaderMap,
@@ -1591,7 +1720,8 @@ async fn review_detail<Q: Queue>(
                 COALESCE(request->'task'->>'outcome', request->>'prompt'),
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
                 request->>'sourceSnapshotSha256', report_verdicts, plan_round, wake_round, history.details,
-                jsonb_build_object('authored', COALESCE(request->'task'->'criteria',request->'criteria','[]'::jsonb),
+                jsonb_build_object('sourceOnly', NOT (request ? 'patch'),
+                    'authored', COALESCE(request->'task'->'criteria',request->'criteria','[]'::jsonb),
                     'effective', effective_criteria, 'results', criterion_results,
                     'waitingOn', (SELECT jsonb_build_object('stage', 'wake.r' || round, 'slot', slot,
                         'deadlineMs', (extract(epoch FROM due_at) * 1000)::bigint)
@@ -1618,13 +1748,14 @@ async fn review_detail<Q: Queue>(
         require_review_issue(central.reviews.pool(), &project, issue.as_deref()).await?;
     }
     let DbJson(questions::Details { pending, answered }) = review_data;
+    let source_only = progress.0["sourceOnly"] == true;
     let mut stages = serde_json::Map::new();
     let cancelled = phase == "cancelled";
     let mut cleanup_required = false;
     let mut cleanup_unconfirmed = false;
     let schedule = schedule.map(|value| value.0).unwrap_or_default();
     let stage_order: Vec<_> = review_stages(&schedule, round, wake_round).collect();
-    let available_transcripts = if schedule.record_worker_transcripts && report_verdicts.is_some() {
+    let available_transcripts = if schedule.record_worker_transcripts {
         transcript::available(central.reviews.pool(), id).await?
     } else {
         Default::default()
@@ -1642,14 +1773,20 @@ async fn review_detail<Q: Queue>(
                     }
                 }
             }
-            let mut detail = json!({"id":job.job.id,"profile":job.job.profile,"state":job.state,"attempts":job.attempts});
-            if let Some(verdict) = report_verdicts
+            let verdict = report_verdicts
                 .as_ref()
-                .and_then(|verdicts| verdicts.0.get(stage))
-            {
+                .and_then(|verdicts| verdicts.0.get(stage));
+            let attempts = if source_only {
+                json!(public_source_attempts(&job, verdict))
+            } else {
+                json!(job.attempts)
+            };
+            let mut detail = json!({"id":job.job.id,"profile":job.job.profile,"state":job.state,"attempts":attempts});
+            if let Some(verdict) = verdict {
                 detail["reportVerdict"] = json!(verdict);
             }
-            if let Some((attempt, session_id)) = transcript::published_attempt(&job)
+            let accepted = matches!(verdict, Some(ReportVerdict::Accepted));
+            if let Some((attempt, session_id)) = transcript::published_attempt(&job, accepted)
                 && available_transcripts
                     .iter()
                     .any(|(slot, generation, session)| {
@@ -1683,6 +1820,9 @@ async fn review_detail<Q: Queue>(
     });
     if task_view || snapshot.is_some() {
         result["sourceSnapshotSha256"] = json!(snapshot);
+    }
+    if source_only {
+        result["sourceOnly"] = json!(true);
     }
     if task_view {
         tasks::add_fields(&mut result)?;
@@ -1826,8 +1966,9 @@ mod transaction_tests {
             source_snapshot_sha256: Some(digest.clone()),
             issue_id: None,
             workflow: None,
-            patch: "diff --git a/file b/file\nnew file mode 100644\nindex 0000000..e69de29\n"
-                .into(),
+            patch: Some(
+                "diff --git a/file b/file\nnew file mode 100644\nindex 0000000..e69de29\n".into(),
+            ),
             prompt: "Review the fixture.".into(),
             criteria: Vec::new(),
             task: None,

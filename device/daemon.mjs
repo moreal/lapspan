@@ -212,7 +212,8 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
         }
         if (assignment.job.required_capabilities?.includes(reviewTranscriptCapability)) {
           if (!model || !sandbox.profile.reviewTranscript) throw new Error("Device profile cannot record a review transcript");
-          model = { ...model, reviewTranscript: reviewTranscriptClient(new URL(endpoint + "review-transcripts", config.url), token, key) };
+          const url = new URL(endpoint + "review-transcripts", config.url);
+          model = { ...model, reviewTranscript: reviewTranscriptClient(url, token, key, model.containsProviderCredential) };
         }
         if (sandbox.profile.runtimeCheckpoint && assignment.job.required_capabilities?.includes("runtime.checkpoint")) {
           checkpoint = runtimeCheckpointClient(new URL(endpoint + "runtime-checkpoints", config.url), token, key);

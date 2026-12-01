@@ -14,6 +14,7 @@ export type DeviceModelPipe = Pick<Awaited<ReturnType<typeof openModelPipe>>, "m
   reviewSession?: ReviewSessionSnapshot | null;
   saveReviewSession?(snapshot: ReviewSessionSnapshot): Promise<void>;
   saveReviewTranscript?(archive: ReviewTranscriptArchive): Promise<void>;
+  saveFailedReviewTranscript?(archive: ReviewTranscriptArchive): Promise<void>;
 };
 
 export type ReviewSessionPersistence = {
@@ -87,10 +88,11 @@ function boundedTranscriptText(value: string): string {
 
 export function projectReviewTranscript(
   result: { sessionId: string; messages: readonly { role: "user" | "assistant" | "tool"; text: string; toolCallId?: string }[] },
+  scope: "conversation" | "user" = "conversation",
 ): ReviewTranscriptArchive {
   let truncated = false;
   const messages = result.messages.flatMap((message): TranscriptMessage[] => {
-    if (message.role === "tool" || message.toolCallId !== undefined) return [];
+    if (message.role === "tool" || message.toolCallId !== undefined || (scope === "user" && message.role !== "user")) return [];
     const normalized = message.text.toWellFormed().replaceAll("\0", "").trim();
     const text = boundedTranscriptText(normalized);
     truncated ||= text !== normalized;

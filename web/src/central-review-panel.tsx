@@ -1,5 +1,5 @@
 import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
-import { isImplementationReviewId, type CentralClient } from "./central-api";
+import { isImplementationReviewId, type CentralClient, type ReviewTaskInput } from "./central-api";
 import { errorMessage } from "./api";
 import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./issue-reviews";
 import { ModelBudget } from "./central-budget";
@@ -21,6 +21,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
   const [selected, select] = createSignal(linkedReview());
   const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
+  const [sourceOnly, setSourceOnly] = createSignal(false);
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews");
   const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
     try {
@@ -129,20 +130,19 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
         const form = event.currentTarget;
         const data = new FormData(form);
         void apply("submit", async () => {
-          const file = data.get("patch");
           const revision = data.get("revision");
           const prompt = data.get("prompt");
           const workflow = data.get("workflow");
           const snapshot = data.get("sourceSnapshot");
-          if (!(file instanceof File) || file.size === 0 || file.size > 512 * 1024 ||
-              typeof revision !== "string" || typeof prompt !== "string") {
-            throw new Error("Choose a Git patch of up to 512 KiB and enter a revision and instructions.");
+          if (typeof revision !== "string" || typeof prompt !== "string") {
+            throw new Error("Enter a Git revision and review instructions.");
           }
           if (typeof workflow !== "string" || workflows.loading || !workflows()?.names?.includes(workflow)) {
             throw new Error("Choose an available review workflow.");
           }
           const sourceSnapshotSha256 = typeof snapshot === "string" ? snapshot.trim() : "";
-          if (sourceSnapshotSha256 && !/^[a-f0-9]{64}$/.test(sourceSnapshotSha256)) {
+          const sourceOnly = data.has("sourceOnly");
+          if ((sourceOnly || sourceSnapshotSha256) && !/^[a-f0-9]{64}$/.test(sourceSnapshotSha256)) {
             throw new Error("Enter the 64-digit SHA-256 of a registered source snapshot.");
           }
           const project = props.project;
@@ -150,17 +150,24 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           const outcome = prompt.trim();
           const criteria = reviewCriteria(data);
           const acceptance = criteria.length ? { criteria } : {};
-          const patch = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
-          const input = {
-            revision: revision.trim(), patch,
-            ...(workflow !== defaultWorkflow && { workflow }),
-            ...(sourceSnapshotSha256 && { sourceSnapshotSha256 }),
-          };
+          const target = { revision: revision.trim(), ...(workflow !== defaultWorkflow && { workflow }) };
+          let input: ReviewTaskInput;
+          if (sourceOnly) {
+            input = { ...target, sourceSnapshotSha256 };
+          } else {
+            const file = data.get("patch");
+            if (!(file instanceof File) || file.size === 0 || file.size > 512 * 1024) {
+              throw new Error("Choose a nonempty Git patch of up to 512 KiB.");
+            }
+            const patch = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+            input = { ...target, patch, ...(sourceSnapshotSha256 && { sourceSnapshotSha256 }) };
+          }
           const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input, ...acceptance });
           const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input, ...acceptance });
           task.acknowledge();
           chooseReview(accepted.id);
           form.reset();
+          setSourceOnly(false);
           void history.refetch();
         });
       }}>
@@ -179,9 +186,16 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           <p role="status">No review workflows are available for this project.</p>
         </Show>
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
-        <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain" required /></label>
-        <label class="field">Registered source snapshot (SHA-256)<input name="sourceSnapshot" class="input"
-          pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false} /></label>
+        <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
+          onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
+        <div hidden={sourceOnly()}>
+          <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
+            disabled={busy() || sourceOnly()} required={!sourceOnly()} /></label>
+        </div>
+        <label class="field">Registered source snapshot (SHA-256){sourceOnly() ? "" : " · Optional"}
+          <input name="sourceSnapshot" class="input" required={sourceOnly()} disabled={busy()}
+            pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false} />
+        </label>
         <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required maxlength={8192} /></label>
         <ReviewCriteriaField disabled={busy()} />
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>

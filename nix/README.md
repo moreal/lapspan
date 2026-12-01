@@ -46,11 +46,14 @@ on that profile.
 The lead can wait for a worker slot, a deadline, or whichever arrives first.
 The task detail exposes the active condition in `waitingOn`. After 16 wake
 rounds, the lead continues to synthesis when the remaining reviewers finish.
-Set `recordWorkerTranscripts = true` on a workflow to retain successful
-reviewers' instructions and plain-text replies for inspection in the attempt
+Set `recordWorkerTranscripts = true` on a workflow to retain eligible reviewer
+conversations from successful and failed attempts for inspection in the attempt
 history. The packaged metered reviewer profiles advertise the required
 `review.transcript` capability. A custom compatible reviewer can enable it by
 setting `reviewTranscript = true` on its model-broker profile.
+The packaged Pi review profiles support snapshot-only reviews. Set
+`reviewSnapshotOnly = true` on a compatible custom profile to advertise
+`review.snapshot-only`.
 
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.

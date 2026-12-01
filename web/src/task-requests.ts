@@ -1,10 +1,12 @@
 import { sha256Hex, type InputArtifact } from "./input-artifacts";
-import type { TaskGroupTargetRequest } from "./central-api";
+import type { ReviewTaskInput, TaskGroupTargetRequest } from "./central-api";
 
 type TaskIdentity = { project: string; issueId: string; outcome: string } & (
   { kind: "implementation"; inputArtifacts?: InputArtifact[] } |
-  { kind: "review"; revision: string; patch: string; workflow?: string; sourceSnapshotSha256?: string; criteria?: string[] }
-) | { kind: "implementation-group"; outcome: string; targets: TaskGroupTargetRequest[]; planningProject?: string };
+  ({ kind: "review"; criteria?: string[] } & ReviewTaskInput)
+) |
+  { kind: "local-review"; issueId: string; outcome: string; sourceOnly: boolean; criteria: string[] } |
+  { kind: "implementation-group"; outcome: string; targets: TaskGroupTargetRequest[]; planningProject?: string };
 
 const pendingRequests = new Map<string, string>();
 
@@ -18,9 +20,12 @@ function requestFields(task: TaskIdentity) {
       ? [task.kind, task.outcome, targets, task.planningProject]
       : [task.kind, task.outcome, targets];
   }
+  if (task.kind === "local-review") {
+    return [task.kind, task.issueId, task.outcome, task.sourceOnly, task.criteria];
+  }
   const fields: (string | string[] | string[][])[] = [task.project, task.issueId, task.outcome];
   if (task.kind === "review") {
-    fields.push(task.kind, task.revision, task.patch);
+    fields.push(task.kind, task.revision, task.patch ?? ["source-only"]);
     if (task.workflow !== undefined) fields.push(task.workflow);
     if (task.criteria?.length) fields.push(task.criteria);
     if (task.sourceSnapshotSha256 !== undefined) fields.push([["sourceSnapshotSha256", task.sourceSnapshotSha256]]);

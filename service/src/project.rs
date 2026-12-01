@@ -30,8 +30,7 @@ pub(crate) struct Capture {
 }
 
 pub(crate) fn capture() -> Outcome<Capture> {
-    let root = env::var_os("PIKA_PROJECT_ROOT").ok_or("PIKA_PROJECT_ROOT is not configured")?;
-    let root = PathBuf::from(root).canonicalize()?;
+    let root = configured_root()?;
     let bootstrap = env::var_os("PIKA_BOOTSTRAP_SOURCE").map(PathBuf::from);
     let (revision, patch) = snapshot_project(&root, bootstrap.as_deref())?;
     Ok(Capture {
@@ -41,48 +40,62 @@ pub(crate) fn capture() -> Outcome<Capture> {
     })
 }
 
+pub(crate) fn committed_checkout() -> Outcome<(PathBuf, String)> {
+    let root = configured_root()?;
+    let revision = committed_head(&root)?.ok_or("Git has no HEAD commit")?;
+    Ok((root, revision))
+}
+
+fn configured_root() -> Outcome<PathBuf> {
+    let root = env::var_os("PIKA_PROJECT_ROOT").ok_or("PIKA_PROJECT_ROOT is not configured")?;
+    Ok(PathBuf::from(root).canonicalize()?)
+}
+
 fn snapshot_project(root: &Path, bootstrap: Option<&Path>) -> Outcome<(String, String)> {
     let root = root.canonicalize()?;
-    if git_checked(
-        &root,
-        &["rev-parse", "--show-prefix", "--is-inside-work-tree"],
-    )? != "\ntrue\n"
-    {
-        return Err("PIKA_PROJECT_ROOT must be the Git worktree root".into());
-    }
-
-    let (status, head) = git(
-        &root,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )?;
-    if status.code() == Some(1) {
-        git_checked(&root, &["symbolic-ref", "--quiet", "HEAD"])?;
+    let Some(head) = committed_head(&root)? else {
         let source =
             bootstrap.ok_or("Git has no HEAD and PIKA_BOOTSTRAP_SOURCE is not configured")?;
         return bootstrap_patch(&root, source);
-    }
-    if !status.success() {
-        return Err(format!("Git could not resolve HEAD ({status})").into());
-    }
-    let head = head.trim();
-    let patch = git_patch(&root, &["diff"], &[head])?;
+    };
+    let patch = git_patch(&root, &["diff"], &[&head])?;
     if !patch.is_empty() {
-        return Ok((head.to_owned(), patch));
+        return Ok((head, patch));
     }
 
-    let ancestry = git_checked(&root, &["rev-list", "--parents", "-n", "1", head])?;
+    let ancestry = git_checked(&root, &["rev-list", "--parents", "-n", "1", &head])?;
     let patch = match ancestry.split_whitespace().nth(1) {
-        Some(parent) => git_patch(&root, &["diff"], &[parent, head])?,
+        Some(parent) => git_patch(&root, &["diff"], &[parent, &head])?,
         None => git_patch(
             &root,
             &["diff-tree", "--root", "-r", "-p", "--no-commit-id"],
-            &[head],
+            &[&head],
         )?,
     };
     if patch.is_empty() {
         return Err("the latest commit contains no changes to snapshot".into());
     }
     Ok((format!("commit:{head}"), patch))
+}
+
+fn committed_head(root: &Path) -> Outcome<Option<String>> {
+    if git_checked(
+        root,
+        &["rev-parse", "--show-prefix", "--is-inside-work-tree"],
+    )? != "\ntrue\n"
+    {
+        return Err("PIKA_PROJECT_ROOT must be the Git worktree root".into());
+    }
+
+    let (status, head) = git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    if status.code() == Some(1) {
+        git_checked(root, &["symbolic-ref", "--quiet", "HEAD"])?;
+        return Ok(None);
+    }
+    if !status.success() {
+        return Err(format!("Git could not resolve HEAD ({status})").into());
+    }
+    Ok(Some(head.trim().to_owned()))
 }
 
 fn git_patch(root: &Path, command: &[&str], revisions: &[&str]) -> Outcome<String> {
@@ -338,9 +351,11 @@ mod tests {
         fs::write(repo.0.join("tracked.txt"), "original\n").unwrap();
         repo.git(&["add", "."]);
         repo.git(&["commit", "--quiet", "-m", "original"]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
         fs::write(repo.0.join("tracked.txt"), vec![b'a'; PATCH_LIMIT + 1]).unwrap();
 
         assert!(snapshot_project(&repo.0, None).is_err());
+        assert_eq!(committed_head(&repo.0).unwrap(), Some(head));
     }
 
     #[test]

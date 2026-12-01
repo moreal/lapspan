@@ -119,9 +119,17 @@ export function reviewSessionClient(url, token, key) {
   };
 }
 
-export function reviewTranscriptClient(url, token, key) {
+export function reviewTranscriptClient(url, token, key, containsProviderCredential) {
   const request = checkpointRequest(url, token, key, 204);
-  return { save: (archive, signal) => request("PUT", archive, signal) };
+  return {
+    async save(archive, signal) {
+      signal.throwIfAborted();
+      if (archive.transcript.messages.some(({ text }) => text.includes(token) || containsProviderCredential?.(text))) {
+        throw new Error("Review transcript contains a managed credential");
+      }
+      return request("PUT", archive, signal);
+    },
+  };
 }
 
 export async function exchangeCheckpointFrames(child, checkpoint, signal, outputLimit, onRecovered) {

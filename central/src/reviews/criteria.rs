@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::evidence::ChangedLines;
+use super::evidence::{LineEvidence, valid_text};
 
 #[derive(Clone, Serialize)]
 pub(super) struct Criterion {
@@ -28,14 +28,6 @@ pub(super) fn enumerate(items: &[String]) -> Vec<Criterion> {
             criterion: criterion.trim().to_owned(),
         })
         .collect()
-}
-
-fn valid_text(text: &str, limit: usize) -> bool {
-    !text.trim().is_empty()
-        && text.len() <= limit
-        && text
-            .chars()
-            .all(|ch| !ch.is_ascii_control() || matches!(ch, '\t' | '\r' | '\n'))
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Deserialize, Serialize)]
@@ -82,11 +74,11 @@ pub(super) struct ResultEntry {
 pub(super) fn settle(
     criteria: &[Criterion],
     assessments: &[(String, Value)],
-    changed: Option<&ChangedLines<'_>>,
+    lines: Option<&dyn LineEvidence>,
 ) -> Vec<ResultEntry> {
     let mut votes = BTreeMap::<String, Vec<(Status, String, Evidence)>>::new();
     let mut limitations = BTreeMap::new();
-    if let Some(changed) = changed {
+    if let Some(lines) = lines {
         for (slot, entries) in assessments {
             let Some(entries) = entries
                 .as_array()
@@ -129,7 +121,7 @@ pub(super) fn settle(
                 if status == Status::Unverified
                     || !valid_text(&citation.file, 1024)
                     || !valid_text(&citation.excerpt, 500)
-                    || !changed.contains(&citation.file, citation.line, &citation.excerpt)
+                    || !lines.contains(&citation.file, citation.line, &citation.excerpt)
                 {
                     continue;
                 }

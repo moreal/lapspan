@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { buffer, text } from "node:stream/consumers";
 import { test } from "node:test";
 
-test("Central review CLI uploads the selected revision and keeps patch-only review explicit", async (context) => {
+test("Central review CLI supports snapshot-only, diff-assisted, and explicit patch-only review", async (context) => {
   const workspace = await mkdtemp(join(tmpdir(), "pika-review-cli-"));
   context.after(() => rm(workspace, { recursive: true, force: true }));
   const checkout = join(workspace, "repo");
@@ -124,10 +124,45 @@ test("Central review CLI uploads the selected revision and keeps patch-only revi
     `--revision=${revision}`, `--patch=${patchPath}`, `--checkout=${link}`,
   ]);
   assert.equal(task.status, 0, task.stderr);
-  const [uploaded, submitted] = calls;
+  const [uploaded, submitted] = calls.splice(0);
   assert.equal(submitted.url, "/v1/tasks");
   assert.deepEqual(JSON.parse(submitted.bytes), {
     requestId: "review-task", project: "project", outcome: "Review this task.",
     review: { revision, patch, sourceSnapshotSha256: createHash("sha256").update(uploaded.bytes).digest("hex") },
   });
+
+  const taskSnapshot = await invoke(workspace, [
+    "task", "--central", "submit", "project", markdown, "snapshot-task",
+    `--revision=${revision}`, `--checkout=${link}`,
+  ]);
+  assert.equal(taskSnapshot.status, 0, taskSnapshot.stderr);
+  const [uploadedTask, submittedTask] = calls.splice(0);
+  assert.deepEqual(uploadedTask.bytes, uploaded.bytes);
+  assert.equal(submittedTask.url, "/v1/tasks");
+  assert.deepEqual(JSON.parse(submittedTask.bytes), {
+    requestId: "snapshot-task", project: "project", outcome: "Review this task.",
+    review: { revision, sourceSnapshotSha256: createHash("sha256").update(uploaded.bytes).digest("hex") },
+  });
+
+  const snapshot = await invoke(workspace, [
+    "review", "submit-snapshot", "project", revision, "Review committed source.", "snapshot-review",
+    "issue", "--workflow=review", `--checkout=${link}`,
+  ]);
+  assert.equal(snapshot.status, 0, snapshot.stderr);
+  const [uploadedReview, submittedReview] = calls.splice(0);
+  assert.deepEqual(uploadedReview.bytes, uploaded.bytes);
+  assert.equal(submittedReview.url, "/v1/reviews");
+  assert.deepEqual(JSON.parse(submittedReview.bytes), {
+    id: "snapshot-review", project: "project", revision, prompt: "Review committed source.",
+    issueId: "issue", workflow: "review",
+    sourceSnapshotSha256: createHash("sha256").update(uploaded.bytes).digest("hex"),
+  });
+
+  for (const flags of [[`--revision=${revision}`, "--patch-only=true"], [`--patch=${patchPath}`]]) {
+    const invalid = await invoke(workspace, [
+      "task", "--central", "submit", "project", markdown, "invalid", ...flags,
+    ]);
+    assert.equal(invalid.status, 1);
+  }
+  assert.deepEqual(calls, []);
 });

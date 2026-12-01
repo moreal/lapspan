@@ -246,11 +246,17 @@ pub(super) async fn submit(
             "Provide up to eight distinct nonempty acceptance criteria of at most 512 bytes each.",
         );
     };
+    let source_only = match body.get("sourceOnly") {
+        None => false,
+        Some(Value::Bool(selected)) => *selected,
+        Some(_) => return error_response(400, "Invalid source-only review option."),
+    };
     let path = format!("/v1/reviews/{id}");
     match central.request(&path, None).await {
         Ok((_, review))
             if belongs(central, &review, &issue)
                 && review["prompt"] == prompt
+                && review["sourceOnly"].as_bool().unwrap_or(false) == source_only
                 && same_review_criteria(&review, &criteria) =>
         {
             if let Err(response) = central.import_issue(&issue, &local).await {
@@ -266,7 +272,7 @@ pub(super) async fn submit(
     let captured = tokio::task::spawn_blocking(move || {
         let cancellation = Cancellation::for_service(app.worker_fence.clone());
         let central = app.central.as_ref().expect("configured Central");
-        capture_review(&central.source, &cancellation)
+        capture_review(&central.source, source_only, &cancellation)
     })
     .await;
     let input = match captured {
@@ -281,7 +287,10 @@ pub(super) async fn submit(
         return response;
     }
     let mut payload = json!({"id":id,"project":central.project,"issueId":issue,"prompt":prompt,
-        "revision":input.revision,"patch":input.patch,"criteria":criteria});
+        "revision":input.revision,"criteria":criteria});
+    if let Some(patch) = input.patch {
+        payload["patch"] = json!(patch);
+    }
     if let Some(snapshot) = input.snapshot {
         match central.upload_snapshot(snapshot).await {
             Ok(sha256) => payload["sourceSnapshotSha256"] = json!(sha256),
@@ -296,12 +305,13 @@ pub(super) async fn submit(
 
 struct ReviewInput {
     revision: String,
-    patch: String,
+    patch: Option<String>,
     snapshot: Option<String>,
 }
 
 fn capture_review(
     source: &ReviewSource,
+    source_only: bool,
     cancellation: &Cancellation,
 ) -> Result<ReviewInput, Response> {
     if matches!(source, ReviewSource::Unavailable) {
@@ -310,17 +320,35 @@ fn capture_review(
             "Configure the project service's review snapshot executable before submitting a review.",
         ));
     }
-    let project::Capture {
-        root,
-        revision,
-        patch,
-    } = project::capture().map_err(|error| {
-        eprintln!("capture local review patch: {error}");
-        error_response(
-            409,
-            "Could not capture a Git patch from the configured project.",
-        )
-    })?;
+    if source_only && !matches!(source, ReviewSource::Snapshot(_)) {
+        return Err(error_response(
+            503,
+            "Source-only reviews require the project service's review snapshot executable.",
+        ));
+    }
+    let (root, revision, patch) = if source_only {
+        let (root, revision) = project::committed_checkout().map_err(|error| {
+            eprintln!("capture local review revision: {error}");
+            error_response(
+                409,
+                "The project requires a baseline Git commit before starting a source-only review.",
+            )
+        })?;
+        (root, revision, None)
+    } else {
+        let project::Capture {
+            root,
+            revision,
+            patch,
+        } = project::capture().map_err(|error| {
+            eprintln!("capture local review patch: {error}");
+            error_response(
+                409,
+                "Could not capture a Git patch from the configured project.",
+            )
+        })?;
+        (root, revision, Some(patch))
+    };
     let revision = revision.strip_prefix("commit:").unwrap_or(&revision);
     if !remote_review::is_full_revision(revision) {
         return Err(error_response(

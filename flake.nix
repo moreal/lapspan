@@ -98,6 +98,7 @@
                 reviewSession = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
                 reviewWait = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.reviewSession);
                 reviewTranscript = lib.mkDefault (profile != "orchestrator" && cfg.profiles.${profile}.modelBroker);
+                reviewSnapshotOnly = lib.mkDefault true;
                 deviceTimings = true;
               });
             };

@@ -53,9 +53,12 @@ For a runtime that handles durable review waits, also set `"reviewWait": true`
 to advertise `review.wait`.
 A metered reviewer can set `"reviewTranscript": true` to advertise
 `review.transcript`. When Central requests that capability, the Device saves
-the user's instructions and the reviewer's plain-text replies for the active
-lease before reporting success. Tool activity remains in the review attempt
-metadata.
+the supported conversation for a successful review or a failed review command
+while the lease is active. Patch reviews retain instructions and completed
+plain-text replies. Snapshot-only reviews retain the user's instructions.
+Tool activity remains in the review attempt metadata.
+Set `"reviewSnapshotOnly": true` on a compatible profile to advertise
+`review.snapshot-only`. The packaged Pi review profiles enable this capability.
 
 Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
 additional runtime tools. In NixOS the array is

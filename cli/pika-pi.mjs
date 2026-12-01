@@ -30,7 +30,7 @@ const usage = `Usage:
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
   pika-pi task operator-session <project>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> --patch=<path|-> [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
@@ -282,16 +282,16 @@ async function task(inputs) {
       : { issue: "issueId" };
     const { revision, patchPath, workflow, checkout, patchOnly, inputPaths = [], ...options } = taskOptions(flags, single,
       { constraint: "constraints", criterion: "criteria", input: "inputPaths" });
-    if (Boolean(revision) !== Boolean(patchPath) || (path === "-" && patchPath === "-") ||
-        (!revision && [workflow, checkout, patchOnly].some((flag) => flag !== undefined)) ||
-        (patchOnly !== undefined && (patchOnly !== "true" || checkout !== undefined))) throw new Error(usage);
+    if ((path === "-" && patchPath === "-") ||
+        (!revision && [patchPath, workflow, checkout, patchOnly].some((flag) => flag !== undefined)) ||
+        (patchOnly !== undefined && (patchOnly !== "true" || patchPath === undefined || checkout !== undefined))) throw new Error(usage);
     if (revision && inputPaths.length) throw new Error("Input files are supported for implementation tasks.");
     const reviewOptions = reviewWorkflowOption(workflow);
     if (revision && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Expected a full Git revision");
     const outcome = await readMarkdown(path);
     if (!outcome.trim()) throw new Error("Expected a nonempty task outcome.");
     const input = { requestId, project, outcome, ...options };
-    if (revision && patchPath) {
+    if (revision) {
       await submitWithTrace("review", `task-${requestId}`, async (traceparent) => {
         const review = await reviewInput(send, project, revision, patchPath, { checkout, patchOnly: patchOnly === "true" });
         return send(tasks, "POST", { ...input, review: { ...review, ...reviewOptions } }, traceparent);

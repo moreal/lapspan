@@ -39,8 +39,12 @@ interface TaskSubmission {
   issueId: string;
   outcome: string;
 }
+export type ReviewTaskInput = { revision: string; workflow?: string } & (
+  { patch: string; sourceSnapshotSha256?: string } |
+  { patch?: never; sourceSnapshotSha256: string }
+);
 interface ReviewTaskRequest extends TaskSubmission {
-  review: { revision: string; patch: string; workflow?: string; sourceSnapshotSha256?: string };
+  review: ReviewTaskInput;
   criteria?: string[];
 }
 interface ImplementationTaskRequest extends TaskSubmission {

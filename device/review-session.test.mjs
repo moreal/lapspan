@@ -211,6 +211,60 @@ test("an unsuccessful reviewer publishes neither a transcript nor private error 
   assert.deepEqual(output, { stdout: "", commandFailed: true });
 });
 
+test("a reviewer failure publishes only the acknowledged archive ID, with ordinary failure on archive refusal", async (context) => {
+  const archive = { sessionId, transcript: { version: 1, messages: [{ role: "user", text: "Review." }] } };
+  for (const accepted of [true, false]) {
+    const child = { stdin: new PassThrough(), stdout: new PassThrough() };
+    context.after(() => { child.stdin.destroy(); child.stdout.destroy(); });
+    const exchange = exchangeModelFrames(child, {
+      descriptor, reviewTranscript: { async save(value) {
+        assert.deepEqual(value, archive);
+        if (!accepted) throw new Error("private transport refusal");
+      } },
+    }, AbortSignal.timeout(5_000), 1024, () => {});
+    const pipe = await openModelPipe(child.stdin, child.stdout);
+    await pipe.saveFailedReviewTranscript(archive);
+    await assert.rejects(pipe.saveFailedReviewTranscript(archive), /Unsupported failed review transcript save/);
+    await writeFrame(child.stdout, { version: 1, ok: false, sessionId: "forged", error: { message: "private runtime error" } });
+    child.stdout.end();
+    assert.deepEqual(await exchange, { stdout: "", commandFailed: true, ...(accepted && { failureSessionId: sessionId }) });
+  }
+});
+
+test("an invalid failed archive leaves the reviewer failure reportable and cannot be replaced", async () => {
+  const transcript = { version: 1, messages: [{ role: "system", text: "private report" }] };
+  const save = { kind: "review_transcript_failure_save", sessionId, transcript };
+  for (const frames of [
+    [save, { version: 1, ok: false }],
+    [save, save],
+    [save, { kind: "model", body: {} }],
+  ]) {
+    const stdin = new PassThrough().resume();
+    const stdout = Readable.from(frames.map((frame) => Buffer.from(JSON.stringify(frame) + "\n")));
+    const exchange = exchangeModelFrames({ stdin, stdout }, {
+      descriptor, reviewTranscript: { async save() { assert.fail("invalid archive crossed the pipe"); } },
+      async request() { assert.fail("new model request after terminal archive intent"); },
+    }, AbortSignal.timeout(5_000), 1024, () => {});
+    if (frames[1].ok === false) assert.deepEqual(await exchange, { stdout: "", commandFailed: true });
+    else await assert.rejects(exchange, /Invalid (failed review transcript save|model request frame)/);
+    stdin.destroy();
+  }
+});
+
+test("a failed archive cannot publish while the attempt has no terminal command result", async () => {
+  const save = { kind: "review_transcript_failure_save", sessionId,
+    transcript: { version: 1, messages: [{ role: "user", text: "Review." }] } };
+  const stdin = new PassThrough().resume();
+  const stdout = Readable.from([Buffer.from(JSON.stringify(save) + "\n")]);
+  const seen = [];
+  const output = await exchangeModelFrames({ stdin, stdout }, {
+    descriptor, reviewTranscript: { async save(value) { seen.push(value); } },
+  }, AbortSignal.timeout(5_000), 1024, () => {});
+  stdin.destroy();
+  assert.deepEqual(seen, [{ sessionId, transcript: save.transcript }]);
+  assert.deepEqual(output, { stdout: "" });
+});
+
 test("the Device writes a private transcript for its lease and retries the same payload after lost acknowledgement", async (context) => {
   const endpoint = new URL("/v1/devices/second/review-transcripts", config.url);
   const archive = { sessionId, transcript: { version: 1, messages: [{ role: "user", text: "Review." }] } };
@@ -225,6 +279,17 @@ test("the Device writes a private transcript for its lease and retries the same 
   });
   await reviewTranscriptClient(endpoint, "fixture-token", key).save(archive, AbortSignal.timeout(5_000));
   assert.deepEqual(calls, [{ key, ...archive }, { key, ...archive }]);
+});
+
+test("managed credentials echoed into a transcript never reach the upload", async (context) => {
+  const endpoint = new URL("/v1/devices/second/review-transcripts", config.url);
+  context.mock.method(globalThis, "fetch", () => assert.fail("archive reached Central with a managed credential"));
+  const client = reviewTranscriptClient(endpoint, "device-token-fixture", key, (text) => text.includes("provider-token-fixture"));
+  for (const text of ["Echo device-token-fixture.", "Echo provider-token-fixture."]) {
+    await assert.rejects(client.save({
+      sessionId, transcript: { version: 1, messages: [{ role: "assistant", text }] },
+    }, AbortSignal.timeout(5_000)), /contains a managed credential/);
+  }
 });
 
 test("the Device enables transcript writes only for reviewer assignments requiring its capability", async (context) => {
@@ -339,4 +404,30 @@ test("the isolated Device returns the lead result without the private checkpoint
     },
   });
   assert.deepEqual(result, { state: "succeeded", output });
+});
+
+test("the isolated Device publishes only the failed review code and archived session ID", {
+  skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+}, async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "pika-review-failure-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const sandbox = await createSandbox(directory);
+  const transcript = { version: 1, messages: [{ role: "user", text: "Review this revision." }] };
+  const script = `
+    IFS= read -r hello
+    printf '%s\\n' '${JSON.stringify({ kind: "review_transcript_failure_save", sessionId, transcript })}'
+    IFS= read -r receipt
+    [ "$receipt" = '{"kind":"review_transcript_failure_saved"}' ] || exit 2
+    printf '%s\\n' '{"version":1,"ok":false,"error":{"message":"Private error"}}'
+    exit 1
+  `;
+  const profile = { argv: ["/bin/bash", "-c", script], runtimeDirs: [], runtimeFiles: [], timeoutMs: 3_000 };
+  const artifact = checkpoint("review artifact");
+  const input = { artifact: { content_base64: artifact.bodyBase64, sha256: artifact.sha256 } };
+  const result = await sandbox(profile, input, AbortSignal.timeout(5_000), {
+    descriptor, reviewTranscript: {
+      async save(value) { assert.deepEqual(value, { sessionId, transcript }); },
+    },
+  });
+  assert.deepEqual(result, { state: "failed", output: { reason: "sandbox_command_failed", sessionId } });
 });

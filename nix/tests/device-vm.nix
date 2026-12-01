@@ -7,10 +7,21 @@
 
   nodes.central = { lib, pkgs, ... }:
     let
-      reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" (builtins.replaceStrings
+      reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" ((builtins.replaceStrings
         [ "[workflows.release-check]\n" ]
         [ "[workflows.release-check]\nresumeSession = true\ndurableWaits = true\nrecordWorkerTranscripts = true\n" ]
-        (builtins.readFile ../review-swarms.example.toml));
+        (builtins.readFile ../review-swarms.example.toml)) + ''
+
+          [workflows.snapshot-check]
+          coordinator = "orchestrator"
+          workers = [
+            { slot = "source-behavior", agent = "correctness" },
+            { slot = "source-tests", agent = "tests" },
+          ]
+          concurrency = 2
+          aggregation = "review-findings"
+          recordWorkerTranscripts = true
+        '');
       executors = pkgs.writeText "pika-pi-test-executors.json" (builtins.toJSON {
         fixture = { executorId = "producer"; token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; };
         consumer = { executorId = "consumer"; token = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"; };
@@ -145,6 +156,7 @@
 
   testScript = ''
     import base64
+    import hashlib
     import json
     import shlex
 
@@ -445,6 +457,14 @@
             if name == "second-look":
                 assert stage["state"] == attempt["state"] == "failed", stage
                 assert output["reason"] == "sandbox_command_failed", output
+                assert attempt["transcriptAvailable"] is True, attempt
+                failure_path = "/v1/reviews/" + run + "/transcripts/second-look/" + str(attempt["key"]["generation"])
+                archived_failure = json.loads(central.succeed(request(failure_path)))
+                assert archived_failure["sessionId"] == output["sessionId"], archived_failure
+                assert any(
+                    message["role"] == "assistant" and message["text"] == private_marker + "incomplete"
+                    for message in archived_failure["transcript"]["messages"]
+                ), archived_failure
                 model_calls += 1
                 continue
             assert attempt["state"] == "succeeded", attempt
@@ -570,5 +590,68 @@
         assert producer["outcome"] == "Publish the compatible schema.", planned
         assert producer["constraints"] == ["Maintain existing schema compatibility."], planned
         assert all(target["id"].startswith("implementation-") for target in planned["targets"]), planned
+
+    with subtest("Review the committed source snapshot without a diff"):
+        revision = "189dab84b33fbc718618cf208baa05f668799952"
+        private_source = "pika-fixture-private-source-sentinel"
+        source = f"# {private_source}\nDEFAULT_RETRY_LIMIT = 0\n"
+        manifest = json.dumps({"version": 1, "revision": revision, "files": [{
+            "path": "src/settings.py", "mode": "100644", "contentBase64": base64.b64encode(source.encode()).decode(),
+        }]})
+        sha256 = hashlib.sha256(manifest.encode()).hexdigest()
+        central.succeed(
+            curl + "-X PUT -H 'Content-Type: application/json' --data-binary "
+            + shlex.quote(manifest) + " https://central/v1/projects/fixture/review-snapshots/" + sha256
+        )
+        snapshot_review = json.loads(central.succeed(request("/v1/tasks", "POST", {
+            "requestId": "vm-source",
+            "project": "fixture",
+            "outcome": "Review the pinned repository snapshot.",
+            "criteria": ["Determine the default retry limit from committed source."],
+            "review": {"workflow": "snapshot-check", "revision": revision, "sourceSnapshotSha256": sha256},
+        })))
+        assert snapshot_review["sourceOnly"] is True, snapshot_review
+        snapshot_id = snapshot_review["id"]
+        snapshot_status = request("/v1/tasks/" + snapshot_id)
+
+        def snapshot_review_finished(last):
+            code, body = central.execute(snapshot_status)
+            if code != 0:
+                return False
+            detail = json.loads(body)
+            if last or detail["phase"] in ("failed", "partial"):
+                log.info("Snapshot review status: " + body)
+            return detail["phase"] in ("completed", "failed", "partial")
+
+        retry(snapshot_review_finished, timeout_seconds=240)
+        result = json.loads(central.succeed(snapshot_status))
+        assert result["phase"] == "completed" and result["sourceOnly"] is True, result
+        assert result["sourceSnapshotSha256"] == sha256, result
+        assert len(result["findings"]) == 1 and result["findings"][0]["line"] == 2, result
+        assert result["findings"][0]["evidence"] == "DEFAULT_RETRY_LIMIT = 0", result
+        assert result["criterionResults"][0]["status"] == "passed", result
+        assert private_source not in json.dumps(result), result
+        [source_attempt] = result["stages"]["source-behavior"]["attempts"]
+        assert source_attempt["transcriptAvailable"] is True, source_attempt
+        source_archive = json.loads(central.succeed(request(
+            "/v1/reviews/" + snapshot_id + "/transcripts/source-behavior/" + str(source_attempt["key"]["generation"])
+        )))
+        assert private_source not in json.dumps(source_archive), source_archive
+
+        def source_review_spans():
+            return [
+                span
+                for batch in json.loads(central.succeed("curl -fs " + traces_url))
+                for resource in batch["resourceSpans"]
+                for scope in resource["scopeSpans"]
+                for span in scope["spans"]
+                if span["traceId"] == result["traceId"]
+            ]
+
+        retry(lambda _last: any(
+            span["name"] == "pika.review" for span in source_review_spans()
+        ), timeout_seconds=30)
+        source_trace = json.dumps(source_review_spans())
+        assert private_source not in source_trace and "DEFAULT_RETRY_LIMIT" not in source_trace
   '';
 }

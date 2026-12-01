@@ -2036,6 +2036,352 @@ async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn snapshot_only_review_binds_source_and_projects_grounded_results() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+
+    use review_session_helpers::{SessionDevice, artifact_input, checkpoint, completion, save};
+
+    const PROJECT: &str = "snapshot-only-project";
+    const REVISION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SESSION: &str = "30000000-0000-4000-8000-000000000001";
+    const REVIEWER: SessionDevice = SessionDevice {
+        id: "snapshot-only-device",
+        token: DEVICE,
+    };
+    const SOURCE: &str = "source private unrelated line";
+    const PAYLOAD: &str = "private arbitrary worker output";
+    const INVALID_FINDING: &str = "forged finding cited bytes from a symlink";
+    const WORKFLOW: &str = "source-only";
+    const CAPABILITY: &str = "review.snapshot-only";
+    const TASK: &str = "/v1/tasks/task-source-only";
+    const SWARM: &str = r#"
+[workflows.source-only]
+coordinator = "orchestrator"
+workers = [{ slot = "behavior", agent = "correctness" }, { slot = "regression", agent = "tests" }]
+concurrency = 2
+aggregation = "review-findings"
+resumeSession = true
+durableWaits = true
+"#;
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(SWARM)
+        .unwrap();
+    let app = service.router();
+    for project in [PROJECT, "unrelated-project"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let source = json!({"version":1,"revision":REVISION,"files":[
+        {"path":"src/handler.txt","mode":"100644",
+         "contentBase64":STANDARD.encode(format!("{SOURCE}\r\n  let café = 1;\r\nreturn café;\r\n"))},
+        {"path":"src/link.txt","mode":"120000","contentBase64":STANDARD.encode("handler.txt")},
+        {"path":"src/opaque.bin","mode":"100644","contentBase64":STANDARD.encode("text\0bytes")},
+    ]});
+    let digest = hex::encode(Sha256::digest(source.to_string()));
+    let upload = format!("/v1/projects/{PROJECT}/review-snapshots/{digest}");
+    call(
+        &app,
+        "PUT",
+        &upload,
+        ADMIN,
+        source.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let mut modified = source.clone();
+    modified["files"][0]["contentBase64"] = json!(STANDARD.encode("rewritten source"));
+    call(
+        &app,
+        "PUT",
+        &upload,
+        ADMIN,
+        modified,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+
+    let direct = json!({"id":"source-only-direct","project":PROJECT,"revision":REVISION,
+        "workflow":WORKFLOW,"sourceSnapshotSha256":digest,"prompt":"Review immutable source."});
+    let task = json!({"requestId":"source-only","project":PROJECT,"outcome":"Review immutable source.",
+        "criteria":["The source introduces the value.","The binary bytes are checked.",
+                    "The return reads the selected value."],
+        "review":{"workflow":WORKFLOW,"revision":REVISION,"sourceSnapshotSha256":digest}});
+    for (path, original) in [("/v1/reviews", &direct), ("/v1/tasks", &task)] {
+        let mut absent = original.clone();
+        if path == "/v1/tasks" {
+            absent["review"]
+                .as_object_mut()
+                .unwrap()
+                .remove("sourceSnapshotSha256");
+        } else {
+            absent
+                .as_object_mut()
+                .unwrap()
+                .remove("sourceSnapshotSha256");
+        }
+        call(&app, "POST", path, ADMIN, absent, StatusCode::BAD_REQUEST).await;
+
+        for (field, value, status) in [
+            ("revision", json!("b".repeat(40)), StatusCode::NOT_FOUND),
+            ("patch", json!("display-only text"), StatusCode::BAD_REQUEST),
+            ("patch", json!(""), StatusCode::BAD_REQUEST),
+            ("patch", Value::Null, StatusCode::UNPROCESSABLE_ENTITY),
+        ] {
+            let mut request = original.clone();
+            if path == "/v1/tasks" {
+                request["review"][field] = value;
+            } else {
+                request[field] = value;
+            }
+            call(&app, "POST", path, ADMIN, request, status).await;
+        }
+        let mut foreign = original.clone();
+        foreign["project"] = json!("unrelated-project");
+        call(&app, "POST", path, ADMIN, foreign, StatusCode::NOT_FOUND).await;
+    }
+    let task = call(&app, "POST", "/v1/tasks", ADMIN, task, StatusCode::ACCEPTED).await;
+    assert_eq!(task["sourceSnapshotSha256"], digest);
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/admin/devices/{}", REVIEWER.id),
+        ADMIN,
+        json!({"enrollment_token":GRANT,"projects":[PROJECT],
+              "profiles":["orchestrator","correctness","tests"],"capacity":3}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &format!("/v1/devices/{}/enroll", REVIEWER.id),
+        GRANT,
+        json!({"credential":REVIEWER.token}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let claim = async |profile: &str, capabilities: &[&str], status| {
+        REVIEWER
+            .request(
+                &app,
+                "POST",
+                "claim",
+                json!({"worker":profile,"profiles":[profile],"capacity":3,
+                  "profile_capabilities":{profile:capabilities}}),
+                status,
+            )
+            .await
+    };
+    let finish = async |assignment: &Value, result: Value| {
+        REVIEWER
+            .request(
+                &app,
+                "POST",
+                "complete",
+                completion(assignment, SESSION, result),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+    };
+    let finish_lead = async |assignment: &Value, history: &[&str], action: Value| {
+        REVIEWER
+            .request(
+                &app,
+                "PUT",
+                "review-sessions",
+                save(&assignment["key"], checkpoint(SESSION, history)),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        finish(assignment, json!({"actions":[action]})).await;
+    };
+    let lead = ["review.session", "review.wait", CAPABILITY];
+    service.advance_reviews().await.unwrap();
+    claim("orchestrator", &lead[..2], StatusCode::NO_CONTENT).await;
+    let plan = claim("orchestrator", &lead, StatusCode::OK).await;
+    let data = artifact_input(&plan);
+    assert_eq!(data["sourceOnly"], true);
+    assert!(data.get("patch").is_none());
+    assert!(data.get("sourceSnapshotSha256").is_none());
+    let download = format!("review-snapshots/{digest}");
+    REVIEWER
+        .request(
+            &app,
+            "POST",
+            &download,
+            plan["key"].clone(),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    finish_lead(&plan, &["plan"], json!({
+        "type":"swarm","workflow":WORKFLOW,
+        "workers":[review_brief("behavior", "Check behavior."),review_brief("regression", "Check the source.")],
+        "wait":{"afterCursor":data["waitCursor"],"slot":"behavior"},
+    })).await;
+    service.advance_reviews().await.unwrap();
+    claim("correctness", &[], StatusCode::NO_CONTENT).await;
+    let invalid = claim("correctness", &[CAPABILITY], StatusCode::OK).await;
+    let grounded = claim("tests", &[CAPABILITY], StatusCode::OK).await;
+    for worker in [&invalid, &grounded] {
+        let data = artifact_input(worker);
+        assert!(data.get("patch").is_none());
+        assert_eq!(data["sourceOnly"], true);
+        assert_eq!(data["sourceSnapshotSha256"], digest);
+        assert_eq!(worker["job"]["input"]["sourceSnapshotSha256"], digest);
+        let fetched = REVIEWER
+            .request(
+                &app,
+                "POST",
+                &download,
+                worker["key"].clone(),
+                StatusCode::OK,
+            )
+            .await;
+        assert_eq!(fetched, source);
+    }
+    let link = json!({"file":"src/link.txt","line":1,"evidence":"handler.txt"});
+    finish(
+        &invalid,
+        json!({"sourceSnapshotSha256":digest,"privatePayload":PAYLOAD,"report":{
+            "profile":"correctness","evidence":[link],
+            "findings":[{"file":"src/link.txt","line":1,"evidence":"handler.txt",
+                         "severity":"warning","message":INVALID_FINDING}],
+        }}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let wake = claim("orchestrator", &lead, StatusCode::OK).await;
+    let data = artifact_input(&wake);
+    assert_eq!(data["phase"], "wake");
+    assert_eq!(data["sourceOnly"], true);
+    assert_eq!(data["event"]["slot"], "behavior");
+    assert!(data["event"].get("report").is_none(), "{data}");
+    finish_lead(
+        &wake,
+        &["plan", "rejected report"],
+        json!({
+            "type":"wait","afterCursor":data["waitCursor"],"slot":"regression",
+        }),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+
+    let finding = json!({"file":"src/handler.txt","line":2,"evidence":"let café = 1;",
+                         "severity":"warning","message":"Check the selected value."});
+    finish(&grounded, json!({"sourceSnapshotSha256":digest,"privatePayload":PAYLOAD,"report":{
+        "profile":"tests",
+        "evidence":[{"file":"src/handler.txt","line":2,"evidence":"let café = 1;","untrusted":PAYLOAD}],
+        "findings":[finding],
+        "extra":PAYLOAD,
+        "assessments":[
+            {"criterionId":"criterion-1","status":"passed","reason":"The value is declared.",
+             "evidence":{"file":"src/handler.txt","line":2,"excerpt":"let café = 1;"}},
+            {"criterionId":"criterion-2","status":"passed","reason":"The bytes agree.",
+             "evidence":{"file":"src/opaque.bin","line":1,"excerpt":"text"}},
+            {"criterionId":"criterion-3","status":"passed","reason":"The return expression agrees.",
+             "evidence":{"file":"src/handler.txt","line":2,"excerpt":"return café;"}},
+        ],
+    }})).await;
+    service.advance_reviews().await.unwrap();
+    let wake = claim("orchestrator", &lead, StatusCode::OK).await;
+    let wake_data = artifact_input(&wake);
+    assert_eq!(wake_data["phase"], "wake");
+    assert_eq!(wake_data["event"]["slot"], "regression");
+    assert_eq!(wake_data["event"]["report"]["findings"], json!([finding]));
+    assert!(!wake_data.to_string().contains(PAYLOAD));
+    finish_lead(
+        &wake,
+        &["plan", "rejected report", "accepted report"],
+        json!({"type":"continue"}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let synth = claim("orchestrator", &lead, StatusCode::OK).await;
+    let data = artifact_input(&synth);
+    assert_eq!(data["phase"], "synthesize");
+    assert_eq!(data["sourceOnly"], true);
+    assert_eq!(data["failedSlots"], json!(["behavior"]));
+    assert_eq!(data["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(data["reports"][0]["findings"], json!([finding]));
+    assert_eq!(data["criterionResults"][0]["status"], "passed");
+    assert_eq!(data["criterionResults"][1]["status"], "unverified");
+    assert_eq!(data["criterionResults"][2]["status"], "unverified");
+    for private in [PAYLOAD, SOURCE, INVALID_FINDING] {
+        assert!(!data.to_string().contains(private));
+    }
+    finish_lead(
+        &synth,
+        &["plan", "rejected report", "accepted report", "synthesis"],
+        json!({"type":"finalize","findings":[finding]}),
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+
+    let terminal = call(&app, "GET", TASK, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(terminal["phase"], "partial");
+    assert_eq!(terminal["findings"], json!([finding]));
+    assert_eq!(
+        terminal["stages"]["behavior"]["reportVerdict"],
+        "unsupported_citation"
+    );
+    assert!(terminal["stages"]["behavior"]["attempts"][0]["output"].is_null());
+    assert_eq!(
+        terminal["stages"]["regression"]["attempts"][0]["output"]["report"]["findings"],
+        json!([finding])
+    );
+    for stage in ["plan", "wake.r1", "wake.r2", "synthesis"] {
+        assert!(terminal["stages"][stage]["attempts"][0]["output"].is_null());
+    }
+    let events = call(
+        &app,
+        "GET",
+        &format!("{TASK}/events"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    for view in [&terminal, &events] {
+        for private in [PAYLOAD, SOURCE, INVALID_FINDING] {
+            assert!(!view.to_string().contains(private));
+        }
+    }
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        direct,
+        StatusCode::CREATED,
+    )
+    .await;
+    let direct = call(
+        &app,
+        "GET",
+        "/v1/reviews/source-only-direct",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(direct["sourceSnapshotSha256"], digest);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn enrolled_device_runs_only_granted_work() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))

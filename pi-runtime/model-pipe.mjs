@@ -165,12 +165,15 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       throw error;
     }
   };
-  async function savePrivate(frame, acknowledgement, label) {
+  async function savePrivate(frame, acknowledgement, label, unavailable) {
     if (broken || pending || saved) throw new Error(`Unsupported ${label} save`);
     pending = true;
     try {
       await writeFrame(output, frame);
-      if ((await next()).kind !== acknowledgement) throw new Error(`Invalid ${label} acknowledgement`);
+      const { kind } = await next();
+      if (kind !== acknowledgement && (unavailable === undefined || kind !== unavailable)) {
+        throw new Error(`Invalid ${label} acknowledgement`);
+      }
       saved = true;
     } catch (error) {
       broken = true;
@@ -192,6 +195,10 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
       saveReviewTranscript: (archive) => savePrivate(
         { kind: "review_transcript_save", ...reviewTranscriptPayload(archive) }, "review_transcript_saved", "review transcript",
       ),
+      saveFailedReviewTranscript: (archive) => savePrivate(
+        { kind: "review_transcript_failure_save", ...reviewTranscriptPayload(archive) },
+        "review_transcript_failure_saved", "failed review transcript", "review_transcript_failure_unavailable",
+      ),
     }),
   };
 }
@@ -209,6 +216,8 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   let commandFailed = false;
   let count = 0;
   let savedSessionId;
+  let failureCapture = false;
+  let failureSessionId;
   for await (const frame of readFrames(child.stdout)) {
     if (!object(frame) || result !== undefined) throw new Error("Invalid model pipe frame");
     if (frame.kind === "review_session_save") {
@@ -225,13 +234,30 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
       continue;
     }
     if (frame.kind === "review_transcript_save") {
-      if (!transcript || savedSessionId) throw new Error("Invalid review transcript save");
+      if (!transcript || savedSessionId || failureCapture) throw new Error("Invalid review transcript save");
       signal.throwIfAborted();
       const archive = reviewTranscriptPayload(frame);
       await transcript.save(archive, signal);
       signal.throwIfAborted();
       await writeFrame(child.stdin, { kind: "review_transcript_saved" });
       savedSessionId = archive.sessionId;
+      continue;
+    }
+    if (frame.kind === "review_transcript_failure_save") {
+      if (!transcript || savedSessionId || failureCapture) throw new Error("Invalid failed review transcript save");
+      failureCapture = true;
+      signal.throwIfAborted();
+      try {
+        const archive = reviewTranscriptPayload(frame);
+        await transcript.save(archive, signal);
+        failureSessionId = archive.sessionId;
+      } catch {
+        signal.throwIfAborted();
+      }
+      signal.throwIfAborted();
+      await writeFrame(child.stdin, {
+        kind: failureSessionId ? "review_transcript_failure_saved" : "review_transcript_failure_unavailable",
+      });
       continue;
     }
     if (frame.kind !== "model") {
@@ -245,7 +271,7 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
           (typeof frame.kind === "string" && frame.kind.startsWith("review_session_"))) {
         throw new Error("Invalid review session result");
       }
-      if ((transcript && (!savedSessionId || frame.sessionId !== savedSessionId)) ||
+      if ((transcript && (failureCapture || !savedSessionId || frame.sessionId !== savedSessionId)) ||
           Object.hasOwn(frame, "reviewTranscript") || Object.hasOwn(frame, "transcript") ||
           (typeof frame.kind === "string" && frame.kind.startsWith("review_transcript_"))) {
         throw new Error("Invalid review transcript result");
@@ -254,7 +280,7 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
       if (Buffer.byteLength(result) > outputLimit) throw new Error("Model pipe result exceeds its limit");
       continue;
     }
-    if (savedSessionId || !object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
+    if (savedSessionId || failureCapture || !object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
     signal.throwIfAborted();
     const response = await model.request(frame.body, signal);
     if (response.status === 402) onBudgetDenied(response.headers.get("x-pika-required-nano-usd"));
@@ -272,5 +298,8 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
     await writeFrame(child.stdin, { kind: "end" });
     if (response.status === 402) break;
   }
-  return { stdout: result ?? "", ...(commandFailed && { commandFailed: true }) };
+  return {
+    stdout: result ?? "",
+    ...(commandFailed && { commandFailed: true, ...(failureSessionId && { failureSessionId }) }),
+  };
 }

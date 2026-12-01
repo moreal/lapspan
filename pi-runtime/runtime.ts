@@ -82,7 +82,7 @@ function capturePayload(value: unknown): unknown {
   }
 }
 
-export function parseRequest(value: unknown, { allowReviewSwarm = false } = {}): RunRequest {
+export function parseRequest(value: unknown, { allowReviewSwarm = false, allowSourceReview = false } = {}): RunRequest {
   if (!isRecord(value) || value.version !== 1) {
     throw new Error("Expected a Pi runtime request with version 1");
   }
@@ -98,6 +98,9 @@ export function parseRequest(value: unknown, { allowReviewSwarm = false } = {}):
   }
   if (hasNamedReviewFields(value) && (!allowReviewSwarm || value.command !== "review")) {
     throw new Error("A named review workflow requires an assigned Device review plan");
+  }
+  if (value.sourceOnly !== undefined && (!allowSourceReview || value.command !== "review")) {
+    throw new Error("A snapshot-only review requires an assigned Device review");
   }
   let { traceId, parentSpanId } = value;
   if (value.traceparent !== undefined) {
@@ -209,6 +212,7 @@ type ResolvedSessionOptions = {
   modelPipe?: DeviceModelPipe;
   deviceGroupPlan?: DeviceGroupPlanTurn;
   reviewSession?: ReviewSessionPersistence;
+  captureFailedReview?: (conversation: Pick<RunResult, "sessionId" | "messages">) => Promise<void>;
   signal?: AbortSignal;
   traceParent?: TraceContext;
   persistence?: { id: string; directory: string; file?: string };
@@ -230,6 +234,10 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
     const { openTools, signal } = options;
     signal?.throwIfAborted();
     if (options.persistence && !openTools) throw new Error("Foreground sessions require sandboxed tools");
+    if (request.review?.sourceOnly && (openTools || options.persistence || options.artifactPath ||
+        (request.review.role === "reviewer" && !options.sourceSnapshot))) {
+      throw new Error("A snapshot-only Device reviewer requires the staged source snapshot");
+    }
     if (options.deviceGroupPlan && (request.role !== "orchestrator" || request.review || !options.modelPipe ||
         openTools || options.artifactPath || options.persistence || options.profile || options.sourceSnapshot || options.reviewSession)) {
       throw new Error("Group planning requires a metered Device orchestrator with only the planning tool");
@@ -239,6 +247,9 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
     if (options.reviewSession && (openTools || options.persistence || !options.modelPipe ||
         (reviewPhase !== "plan" && reviewPhase !== "wake" && reviewPhase !== "synthesize"))) {
       throw new Error("Only a sandboxed Device review lead can restore a review session");
+    }
+    if (options.captureFailedReview && (openTools || options.persistence || !options.modelPipe || request.review?.role !== "reviewer")) {
+      throw new Error("Only a sandboxed Device reviewer can capture a failed conversation");
     }
     if (reviewPhase === "wake" && !options.reviewSession?.restored) {
       throw new Error("A Device review wake requires a restored Pi conversation");
@@ -471,7 +482,7 @@ async function runSessionTurn(
   const pageBytes = pipe
     ? Math.max(1_024, Math.min(32_768, pipe.model.contextWindow - pipe.model.maxTokens))
     : 8_192;
-  const artifactPath = options.artifactPath ?? (review?.role === "reviewer" && review.patch === undefined
+  const artifactPath = options.artifactPath ?? (review?.role === "reviewer" && !review.sourceOnly && review.patch === undefined
     ? process.env.PIKA_SANDBOX_INPUT : undefined);
   const turn = review
     ? createReviewTurn(review, Type, sdk.defineTool, { artifactPath, fixture, pageBytes, sourceSnapshot })
@@ -778,6 +789,31 @@ async function runSessionTurn(
     });
 
     const signal = options.signal;
+    const projectMessages = (completedOnly = false) => session.messages.flatMap((message): RunResult["messages"] => {
+      switch (message.role) {
+        case "user":
+          return [{ role: "user", text: piAi.contentText(message.content) }];
+        case "assistant": {
+          if (completedOnly && message.stopReason !== "stop" && message.stopReason !== "toolUse") return [];
+          const content = piAi.contentText(message.content);
+          const calls = message.content.flatMap((item): RunResult["messages"] => item.type === "toolCall"
+            ? [{ role: "assistant", text: `Called ${item.name}`, toolCallId: item.id }]
+            : []);
+          return [
+            ...(content ? [{ role: "assistant" as const, text: content }] : []),
+            ...calls,
+          ];
+        }
+        case "toolResult":
+          return [{
+            role: "tool",
+            text: `${message.toolName}: ${message.isError ? "failed" : "completed"}`,
+            toolCallId: message.toolCallId,
+          }];
+        default:
+          return [];
+      }
+    });
     const abort = () => { void session.abort().catch(() => {}); };
     try {
       signal?.throwIfAborted();
@@ -801,8 +837,8 @@ async function runSessionTurn(
           event: review.event,
           completed: review.completed,
         });
-      } else if (review?.role === "reviewer" && review.criteria) {
-        prompt = JSON.stringify({ prompt: request.prompt, criteria: review.criteria });
+      } else if (review?.role === "reviewer" && (review.criteria || review.sourceOnly)) {
+        prompt = JSON.stringify({ prompt: request.prompt, criteria: review.criteria, sourceOnly: review.sourceOnly });
       }
       signal?.addEventListener("abort", abort, { once: true });
       await session.prompt(prompt, {
@@ -836,30 +872,6 @@ async function runSessionTurn(
         usage.totalTokens += message.usage.totalTokens;
         usage.cost += message.usage.cost.total;
       }
-      const messages = session.messages.flatMap((message): RunResult["messages"] => {
-        switch (message.role) {
-          case "user":
-            return [{ role: "user", text: piAi.contentText(message.content) }];
-          case "assistant": {
-            const content = piAi.contentText(message.content);
-            const calls = message.content.flatMap((item): RunResult["messages"] => item.type === "toolCall"
-              ? [{ role: "assistant", text: `Called ${item.name}`, toolCallId: item.id }]
-              : []);
-            return [
-              ...(content ? [{ role: "assistant" as const, text: content }] : []),
-              ...calls,
-            ];
-          }
-          case "toolResult":
-            return [{
-              role: "tool",
-              text: `${message.toolName}: ${message.isError ? "failed" : "completed"}`,
-              toolCallId: message.toolCallId,
-            }];
-          default:
-            return [];
-        }
-      });
       return {
         version: 1,
         ok: true,
@@ -870,12 +882,19 @@ async function runSessionTurn(
         tools: visibleTools,
         toolCalls,
         reply: piAi.contentText(reply.content),
-        messages,
+        messages: projectMessages(),
         span: turnSpan.finish(),
         toolEvents,
         usage,
         ...reviewOutput,
       };
+    } catch (error) {
+      if (options.captureFailedReview && !signal?.aborted) {
+        try {
+          await options.captureFailedReview({ sessionId: session.sessionId, messages: projectMessages(true) });
+        } catch {}
+      }
+      throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
       unsubscribe();

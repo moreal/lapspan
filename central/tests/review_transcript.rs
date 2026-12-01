@@ -10,6 +10,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 use pika_pi_central::Central;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 const ADMIN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -353,4 +354,233 @@ recordWorkerTranscripts = true
         conversation
     );
     std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn failed_reviewer_conversation_requires_matching_terminal_attempt_and_issue_scope() {
+    const DEVICE_URL: &str = "/v1/devices/failed-review-device";
+    const REVIEW_URL: &str = "/v1/reviews/failed-review";
+    const PROJECT_URL: &str = "/v1/projects/failed-review-project";
+    const GRANT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    const DEVICE: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    const OTHER_SESSION: &str = "10000000-0000-4000-8000-000000000002";
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!(
+        "pika-failed-review-workspace-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("central.html"), "<title>Workspace</title>").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_workspace_ui(&assets, OPERATOR)
+        .unwrap()
+        .with_review_swarm(
+            r#"
+[workflows.failures]
+coordinator = "orchestrator"
+workers = [
+    { slot = "broken", agent = "correctness" },
+    { slot = "malformed", agent = "correctness" },
+    { slot = "mismatch", agent = "correctness" },
+    { slot = "timeout", agent = "correctness" },
+]
+concurrency = 1
+aggregation = "review-findings"
+recordWorkerTranscripts = true
+"#,
+        )
+        .unwrap();
+    let app = service.router();
+    call(
+        &app,
+        "PUT",
+        PROJECT_URL,
+        ADMIN,
+        json!({"name":"Failed reviews"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for issue in ["affected", "unrelated"] {
+        call(&app, "PUT", &format!("{PROJECT_URL}/issues/{issue}"), ADMIN,
+            json!({"title":"Issue","description":"Validate record scope.","criteria":"Check worker report."}), StatusCode::CREATED).await;
+    }
+    call(&app, "PUT", "/v1/admin/devices/failed-review-device", ADMIN,
+        json!({"enrollment_token":GRANT,"projects":["failed-review-project"],"profiles":["orchestrator","correctness"],"capacity":1}),
+        StatusCode::CREATED).await;
+    call(
+        &app,
+        "POST",
+        &format!("{DEVICE_URL}/enroll"),
+        GRANT,
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let source = json!({"version":1,"revision":REVISION,"files":[
+        {"path":"src/file","mode":"100644","contentBase64":STANDARD.encode("immutable review source\n")},
+    ]});
+    let digest = hex::encode(Sha256::digest(source.to_string()));
+    call(
+        &app,
+        "PUT",
+        &format!("{PROJECT_URL}/review-snapshots/{digest}"),
+        ADMIN,
+        source,
+        StatusCode::CREATED,
+    )
+    .await;
+    let mut review = json!({
+        "id":"failed-review","project":"failed-review-project","issueId":"affected","workflow":"failures",
+        "revision":REVISION,"sourceSnapshotSha256":digest,"prompt":"Review changes.",
+    });
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        review.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let lead = call(
+        &app,
+        "POST",
+        &format!("{DEVICE_URL}/claim"),
+        DEVICE,
+        json!({"worker":"lead","profiles":["orchestrator"],"capacity":1,
+          "profile_capabilities":{"orchestrator":["review.snapshot-only"]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let workers: Vec<_> = ["broken", "malformed", "mismatch", "timeout"].into_iter().map(|slot| json!({
+        "slot":slot,"scope":"Check behavior.","evidence":"Return the evidence.","verification":"Check the patch."
+    })).collect();
+    call(
+        &app,
+        "POST",
+        &format!("{DEVICE_URL}/complete"),
+        DEVICE,
+        completion(
+            &lead,
+            json!({"actions":[{"type":"swarm","workflow":"failures","workers":workers}]}),
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    service.advance_reviews().await.unwrap();
+    let transcript = json!({"version":1,"messages":[{"role":"user","text":"Review change."}]});
+    let with_assistant = json!({"version":1,"messages":[{"role":"user","text":"Review change."},{"role":"assistant","text":MARKER}]});
+    let worker = json!({"worker":"reviewer","profiles":["correctness"],"capacity":1,
+        "profile_capabilities":{"correctness":["review.transcript","review.snapshot-only"]}});
+    for (stage, reason, session, expected) in [
+        ("broken", "sandbox_command_failed", SESSION, StatusCode::OK),
+        (
+            "malformed",
+            "sandbox_command_failed",
+            "invalid",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "mismatch",
+            "sandbox_command_failed",
+            OTHER_SESSION,
+            StatusCode::NOT_FOUND,
+        ),
+        ("timeout", "sandbox_timeout", SESSION, StatusCode::NOT_FOUND),
+    ] {
+        let lease = call(
+            &app,
+            "POST",
+            &format!("{DEVICE_URL}/claim"),
+            DEVICE,
+            worker.clone(),
+            StatusCode::OK,
+        )
+        .await;
+        assert!(lease["key"]["job"].as_str().unwrap().ends_with(stage));
+        let read = format!("{REVIEW_URL}/transcripts/{stage}/1");
+        call(
+            &app,
+            "PUT",
+            &format!("{DEVICE_URL}/review-transcripts"),
+            DEVICE,
+            json!({"key":lease["key"],"sessionId":SESSION,"transcript":with_assistant}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        call(
+            &app,
+            "PUT",
+            &format!("{DEVICE_URL}/review-transcripts"),
+            DEVICE,
+            json!({"key":lease["key"],"sessionId":SESSION,"transcript":transcript}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        call(
+            &app,
+            "GET",
+            &read,
+            OPERATOR,
+            Value::Null,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        call(&app, "POST", &format!("{DEVICE_URL}/complete"), DEVICE,
+            json!({"key":lease["key"],"result":{"state":"failed","output":{"reason":reason,"sessionId":session}}}),
+            StatusCode::NO_CONTENT).await;
+        let result = call(&app, "GET", &read, OPERATOR, Value::Null, expected).await;
+        let detail = call(
+            &app,
+            "GET",
+            REVIEW_URL,
+            OPERATOR,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let attempt = &detail["stages"][stage]["attempts"][0];
+        assert!(!detail.to_string().contains(MARKER));
+        if expected == StatusCode::OK {
+            assert_eq!(result, json!({"sessionId":SESSION,"transcript":transcript}));
+            assert_eq!(attempt["transcriptAvailable"], true);
+        } else {
+            assert!(attempt.get("transcriptAvailable").is_none());
+        }
+        service.advance_reviews().await.unwrap();
+    }
+    review["id"] = json!("other-failed-review");
+    review["issueId"] = json!("unrelated");
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        review,
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        "/v1/reviews/other-failed-review/transcripts/broken/1",
+        OPERATOR,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        &format!("{REVIEW_URL}/transcripts/broken/2"),
+        OPERATOR,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    std::fs::remove_dir_all(&assets).unwrap();
 }

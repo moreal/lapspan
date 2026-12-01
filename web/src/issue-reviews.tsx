@@ -5,6 +5,7 @@ import { DataTable, StatusLabel } from "./data-table";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewConversationPanel, type LoadReviewConversation, type ReviewAttemptRef, type ReviewConversation } from "./review-conversation";
 import { TaskAnswerForm } from "./task-answer-form";
+import { beginTaskRequest } from "./task-requests";
 
 export const labels: Record<string, string> = {
   planning: "Planning", waiting: "Waiting for input", reviewing: "Reviewing", synthesizing: "Synthesizing", cancelling: "Cancelling",
@@ -23,7 +24,7 @@ const defaultStageOrder = [...stageLabels.keys()];
 const reportVerdicts = {
   accepted: { label: "Report accepted" },
   invalid_report: { label: "Report rejected", reason: "The worker returned an invalid report." },
-  unsupported_citation: { label: "Report rejected", reason: "A citation does not match the submitted diff." },
+  unsupported_citation: { label: "Report rejected", reason: "A citation does not match the review input." },
 } satisfies Record<string, { label: string; reason?: string }>;
 
 type ReportVerdict = keyof typeof reportVerdicts;
@@ -104,6 +105,8 @@ export interface ReviewDetail extends ReviewSummary {
   criterionResults?: CriterionResult[] | null;
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
   waitingOn?: ReviewWait | null;
+  sourceOnly?: boolean;
+  sourceSnapshotSha256?: string | null;
   stageOrder?: string[];
   stages: Record<string, ReviewStage>;
 }
@@ -196,6 +199,9 @@ function isCriterionResult(value: unknown): value is CriterionResult {
 export function detail(value: unknown): value is ReviewDetail {
   return record(value) && typeof value.traceId === "string" &&
     (value.error === null || typeof value.error === "string") && record(value.stages) &&
+    (value.sourceOnly === undefined || typeof value.sourceOnly === "boolean") &&
+    (value.sourceSnapshotSha256 == null || (typeof value.sourceSnapshotSha256 === "string" &&
+      /^[a-f0-9]{64}$/.test(value.sourceSnapshotSha256))) &&
     (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
     (value.waitingOn == null || (value.phase === "reviewing" && isReviewWait(value.waitingOn))) &&
     (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
@@ -233,7 +239,7 @@ export function IssueReviews(props: { issueId: string }) {
   const base = () => `/api/issues/${encodeURIComponent(props.issueId)}/central-reviews`;
   const [selection, select] = createSignal<string>();
   const [prompt, setPrompt] = createSignal("");
-  const [requestId, setRequestId] = createSignal<string>();
+  const [sourceOnly, setSourceOnly] = createSignal(false);
   const [actionError, setActionError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const loadTranscript: LoadReviewConversation = async (id, { stage, generation }, signal) => {
@@ -280,17 +286,21 @@ export function IssueReviews(props: { issueId: string }) {
     setActionError("");
     try {
       const criteria = reviewCriteria(data);
-      const id = requestId() ?? crypto.randomUUID();
-      setRequestId(id);
+      const outcome = prompt().trim();
+      const sourceOnly = data.has("sourceOnly");
+      const task = await beginTaskRequest({ kind: "local-review", issueId: props.issueId, outcome, sourceOnly, criteria });
       const result = await request(base(), {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt().trim(), requestId: id, ...(criteria.length && { criteria }) }),
+        body: JSON.stringify({
+          prompt: outcome, requestId: task.requestId, ...(sourceOnly && { sourceOnly }), ...(criteria.length && { criteria }),
+        }),
       });
       if (!record(result) || typeof result.id !== "string") throw new Error("Central returned an invalid review ID.");
+      task.acknowledge();
       select(result.id);
-      setRequestId(undefined);
       setPrompt("");
       form.reset();
+      setSourceOnly(false);
       void refreshHistory();
     } catch (error) {
       setActionError(errorMessage(error, "Could not submit the review."));
@@ -348,15 +358,15 @@ export function IssueReviews(props: { issueId: string }) {
             event.preventDefault();
             void submit(event.currentTarget);
           }}>
-            <TextField class="field" required disabled={busy()} value={prompt()} onChange={(value) => {
-              setPrompt(value);
-              setRequestId(undefined);
-            }}>
+            <TextField class="field" required disabled={busy()} value={prompt()} onChange={setPrompt}>
               <TextField.Label>Review instructions</TextField.Label>
               <TextField.TextArea class="input" rows={3} maxlength={8192} />
             </TextField>
-            <ReviewCriteriaField disabled={busy()} onInput={() => setRequestId(undefined)} />
-            <p>Reviews the current Git changes, or the latest commit when the worktree is clean.</p>
+            <ReviewCriteriaField disabled={busy()} />
+            <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
+              onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
+            <p>{sourceOnly() ? "Reviews the committed source without a patch." :
+              "Reviews the current Git changes, or the latest commit when the worktree is clean."}</p>
             <button class="review-action" disabled={busy() || !prompt().trim()} type="submit">Start Central review</button>
           </form>
           <Show when={actionError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
@@ -524,6 +534,12 @@ export function ReviewDetails(props: {
       <h3 aria-live="polite">{labels[current().phase] ?? current().phase}</h3>
       <dl class="issue-properties">
         <div><dt>Revision</dt><dd><code>{current().revision.slice(0, 12)}</code></dd></div>
+        <Show when={current().sourceOnly}>
+          <div><dt>Input</dt><dd>Source snapshot only</dd></div>
+        </Show>
+        <Show when={current().sourceSnapshotSha256}>{(sha) =>
+          <div><dt>Source snapshot</dt><dd><code>{sha()}</code></dd></div>
+        }</Show>
         <Show when={current().workflow}>{(workflow) => <div><dt>Workflow</dt><dd><code>{workflow()}</code></dd></div>}</Show>
         <div><dt>Trace</dt><dd><code>{current().traceId}</code></dd></div>
         <Show when={current().cancellationCleanup}>{(cleanup) =>

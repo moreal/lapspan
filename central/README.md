@@ -160,12 +160,13 @@ pika-pi task --central status task-review-001
 ```
 
 The CLI uses `PIKA_CENTRAL_URL` and `PIKA_ADMIN_TOKEN_FILE` and attaches an
-immutable source snapshot when it can read the submitted revision from Git.
+immutable source snapshot of the submitted Git revision by default.
 The snapshot uses that commit's repository root, even when the CLI runs
 from a subdirectory or the checked-out branch has advanced. The CLI package
 also provides `pika-pi-review-snapshot <checkout> <full-commit-id>` to write
 the same manifest to standard output.
-The browser submits the patch and links the task to the current issue.
+The browser lets operators submit a patch, a registered source snapshot,
+or both, and links the task to the current issue.
 Use a registered project and a request ID unique within the Central instance.
 An identical request ID and payload return the original task. List pagination
 uses `after` and `nextCursor` values, and the CLI follows each page.
@@ -180,6 +181,12 @@ each reviewer job and verifies the digest in its result.
 The CLI submits that snapshot by default. Run from the Git checkout containing
 the revision or provide `--checkout=<path>`. Use `--patch-only=true` for reviews
 where only the patch is available.
+
+For a snapshot-only review, supply `--revision=<sha>` without `--patch`, or
+select **Source snapshot only** in the workspace and enter the registered digest.
+All stages require `review.snapshot-only`. Findings and criterion evidence
+cite text from the pinned commit by file and line. With a patch, evidence
+cites the diff's added or removed lines.
 
 A source manifest contains `version` (1), `revision` (the full Git commit
 ID), and `files`. Each entry has a repository-relative UTF-8 `path` and a Git
@@ -364,12 +371,13 @@ attempts without exporting request or response content.
 ## Reviewer conversations
 
 Set `recordWorkerTranscripts = true` in the workflow catalog to archive the
-plain-text conversation of a reviewer whose report is accepted. Matching
+conversation for accepted reports and eligible failed commands. Matching
 Device profiles advertise `review.transcript`. Open the conversation from
-the review attempt history. The separately authorized response is scoped
-to the review, worker slot, and generation. Issue-linked operators and
-administrators can access it. Tool payloads and hidden reasoning stay out
-of the archive. Trace exports carry only timing, state, role, and identifiers.
+the review attempt history. The response is scoped to the review, worker slot,
+and terminal lease generation. Issue-linked operators and administrators
+can access it. Patch reviews retain instructions and completed plain-text
+replies. Snapshot-only reviews retain the user's instructions. Tool payloads
+and hidden reasoning stay out of the archive.
 
 ## Device runtime checkpoints
 

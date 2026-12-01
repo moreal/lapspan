@@ -1,15 +1,84 @@
 use std::{borrow::Cow, collections::HashMap, ops::Range};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Finding;
+use crate::review_snapshots::SnapshotLines;
 
-#[derive(Deserialize)]
+pub(super) const MAX_REPORT_BYTES: usize = 32 * 1024;
+
+pub(super) trait LineEvidence: Sync {
+    fn contains(&self, file: &str, line: u32, excerpt: &str) -> bool;
+}
+
+impl LineEvidence for SnapshotLines {
+    fn contains(&self, file: &str, line: u32, excerpt: &str) -> bool {
+        !excerpt.trim().is_empty()
+            && self
+                .line(file, line)
+                .is_some_and(|text| text.contains(excerpt))
+    }
+}
+
+impl LineEvidence for ChangedLines<'_> {
+    fn contains(&self, file: &str, line: u32, excerpt: &str) -> bool {
+        ChangedLines::contains(self, file, line, excerpt)
+    }
+}
+
+pub(super) fn valid_text(text: &str, limit: usize) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= limit
+        && text
+            .chars()
+            .all(|ch| !ch.is_ascii_control() || matches!(ch, '\t' | '\r' | '\n'))
+}
+
+#[derive(Deserialize, Serialize)]
 struct Citation<'a> {
     file: &'a str,
     line: u32,
     evidence: &'a str,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct SourceReport<'a> {
+    profile: &'a str,
+    #[serde(borrow)]
+    evidence: Vec<Citation<'a>>,
+    findings: Vec<Finding>,
+}
+
+impl<'a> SourceReport<'a> {
+    pub(super) fn parse(report: &'a Value) -> Option<Self> {
+        let report = Self::deserialize(report).ok()?;
+        let valid = report
+            .evidence
+            .iter()
+            .all(|item| valid_location(item.file, item.line, item.evidence))
+            && report.findings.iter().all(|item| {
+                valid_location(&item.file, item.line, &item.evidence)
+                    && valid_text(&item.message, 1200)
+                    && matches!(item.severity.as_str(), "info" | "warning" | "error")
+            });
+        (valid && serde_json::to_vec(&report).is_ok_and(|bytes| bytes.len() <= MAX_REPORT_BYTES))
+            .then_some(report)
+    }
+
+    pub(super) fn supported_by(&self, lines: &dyn LineEvidence) -> bool {
+        self.evidence
+            .iter()
+            .all(|citation| lines.contains(citation.file, citation.line, citation.evidence))
+            && self
+                .findings
+                .iter()
+                .all(|finding| lines.contains(&finding.file, finding.line, &finding.evidence))
+    }
+}
+
+fn valid_location(file: &str, line: u32, excerpt: &str) -> bool {
+    line > 0 && valid_text(file, 4096) && valid_text(excerpt, 500)
 }
 
 pub(super) struct ChangedLines<'a>(HashMap<Cow<'a, str>, Vec<(u32, &'a str)>>);

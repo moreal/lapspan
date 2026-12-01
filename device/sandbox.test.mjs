@@ -139,6 +139,20 @@ test("review transcript profiles require a metered reviewer and reserve room for
     ["sandbox.seatbelt", "model.broker", "review.transcript", ...capabilities]);
 });
 
+test("snapshot-only review profiles advertise their capability only when enabled", async (context) => {
+  const path = join(await temporary(context), "profiles.json");
+  const argv = [defaultExecutable];
+  await writeFile(path, JSON.stringify({
+    correctness: { argv, reviewSnapshotOnly: true },
+    tests: { argv },
+  }));
+  const profiles = await loadProfiles(path, "darwin");
+  assert.deepEqual(profileCapabilities(profiles.get("correctness"), "darwin"), ["sandbox.seatbelt", "review.snapshot-only"]);
+  assert.deepEqual(profileCapabilities(profiles.get("tests"), "darwin"), ["sandbox.seatbelt"]);
+  await writeFile(path, JSON.stringify({ correctness: { argv, reviewSnapshotOnly: "true" } }));
+  await assert.rejects(loadProfiles(path, "darwin"), /Invalid Device profile: correctness/);
+});
+
 test("Device rejects profile commands that cannot be executed", async (context) => {
   const root = await temporary(context);
   const config = join(root, "profiles.json");

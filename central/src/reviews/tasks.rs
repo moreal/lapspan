@@ -85,7 +85,8 @@ struct TaskRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewInput {
     revision: String,
-    patch: String,
+    #[serde(default, deserialize_with = "super::deserialize_patch")]
+    patch: Option<String>,
     source_snapshot_sha256: Option<String>,
     workflow: Option<String>,
 }
@@ -94,7 +95,7 @@ impl TaskRequest {
     fn into_review(self, review: ReviewInput) -> Result<Request, ApiError> {
         if !self.input_artifacts.is_empty() {
             return Err(ApiError::Invalid(
-                "review inputs use the revision, patch and optional source snapshot",
+                "review inputs use the revision and a patch or source snapshot",
             ));
         }
         check_identifier(&self.request_id)?;
@@ -304,7 +305,8 @@ async fn list<Q: Queue + Clone>(
             SELECT review.id, review.request->>'project' AS project, review.issue_id, review.phase,
                    review.created_at, review.request->>'revision' AS revision,
                    COALESCE(review.request->'task'->>'outcome', review.request->>'prompt') AS outcome,
-                   'review' AS kind, NULL::text AS state, false AS cancel_requested, NULL::jsonb AS budget_hold
+                   'review' AS kind, NULL::text AS state, false AS cancel_requested, NULL::jsonb AS budget_hold,
+                   NOT (review.request ? 'patch') AS source_only
             FROM pika_review_workflows AS review
             WHERE $7 AND ($1::text IS NULL OR review.request->>'project' = $1)
               AND ($2::text IS NULL OR review.issue_id = $2)
@@ -314,7 +316,7 @@ async fn list<Q: Queue + Clone>(
             SELECT implementation.id, implementation.project, implementation.issue_id, implementation.phase,
                    implementation.created_at, implementation.observation->>'revision', implementation.request->>'outcome',
                    'implementation', implementation.state, implementation.cancel_requested,
-                   implementation.observation->'budgetHold'
+                   implementation.observation->'budgetHold', false
             FROM pika_implementation_tasks AS implementation
             WHERE $8 AND ($1::text IS NULL OR implementation.project = $1)
               AND ($2::text IS NULL OR implementation.issue_id = $2)
@@ -332,6 +334,7 @@ async fn list<Q: Queue + Clone>(
                  'kind', kind, 'state', state, 'phase', phase, 'cancelRequested', cancel_requested,
                  'createdAtMs', (extract(epoch FROM created_at) * 1000)::bigint
              ) || CASE WHEN budget_hold IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budgetHold',budget_hold) END
+               || CASE WHEN source_only THEN jsonb_build_object('sourceOnly',true) ELSE '{}'::jsonb END
                ORDER BY created_at DESC, id DESC) FROM page
          ), '[]'::jsonb)",
     ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)

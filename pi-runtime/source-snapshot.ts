@@ -112,6 +112,20 @@ export async function loadSourceSnapshot(path: string, sha256: string, revision:
 
   return {
     sha256,
+    supportsLine(path: string, line: number, excerpt: string) {
+      const entry = entries.get(path);
+      if (entry?.kind !== "text" || !Number.isSafeInteger(line) || line < 1 || !excerpt.trim()) return false;
+      const { bytes } = entry;
+      let start = 0;
+      for (let index = 1; index < line; index++) {
+        const newline = bytes.indexOf(10, start);
+        if (newline < 0) return false;
+        start = newline + 1;
+      }
+      const newline = bytes.indexOf(10, start);
+      const end = newline < 0 ? bytes.length : newline > start && bytes[newline - 1] === 13 ? newline - 1 : newline;
+      return bytes.toString("utf8", start, end).includes(excerpt);
+    },
     list(cursor: number, pageBytes: number) {
       manifest ??= Buffer.from([...entries]
         .map(([path, entry]) => JSON.stringify({ path, ...entryMetadata(entry) }) + "\n").join(""));

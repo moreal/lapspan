@@ -43,6 +43,12 @@ initial_marker = "pika-review-resume-private-initial"
 follow_up_marker = "pika-review-resume-private-follow-up"
 wake_marker = "pika-review-resume-private-wake"
 failure_marker = "pika-review-resume-private-incomplete"
+snapshot_prompt = "Review the pinned repository snapshot."
+snapshot_private = "pika-fixture-private-source-sentinel"
+snapshot_finding = {
+    "file": "src/settings.py", "line": 2, "evidence": "DEFAULT_RETRY_LIMIT = 0",
+    "severity": "warning", "message": "Automatic retries are disabled by default.",
+}
 stalled = Event()
 release_stall = Event()
 stall_lock = Lock()
@@ -60,6 +66,38 @@ def next_call(payload):
     history = [text(message) for message in messages[:user_index] if message["role"] == "assistant"]
     results = [text(message) for message in messages[user_index + 1:] if message["role"] == "tool"]
     step = len(results)
+    if snapshot_prompt in user:
+        if "swarm" in tools:
+            if step == 0:
+                return "swarm", {"workflow": "snapshot-check", "workers": [
+                    {"slot": slot, "scope": "Inspect the retry limit.", "evidence": "Cite the constant definition.",
+                     "verification": "Read the committed settings before submitting a finding."}
+                    for slot in ("source-behavior", "source-tests")
+                ]}
+            assert step == 1
+            return "Snapshot review assigned."
+        if "submit_review" in tools:
+            assert "read_source" in tools and "read_patch" not in tools
+            if step == 0:
+                return "read_source", {"path": snapshot_finding["file"]}
+            if step == 1:
+                page = json.loads(results[0])
+                assert page["kind"] == "text" and snapshot_private in page["text"]
+                return "submit_review", {"findings": [snapshot_finding], "assessments": [{
+                    "criterionId": "criterion-1", "status": "passed", "reason": "The source defines a default limit.",
+                    "evidence": {"file": snapshot_finding["file"], "line": 2, "excerpt": snapshot_finding["evidence"]},
+                }]}
+            assert step == 2
+            return snapshot_private
+        assert "finalize" in tools
+        if step == 0:
+            result = json.loads(user)
+            assert result["failedSlots"] == [] and len(result["reports"]) == 2
+            assert all(report["findings"] == [snapshot_finding] for report in result["reports"])
+            assert snapshot_private not in user
+            return "finalize", {"findings": [snapshot_finding]}
+        assert step == 1
+        return "Snapshot review complete."
     if "plan_group" in tools:
         assert "Publish a schema and update its consumer." in user
         assert all(project in user for project in ("consumer", "fixture"))

@@ -174,6 +174,48 @@ test("a bounded reviewer transcript preserves the opening request and recent pla
     Buffer.byteLength(text) <= 24 * 1024));
 });
 
+test("a failed reviewer preserves plain turns without retaining tool contents or provider errors", async () => {
+  const saved: ReviewTranscriptArchive[] = [];
+  async function capture(value: ReviewTranscriptArchive) { saved.push(value); }
+  const reply = "I could not finish the review.";
+  const pipe = reviewModel((messages) => {
+    if (!messages.some(({ role }) => role === "tool")) return { name: "read_patch", arguments: {} };
+  }, reply);
+  const artifact = JSON.stringify(request);
+  await assert.rejects(runDeviceReview(artifact, "correctness", undefined, {
+    ...pipe,
+    async saveReviewTranscript() { assert.fail("failed review cannot publish a successful archive"); },
+    saveFailedReviewTranscript: capture,
+  }), /did not submit a review report/);
+  assert.deepEqual(saved[0].transcript.messages, [
+    { role: "user", text: request.prompt }, { role: "assistant", text: reply },
+  ]);
+  await assert.rejects(runDeviceReview(artifact, "correctness", undefined, {
+    ...pipe,
+    async fetch() { return Response.json({ error: { message: "provider-error-private-marker" } }, { status: 400 }); },
+    saveFailedReviewTranscript: capture,
+  }));
+  assert.deepEqual(saved[1].transcript.messages, [{ role: "user", text: request.prompt }]);
+  assert.ok(saved.every(({ sessionId }) => /^[a-f0-9-]{36}$/.test(sessionId)));
+  assert.ok(!JSON.stringify(saved).includes("provider-error-private-marker"));
+  await assert.rejects(runDeviceReview(artifact, "correctness", undefined, {
+    ...pipe,
+    async saveFailedReviewTranscript() { throw new Error("archive-rejected-private-marker"); },
+  }), /did not submit a review report/);
+});
+
+test("a source-only transcript keeps only trusted user text", () => {
+  const { transcript } = projectReviewTranscript({
+    sessionId: "12345678-1234-4234-abcd-123456789abc",
+    messages: [
+      { role: "user", text: request.prompt },
+      { role: "tool", text: "source-private-marker" },
+      { role: "assistant", text: "The source says source-private-marker." },
+    ],
+  }, "user");
+  assert.deepEqual(transcript.messages, [{ role: "user", text: request.prompt }]);
+});
+
 test("the Device reviewer accepts an empty provider report after rejecting an unsupported finding", async () => {
   const pipe = reviewModel((messages) => {
     const results = messages.filter(({ role }) => role === "tool");
@@ -358,6 +400,109 @@ test("the live Device reviewer reads paged snapshot text and cannot read an unde
   assert.equal(result.sourceSnapshotSha256, digest);
   assert.equal(result.toolEvents.findLast(({ name }) => name === "read_source")?.ok, false);
   assert.doesNotMatch(JSON.stringify(result), /snapshotOnly|한|\/etc\/passwd/);
+});
+
+test("the Device reviews only pinned text with exact source paging and citation checks", async (t) => {
+  const file = "src/설정.rs";
+  const privateSource = "This source text must stay out of the public result.";
+  const excerpt = "const retry = false;";
+  const text = `${privateSource}\r\n${"한".repeat(3_000)}\r\n${excerpt}\r\n`;
+  const { path, digest } = await stageSnapshot(t, { version: 1, revision, files: [
+    { path: file, mode: "100644", contentBase64: Buffer.from(text).toString("base64") },
+    { path: "link", mode: "120000", contentBase64: Buffer.from(excerpt).toString("base64") },
+  ] });
+  const criteria = [{ id: "criterion-1", criterion: "Verify retry behavior." }];
+  const artifact = { ...request, sourceOnly: true, patch: undefined, sourceSnapshotSha256: digest, criteria };
+  const finding = { file, line: 3, evidence: excerpt, message: "Retry is disabled on failure.", severity: "warning" };
+  const assessment = {
+    criterionId: "criterion-1", status: "failed", reason: "The flag disables retry.", evidence: { file, line: 3, excerpt },
+  };
+  const model = reviewModel((messages, tools) => {
+    assert.deepEqual(tools.sort(), ["read", "read_source", "submit_review"]);
+    const user = messages.find(({ role }) => role === "user");
+    assert.ok(user?.role === "user");
+    assert.deepEqual(JSON.parse(user.content[0].text), { prompt: request.prompt, criteria, sourceOnly: true });
+    const results = messages.filter(({ role }) => role === "tool");
+    switch (results.length) {
+      case 0: return { name: "submit_review", arguments: { findings: [finding], assessments: [assessment] } };
+      case 1:
+        assert.match(results[0].content, /Read the pinned source/);
+        return { name: "read_source", arguments: {} };
+      case 2:
+        assert.deepEqual(JSON.parse(results[1].content).entries.trimEnd().split("\n").map((line: string) => JSON.parse(line).path),
+          [file, "link"]);
+        return { name: "read_source", arguments: { path: file, cursor: 1 } };
+      case 3:
+        assert.match(results[2].content, /Use the next source cursor/);
+        return { name: "read_source", arguments: { path: file } };
+      case 4: {
+        const first = JSON.parse(results[3].content);
+        assert.equal(first.startLine, 1);
+        assert.equal(first.nextCursor, Buffer.byteLength(first.text));
+        return { name: "read_source", arguments: { path: file, cursor: first.nextCursor } };
+      }
+      case 5: {
+        const last = JSON.parse(results[4].content);
+        assert.equal(last.startLine, 2);
+        assert.equal(last.nextCursor, null);
+        assert.equal(JSON.parse(results[3].content).text + last.text, text);
+        return { name: "submit_review", arguments: { findings: [{ ...finding, line: 2 }], assessments: [assessment] } };
+      }
+      case 6:
+        assert.match(results[5].content, /exact excerpt from its pinned source line/);
+        return { name: "submit_review", arguments: { findings: [], assessments: [
+          { ...assessment, evidence: { file: "link", line: 1, excerpt } },
+        ] } };
+      case 7:
+        assert.match(results[6].content, /criterion must cite an exact excerpt/);
+        return { name: "submit_review", arguments: { findings: [finding], assessments: [assessment] } };
+    }
+  }, `The model copied: ${privateSource}`);
+  const archives: ReviewTranscriptArchive[] = [];
+  const reviewed = await runDeviceReview(JSON.stringify(artifact), "correctness", undefined, {
+    ...model,
+    async saveReviewTranscript(archive) { archives.push(archive); },
+  }, path);
+  assert.deepEqual(reviewed.report, {
+    profile: "correctness", evidence: [{ file, line: 3, evidence: excerpt }], findings: [finding], assessments: [assessment],
+  });
+  assert.equal(reviewed.sourceSnapshotSha256, digest);
+  assert.doesNotMatch(JSON.stringify(reviewed), /This source text|한{10}/);
+  assert.deepEqual(archives, [{
+    sessionId: reviewed.sessionId,
+    transcript: {
+      version: 1,
+      messages: [{ role: "user", text: JSON.stringify({ prompt: request.prompt, criteria, sourceOnly: true }) }],
+    },
+  }]);
+});
+
+test("snapshot-only review artifacts are Device-scoped and fixture workers use source tools", async (t) => {
+  const { path, digest } = await stageSnapshot(t, { version: 1, revision, files: [] });
+  const worker = { ...request, sourceOnly: true, patch: undefined, sourceSnapshotSha256: digest };
+  assert.throws(() => parseRequest(worker), /assigned Device review/);
+  for (const invalid of [
+    { patch },
+    { sourceSnapshotSha256: undefined },
+    { sourceSnapshotSha256: "c".repeat(64) },
+    { sourceOnly: false, patch },
+  ]) {
+    await assert.rejects(runDeviceReview(JSON.stringify({ ...worker, ...invalid }), "correctness", undefined, undefined, path),
+      /snapshot-only|pinned source snapshot|SHA-256 mismatch/);
+  }
+  await assert.rejects(runDeviceReview(JSON.stringify(worker), "correctness"), /staged source snapshot/);
+  const criteria = [{ id: "criterion-1", criterion: "Verify behavior." }];
+  const reviewed = await runDeviceReview(JSON.stringify({ ...worker, criteria }), "correctness", undefined, undefined, path);
+  assert.deepEqual(reviewed.toolCalls, [{ name: "read_source", ok: true }, { name: "submit_review", ok: true }]);
+  assert.deepEqual(reviewed.report.findings, []);
+  assert.equal(reviewed.report.assessments?.[0].status, "unverified");
+
+  const lead = { ...plan, sourceOnly: true, workflow: "review", structuredBriefs: true, proposeCriteria: true };
+  const planned = await runDeviceReviewLead(JSON.stringify(lead));
+  assert.match(JSON.stringify(planned.actions), /pinned source/);
+  assert.doesNotMatch(JSON.stringify(planned.actions), /patch/);
+  await assert.rejects(runDeviceReviewLead(JSON.stringify({ ...lead, sourceSnapshotSha256: digest }), undefined, undefined, path),
+    /unexpected source snapshot/);
 });
 
 test("the Device rejects missing, unsolicited, mismatched, and invalid source snapshots", async (t) => {

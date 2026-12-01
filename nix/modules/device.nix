@@ -32,6 +32,8 @@ let
     inherit (profile) reviewWait;
   } // lib.optionalAttrs profile.reviewTranscript {
     inherit (profile) reviewTranscript;
+  } // lib.optionalAttrs profile.reviewSnapshotOnly {
+    inherit (profile) reviewSnapshotOnly;
   }) cfg.profiles));
 in
 {
@@ -128,6 +130,7 @@ in
           };
           reviewWait = lib.mkEnableOption "durable review waits for this Pi review session runtime";
           reviewTranscript = lib.mkEnableOption "private reviewer transcript recording through the metered model pipe";
+          reviewSnapshotOnly = lib.mkEnableOption "review of a pinned source snapshot without a patch";
           deviceTimings = lib.mkOption {
             type = lib.types.bool;
             default = false;
@@ -172,7 +175,8 @@ in
           + (if profile.implementationGroupPlan then 1 else 0)
           + (if profile.reviewSession then 1 else 0)
           + (if profile.reviewWait then 1 else 0)
-          + (if profile.reviewTranscript then 1 else 0) <= 32;
+          + (if profile.reviewTranscript then 1 else 0)
+          + (if profile.reviewSnapshotOnly then 1 else 0) <= 32;
       message = "Device profile ${name} must use unique toolchain.* capability labels and declare at most 32 total capabilities including its built-ins.";
     }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
       assertion = !(profile.modelBroker && profile.runtimeCheckpoint);

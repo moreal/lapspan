@@ -122,8 +122,8 @@ async fn save<Q: Queue>(
     {
         return Err(ApiError::Unauthorized);
     }
-    let workflow = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM pika_review_workflows
+    let (workflow, source_only) = sqlx::query_as::<_, (String, bool)>(
+        "SELECT id, NOT (request ? 'patch') FROM pika_review_workflows
          WHERE encode(sha256(id::bytea),'hex')=$1 AND request->>'project'=$2
             AND phase='reviewing' AND swarm_schedule->'recordWorkerTranscripts'='true'::jsonb
             AND swarm_schedule->'workers' ? $3::text
@@ -136,6 +136,17 @@ async fn save<Q: Queue>(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(ApiError::Unauthorized)?;
+    if source_only
+        && input
+            .transcript
+            .messages
+            .iter()
+            .any(|message| matches!(message.role, Role::Assistant))
+    {
+        return Err(ApiError::Invalid(
+            "snapshot-only review conversations contain user messages only",
+        ));
+    }
 
     let saved = sqlx::query_scalar::<_, String>(
         "INSERT INTO pika_review_transcripts (workflow_id,stage,generation,session_id,body)
@@ -157,16 +168,22 @@ async fn save<Q: Queue>(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-pub(super) fn published_attempt(job: &JobSnapshot) -> Option<(&Attempt, &str)> {
-    if job.state != JobState::Succeeded {
+pub(super) fn published_attempt(
+    job: &JobSnapshot,
+    report_accepted: bool,
+) -> Option<(&Attempt, &str)> {
+    if !PROFILES.contains(&job.job.profile.as_str()) {
         return None;
     }
-    let attempt = job
-        .attempts
-        .last()
-        .filter(|attempt| attempt.state == AttemptState::Succeeded)?;
-    let session_id = attempt.output.as_ref()?.get("sessionId")?.as_str()?;
-    Some((attempt, session_id))
+    let attempt = job.attempts.last()?;
+    let output = attempt.output.as_ref()?;
+    let visible = match (job.state, attempt.state) {
+        (JobState::Succeeded, AttemptState::Succeeded) => report_accepted,
+        (JobState::Failed, AttemptState::Failed) => output["reason"] == "sandbox_command_failed",
+        _ => false,
+    };
+    let session_id = output.get("sessionId")?.as_str()?;
+    (visible && sessions::valid_id(session_id)).then_some((attempt, session_id))
 }
 
 pub(super) async fn available(
@@ -174,9 +191,7 @@ pub(super) async fn available(
     workflow: &str,
 ) -> Result<Vec<(String, i32, String)>, ApiError> {
     Ok(sqlx::query_as(
-        "SELECT stage, generation, session_id FROM pika_review_transcripts transcript
-         JOIN pika_review_workflows workflow ON workflow.id=transcript.workflow_id
-         WHERE workflow.id=$1 AND workflow.report_verdicts->>transcript.stage='accepted'",
+        "SELECT stage, generation, session_id FROM pika_review_transcripts WHERE workflow_id=$1",
     )
     .bind(workflow)
     .fetch_all(pool)
@@ -195,11 +210,11 @@ async fn read<Q: Queue>(
             "review conversation generation must be positive",
         ));
     }
-    let (session_id, body) = sqlx::query_as::<_, (String, Vec<u8>)>(
-        "SELECT session_id, body FROM pika_review_transcripts transcript
+    let (session_id, body, report_accepted) = sqlx::query_as::<_, (String, Vec<u8>, bool)>(
+        "SELECT session_id, body, COALESCE(workflow.report_verdicts->>transcript.stage='accepted', false)
+         FROM pika_review_transcripts transcript
          JOIN pika_review_workflows workflow ON workflow.id=transcript.workflow_id
-         WHERE workflow.id=$1 AND stage=$2 AND generation=$3
-            AND workflow.report_verdicts->>transcript.stage='accepted'",
+         WHERE workflow.id=$1 AND stage=$2 AND generation=$3",
     )
     .bind(&review)
     .bind(&stage)
@@ -212,7 +227,7 @@ async fn read<Q: Queue>(
         .inspect(&child_id(&review, &stage))
         .await?
         .ok_or(ApiError::NotFound)?;
-    if !published_attempt(&job).is_some_and(|(attempt, published)| {
+    if !published_attempt(&job, report_accepted).is_some_and(|(attempt, published)| {
         attempt.key.generation == generation && published == session_id
     }) {
         return Err(ApiError::NotFound);

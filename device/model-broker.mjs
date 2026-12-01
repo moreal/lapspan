@@ -314,6 +314,7 @@ export async function loadModelBroker(state, env = process.env) {
       let recoveryDuration = 0;
       return {
         descriptor: { id, contextWindow, maxTokens },
+        containsProviderCredential(text) { return text.includes(token); },
         recovery() {
           if (replays) return {
             generations: [...generations].sort((left, right) => left - right), replays,

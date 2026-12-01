@@ -9,6 +9,7 @@ export const deviceReviewUsage = `  pika-pi device-review submit <project> <corr
   pika-pi device-review cancel <job-id>`;
 
 export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path> | --patch-only=true]
+  pika-pi review submit-snapshot <project> <revision> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path>]
   pika-pi review status <review-id>
   pika-pi review cancel <review-id>`;
 
@@ -55,16 +56,18 @@ export async function reviewInput(request, project, revision, path, { checkout, 
   if (typeof project !== "string" || !centralIdentifier.test(project)) throw new Error("Expected a project identifier");
   if (typeof revision !== "string" || !fullRevision.test(revision)) throw new Error("Expected a full Git revision");
   if (checkout !== undefined && patchOnly) throw new Error("Choose --checkout=<path> or --patch-only=true.");
-  const patch = await readPatch(path);
+  if (patchOnly && path === undefined) throw new Error("--patch-only=true requires a Git patch.");
+  const patch = path === undefined ? undefined : await readPatch(path);
   if (patchOnly) return { revision, patch };
   const snapshot = await committedRevisionSnapshot(checkout ?? process.cwd(), revision);
   if (!snapshot) {
-    throw new Error("The review revision must be a local Git commit. Use --checkout=<path> to select its checkout or --patch-only=true for a patch-only review.");
+    const alternative = path === undefined ? "" : " Use --patch-only=true for a patch-only review.";
+    throw new Error("The review revision must be a local Git commit. Use --checkout=<path> to select its checkout." + alternative);
   }
   const sourceSnapshotSha256 = createHash("sha256").update(snapshot).digest("hex");
   const projectPath = `/v1/projects/${encodeURIComponent(project)}`;
   await request.putJsonBytes(`${projectPath}/review-snapshots/${sourceSnapshotSha256}`, snapshot);
-  return { revision, patch, sourceSnapshotSha256 };
+  return { revision, ...(patch !== undefined && { patch }), sourceSnapshotSha256 };
 }
 
 export async function deviceReview([command, ...args], env = process.env) {
@@ -106,8 +109,10 @@ export async function deviceReview([command, ...args], env = process.env) {
 }
 
 export async function reviewWorkflow([command, ...args], env = process.env) {
-  if (command === "submit") {
-    const [project, revision, path, prompt, id, ...flags] = args;
+  if (command === "submit" || command === "submit-snapshot") {
+    const [project, revision, ...submission] = args;
+    const path = command === "submit" ? submission.shift() : undefined;
+    const [prompt, id, ...flags] = submission;
     const issueId = flags[0] !== undefined && !flags[0].startsWith("--") ? flags.shift() : undefined;
     if (id === undefined || !identifier.test(id) ||
         (issueId !== undefined && !centralIdentifier.test(issueId))) throw new Error(reviewUsage);
@@ -118,7 +123,7 @@ export async function reviewWorkflow([command, ...args], env = process.env) {
         workflow = reviewWorkflowOption(value).workflow;
       } else if (flag.startsWith("--checkout=") && checkout === undefined && flag.slice("--checkout=".length).trim()) {
         checkout = flag.slice("--checkout=".length);
-      } else if (flag === "--patch-only=true" && patchOnly === undefined) {
+      } else if (command === "submit" && flag === "--patch-only=true" && patchOnly === undefined) {
         patchOnly = true;
       } else {
         throw new Error(reviewUsage);

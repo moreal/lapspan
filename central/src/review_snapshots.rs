@@ -1,3 +1,5 @@
+use std::{collections::HashMap, sync::OnceLock};
+
 use axum::{
     Json, Router,
     body::Bytes,
@@ -27,8 +29,14 @@ struct Manifest {
 #[derive(Deserialize)]
 #[serde(tag = "mode", deny_unknown_fields)]
 enum Entry {
-    #[serde(rename = "100644", alias = "100755", alias = "120000")]
+    #[serde(rename = "100644", alias = "100755")]
     Blob {
+        path: String,
+        #[serde(rename = "contentBase64")]
+        content: String,
+    },
+    #[serde(rename = "120000")]
+    Symlink {
         path: String,
         #[serde(rename = "contentBase64")]
         content: String,
@@ -93,7 +101,7 @@ impl Manifest {
         let mut paths = Vec::with_capacity(self.files.len());
         for entry in &self.files {
             let path = match entry {
-                Entry::Blob { path, content } => {
+                Entry::Blob { path, content } | Entry::Symlink { path, content } => {
                     STANDARD
                         .decode(content)
                         .map_err(|_| ApiError::Invalid("invalid review snapshot blob"))?;
@@ -182,6 +190,90 @@ pub(crate) async fn require_snapshot(
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+const LINE_STRIDE: usize = 256;
+
+pub(crate) struct SnapshotLines(HashMap<String, SnapshotFile>);
+
+struct SnapshotFile {
+    base64: String,
+    text: OnceLock<Option<IndexedText>>,
+}
+
+struct IndexedText {
+    content: String,
+    offsets: Vec<usize>,
+}
+
+impl SnapshotLines {
+    pub(crate) async fn load(
+        db: &mut PgConnection,
+        project: &str,
+        revision: &str,
+        digest: &str,
+    ) -> Result<Self, ApiError> {
+        let bytes: Vec<u8> = sqlx::query_scalar(
+            "SELECT content FROM pika_review_snapshots WHERE project = $1 AND revision = $2 AND sha256 = $3",
+        )
+        .bind(project)
+        .bind(revision)
+        .bind(digest)
+        .fetch_one(db)
+        .await?;
+        Self::from_manifest(&bytes)
+    }
+
+    fn from_manifest(bytes: &[u8]) -> Result<Self, ApiError> {
+        let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| ApiError::Storage)?;
+        Ok(Self(
+            manifest
+                .files
+                .into_iter()
+                .filter_map(|entry| match entry {
+                    Entry::Blob { path, content } => Some((
+                        path,
+                        SnapshotFile {
+                            base64: content,
+                            text: OnceLock::new(),
+                        },
+                    )),
+                    _ => None,
+                })
+                .collect(),
+        ))
+    }
+
+    pub(crate) fn line(&self, path: &str, number: u32) -> Option<&str> {
+        let index = number.checked_sub(1)? as usize;
+        let file = self.0.get(path)?;
+        let text = file
+            .text
+            .get_or_init(|| IndexedText::decode(&file.base64))
+            .as_ref()?;
+        let start = *text.offsets.get(index / LINE_STRIDE)?;
+        text.content[start..].lines().nth(index % LINE_STRIDE)
+    }
+}
+
+impl IndexedText {
+    fn decode(base64: &str) -> Option<Self> {
+        let bytes = STANDARD.decode(base64).ok()?;
+        let content = String::from_utf8(bytes).ok()?;
+        if content.contains('\0') {
+            return None;
+        }
+        let offsets = std::iter::once(0)
+            .chain(
+                content
+                    .match_indices('\n')
+                    .skip(LINE_STRIDE - 1)
+                    .step_by(LINE_STRIDE)
+                    .map(|(i, _)| i + 1),
+            )
+            .collect();
+        Some(Self { content, offsets })
+    }
 }
 
 pub(crate) async fn store(
