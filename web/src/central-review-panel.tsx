@@ -5,6 +5,7 @@ import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./iss
 import { ModelBudget } from "./central-budget";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
+import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { beginTaskRequest } from "./task-requests";
 
 const defaultWorkflow = "review";
@@ -142,10 +143,12 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           const project = props.project;
           const issueId = props.issue;
           const outcome = prompt.trim();
+          const criteria = reviewCriteria(data);
+          const acceptance = criteria.length ? { criteria } : {};
           const patch = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
           const input = { revision: revision.trim(), patch, ...(workflow !== defaultWorkflow && { workflow }) };
-          const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input });
-          const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input });
+          const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input, ...acceptance });
+          const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input, ...acceptance });
           task.acknowledge();
           chooseReview(accepted.id);
           form.reset();
@@ -169,6 +172,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
         <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain" required /></label>
         <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required maxlength={8192} /></label>
+        <ReviewCriteriaField disabled={busy()} />
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <button class="review-action" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</button>
       </form>

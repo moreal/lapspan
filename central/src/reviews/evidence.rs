@@ -83,7 +83,7 @@ impl<'a> ChangedLines<'a> {
         }
     }
 
-    fn contains(&self, file: &str, number: u32, excerpt: &str) -> bool {
+    pub(super) fn contains(&self, file: &str, number: u32, excerpt: &str) -> bool {
         !excerpt.trim().is_empty()
             && self.0.get(file).is_some_and(|lines| {
                 let index = lines.partition_point(|(line, _)| *line < number);

@@ -11,11 +11,12 @@ const [origin, credentialFile, adminFile, ...fixtureArgs] = process.argv.slice(2
 const taskGroupProjects = fixtureArgs[0] === "--task-group" ? fixtureArgs.slice(1) : [];
 if (fixtureArgs[0] === "--task-group") assert.equal(taskGroupProjects.length, 2);
 const reviewQuestionFixture = fixtureArgs[0] === "--review-question";
-if (reviewQuestionFixture) {
+const reviewCriteriaFixture = fixtureArgs[0] === "--review-criteria";
+if (reviewQuestionFixture || reviewCriteriaFixture) {
   assert.equal(fixtureArgs.length, 1);
   assert.ok(adminFile);
 }
-const artifactArgs = taskGroupProjects.length || reviewQuestionFixture ? [] : fixtureArgs;
+const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
@@ -45,6 +46,16 @@ async function central(path, body, access = admin) {
   });
   assert.ok(response.ok, `${path} returned ${response.status}`);
   const text = await response.text();
+  return text ? JSON.parse(text) : undefined;
+}
+
+async function post(path, body, access, expected) {
+  const response = await fetch(origin + path, {
+    method: "POST", headers: { authorization: "Bearer " + access, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  assert.ok(expected.includes(response.status), path + " returned " + response.status + " " + text);
   return text ? JSON.parse(text) : undefined;
 }
 
@@ -124,15 +135,6 @@ try {
     const projectPath = "/v1/projects/" + questionProject;
     await central(projectPath, { name: "Review questions workspace" }, token);
     await central(projectPath + "/issues/" + issue, { title, description: title, criteria: "Confirm scope." }, token);
-    const post = async (path, body, access, expected) => {
-      const response = await fetch(origin + path, {
-        method: "POST", headers: { authorization: "Bearer " + access, "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const text = await response.text();
-      assert.ok(expected.includes(response.status), path + " returned " + response.status + " " + text);
-      return text ? JSON.parse(text) : undefined;
-    };
     const submission = {
       requestId: questionProject, project: questionProject, issueId: issue, outcome: title,
       review: {
@@ -359,16 +361,20 @@ try {
   await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
 
   await writeFile(patch, "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1,2 @@\n old\n+new\n");
+  const criteria = ["The new setting is present.", "The new setting retains the former spelling.", "A save test passes."];
+  const revision = "a".repeat(40);
+  const reviewForm = "form[aria-label='Submit review']";
   async function submitReview() {
     await waitFor("document.querySelector('section[aria-labelledby=central-review-title] summary') !== null", "review form");
     await click("document.querySelector('section[aria-labelledby=central-review-title] summary')");
-    await fill("[name=revision]", "a".repeat(40));
-    await fill("form[aria-label='Submit review'] [name=prompt]", "Review the proposed save behavior.");
+    await fill("[name=revision]", revision);
+    await fill(reviewForm + " [name=prompt]", "Review the proposed save behavior.");
+    if (reviewCriteriaFixture) await fill(reviewForm + " [name=criteria]", ` ${criteria[0]} \n\n${criteria.slice(1).join("\n")}`);
     const { root } = await send("DOM.getDocument");
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "[name=patch]" });
     assert.ok(nodeId);
     await send("DOM.setFileInputFiles", { nodeId, files: [patch] });
-    await submit("form[aria-label='Submit review']");
+    await submit(reviewForm);
   }
   await evaluate(`(() => {
     const fetchTask = window.fetch.bind(window);
@@ -408,15 +414,65 @@ try {
     await click("document.querySelector('button[aria-label=\"Refresh review usage\"]')");
     await waitFor("document.querySelector('[aria-label=\"Review model usage\"]').innerText.includes('$0.03')", "review-scoped cost");
   }
-  await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
-  await waitFor(bodyHas("Cancelled"), "cancelled review");
+  if (reviewCriteriaFixture) {
+    const taskPath = `/v1/tasks/${accepted[0].id}`;
+    assert.deepEqual((await central(taskPath, undefined, token)).criteria, criteria);
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    const deviceId = `criteria-${project}`;
+    const device = `/v1/devices/${deviceId}`;
+    const profiles = ["orchestrator", "correctness", "tests"];
+    await central(`/v1/admin/devices/${deviceId}`, { enrollment_token: enrollment, projects: [project], profiles, capacity: 1 });
+    await post(device + "/enroll", { credential }, enrollment, [204]);
+    const claim = (profile) => until(() => post(device + "/claim", {
+      worker: profile, profiles: [profile], capacity: 1,
+    }, credential, [200, 204]), `${profile} assignment`);
+    const input = (assignment) => JSON.parse(Buffer.from(assignment.job.input.artifact.content_base64, "base64").toString("utf8"));
+    const complete = (assignment, output) => post(device + "/complete", { key: assignment.key, result: { state: "succeeded", output: {
+      revision, artifactSha256: assignment.job.input.artifact.sha256, sessionId: "browser-criteria",
+      span: { spanId: "4444444444444444", traceId: input(assignment).traceId }, ...output,
+    } } }, credential, [204]);
+    const plan = await claim("orchestrator");
+    const planInput = input(plan);
+    const detail = await central(taskPath, undefined, token);
+    const workers = planInput.workers ?? detail.stageOrder.filter((stage) => profiles.slice(1).includes(stage))
+      .map((agent) => ({ slot: agent, agent }));
+    await complete(plan, { actions: [{ type: "swarm", workflow: planInput.workflow, workers: workers.map(({ slot }) => ({
+      slot, scope: "Review the proposed setting.", evidence: "Quote the changed line.", verification: "Read the diff.",
+    })) }] });
+    const panel = 'section[aria-label="Acceptance criteria"]';
+    await waitFor(`Boolean(document.querySelector(${JSON.stringify(panel)}))`, "assigned acceptance criteria");
+    const readValues = (selector) => evaluate(`[...document.querySelectorAll(${JSON.stringify(panel + " " + selector)})].map((item) => item.textContent)`);
+    assert.deepEqual(await readValues("ol > li"), criteria);
+    assert.deepEqual(await readValues(".status-label"), []);
+    for (const [index, { agent }] of workers.entries()) {
+      const worker = await claim(agent);
+      const workerCriteria = input(worker).criteria;
+      assert.deepEqual(workerCriteria.map(({ criterion }) => criterion), criteria);
+      const assessments = index === 0 ? ["passed", "failed"].map((status, ordinal) => ({
+        criterionId: workerCriteria[ordinal].id, status,
+        reason: ordinal === 0 ? "The diff adds the new setting." : "The added setting has a different spelling.",
+        evidence: { file: "settings", line: 2, excerpt: "new" },
+      })) : [];
+      await complete(worker, { report: { profile: agent, evidence: [], findings: [], assessments } });
+    }
+    await complete(await claim("orchestrator"), { actions: [{ type: "finalize", findings: [] }] });
+    await waitFor(`document.querySelectorAll(${JSON.stringify(panel + " .status-label")}).length === ${criteria.length}`, "review acceptance results");
+    assert.deepEqual(await readValues(".status-label"), ["Passed", "Failed", "Unverified"]);
+    assert.deepEqual(await readValues("ul[aria-label='Evidence'] code"), ["settings:2", "new", "settings:2", "new"]);
+    console.log("PASS: Chrome submitted ordered acceptance criteria and displayed all three result states and their review evidence");
+  } else {
+    await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
+    await waitFor(bodyHas("Cancelled"), "cancelled review");
+  }
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
   await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");
   const reopened = await fetch(origin + `/workspace/${project}/file-stays-open`);
   assert.equal(reopened.status, 200);
   assert.match(await reopened.text(), /<title>Central workspace/);
-  console.log("PASS: browser sign-in, project and issue forms, discussion, review upload, lost acknowledgement retry, and cancellation" +
+  console.log("PASS: browser sign-in, project and issue forms, discussion, review upload, lost acknowledgement retry, and " +
+    (reviewCriteriaFixture ? "review completion" : "cancellation") +
     (admin ? ", project budget and run usage" : ""));
 } finally {
   socket?.close();

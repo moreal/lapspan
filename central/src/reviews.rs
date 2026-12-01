@@ -18,6 +18,7 @@ use crate::{
     ApiError, Central, Reply, StartupError, WorkspaceAccess, check_identifier, review_snapshots,
 };
 
+mod criteria;
 mod evidence;
 mod questions;
 mod swarm;
@@ -56,6 +57,8 @@ pub struct Request {
     source_snapshot_sha256: Option<String>,
     patch: String,
     prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task: Option<tasks::Instructions>,
     #[serde(skip)]
@@ -75,6 +78,8 @@ enum NamedPlanAction {
     Swarm {
         workflow: String,
         workers: Vec<PlanWorker>,
+        #[serde(rename = "proposedCriteria")]
+        proposed_criteria: Option<Vec<String>>,
     },
     Ask {
         question: String,
@@ -217,6 +222,7 @@ impl Reviews {
                 include_str!("../migrations/022_implementation_task_groups.sql"),
             ),
             (23, include_str!("../migrations/023_review_questions.sql")),
+            (24, include_str!("../migrations/024_review_criteria.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -289,15 +295,24 @@ impl Reviews {
 
     async fn submit(&self, request: &Request) -> Result<bool, ApiError> {
         let mut tx = self.pool.begin().await?;
-        let inserted = self.submit_in(&mut tx, request).await?;
+        let inserted = self.submit_in(&mut tx, request, true).await?;
         tx.commit().await?;
         Ok(inserted)
     }
 
-    pub(crate) async fn submit_in(
+    pub(crate) async fn submit_implementation_in(
         &self,
         db: &mut PgConnection,
         request: &Request,
+    ) -> Result<bool, ApiError> {
+        self.submit_in(db, request, false).await
+    }
+
+    async fn submit_in(
+        &self,
+        db: &mut PgConnection,
+        request: &Request,
+        validate_review_criteria: bool,
     ) -> Result<bool, ApiError> {
         request.validate()?;
         if let Some(sha256) = &request.source_snapshot_sha256 {
@@ -314,6 +329,9 @@ impl Reviews {
             &request.project,
         );
         let valid_patch = evidence::is_review_patch(&request.patch);
+        let valid_criteria = !validate_review_criteria
+            || (criteria::valid(request.authored_criteria())
+                && request.review_prompt().len() <= 8192);
         let inserted = sqlx::query(
             "INSERT INTO pika_review_workflows (id, request, upstream_traceparent, swarm_schedule)
              SELECT $1, $2, $3, $4 WHERE $5 ON CONFLICT DO NOTHING",
@@ -322,7 +340,7 @@ impl Reviews {
         .bind(DbJson(request))
         .bind(request.upstream.as_ref().map(TraceParent::header))
         .bind(schedule.map(DbJson))
-        .bind(schedule.is_some() && valid_patch)
+        .bind(schedule.is_some() && valid_patch && valid_criteria)
         .execute(&mut *db)
         .await
         .map_err(|error| {
@@ -351,6 +369,11 @@ impl Reviews {
                 None if !valid_patch => {
                     return Err(ApiError::Invalid(
                         "review requires a unified patch with changes; use git diff --no-ext-diff --no-textconv --no-color",
+                    ));
+                }
+                None if !valid_criteria => {
+                    return Err(ApiError::Invalid(
+                        "review requires up to eight distinct criteria of at most 512 bytes each within the review instruction limit",
                     ));
                 }
                 None => return Err(ApiError::ReviewSwarmForbidden),
@@ -389,17 +412,11 @@ impl Reviews {
             let transition = if phase == "cancelling" {
                 revoke_stage_jobs(queue, id, &schedule, round).await?;
                 let waiting = waiting_for_cleanup(&mut tx, queue, id, &schedule, round).await?;
-                (
-                    if waiting { "cancelling" } else { "cancelled" },
-                    None,
-                    None,
-                    None,
-                )
+                Transition::at(if waiting { "cancelling" } else { "cancelled" })
             } else {
-                let instructions = request.task.as_ref().map(tasks::Instructions::render);
-                let prompt = instructions.as_deref().unwrap_or(&request.prompt);
+                let prompt = request.review_prompt();
                 let resumed = if round > 0 {
-                    Some(questions::prompt(&mut tx, id, prompt).await?)
+                    Some(questions::prompt(&mut tx, id, &prompt).await?)
                 } else {
                     None
                 };
@@ -409,39 +426,51 @@ impl Reviews {
                         &phase,
                         &schedule,
                         round,
-                        resumed.as_deref().unwrap_or(prompt),
+                        resumed.as_deref().unwrap_or(&prompt),
                     )
                     .await?
                 {
-                    Decision::Pending => (phase.as_str(), None, None, None),
-                    Decision::Next(next) => (next, None, None, None),
+                    Decision::Pending => Transition::at(&phase),
+                    Decision::Planned(criteria) => Transition {
+                        criteria: Some(criteria),
+                        ..Transition::at("reviewing")
+                    },
                     Decision::Ask(question) => {
                         question.save(&mut tx, id, round + 1).await?;
-                        ("waiting", None, None, None)
+                        Transition::at("waiting")
                     }
-                    Decision::Failed(message) => ("failed", None, Some(message), None),
+                    Decision::Failed(message) => Transition {
+                        error: Some(message),
+                        ..Transition::at("failed")
+                    },
                     Decision::ReportsChecked {
                         verdicts,
-                        has_reports,
-                    } => (
-                        if has_reports {
-                            "synthesizing"
-                        } else {
+                        no_reports,
+                    } => {
+                        let phase = if no_reports.is_some() {
                             "failed"
-                        },
-                        None,
-                        (!has_reports).then_some(NO_VALID_REPORT),
-                        Some(DbJson(verdicts)),
-                    ),
-                    Decision::Done { partial, findings } => (
-                        if partial { "partial" } else { "completed" },
-                        Some(DbJson(findings)),
-                        None,
-                        None,
-                    ),
+                        } else {
+                            "synthesizing"
+                        };
+                        Transition {
+                            verdicts: Some(verdicts),
+                            error: no_reports.as_ref().map(|_| NO_VALID_REPORT),
+                            criterion_results: no_reports,
+                            ..Transition::at(phase)
+                        }
+                    }
+                    Decision::Done {
+                        partial,
+                        findings,
+                        criterion_results,
+                    } => Transition {
+                        findings: Some(findings),
+                        criterion_results: Some(criterion_results),
+                        ..Transition::at(if partial { "partial" } else { "completed" })
+                    },
                 }
             };
-            let final_phase = transition.0;
+            let final_phase = transition.phase;
             let finished = save(&mut tx, id, transition).await?;
             if self.trace_sender.is_some()
                 && final_phase != "waiting"
@@ -548,44 +577,60 @@ async fn waiting_for_cleanup<Q: Queue>(
     Ok(false)
 }
 
-type Transition<'a> = (
-    &'a str,
-    Option<DbJson<Vec<Finding>>>,
-    Option<&'static str>,
-    Option<DbJson<ReportVerdicts>>,
-);
+#[derive(Default)]
+struct Transition<'a> {
+    phase: &'a str,
+    findings: Option<Vec<Finding>>,
+    error: Option<&'static str>,
+    verdicts: Option<ReportVerdicts>,
+    criteria: Option<Vec<criteria::Criterion>>,
+    criterion_results: Option<Vec<criteria::ResultEntry>>,
+}
+
+impl<'a> Transition<'a> {
+    fn at(phase: &'a str) -> Self {
+        Self {
+            phase,
+            ..Self::default()
+        }
+    }
+}
 
 async fn save(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
-    (phase, findings, error, verdicts): Transition<'_>,
+    change: Transition<'_>,
 ) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar(
         "UPDATE pika_review_workflows SET phase=$2, findings=$3, error=$4,
-         report_verdicts=COALESCE($5, report_verdicts), checked_at=clock_timestamp() WHERE id=$1
+         report_verdicts=COALESCE($5, report_verdicts), effective_criteria=COALESCE($6,effective_criteria),
+         criterion_results=COALESCE($7,criterion_results), checked_at=clock_timestamp() WHERE id=$1
          RETURNING (extract(epoch FROM checked_at) * 1000)::bigint",
     )
     .bind(id)
-    .bind(phase)
-    .bind(findings)
-    .bind(error)
-    .bind(verdicts)
+    .bind(change.phase)
+    .bind(change.findings.map(DbJson))
+    .bind(change.error)
+    .bind(change.verdicts.map(DbJson))
+    .bind(change.criteria.map(DbJson))
+    .bind(change.criterion_results.map(DbJson))
     .fetch_one(&mut **tx)
     .await
 }
 
 enum Decision {
     Pending,
-    Next(&'static str),
+    Planned(Vec<criteria::Criterion>),
     Ask(questions::Question),
     Failed(&'static str),
     ReportsChecked {
         verdicts: ReportVerdicts,
-        has_reports: bool,
+        no_reports: Option<Vec<criteria::ResultEntry>>,
     },
     Done {
         partial: bool,
         findings: Vec<Finding>,
+        criterion_results: Vec<criteria::ResultEntry>,
     },
 }
 
@@ -610,9 +655,23 @@ impl Request {
             source_snapshot_sha256: Some(source_snapshot_sha256),
             patch,
             prompt: "Review the linked implementation candidate.".into(),
+            criteria: Vec::new(),
             task: Some(serde_json::from_value(instructions).map_err(|_| ApiError::Storage)?),
             upstream: Some(upstream),
         })
+    }
+
+    fn authored_criteria(&self) -> &[String] {
+        self.task
+            .as_ref()
+            .map_or(&self.criteria, |task| &task.criteria)
+    }
+
+    fn review_prompt(&self) -> String {
+        if let Some(task) = &self.task {
+            return task.render();
+        }
+        tasks::render_instructions(&self.prompt, &[], &self.criteria)
     }
 
     fn trace_id(&self) -> String {
@@ -692,6 +751,8 @@ impl Request {
         prompt: &str,
     ) -> Result<Decision, ApiError> {
         let plan_protocol = schedule.plan_protocol;
+        let authored = self.authored_criteria();
+        let may_propose = authored.is_empty() && matches!(plan_protocol, PlanProtocol::NamedBrief);
         let plan_stage = questions::plan_stage(round);
         let may_ask = phase == "planning"
             && matches!(plan_protocol, PlanProtocol::NamedBrief)
@@ -709,6 +770,9 @@ impl Request {
                 }
                 if may_ask {
                     input["allowClarification"] = json!(true);
+                }
+                if may_propose {
+                    input["proposeCriteria"] = json!(true);
                 }
             }
             queue
@@ -729,7 +793,7 @@ impl Request {
                 return Ok(Decision::Ask(question));
             }
         }
-        let Some((plan, scopes)) = self
+        let Some((plan, assignment)) = self
             .output(&plan)
             .and_then(|plan| planned_scopes(plan, schedule).map(|scopes| (plan, scopes)))
         else {
@@ -738,6 +802,15 @@ impl Request {
                 PlanProtocol::Named | PlanProtocol::NamedBrief => SWARM_PLAN_ERROR,
             }));
         };
+        let effective = if may_propose {
+            &assignment.proposed
+        } else {
+            authored
+        };
+        let criteria = criteria::enumerate(effective);
+        let structured_criteria = matches!(plan_protocol, PlanProtocol::NamedBrief)
+            && !criteria.is_empty()
+            && criteria::valid(effective);
 
         let mut workers = Vec::with_capacity(schedule.workers.len());
         for slot in &schedule.workers {
@@ -758,29 +831,29 @@ impl Request {
                     continue;
                 }
                 let profile = schedule.agent(slot);
-                let (_, worker_instructions) = scopes
+                let (_, worker_instructions) = assignment
+                    .scopes
                     .iter()
                     .find(|(name, _)| name == slot)
                     .ok_or(ApiError::Storage)?;
                 let parent = delegation_span(plan, plan_protocol, slot)
                     .map(|span| &span["spanId"])
                     .unwrap_or(&plan["span"]["spanId"]);
+                let mut input = json!({
+                    "role":"reviewer","profile":profile,"patch":self.patch,
+                    "prompt":format!("{prompt}\n\n{worker_instructions}"),"parentSpanId":parent,
+                });
+                if structured_criteria {
+                    input["criteria"] = json!(criteria);
+                }
                 queue
-                    .submit(&self.job(
-                        schedule,
-                        slot,
-                        profile,
-                        json!({
-                            "role":"reviewer","profile":profile,"patch":self.patch,
-                            "prompt":format!("{prompt}\n\n{worker_instructions}"),"parentSpanId":parent,
-                        }),
-                    ))
+                    .submit(&self.job(schedule, slot, profile, input))
                     .await?;
                 available -= 1;
             }
         }
         if phase == "planning" {
-            return Ok(Decision::Next("reviewing"));
+            return Ok(Decision::Planned(criteria));
         }
 
         let Some(mut slots) = schedule
@@ -798,6 +871,7 @@ impl Request {
         let changed = matches!(plan_protocol, PlanProtocol::NamedBrief)
             .then(|| ChangedLines::from_patch(&self.patch));
         let mut reports = Vec::new();
+        let mut assessments = Vec::new();
         let mut failures = Vec::new();
         let mut verdicts = ReportVerdicts::new();
         for (slot, worker) in slots {
@@ -808,6 +882,12 @@ impl Request {
             match self.review_report(&worker, schedule.agent(slot), changed.as_ref()) {
                 Ok(report) => {
                     let mut report = report.clone();
+                    if let Some(entries) = report
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("assessments"))
+                    {
+                        assessments.push((slot.clone(), entries));
+                    }
                     if schedule.uses_slots() {
                         report["slot"] = json!(slot);
                     }
@@ -820,11 +900,12 @@ impl Request {
                 }
             }
         }
+        let criterion_results = criteria::settle(&criteria, &assessments, changed.as_ref());
         if reports.is_empty() {
             return Ok(if phase == "reviewing" {
                 Decision::ReportsChecked {
                     verdicts,
-                    has_reports: false,
+                    no_reports: Some(criterion_results),
                 }
             } else {
                 Decision::Failed(NO_VALID_REPORT)
@@ -835,6 +916,9 @@ impl Request {
                 "role":"orchestrator","phase":"synthesize","prompt":prompt,
                 "reports":reports,"parentSpanId":plan["span"]["spanId"],
             });
+            if structured_criteria {
+                input["criterionResults"] = json!(criterion_results);
+            }
             if schedule.uses_slots() {
                 input["workflow"] = json!(schedule.name);
                 input["workers"] = json!(schedule.assignments());
@@ -842,12 +926,18 @@ impl Request {
             } else {
                 input["failedProfiles"] = json!(failures);
             }
-            queue
-                .submit(&self.job(schedule, "synthesis", "orchestrator", input))
-                .await?;
+            if queue
+                .inspect(&child_id(&self.id, "synthesis"))
+                .await?
+                .is_none()
+            {
+                queue
+                    .submit(&self.job(schedule, "synthesis", "orchestrator", input))
+                    .await?;
+            }
             return Ok(Decision::ReportsChecked {
                 verdicts,
-                has_reports: true,
+                no_reports: None,
             });
         }
 
@@ -878,6 +968,7 @@ impl Request {
         Ok(Decision::Done {
             partial: !failures.is_empty(),
             findings: final_findings.clone(),
+            criterion_results,
         })
     }
 
@@ -994,8 +1085,14 @@ fn valid_brief(fields: &[&str]) -> bool {
         && fields.iter().map(|field| field.len()).sum::<usize>() <= 4_000
 }
 
-fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<Vec<(String, String)>> {
+struct PlanAssignment {
+    scopes: Vec<(String, String)>,
+    proposed: Vec<String>,
+}
+
+fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
     let actions = &plan["actions"];
+    let mut proposed = Vec::new();
     let scopes = match schedule.plan_protocol {
         PlanProtocol::Legacy => {
             let [
@@ -1015,13 +1112,24 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<Vec<(String, Stri
             vec![(first, first_scope), (second, second_scope)]
         }
         PlanProtocol::Named | PlanProtocol::NamedBrief => {
-            let [NamedPlanAction::Swarm { workflow, workers }] =
-                <[NamedPlanAction; 1]>::deserialize(actions).ok()?
+            let [
+                NamedPlanAction::Swarm {
+                    workflow,
+                    workers,
+                    proposed_criteria,
+                },
+            ] = <[NamedPlanAction; 1]>::deserialize(actions).ok()?
             else {
                 return None;
             };
             if workflow != schedule.name {
                 return None;
+            }
+            if let Some(items) = proposed_criteria {
+                if items.is_empty() || !criteria::valid(&items) {
+                    return None;
+                }
+                proposed = items;
             }
             workers
                 .into_iter()
@@ -1037,7 +1145,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<Vec<(String, Stri
                 && (matches!(schedule.plan_protocol, PlanProtocol::NamedBrief)
                     || valid_brief(&[instructions]))
         }))
-    .then_some(scopes)
+    .then_some(PlanAssignment { scopes, proposed })
 }
 
 fn delegation_span<'a>(
@@ -1209,6 +1317,7 @@ async fn review_detail<Q: Queue>(
         report_verdicts,
         round,
         review_data,
+        criteria_data,
     ) = sqlx::query_as::<
         _,
         (
@@ -1226,12 +1335,15 @@ async fn review_detail<Q: Queue>(
             Option<DbJson<ReportVerdicts>>,
             i16,
             DbJson<questions::Details>,
+            DbJson<Value>,
         ),
     >(
         "SELECT request->>'project', request->>'issueId', request->>'revision',
                 COALESCE(request->'task'->>'outcome', request->>'prompt'),
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
-                request->>'sourceSnapshotSha256', report_verdicts, plan_round, history.details
+                request->>'sourceSnapshotSha256', report_verdicts, plan_round, history.details,
+                jsonb_build_object('authored', COALESCE(request->'task'->'criteria',request->'criteria','[]'::jsonb),
+                    'effective', effective_criteria, 'results', criterion_results)
          FROM pika_review_workflows workflow
          CROSS JOIN LATERAL (
              SELECT jsonb_build_object(
@@ -1293,12 +1405,12 @@ async fn review_detail<Q: Queue>(
         "traceId":workflow_trace_id(id, upstream.as_deref().and_then(TraceParent::parse).as_ref()),"phase":phase,
         "findings":findings.map(|value|value.0),"error":error,"stages":stages,"stageOrder":stage_order,
         "cancellationCleanup":cancellation_cleanup,"question":pending,"clarifications":answered,
+        "criteria":criteria_data.0["authored"],"effectiveCriteria":criteria_data.0["effective"],"criterionResults":criteria_data.0["results"],
     });
     if task_view {
         tasks::add_fields(&mut result)?;
         let task = task.map(|task| task.0).unwrap_or_default();
         result["constraints"] = json!(task.constraints);
-        result["criteria"] = json!(task.criteria);
         result["sourceSnapshotSha256"] = json!(snapshot);
     }
     Ok(result)
@@ -1406,7 +1518,7 @@ mod transaction_tests {
             {"slot":"tests","scope":"Check coverage."}
         ]}]});
         assert_eq!(
-            planned_scopes(&plan, &schedule),
+            planned_scopes(&plan, &schedule).map(|assignment| assignment.scopes),
             Some(vec![
                 ("correctness".into(), "Check behavior.".into()),
                 ("tests".into(), "Check coverage.".into()),
@@ -1441,6 +1553,7 @@ mod transaction_tests {
             patch: "diff --git a/file b/file\nnew file mode 100644\nindex 0000000..e69de29\n"
                 .into(),
             prompt: "Review the fixture.".into(),
+            criteria: Vec::new(),
             task: None,
             upstream: None,
         };
@@ -1449,8 +1562,8 @@ mod transaction_tests {
                 .await
                 .unwrap()
         );
-        assert!(reviews.submit_in(&mut tx, &request).await.unwrap());
-        assert!(!reviews.submit_in(&mut tx, &request).await.unwrap());
+        assert!(reviews.submit_in(&mut tx, &request, true).await.unwrap());
+        assert!(!reviews.submit_in(&mut tx, &request, true).await.unwrap());
         tx.rollback().await.unwrap();
 
         assert!(matches!(

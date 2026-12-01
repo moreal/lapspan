@@ -41,20 +41,28 @@ pub(super) struct Instructions {
 
 impl Instructions {
     pub(super) fn render(&self) -> String {
-        let mut prompt = self.outcome.clone();
-        for (heading, instructions) in [
-            ("Constraints", &self.constraints),
-            ("Acceptance criteria", &self.criteria),
-        ] {
-            if !instructions.is_empty() {
-                write!(prompt, "\n\n{heading}:").expect("writing to a String succeeds");
-                for instruction in instructions {
-                    write!(prompt, "\n- {instruction}").expect("writing to a String succeeds");
-                }
+        render_instructions(&self.outcome, &self.constraints, &self.criteria)
+    }
+}
+
+pub(super) fn render_instructions(
+    outcome: &str,
+    constraints: &[String],
+    criteria: &[String],
+) -> String {
+    let mut prompt = outcome.to_owned();
+    for (heading, instructions) in [
+        ("Constraints", constraints),
+        ("Acceptance criteria", criteria),
+    ] {
+        if !instructions.is_empty() {
+            write!(prompt, "\n\n{heading}:").expect("writing to a String succeeds");
+            for instruction in instructions {
+                write!(prompt, "\n- {instruction}").expect("writing to a String succeeds");
             }
         }
-        prompt
     }
+    prompt
 }
 
 #[derive(Deserialize)]
@@ -120,6 +128,7 @@ impl TaskRequest {
             source_snapshot_sha256: review.source_snapshot_sha256,
             patch: review.patch,
             prompt: task.render(),
+            criteria: Vec::new(),
             task: Some(task),
             upstream: None,
         })

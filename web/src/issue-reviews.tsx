@@ -2,6 +2,7 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { DataTable, StatusLabel } from "./data-table";
+import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { TaskAnswerForm } from "./task-answer-form";
 
 export const labels: Record<string, string> = {
@@ -25,6 +26,28 @@ const reportVerdicts = {
 } satisfies Record<string, { label: string; reason?: string }>;
 
 type ReportVerdict = keyof typeof reportVerdicts;
+
+const criterionVerdicts = {
+  passed: "Passed", failed: "Failed", unverified: "Unverified",
+};
+
+interface CriterionEvidence {
+  slot: string;
+  file: string;
+  line: number;
+  excerpt: string;
+}
+
+interface ReviewCriterion {
+  id: string;
+  criterion: string;
+}
+
+interface CriterionResult extends ReviewCriterion {
+  status: keyof typeof criterionVerdicts;
+  reason: string;
+  evidence: CriterionEvidence[];
+}
 
 function isReportVerdict(value: unknown): value is ReportVerdict {
   return typeof value === "string" && Object.hasOwn(reportVerdicts, value);
@@ -71,6 +94,8 @@ export interface ReviewDetail extends ReviewSummary {
   error: string | null;
   question?: TaskQuestion | null;
   clarifications?: ReviewClarification[];
+  effectiveCriteria?: ReviewCriterion[] | null;
+  criterionResults?: CriterionResult[] | null;
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
   stageOrder?: string[];
   stages: Record<string, ReviewStage>;
@@ -124,11 +149,29 @@ function finding(value: unknown): boolean {
     typeof value.message === "string" && typeof value.severity === "string";
 }
 
+function isCriterionEvidence(value: unknown): value is CriterionEvidence {
+  return record(value) && isReviewIdentifier(value.slot) && typeof value.file === "string" &&
+    typeof value.line === "number" && Number.isSafeInteger(value.line) && value.line > 0 &&
+    typeof value.excerpt === "string";
+}
+
+function isReviewCriterion(value: unknown): value is ReviewCriterion {
+  return record(value) && isReviewIdentifier(value.id) && typeof value.criterion === "string";
+}
+
+function isCriterionResult(value: unknown): value is CriterionResult {
+  return record(value) && isReviewCriterion(value) &&
+    typeof value.status === "string" && Object.hasOwn(criterionVerdicts, value.status) &&
+    typeof value.reason === "string" && Array.isArray(value.evidence) && value.evidence.every(isCriterionEvidence);
+}
+
 export function detail(value: unknown): value is ReviewDetail {
   return record(value) && typeof value.traceId === "string" &&
     (value.error === null || typeof value.error === "string") && record(value.stages) &&
     (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
     (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
+    (value.effectiveCriteria == null || (Array.isArray(value.effectiveCriteria) && value.effectiveCriteria.every(isReviewCriterion))) &&
+    (value.criterionResults == null || (Array.isArray(value.criterionResults) && value.criterionResults.every(isCriterionResult))) &&
     (value.stageOrder === undefined || (Array.isArray(value.stageOrder) && value.stageOrder.length >= 3 &&
       value.stageOrder.at(0) === "plan" && value.stageOrder.at(-1) === "synthesis" &&
       value.stageOrder.every(isReviewIdentifier) &&
@@ -193,21 +236,24 @@ export function IssueReviews(props: { issueId: string }) {
   }, 2500);
   onCleanup(() => window.clearInterval(timer));
 
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
+  async function submit(form: HTMLFormElement) {
+    if (busy()) return;
+    const data = new FormData(form);
     setBusy(true);
     setActionError("");
-    const id = requestId() ?? crypto.randomUUID();
-    setRequestId(id);
     try {
+      const criteria = reviewCriteria(data);
+      const id = requestId() ?? crypto.randomUUID();
+      setRequestId(id);
       const result = await request(base(), {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: prompt().trim(), requestId: id }),
+        body: JSON.stringify({ prompt: prompt().trim(), requestId: id, ...(criteria.length && { criteria }) }),
       });
       if (!record(result) || typeof result.id !== "string") throw new Error("Central returned an invalid review ID.");
       select(result.id);
       setRequestId(undefined);
       setPrompt("");
+      form.reset();
       void refreshHistory();
     } catch (error) {
       setActionError(errorMessage(error, "Could not submit the review."));
@@ -261,7 +307,10 @@ export function IssueReviews(props: { issueId: string }) {
           <button type="button" disabled={history.loading} onClick={() => void refreshHistory()}>Retry</button>
         </>}</Show>
         <Show when={history()?.enabled}>
-          <form onSubmit={submit}>
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void submit(event.currentTarget);
+          }}>
             <TextField class="field" required disabled={busy()} value={prompt()} onChange={(value) => {
               setPrompt(value);
               setRequestId(undefined);
@@ -269,6 +318,7 @@ export function IssueReviews(props: { issueId: string }) {
               <TextField.Label>Review instructions</TextField.Label>
               <TextField.TextArea class="input" rows={3} maxlength={8192} />
             </TextField>
+            <ReviewCriteriaField disabled={busy()} onInput={() => setRequestId(undefined)} />
             <p>Reviews the current Git changes, or the latest commit when the worktree is clean.</p>
             <button class="review-action" disabled={busy() || !prompt().trim()} type="submit">Start Central review</button>
           </form>
@@ -353,6 +403,27 @@ function ReviewAttemptHistory(props: { review: ReviewDetail }) {
   );
 }
 
+function ReviewCriterionResults(props: { results: CriterionResult[] }) {
+  return <ol class="review-criteria">
+    <For each={props.results}>{(result) => <li>
+      <div class="review-criterion-heading">
+        <strong class="central-copy">{result.criterion}</strong>
+        <StatusLabel phase={result.status} label={criterionVerdicts[result.status]} />
+      </div>
+      <p class="central-copy">{result.reason}</p>
+      <Show when={result.evidence.length}>
+        <ul aria-label="Evidence">
+          <For each={result.evidence}>{(item) => <li>
+            <small>{reviewStageLabel(item.slot)}</small>{" "}
+            <code>{item.file}:{item.line}</code>
+            <code class="review-criterion-excerpt central-copy">{item.excerpt}</code>
+          </li>}</For>
+        </ul>
+      </Show>
+    </li>}</For>
+  </ol>;
+}
+
 export function ReviewDetails(props: {
   review: ReviewDetail;
   busy: boolean;
@@ -361,6 +432,10 @@ export function ReviewDetails(props: {
 }) {
   const current = () => props.review;
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
+  const criterionResults = () => {
+    const results = current().criterionResults;
+    return results?.length ? results : undefined;
+  };
   const cleanupLabels = {
     confirmed: "Process termination confirmed",
     unconfirmed: "Process termination unconfirmed",
@@ -416,6 +491,14 @@ export function ReviewDetails(props: {
         <p role="status">The project budget cannot cover the next model request. Work resumes when funds are available.</p>
       </Show>
       <Show when={current().error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+      <Show when={criterionResults() || current().effectiveCriteria?.length}>
+        <section aria-label="Acceptance criteria">
+          <h4>Acceptance criteria</h4>
+          <Show when={criterionResults()} fallback={<ol class="review-criteria">
+            <For each={current().effectiveCriteria}>{(item) => <li class="central-copy">{item.criterion}</li>}</For>
+          </ol>}>{(results) => <ReviewCriterionResults results={results()} />}</Show>
+        </section>
+      </Show>
       <Show when={current().findings}>{(findings) =>
         <section aria-label="Findings">
           <h4>Findings</h4>

@@ -214,11 +214,12 @@
     with subtest("Answer a durable review question and recover a lost worker lease"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
         patch = central.succeed("cat /etc/pika-review.patch")
+        criterion = {"id": "criterion-1", "criterion": "Confirm the review scheduler rejects non-reviewable input."}
         task = json.loads(central.succeed(request("/v1/tasks", "POST", {
             "requestId": "vm-check",
             "project": "fixture",
             "outcome": "Review pika-pi patch admission.",
-            "criteria": ["Confirm the review scheduler rejects non-reviewable input."],
+            "criteria": [criterion["criterion"]],
             "review": {"workflow": "release-check", "revision": revision, "patch": patch},
         })))
         run = task["id"]
@@ -329,6 +330,14 @@
         assert {(item["file"], item["line"], item["evidence"]) for item in result["findings"]} == {
             ("central/src/reviews.rs", 302, "let valid_patch = evidence::is_review_patch(&request.patch);"),
         }, result["findings"]
+        assert result["criterionResults"] == [{
+            **criterion, "status": "passed",
+            "reason": "The admission branch returns an invalid-input error when the patch has no reviewable change.",
+            "evidence": [{
+                "slot": "behavior", "file": "central/src/reviews.rs", "line": 337,
+                "excerpt": "None if !valid_patch => {",
+            }],
+        }], result["criterionResults"]
         stale_report = (
             "curl --silent --show-error --connect-timeout 4 --max-time 10 "
             "--output /dev/null --write-out '%{http_code}' "
@@ -364,6 +373,7 @@
                 assert all(brief[field] for field in ("scope", "evidence", "verification")), brief
                 job = json.loads(central.succeed(request("/v1/jobs/" + stage["id"])))["job"]
                 artifact = json.loads(base64.b64decode(job["input"]["artifact"]["content_base64"]))
+                assert artifact["criteria"] == [criterion], artifact
                 assert artifact["prompt"].endswith(
                     f'{brief["scope"]}\n\nEvidence to return: {brief["evidence"]}'
                     f'\nVerification procedure: {brief["verification"]}'

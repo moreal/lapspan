@@ -143,6 +143,46 @@ test("the Device reviewer accepts an empty provider report after rejecting an un
   assert.deepEqual(result.report.findings, []);
 });
 
+test("the Device requires each criterion and verifies cited changed lines", async () => {
+  const longPath = "src/" + "한".repeat(341) + ".rs";
+  const diff = patch + "\n" + patch.replaceAll("src/settings.rs", longPath);
+  const criteria = [
+    { id: "criterion-1", criterion: "Identify any unfinished save behavior." },
+    { id: "criterion-2", criterion: "Confirm regression tests ran successfully." },
+  ];
+  const failure = {
+    criterionId: "criterion-1", status: "failed", reason: "The failed-save handling remains a TODO.",
+    evidence: { file: "src/settings.rs", line: 2, excerpt: "TODO check failed saves" },
+  };
+  const unverified = {
+    criterionId: "criterion-2", status: "unverified", reason: "The patch cannot establish that regression tests ran.",
+  };
+  const submissions = [
+    { findings: [], assessments: [failure, { ...unverified, criterionId: "criterion-1" }] },
+    { findings: [], assessments: [{ ...failure, evidence: { ...failure.evidence, line: 1 } }, unverified] },
+    { findings: [], assessments: [{ ...failure, evidence: { ...failure.evidence, file: longPath } }, unverified] },
+    { findings: [], assessments: [failure, unverified] },
+  ];
+  const pipe = reviewModel((messages) => {
+    const user = messages.find(({ role }) => role === "user");
+    assert.ok(user?.role === "user");
+    assert.deepEqual(JSON.parse(user.content[0].text), { prompt: request.prompt, criteria });
+    const calls = messages.filter(({ role }) => role === "tool").length;
+    if (calls === 0) return { name: "read_patch", arguments: {} };
+    const submission = submissions[calls - 1];
+    if (submission) return { name: "submit_review", arguments: submission };
+  });
+  const result = await runDeviceReview(JSON.stringify({ ...request, patch: diff, criteria }), "correctness", undefined, pipe);
+  assert.deepEqual(result.report.assessments, [failure, unverified]);
+  assert.deepEqual(result.toolCalls, [
+    { name: "read_patch", ok: true },
+    { name: "submit_review", ok: false },
+    { name: "submit_review", ok: false },
+    { name: "submit_review", ok: false },
+    { name: "submit_review", ok: true },
+  ]);
+});
+
 test("the Device reviewer reads a multi-page diff before accepting a removed-line citation", async () => {
   const diff = [
     'diff --git "a/\\303\\251.txt" "b/\\303\\251.txt"',
@@ -337,12 +377,25 @@ async function stageSnapshot(t: TestContext, snapshot: object) {
 
 test("the Device lead synthesizes the successful report and keeps its severity", async () => {
   const finding = { file: "src/settings.rs", line: 2, evidence: "// TODO", message: "Unresolved behavior", severity: "warning" };
-  const result = await runDeviceReviewLead(JSON.stringify({
+  const artifact = {
     version: 1, role: "orchestrator", command: "review", phase: "synthesize", revision,
     prompt: "Review the patch.", failedProfiles: ["tests"],
     reports: [{ profile: "correctness", evidence: [], findings: [finding] }],
-  }));
+  };
+  const result = await runDeviceReviewLead(JSON.stringify(artifact));
   assert.deepEqual(result.actions, [{ type: "finalize", findings: [finding] }]);
+  const criterionResults = [{
+    id: "criterion-1", criterion: "Confirm failed writes are handled.", status: "failed",
+    reason: "Handling remains unresolved.",
+    evidence: [{ file: "src/settings.rs", line: 2, excerpt: "// TODO", slot: "correctness" }],
+  }];
+  const reviewed = await runDeviceReviewLead(JSON.stringify({ ...artifact, criterionResults }), undefined, reviewModel((messages) => {
+    const user = messages.find(({ role }) => role === "user");
+    assert.ok(user?.role === "user");
+    assert.deepEqual(JSON.parse(user.content[0].text).criterionResults, criterionResults);
+    if (!messages.some(({ role }) => role === "tool")) return { name: "finalize", arguments: { findings: [finding] } };
+  }));
+  assert.deepEqual(reviewed.actions, result.actions);
 });
 
 const plan = { version: 1, role: "orchestrator", command: "review", phase: "plan", revision, prompt: "Plan this review." };
@@ -407,6 +460,35 @@ test("a structured Central review plan requires and returns each worker's comple
   const result = await runDeviceReviewLead(artifact, undefined, pipe);
   assert.deepEqual(result.actions, [{ type: "swarm", workflow: "strict", workers: [assignment] }]);
   assert.deepEqual(result.toolCalls.map(({ ok }) => ok), [false, false, true]);
+});
+
+test("an enabled Device plan proposes bounded and distinct criteria", async () => {
+  const workers = [{ slot: "behavior", agent: "correctness" }];
+  const assignment = { slot: "behavior", scope: "Check failed saves." };
+  const proposed = "Check whether failed saves reach the caller.";
+  const artifact = JSON.stringify({ ...plan, workflow: "review", workers, proposeCriteria: true });
+  const proposals = [
+    [],
+    [proposed, " " + proposed],
+    ["한".repeat(171)],
+    [" " + proposed + "\n"],
+  ];
+  const pipe = reviewModel((messages) => {
+    const criteria = proposals[messages.filter(({ role }) => role === "tool").length];
+    if (criteria) return {
+      name: "swarm",
+      arguments: { workflow: "review", workers: [assignment], proposedCriteria: criteria },
+    };
+  });
+  const result = await runDeviceReviewLead(artifact, undefined, pipe);
+  assert.deepEqual(result.actions, [{
+    type: "swarm", workflow: "review", workers: [assignment], proposedCriteria: [proposed],
+  }]);
+  assert.deepEqual(result.toolCalls.map(({ ok }) => ok), [false, false, false, true]);
+  const fixture = await runDeviceReviewLead(artifact);
+  const [action] = fixture.actions;
+  assert.ok(action?.type === "swarm");
+  assert.equal(action.proposedCriteria?.length, 1);
 });
 
 test("the Device lead requests the assigned swarm exactly once after validating both slots", async () => {
@@ -500,6 +582,17 @@ test("named Device synthesis combines reports by assigned slot and keeps partial
   };
   const result = await runDeviceReviewLead(JSON.stringify(artifact));
   assert.deepEqual(result.actions, [{ type: "finalize", findings: [finding] }]);
+  const criterionResults = [{
+    id: "criterion-1", criterion: "Confirm tests ran.", status: "unverified",
+    reason: "Patch review cannot verify test execution.", evidence: [],
+  }];
+  const grounded = await runDeviceReviewLead(JSON.stringify({ ...artifact, criterionResults }), undefined, reviewModel((messages) => {
+    const user = messages.find(({ role }) => role === "user");
+    assert.ok(user?.role === "user");
+    assert.deepEqual(JSON.parse(user.content[0].text).criterionResults, criterionResults);
+    if (!messages.some(({ role }) => role === "tool")) return { name: "finalize", arguments: { findings: [finding] } };
+  }));
+  assert.deepEqual(grounded.actions, result.actions);
   for (const invalid of [
     { failedSlots: [] },
     { failedSlots: ["correctness"] },

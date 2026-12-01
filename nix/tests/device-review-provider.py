@@ -25,6 +25,15 @@ behavior = {
 regression = {
     **behavior, "severity": "warning", "message": "Exercise rejected patch admission in a regression test.",
 }
+criterion = {
+    "id": "criterion-1",
+    "criterion": "Confirm the review scheduler rejects non-reviewable input.",
+}
+criterion_citation = {
+    "file": "central/src/reviews.rs", "line": 337,
+    "excerpt": "None if !valid_patch => {",
+}
+criterion_reason = "The admission branch returns an invalid-input error when the patch has no reviewable change."
 question = {
     "question": "Which outcome should reviewers prioritize when assessing rejected patches?",
     "reason": "The criterion does not specify what the operator needs from a rejection.",
@@ -51,8 +60,11 @@ def next_call(payload):
             assert f'Question: {question["question"]}\nReason: {question["reason"]}\nAnswer: {answer}' in user
             return "swarm", {"workflow": "release-check", "workers": briefs}
     elif "read_patch" in tools:
-        [brief] = [brief for brief in briefs if brief["scope"] in user]
-        assert answer in user and all(brief[key] in user for key in ("evidence", "verification"))
+        review = json.loads(user)
+        assert review["criteria"] == [criterion]
+        prompt = review["prompt"]
+        [brief] = [brief for brief in briefs if brief["scope"] in prompt]
+        assert answer in prompt and all(brief[key] in prompt for key in ("evidence", "verification"))
         assert step <= 2
         if step == 0:
             return "read_patch", {}
@@ -60,7 +72,13 @@ def next_call(payload):
             patch = json.loads(results[0])
             assert "+        " + behavior["evidence"] in patch["diff"] and patch["nextCursor"] is None
             finding = regression if brief["slot"] == "regression-coverage" else behavior
-            return "submit_review", {"findings": [finding]}
+            assessment = {"criterionId": criterion["id"]}
+            if brief["slot"] == "behavior":
+                assert "+                " + criterion_citation["excerpt"] in patch["diff"]
+                assessment.update(status="passed", reason=criterion_reason, evidence=criterion_citation)
+            else:
+                assessment.update(status="unverified", reason="This slot did not establish how the scheduler rejects the input.")
+            return "submit_review", {"findings": [finding], "assessments": [assessment]}
     else:
         assert "finalize" in tools and step <= 1
         if step == 0:
@@ -69,6 +87,10 @@ def next_call(payload):
             assert answer in synthesis["prompt"]
             findings = [finding for report in synthesis["reports"] for finding in report["findings"]]
             assert findings.count(behavior) == 2 and findings.count(regression) == 1 and len(findings) == 3
+            assert synthesis["criterionResults"] == [{
+                **criterion, "status": "passed", "reason": criterion_reason,
+                "evidence": [{"slot": "behavior", **criterion_citation}],
+            }]
             return "finalize", {"findings": [behavior, regression]}
     return None
 

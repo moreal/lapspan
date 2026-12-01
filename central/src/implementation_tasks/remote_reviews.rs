@@ -187,7 +187,10 @@ pub(super) async fn submit<Q>(
         upstream,
     )?;
     review_snapshots::store(&mut tx, &project, &snapshot).await?;
-    central.reviews.submit_in(&mut tx, &review).await?;
+    central
+        .reviews
+        .submit_implementation_in(&mut tx, &review)
+        .await?;
     sqlx::query("INSERT INTO pika_implementation_remote_reviews(task_id,review_id) VALUES($1,$2)")
         .bind(&id)
         .bind(&review_id)

@@ -40,6 +40,7 @@ interface TaskSubmission {
 }
 interface ReviewTaskRequest extends TaskSubmission {
   review: { revision: string; patch: string; workflow?: string };
+  criteria?: string[];
 }
 interface ImplementationTaskRequest extends TaskSubmission {
   inputArtifacts?: InputArtifact[];

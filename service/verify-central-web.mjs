@@ -17,11 +17,19 @@ const first = await call("/api/issues", 201, { request: "Check how save failures
 const second = await call("/api/issues", 201, { request: "Check a separate issue." });
 const scoped = (issue) => `/api/issues/${issue.id}/central-reviews`;
 assert.deepEqual(await call(scoped(first), 200), { enabled: true, reviews: [] });
-const draft = { requestId: "same-request", prompt: "Verify the changed code and its regression tests." };
+const criteria = ["Preserve existing settings", "Report failed saves"];
+const draft = {
+  requestId: "same-request",
+  prompt: "Verify the changed code and its regression tests.",
+  criteria: ["  " + criteria[0], criteria[1] + "  "],
+};
 await call(scoped(first), 403, draft, { origin: "https://untrusted.example" });
+await call(scoped(first), 400, { ...draft, criteria: ["same", " same "] });
 const created = await call(scoped(first), 201, draft);
-assert.deepEqual(await call(scoped(first), 200, draft), created);
+assert.deepEqual(await call(scoped(first), 200, { ...draft, criteria }), created);
 await call(scoped(first), 409, { ...draft, prompt: "A different review" });
+await call(scoped(first), 409, { ...draft, criteria: [...criteria].reverse() });
+await call(scoped(first), 409, { ...draft, criteria: undefined });
 
 const path = scoped(first) + "/" + created.id;
 const answer = { questionId: "question-1", answer: "Use the criteria from the issue." };
@@ -40,6 +48,7 @@ for (let attempt = 0; attempt < 100; attempt++) {
 }
 assert.equal(review.phase, "completed", JSON.stringify(review));
 assert.equal(review.issueId, first.id);
+assert.deepEqual(review.criteria, criteria);
 assert.deepEqual(Object.keys(review.stages).sort(), ["correctness", "plan", "synthesis", "tests"]);
 assert.ok(review.findings.some(({ file, line, severity }) => file && line > 0 && severity === "warning"));
 await call(path + "/answer", 409, answer);

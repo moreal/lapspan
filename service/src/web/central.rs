@@ -190,9 +190,19 @@ pub(super) async fn submit(
     if !valid_id(request_id) || !valid_id(&id) || prompt.is_empty() || prompt.len() > 8192 {
         return error_response(400, "A review request ID and instructions are required.");
     }
+    let Some(criteria) = review_criteria(&body) else {
+        return error_response(
+            400,
+            "Provide up to eight distinct nonempty acceptance criteria of at most 512 bytes each.",
+        );
+    };
     let path = format!("/v1/reviews/{id}");
     match central.request(&path, None).await {
-        Ok((_, review)) if belongs(central, &review, &issue) && review["prompt"] == prompt => {
+        Ok((_, review))
+            if belongs(central, &review, &issue)
+                && review["prompt"] == prompt
+                && same_review_criteria(&review, &criteria) =>
+        {
             if let Err(response) = central.import_issue(&issue, &local).await {
                 return response;
             }
@@ -222,11 +232,36 @@ pub(super) async fn submit(
     if let Err(response) = central.import_issue(&issue, &local).await {
         return response;
     }
-    let payload = json!({"id":id,"project":central.project,"issueId":issue,"prompt":prompt,"revision":revision,"patch":patch});
+    let payload = json!({"id":id,"project":central.project,"issueId":issue,"prompt":prompt,"revision":revision,"patch":patch,"criteria":criteria});
     match central.request("/v1/reviews", Some(payload)).await {
         Ok((status, result)) => json_response(status.as_u16(), result),
         Err(response) => response,
     }
+}
+
+fn review_criteria(body: &Value) -> Option<Vec<&str>> {
+    let Some(criteria) = body.get("criteria") else {
+        return Some(Vec::new());
+    };
+    let criteria = criteria.as_array()?;
+    if criteria.len() > 8 {
+        return None;
+    }
+    let mut normalized = Vec::with_capacity(criteria.len());
+    for criterion in criteria {
+        let criterion = criterion.as_str()?.trim();
+        if criterion.is_empty() || criterion.len() > 512 || normalized.contains(&criterion) {
+            return None;
+        }
+        normalized.push(criterion);
+    }
+    Some(normalized)
+}
+
+fn same_review_criteria(review: &Value, criteria: &[&str]) -> bool {
+    review
+        .get("criteria")
+        .map_or(criteria.is_empty(), |authored| *authored == json!(criteria))
 }
 
 async fn load(web: &Arc<Web>, issue: &str, id: &str) -> Result<Value, Response> {
@@ -298,5 +333,52 @@ pub(super) async fn answer(
         }
         Ok(_) => error_response(502, "Central returned an invalid review response."),
         Err(response) => response,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{review_criteria, same_review_criteria};
+    use serde_json::json;
+
+    #[test]
+    fn review_criteria_normalize_without_reordering_and_compare_only_authored_criteria() {
+        let draft = json!({"criteria": ["  Preserve saved settings  ", "Reject invalid input"]});
+        let criteria = review_criteria(&draft).unwrap();
+        assert_eq!(
+            criteria,
+            ["Preserve saved settings", "Reject invalid input"]
+        );
+        assert!(same_review_criteria(
+            &json!({"criteria": criteria}),
+            &criteria
+        ));
+        assert!(!same_review_criteria(
+            &json!({"criteria": [criteria[1], criteria[0]]}),
+            &criteria
+        ));
+        assert!(!same_review_criteria(&json!({}), &criteria));
+        assert_eq!(review_criteria(&json!({})), Some(Vec::new()));
+        assert!(same_review_criteria(
+            &json!({"criterionResults": [{"criterion": "Planner proposal"}]}),
+            &[]
+        ));
+    }
+
+    #[test]
+    fn review_criteria_reject_duplicates_invalid_shapes_and_oversized_utf8() {
+        for body in [
+            json!({"criteria": ["same", " same "]}),
+            json!({"criteria": ["  "]}),
+            json!({"criteria": [42]}),
+            json!({"criteria": "plain"}),
+            json!({"criteria": null}),
+            json!({"criteria": ["é".repeat(257)]}),
+            json!({"criteria": (0..9).map(|n| n.to_string()).collect::<Vec<_>>()}),
+        ] {
+            assert_eq!(review_criteria(&body), None, "{body}");
+        }
+        let largest = json!({"criteria": ["é".repeat(256)]});
+        assert_eq!(review_criteria(&largest).unwrap()[0].len(), 512);
     }
 }

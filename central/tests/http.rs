@@ -4509,6 +4509,234 @@ aggregation = "review-findings"
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_criteria_require_grounded_evidence_and_survive_restart() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = r#"
+[workflows.criteria-check]
+coordinator = "orchestrator"
+workers = [{ slot = "behavior", agent = "correctness" }, { slot = "regression", agent = "tests" }]
+concurrency = 2
+aggregation = "review-findings"
+"#;
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_review_swarm(config)
+        .unwrap();
+    let app = service.router();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/criteria-project",
+        ADMIN,
+        json!({"name":"Criteria project"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/admin/devices/criteria-device",
+        ADMIN,
+        json!({"enrollment_token":GRANT,"projects":["criteria-project"],
+            "profiles":["orchestrator","correctness","tests"],"capacity":2}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        "/v1/devices/criteria-device/enroll",
+        GRANT,
+        json!({"credential":DEVICE}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let revision = "a".repeat(40);
+    let claim = |profile: &str| {
+        call(
+            &app,
+            "POST",
+            "/v1/devices/criteria-device/claim",
+            DEVICE,
+            json!({"worker":profile,"profiles":[profile],"capacity":2}),
+            StatusCode::OK,
+        )
+    };
+    let artifact = |assignment: &Value| -> Value {
+        let content = assignment["job"]["input"]["artifact"]["content_base64"]
+            .as_str()
+            .unwrap();
+        serde_json::from_slice(&STANDARD.decode(content).unwrap()).unwrap()
+    };
+    let complete = |assignment: &Value, mut output: Value| {
+        output["revision"] = json!(revision);
+        output["artifactSha256"] = assignment["job"]["input"]["artifact"]["sha256"].clone();
+        output["sessionId"] = json!("criteria-session");
+        output["span"] =
+            json!({"spanId":"5555555555555555","traceId":artifact(assignment)["traceId"]});
+        call(
+            &app,
+            "POST",
+            "/v1/devices/criteria-device/complete",
+            DEVICE,
+            json!({"key":assignment["key"],"result":{"state":"succeeded","output":output}}),
+            StatusCode::NO_CONTENT,
+        )
+    };
+    let labels = [
+        "The new status is explicit.",
+        "The new status matches the former spelling.",
+        "The change preserves the documented status contract.",
+        "The status is covered by a new test.",
+        "The client has been tested.",
+    ];
+    let criteria: Vec<Value> = labels
+        .iter()
+        .enumerate()
+        .map(|(index, criterion)| json!({"id":format!("criterion-{}", index + 1),"criterion":criterion}))
+        .collect();
+    let finding = json!({"file":"result.txt","line":1,"evidence":"new status","message":"Check the client status spelling.","severity":"warning"});
+    let assess = |index: usize, status: &str, reason: &str, evidence: Option<Value>| {
+        let mut assessment =
+            json!({"criterionId":criteria[index]["id"],"status":status,"reason":reason});
+        if let Some(evidence) = evidence {
+            assessment["evidence"] = evidence;
+        }
+        assessment
+    };
+    let before = json!({"file":"result.txt","line":1,"excerpt":"old status"});
+    let after = json!({"file":"result.txt","line":1,"excerpt":"new status"});
+    let context = json!({"file":"result.txt","line":2,"excerpt":"unchanged test"});
+    let mut summaries = Vec::new();
+    for (request_id, proposed) in [("provided-criteria", false), ("proposed-criteria", true)] {
+        let mut request = json!({"requestId":request_id,"project":"criteria-project",
+            "outcome":"Review the result change.","review":{"revision":revision,"workflow":"criteria-check",
+            "patch":"diff --git a/result.txt b/result.txt\n--- a/result.txt\n+++ b/result.txt\n@@ -1,2 +1,2 @@\n-old status\n+new status\n unchanged test\n"}});
+        if !proposed {
+            request["criteria"] = json!(labels);
+        }
+        let submitted = call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            request,
+            StatusCode::ACCEPTED,
+        )
+        .await;
+        let path = format!("/v1/tasks/{}", submitted["id"].as_str().unwrap());
+        service.advance_reviews().await.unwrap();
+        let planner = claim("orchestrator").await;
+        assert_eq!(artifact(&planner)["proposeCriteria"] == true, proposed);
+        let mut action = json!({"type":"swarm","workflow":"criteria-check","workers":[
+            review_brief("behavior", "Review the behavior contract."),
+            review_brief("regression", "Review regression coverage.")
+        ]});
+        if proposed {
+            action["proposedCriteria"] = json!(labels);
+        }
+        complete(&planner, json!({"actions":[action]})).await;
+        service.advance_reviews().await.unwrap();
+        let behavior = claim("correctness").await;
+        let regression = claim("tests").await;
+        for assignment in [&behavior, &regression] {
+            assert_eq!(artifact(assignment)["criteria"], json!(criteria));
+        }
+        complete(&behavior, json!({"report":{
+            "profile":"correctness","evidence":[],"findings":[finding],
+            "assessments":[
+                assess(0,"passed","The new status is explicit.",Some(after.clone())),
+                assess(1,"failed","The new status differs from the original spelling.",Some(before.clone())),
+                assess(2,"passed","The new status matches the documented contract.",Some(after.clone())),
+                assess(3,"passed","The changed code contains a new test.",Some(context.clone())),
+                assess(4,"passed","The client was tested.",None)
+            ]
+        }})).await;
+        let unverified_reason = "Client tests are outside the read-only review scope.";
+        complete(&regression, json!({"report":{
+            "profile":"tests","evidence":[],"findings":[],
+            "assessments":[
+                assess(2,"failed","The new status changes the documented contract.",Some(after.clone())),
+                assess(3,"passed","The change has a test.",Some(json!({"file":"result.txt","line":1,"excerpt":"fabricated test"}))),
+                assess(4,"unverified",unverified_reason,None)
+            ]
+        }})).await;
+        service.advance_reviews().await.unwrap();
+        let synthesis = claim("orchestrator").await;
+        let pending = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+        assert_eq!(pending["phase"], "synthesizing");
+        assert_eq!(pending["effectiveCriteria"], json!(criteria));
+        assert_eq!(
+            pending["criteria"],
+            if proposed { json!([]) } else { json!(labels) }
+        );
+        assert!(pending["criterionResults"].is_null());
+        let input = artifact(&synthesis);
+        let actual = input["criterionResults"].as_array().unwrap();
+        assert_eq!(actual.len(), criteria.len());
+        for ((result, criterion), expected) in actual.iter().zip(&criteria).zip([
+            "passed",
+            "failed",
+            "unverified",
+            "unverified",
+            "unverified",
+        ]) {
+            assert_eq!(result["id"], criterion["id"]);
+            assert_eq!(result["criterion"], criterion["criterion"]);
+            assert_eq!(result["status"], expected, "{result}");
+            assert!(!result["reason"].as_str().unwrap().trim().is_empty());
+        }
+        assert_eq!(
+            actual[0]["evidence"],
+            json!([{"slot":"behavior","file":"result.txt","line":1,"excerpt":"new status"}])
+        );
+        assert_eq!(
+            actual[1]["evidence"],
+            json!([{"slot":"behavior","file":"result.txt","line":1,"excerpt":"old status"}])
+        );
+        assert_eq!(
+            actual[2]["evidence"],
+            json!([
+                {"slot":"behavior","file":"result.txt","line":1,"excerpt":"new status"},
+                {"slot":"regression","file":"result.txt","line":1,"excerpt":"new status"}
+            ])
+        );
+        assert_eq!(actual[3]["evidence"], json!([]));
+        assert_eq!(actual[4]["evidence"], json!([]));
+        assert_eq!(actual[4]["reason"], unverified_reason);
+        complete(
+            &synthesis,
+            json!({"actions":[{"type":"finalize","findings":[finding]}]}),
+        )
+        .await;
+        service.advance_reviews().await.unwrap();
+        let finished = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+        assert_eq!(finished["phase"], "completed", "{finished}");
+        assert_eq!(finished["findings"], json!([finding]));
+        assert_eq!(finished["criterionResults"], input["criterionResults"]);
+        summaries.push((path, finished["criterionResults"].clone()));
+    }
+
+    drop(app);
+    drop(service);
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    for (path, summary) in summaries {
+        let result = call(&restarted, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+        assert_eq!(result["phase"], "completed");
+        assert_eq!(result["effectiveCriteria"], json!(criteria));
+        assert_eq!(result["criterionResults"], summary);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -6065,7 +6293,8 @@ async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task()
                 "POST",
                 "/v1/tasks",
                 ADMIN,
-                json!({"project":self.project,"requestId":request_id,"outcome":"Review the implementation."}),
+                json!({"project":self.project,"requestId":request_id,"outcome":"Review the implementation.",
+                    "criteria":["Check the implementation and its result. ".repeat(15)]}),
                 StatusCode::ACCEPTED,
             )
             .await;

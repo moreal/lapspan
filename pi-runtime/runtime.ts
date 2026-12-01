@@ -758,10 +758,13 @@ async function runSessionTurn(
         ? JSON.stringify({
           prompt: request.prompt,
           reports: review.reports,
+          criterionResults: review.criterionResults,
           ...(review.workflow
             ? { workflow: review.workflow.name, failedSlots: review.failedSlots }
             : { failedProfiles: review.failedProfiles }),
-        }) : request.prompt;
+        }) : review?.role === "reviewer" && review.criteria
+          ? JSON.stringify({ prompt: request.prompt, criteria: review.criteria })
+          : request.prompt;
       signal?.addEventListener("abort", abort, { once: true });
       await session.prompt(prompt, {
         expandPromptTemplates: false,

@@ -351,7 +351,7 @@ button:disabled { cursor: wait; opacity: .65; }
   text-transform: capitalize;
 }
 .status-label[data-phase="queued"], .status-label[data-phase="waiting"] { background: var(--waiting-bg); color: var(--waiting-text); }
-.status-label[data-phase="completed"] { background: var(--success-bg); color: var(--success-text); }
+.status-label[data-phase="completed"], .status-label[data-phase="passed"] { background: var(--success-bg); color: var(--success-text); }
 .status-label[data-phase="failed"], .status-label[data-phase="error"] { background: var(--danger-bg); color: var(--on-danger); }
 .status-label[data-phase="delegated"], .status-label[data-phase="reviewed"] { background: var(--active-bg); color: var(--active-text); }
 .session-detail { scroll-margin-top: 1rem; }
@@ -629,6 +629,12 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .review-attempt-times dt { color: var(--muted); }
 .review-attempt-times dd { margin: 0; }
 .review-attempt-job { display: block; font-weight: 400; }
+
+.review-criteria { padding-inline-start: 1.25rem; }
+.review-criteria > li + li { border-top: 1px solid var(--line); margin-block-start: .65rem; padding-block-start: .65rem; }
+.review-criterion-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .75rem; }
+.review-criteria p { margin-block: .35rem; }
+.review-criterion-excerpt { display: block; margin-block: .25rem; }
 
 .central-login {
   max-width: 30rem;
