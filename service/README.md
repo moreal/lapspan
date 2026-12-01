@@ -209,7 +209,8 @@ returns the same task. The CLI prints the ID returned by the service.
 
 The CLI and browser use the local `/v1/tasks` endpoints for status,
 answers, and cancellation. `task watch` prints persisted events as JSON
-lines. To reconnect, pass the cursor from the last event you received.
+lines. During a brief service interruption it retries from the last printed
+cursor. To reconnect after the command exits, pass that cursor to a new watch.
 When work needs input, the task stores its question and reason. An answer
 resumes the same task from its saved baseline. Once it finishes, its status
 contains the verified commit and review results.

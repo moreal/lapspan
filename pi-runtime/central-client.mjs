@@ -22,8 +22,10 @@ export async function centralClient(env) {
     if (!text && response.ok) return null;
     let result;
     try { result = JSON.parse(text); }
-    catch { throw new Error(`Central returned HTTP ${response.status} without a JSON document`); }
-    if (!response.ok) throw new Error(result.error ?? `Central returned HTTP ${response.status}`);
+    catch {
+      throw Object.assign(new Error(`Central returned HTTP ${response.status} without a JSON document`), { status: response.status });
+    }
+    if (!response.ok) throw Object.assign(new Error(result?.error ?? `Central returned HTTP ${response.status}`), { status: response.status });
     return result;
   }
   const request = (path, method, body, traceparent) =>

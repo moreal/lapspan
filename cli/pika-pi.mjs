@@ -47,8 +47,10 @@ async function request(path, method = "GET", body, traceparent) {
     },
     body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+  const result = await response.json().catch((error) => {
+    if (response.ok || !(error instanceof SyntaxError)) throw error;
+  });
+  if (!response.ok) throw Object.assign(new Error(result?.error ?? `HTTP ${response.status}`), { status: response.status });
   return result;
 }
 
@@ -100,9 +102,23 @@ async function watchRun(send, path, start = "0") {
   }
   const terminal = new Set(["completed", "succeeded", "failed", "cancelled", "error"]);
   const failed = new Set(["failed", "cancelled", "error"]);
+  const transientNetwork = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH",
+    "EHOSTUNREACH", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
   let cursor = Number(start);
+  let retries = 0;
   while (true) {
-    const page = await send(`${path}?after=${cursor}`);
+    let page;
+    try {
+      page = await send(`${path}?after=${cursor}`);
+    } catch (error) {
+      const retryable = error.status === 408 || error.status === 429 || error.status >= 500 ||
+        error.name === "TimeoutError" || transientNetwork.has(error.cause?.code);
+      if (!retryable || retries === 8) throw error;
+      await delay(Math.min(250 * 2 ** retries, 2_000));
+      retries++;
+      continue;
+    }
+    retries = 0;
     for (const event of page.events) {
       print(event);
       cursor = event.cursor;

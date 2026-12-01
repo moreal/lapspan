@@ -461,6 +461,15 @@ try {
   await request("/v1/projects/colors/operator-session", 404);
   assert.deepEqual((await request("/api/inventory", 200)).runs, []);
   await stop();
+  let reconnectedOutput = "";
+  watcher = spawn(cliExecutable, [...cliPrefix, "task", "watch", run.id, String(before.at(-1).cursor)], {
+    env: cliEnv, stdio: ["ignore", "pipe", "inherit"],
+  });
+  watcher.stdout.setEncoding("utf8").on("data", (chunk) => { reconnectedOutput += chunk; });
+  const reconnected = once(watcher, "close", { signal: AbortSignal.timeout(25_000) });
+  void reconnected.catch(() => {});
+  await delay(1_100);
+  assert.equal(watcher.exitCode, null);
   await start();
   assert.deepEqual((await request(path, 200)).question, waiting.question);
   const operatorPath = "/v1/projects/colors/operator-session";
@@ -495,6 +504,9 @@ try {
     ["queued", "delegated", "waiting", "queued", "delegated", "reviewed", "completed"]);
   const replay = cli(["watch", run.id, String(before.at(-1).cursor)]).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(replay, events.slice(before.length));
+  assert.deepEqual(await reconnected, [0, null]);
+  watcher = undefined;
+  assert.deepEqual(reconnectedOutput.trim().split("\n").map((line) => JSON.parse(line)), replay);
   assert.equal(JSON.parse(cli(submission, outcome)).commitSha, done.commitSha);
 
   const cancelled = JSON.parse(cli(["submit", "colors", "-", "cancel-worker"], "Cancel this task while working."));
