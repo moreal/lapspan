@@ -52,12 +52,16 @@ services.pika-pi.device = {
   centralUrl = "https://pika-pi.example.org";
   enrollmentTokenFile = config.sops.secrets.pika-pi-enrollment-token.path;
   piReviewProfiles = [ "orchestrator" "correctness" "tests" ];
+  modelConfigFile = "/etc/pika-pi/review-model.json";
+  modelTokenFile = config.sops.secrets.pika-pi-model-token.path;
 };
 ```
 
 Register the Device ID with the same profiles and enrollment token using the
 [Central API](../central/README.md). `piReviewProfiles` selects the packaged
-Pi SDK review roles. A named swarm's worker slots use the profile named by
+Pi SDK review roles. These require a [metered model provider](../device/README.md#metered-provider).
+For a test Device, set `allowFixtureReviews = true` to permit deterministic
+review responses when the model broker is disabled. A named swarm's worker slots use the profile named by
 their `agent` field. To run several slots at once, give the project's Devices
 enough total capacity for the workflow's concurrency. For a custom runner,
 set `profiles.<id>.argv`,
@@ -429,13 +433,10 @@ The role defaults to one CPU, 1 GiB of memory, and 96 processes and threads
 per review attempt. Allow room in the VM for the daemon and the OS when
 choosing the capacity and per-attempt limits.
 
-To run the reviews through a provider, put its public model configuration
-under `pikaPiDevice.model`. Use the
+Add the review provider's public model configuration under `pikaPiDevice.model`. Use the
 [Device broker fields](../device/README.md#metered-provider) and put its
 token in the encrypted `model_token` field alongside `enrollment_token`.
 SOPS restarts the Device service when that model token changes.
-With no model configuration, the Device uses the packaged deterministic
-review fixture.
 
 Include the new role, lockfile, inventory entry, and encrypted credentials
 in the homelab checkout before running `nix develop --command just check`.

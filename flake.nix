@@ -75,19 +75,28 @@
           cfg = config.services.pika-pi.device;
         in {
           imports = [ ./nix/modules/device.nix ];
-          options.services.pika-pi.device.piReviewProfiles = lib.mkOption {
-            type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
-            default = [];
-            description = "Packaged Pi review profiles run by this Device.";
+          options.services.pika-pi.device = {
+            piReviewProfiles = lib.mkOption {
+              type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
+              default = [];
+              description = "Packaged Pi review profiles run by this Device.";
+            };
+            allowFixtureReviews = lib.mkEnableOption "deterministic model responses for packaged review tests";
           };
-          config.services.pika-pi.device = {
-            package = lib.mkDefault packages.device;
-            profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
-              argv = [ (lib.getExe packages.${profile}) "--device-review" ];
-              runtimePackages = [ packages.${profile} ];
-              modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
-              deviceTimings = true;
-            });
+          config = {
+            assertions = lib.optional cfg.enable {
+              assertion = cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
+              message = "Packaged Pi review profiles require the model broker. Configure services.pika-pi.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
+            };
+            services.pika-pi.device = {
+              package = lib.mkDefault packages.device;
+              profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
+                argv = [ (lib.getExe packages.${profile}) "--device-review" ];
+                runtimePackages = [ packages.${profile} ];
+                modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
+                deviceTimings = true;
+              });
+            };
           };
         };
       };

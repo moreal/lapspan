@@ -72,6 +72,7 @@
         enrollmentTokenFile = "/run/pika-test-enrollment";
         capacity = 2;
         piReviewProfiles = profiles;
+        allowFixtureReviews = true;
         profiles = lib.genAttrs profiles (_: {
           resources = {
             cpuPercent = 100;

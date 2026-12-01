@@ -105,7 +105,9 @@ node device/verify-runtime-checkpoint.mjs "$origin" "$admin_token_file" \
 
 On NixOS enable `services.pika-pi.device.piReviewProfiles = [ "orchestrator" "correctness" "tests" ];`
 and grant the selected profiles to one or more Devices in Central. These profiles use the
-pinned Pi SDK and default to the deterministic offline review model. Each
+pinned Pi SDK and require a [metered provider](#metered-provider).
+Test Devices can set `services.pika-pi.device.allowFixtureReviews = true`
+to allow deterministic responses without a provider. Each
 result includes the declared Git revision, verified input digest, Pi session ID,
 tool execution and evidence. The caller supplies the revision and corresponding
 patch.
