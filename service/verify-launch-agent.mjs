@@ -45,60 +45,7 @@ with open(sys.argv[2], "wb") as destination:
     plistlib.dump(document, destination)
 `;
 
-const closeSubmitterTerminal = String.raw`
-import json, os, select, signal, sys, time
-
-cli, project, markdown, request, task_id = sys.argv[1:]
-pid, terminal = os.forkpty()
-if pid == 0:
-    shell = '"$1" task submit "$2" "$3" "$4" && exec "$1" task watch "$5"'
-    os.execl("/bin/sh", "sh", "-ec", shell, "fixture", cli, project, markdown, request, task_id)
-
-def wait_until(deadline):
-    while time.monotonic() < deadline:
-        child, status = os.waitpid(pid, os.WNOHANG)
-        if child:
-            return status
-        time.sleep(0.05)
-    raise RuntimeError("Submitting CLI did not exit after its terminal closed")
-
-status = None
-buffer = b""
-submitted = False
-deadline = time.monotonic() + 25
-try:
-    while time.monotonic() < deadline:
-        if not select.select([terminal], [], [], 0.2)[0]:
-            continue
-        chunk = os.read(terminal, 65536)
-        if not chunk:
-            raise RuntimeError("Submitting CLI closed before work started")
-        buffer += chunk
-        while b"\n" in buffer:
-            line, buffer = buffer.split(b"\n", 1)
-            event = json.loads(line)
-            if event.get("id") == task_id and "cursor" not in event:
-                submitted = True
-            attempt = event.get("attempt", {})
-            if attempt.get("role") == "implementation" and attempt.get("state") == "running":
-                assert submitted
-                os.close(terminal)
-                terminal = None
-                status = wait_until(time.monotonic() + 5)
-                assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGHUP, status
-                print(event["cursor"])
-                sys.exit(0)
-    raise RuntimeError("Submitting CLI did not observe a running implementation")
-finally:
-    if terminal is not None:
-        os.close(terminal)
-    if status is None:
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        os.waitpid(pid, 0)
-`;
+const closeSubmitterTerminal = fileURLToPath(new URL("./close-submitting-terminal.py", import.meta.url));
 
 const fixtureCodex = String.raw`#!/bin/sh
 set -eu
@@ -209,7 +156,7 @@ try {
   await waitFor(ready, "LaunchAgent service did not start listening");
 
   const terminal = await run("python3", [
-    "-c", closeSubmitterTerminal, cli, project, markdown, request, id,
+    closeSubmitterTerminal, cli, project, markdown, request, id,
   ], { env: cliEnv, timeout: 32_000 });
   const cursor = Number(terminal.stdout.trim());
   assert.ok(Number.isSafeInteger(cursor) && cursor > 0, terminal.stdout);

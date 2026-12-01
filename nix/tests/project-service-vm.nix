@@ -78,6 +78,11 @@
       imports = [ pika.nixosModules.project-service ];
 
       environment.systemPackages = [ pkgs.curl pkgs.git ];
+      environment.etc = {
+        "pika-fixture-close-terminal.py".source = ../../service/close-submitting-terminal.py;
+        "pika-fixture-cli".source = lib.getExe pika.packages.${pkgs.stdenv.hostPlatform.system}.pika-pi;
+        "pika-fixture-python".source = lib.getExe pkgs.python3;
+      };
       users.groups.pika-workspace = {};
       users.users.pika-workspace = {
         isSystemUser = true;
@@ -125,6 +130,10 @@
     checkout = "/var/lib/pika-fixture-checkout"
     codex = "/var/lib/pika-fixture-codex"
     curl = "curl --fail --silent --show-error --connect-timeout 4 --max-time 10 "
+    service_pid = f"systemctl show -p MainPID --value {unit}"
+    cli = "/etc/pika-fixture-cli"
+    cli_env = "env PIKA_SERVICE_URL=" + shlex.quote(api)
+    project_git = f"runuser -u pika-workspace -- git -C {checkout} "
 
     with subtest("Start the project API with kernel-enforced limits"):
         workspace.start()
@@ -153,15 +162,28 @@
         assert int(workspace.succeed(f"cat {cgroup}/memory.swap.max")) == 0
         assert int(workspace.succeed(f"cat {cgroup}/pids.max")) == 96
 
-    with subtest("Keep worker descendants in the unit cgroup and reap them before completion"):
-        body = shlex.quote(json.dumps({
-            "requestId": "cgroup-fixture",
-            "project": "workspace-fixture",
-            "outcome": "Update the fixture stylesheet to navy.",
-            "constraints": ["Keep the stylesheet filename."],
-            "criteria": ["The foreground is navy."],
-        }))
-        workspace.succeed(curl + "-H 'Content-Type: application/json' --data " + body + " " + api + "/v1/tasks")
+    with subtest("Finish a CLI task after terminal close and reap descendants from the unit cgroup"):
+        main_pid = int(workspace.succeed(service_pid))
+        assert main_pid > 0
+        baseline = workspace.succeed(project_git + "rev-parse HEAD").strip()
+        markdown = "/tmp/pika-fixture-task.md"
+        workspace.succeed(f"printf '%s\\n' 'Update the fixture stylesheet to navy.' > {markdown}")
+        task_id = "task-cgroup-fixture"
+        submit = [
+            "/etc/pika-fixture-python", "/etc/pika-fixture-close-terminal.py", cli, "workspace-fixture",
+            markdown, "cgroup-fixture", task_id, "--constraint=Keep the stylesheet filename.",
+            "--criterion=The foreground is navy.",
+        ]
+        cursor = int(workspace.succeed(
+            cli_env + " PIKA_TEST_PTY_TIMEOUT=90 " + shlex.join(submit), timeout=105
+        ))
+        assert cursor > 0, cursor
+        task_url = api + "/v1/tasks/" + task_id
+        status = curl + task_url
+        running = json.loads(workspace.succeed(status))
+        assert running["state"] == "running", running
+        assert int(workspace.succeed(service_pid)) == main_pid
+        assert workspace.succeed(project_git + "rev-parse HEAD").strip() == baseline
         workspace.wait_until_succeeds(f"test -s {codex}/agent.pid && test -s {codex}/child.pid && test -s {codex}/detached.pid")
         pids = map(int, workspace.succeed(f"cat {codex}/agent.pid {codex}/child.pid {codex}/detached.pid").split())
         agent, child, detached = pids
@@ -169,17 +191,34 @@
         for pid in (agent, child, detached):
             assert workspace.succeed(f"cat /proc/{pid}/cgroup").strip() == "0::" + group
         workspace.succeed(f"touch {codex}/release-child")
-        status = curl + api + "/v1/tasks/task-cgroup-fixture"
 
         def task_finished(last):
             result = json.loads(workspace.succeed(status))
             return result["state"] in ("succeeded", "failed", "cancelled")
 
-        retry(task_finished, timeout_seconds=60)
+        retry(task_finished, timeout_seconds=90)
         result = json.loads(workspace.succeed(status))
         assert result["state"] == "succeeded", result
+        commit = workspace.succeed(project_git + "rev-parse HEAD").strip()
+        assert commit != baseline and result["commitSha"] == commit, result
+        assert int(workspace.succeed(service_pid)) == main_pid
         workspace.fail(f"test -e /proc/{detached}")
         assert workspace.succeed(f"cat {checkout}/theme.css").strip() == "body { color: navy; }"
+
+        replay = cli_env + " " + shlex.join(["timeout", "30s", cli, "task", "watch", task_id, str(cursor)])
+        events = [json.loads(line) for line in workspace.succeed(replay).splitlines()]
+        assert all(event["cursor"] > cursor for event in events), events
+        assert events[-1]["phase"] == "completed", events
+        event_history = curl + shlex.quote(task_url + f"/events?after={cursor}")
+        assert json.loads(workspace.succeed(event_history))["events"] == events
+
+    with subtest("Keep the task result and event replay after the service restarts"):
+        workspace.succeed(f"systemctl restart {unit}")
+        workspace.wait_until_succeeds(identity)
+        assert int(workspace.succeed(service_pid)) not in (0, main_pid)
+        result = json.loads(workspace.succeed(status))
+        assert result["state"] == "succeeded" and result["commitSha"] == commit, result
+        assert json.loads(workspace.succeed(event_history))["events"] == events
 
     with subtest("Load private gateway credentials and meter a Central-assigned task"):
         workspace.fail("runuser -u pika-workspace -- test -r /run/pika-fixture-executor-token")
