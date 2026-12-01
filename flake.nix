@@ -280,6 +280,9 @@
             postInstall = ''
               wrapProgram "$out/bin/pika-pi-service" \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.sqlite ]}
+            '' + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+              install -Dm644 ${./nix/examples/macos/pika-pi-project-service.plist} \
+                "$out/share/pika-pi/pika-pi-project-service.plist"
             '';
             meta.mainProgram = "pika-pi-service";
           };

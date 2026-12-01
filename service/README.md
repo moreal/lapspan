@@ -62,6 +62,76 @@ Use **Refine issue** on a saved issue to generate a requirements draft from the 
 
 A saved session has its own page. New sessions keep bounded tool input and output alongside the visible conversation, session span, and tool spans. Delegated reviewers share the run trace and link back to the corresponding delegation span. These spans are stored locally. Earlier recordings retain their original level of detail.
 
+### Run at login on macOS
+
+Install the packaged LaunchAgent from the repository root. Run these commands as
+the logged-in user. The service listens at `http://127.0.0.1:8765` and continues
+running when you close the submitting terminal.
+
+```sh
+root="$HOME/Library/Application Support/pika-pi"
+state="$root/project"
+codex_home="$root/codex"
+label=dev.moreal.pika-pi-project-service
+plist="$HOME/Library/LaunchAgents/$label.plist"
+domain="gui/$(id -u)"
+
+install -d -m 700 "$state" "$codex_home"
+mkdir -p "$HOME/Library/LaunchAgents"
+nix build .#project-service --out-link "$state/service"
+nix build .#web --out-link "$state/web"
+if [ ! -e "$plist" ]; then
+  install -m 600 "$state/service/share/pika-pi/pika-pi-project-service.plist" "$plist"
+fi
+if [ ! -e "$state/profiles.json" ]; then
+  (umask 077 && printf '{}\n' > "$state/profiles.json")
+fi
+```
+
+Edit the installed plist before loading it. Replace `/Users/you` with your
+absolute home directory in every path. Keep the Nix output links while the
+service uses them so garbage collection retains the packages.
+
+Set `PIKA_PROJECT_ROOT` to the clean Git checkout you authorize the service to
+update and set `PIKA_PROJECT_ID` to its project ID. For implementation tasks,
+set `PIKA_CODEX_EXECUTABLE` to an absolute path to Codex CLI 0.172.0 or later,
+`PIKA_IMPLEMENTATION_MODEL` to `gpt-6.2-sol`, and `CODEX_HOME` to the private,
+authenticated Codex directory. Keep the checkout, state, and Codex home in
+separate runtime directories. For Central-assigned work, include the gateway
+settings and credential file paths. Keep credential values in the files
+outside the Nix store. [Model gateway settings](#model-gateway-for-central-assigned-tasks)
+
+The service uses the checkout's Git identity and signing settings. For signed
+commits, make the signing key available in the login session that runs the service.
+
+An empty profiles file is sufficient for implementation tasks. For local Pi
+patch reviews and issue refinement, follow the profile generation example above.
+Build each role with a persistent `--out-link` and keep the Node.js runtime and
+Hatchet bridge referenced by the profiles available. For Central review
+snapshots, keep a persistent `--out-link` to `.#pika-pi` and set
+`PIKA_REVIEW_SNAPSHOT_EXECUTABLE` to its `bin/pika-pi-review-snapshot` path.
+
+```sh
+plutil -lint "$plist"
+launchctl bootstrap "$domain" "$plist"
+launchctl print "$domain/$label"
+```
+
+Use `launchctl bootout "$domain/$label"` to stop the service for the session.
+After editing the plist or updating its package links, load it again with
+`launchctl bootstrap "$domain" "$plist"`. To remove the LaunchAgent, stop it
+and remove the plist. Keep the state directory to retain tasks and results.
+
+From the repository root, run the integration verifier with Node.js and
+Python 3. It uses a temporary LaunchAgent and a fixture Git checkout.
+
+```sh
+cli=$(nix build --no-link --print-out-paths .#pika-pi)
+node service/verify-launch-agent.mjs \
+  "$state/service/bin/pika-pi-service" "$cli/bin/pika-pi" "$state/web" \
+  "$state/service/share/pika-pi/pika-pi-project-service.plist"
+```
+
 ### Implement an issue
 
 Set `PIKA_CODEX_EXECUTABLE` to the absolute path of the platform's native

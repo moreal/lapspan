@@ -285,6 +285,12 @@ processes. Bash and WebFetch share the guest's HTTPS policy.
 
 ## Local project service
 
+On macOS, use the LaunchAgent included in the `.#project-service` package.
+It runs the local service in the logged-in user's `launchd` session.
+[Install the macOS LaunchAgent](../service/README.md#run-at-login-on-macos)
+
+### NixOS
+
 Import `nixosModules.project-service` on the Linux machine that owns the
 checkout. The service uses a loopback HTTP endpoint. The checkout and Codex
 home must be separate runtime directories owned by the configured account.
