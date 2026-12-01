@@ -17,8 +17,9 @@
       imports = [ pika.nixosModules.central ];
 
       networking.firewall.allowedTCPPorts = [ 443 ];
-      environment.systemPackages = [ pkgs.curl ];
+      environment.systemPackages = [ pkgs.curl pika.packages.${pkgs.stdenv.hostPlatform.system}.pika-pi ];
       environment.etc."pika-test-tls.pem".source = "${tls}/server-cert.pem";
+      environment.etc."pika-review.patch".source = ./pika-review.patch;
       security.pki.certificateFiles = [ "${tls}/server-cert.pem" ];
 
       services.postgresql = {
@@ -210,26 +211,61 @@
         device.succeed("systemctl restart pika-pi-device.service")
         device.succeed(compare + 'test "$before" = "$after"')
 
-    with subtest("Complete and meter a named review through the packaged Pi profiles"):
-        revision = "a" * 40
-        patch = "\n".join([
-            "diff --git a/src/settings.rs b/src/settings.rs",
-            "--- a/src/settings.rs",
-            "+++ b/src/settings.rs",
-            "@@ -1 +1,2 @@",
-            " pub fn settings() {}",
-            "+// TODO check failed saves",
-            "",
-        ])
-        status = request("/v1/reviews/vm-check")
-        central.succeed(request("/v1/reviews", "POST", {
-            "id": "vm-check",
+    with subtest("Resume a review of a pika-pi patch and recover a lost worker lease"):
+        revision = "189dab84b33fbc718618cf208baa05f668799952"
+        patch = central.succeed("cat /etc/pika-review.patch")
+        task = json.loads(central.succeed(request("/v1/tasks", "POST", {
+            "requestId": "vm-check",
             "project": "fixture",
-            "workflow": "release-check",
-            "revision": revision,
-            "patch": patch,
-            "prompt": "Review settings behavior.",
-        }))
+            "outcome": "Review pika-pi patch admission.",
+            "criteria": ["Confirm the review scheduler rejects non-reviewable input."],
+            "review": {"workflow": "release-check", "revision": revision, "patch": patch},
+        })))
+        run = task["id"]
+        assert run == "task-vm-check", task
+        status = request("/v1/tasks/" + run)
+        watch = (
+            "PIKA_CENTRAL_URL=https://central PIKA_ADMIN_TOKEN_FILE=/run/pika-test-admin "
+            "NODE_EXTRA_CA_CERTS=/etc/pika-test-tls.pem "
+            "/run/current-system/sw/bin/pika-pi task --central watch " + shlex.quote(run)
+        )
+        central.succeed("systemd-run --unit=pika-review-watch /bin/sh -c " + shlex.quote(
+            watch + " > /run/pika-review-watch.log 2>&1"
+        ))
+        central.wait_until_succeeds("grep -q '\"phase\":\"reviewing\"' /run/pika-review-watch.log")
+        central.wait_until_succeeds("curl -fs http://127.0.0.1:18786/fixture/stalled")
+        central.succeed("systemctl stop pika-review-watch.service")
+        before = [json.loads(line) for line in central.succeed("cat /run/pika-review-watch.log").splitlines()]
+        assert [event["phase"] for event in before] == ["planning", "reviewing"], before
+
+        def sibling_finished(_last):
+            code, text = central.execute(status)
+            return code == 0 and json.loads(text)["stages"]["regression-coverage"]["state"] == "succeeded"
+
+        retry(sibling_finished, timeout_seconds=90)
+        active = json.loads(central.succeed(status))["stages"]["behavior"]
+        [original] = active["attempts"]
+        old_key = original["key"]
+        assert original["state"] == "leased" and old_key["generation"] == 1, original
+        device.succeed("systemctl freeze pika-pi-device.service")
+        assert old_key["job"] == active["id"] and "'" not in old_key["job"], old_key
+        expire = (
+            "UPDATE pika_queue_attempts SET expires_at=clock_timestamp() "
+            f"WHERE job_id='{old_key['job']}' AND generation=1 AND state='leased' RETURNING job_id"
+        )
+        assert central.succeed("runuser -u postgres -- psql pika -qAtc " + shlex.quote(expire)).strip() == old_key["job"]
+
+        def lease_expired(_last):
+            code, text = central.execute(status)
+            return code == 0 and json.loads(text)["stages"]["behavior"]["attempts"][0]["state"] == "expired"
+
+        retry(lease_expired, timeout_seconds=20)
+        central.succeed("curl -fs -X POST http://127.0.0.1:18786/fixture/release")
+        device.succeed("systemctl thaw pika-pi-device.service")
+
+        central.succeed("systemd-run --unit=pika-review-resume /bin/sh -c " + shlex.quote(
+            watch + " " + str(before[-1]["cursor"]) + " > /run/pika-review-resume.log 2>&1"
+        ))
         progress = []
 
         def workflow_finished(last):
@@ -256,19 +292,39 @@
         if result["phase"] != "completed":
             log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
         assert result["phase"] == "completed", result
+        central.wait_until_succeeds("grep -q '\"phase\":\"completed\"' /run/pika-review-resume.log")
+        after = [json.loads(line) for line in central.succeed("cat /run/pika-review-resume.log").splitlines()]
+        assert [event["phase"] for event in after] == ["synthesizing", "completed"], after
+        cursors = [event["cursor"] for event in before + after]
+        assert cursors == sorted(set(cursors)), cursors
+        assert result["revision"] == revision and result["id"] == run, result
         assert result["workflow"] == "release-check", result
         assert result["stageOrder"] == ["plan", "behavior", "regression-coverage", "second-look", "synthesis"], result
         assert len(result["findings"]) == 2, result
         assert {(item["file"], item["line"], item["evidence"]) for item in result["findings"]} == {
-            ("src/settings.rs", 2, "// TODO check failed saves"),
+            ("central/src/reviews.rs", 302, "let valid_patch = evidence::is_review_patch(&request.patch);"),
         }, result["findings"]
+        stale_report = (
+            "curl --silent --show-error --connect-timeout 4 --max-time 10 "
+            "--output /dev/null --write-out '%{http_code}' "
+            '-H "Authorization: Bearer $(jq -er .token /var/lib/pika-pi-device/identity.json)" '
+            "-H 'Content-Type: application/json' --data " + shlex.quote(json.dumps({
+                "key": old_key, "result": {"state": "succeeded", "output": {"stale": True}},
+            })) + " https://central/v1/devices/worker/complete"
+        )
+        assert device.succeed(stale_report) == "409"
         [plan] = result["stages"]["plan"]["attempts"][0]["output"]["actions"]
         briefs = {worker["slot"]: worker for worker in plan["workers"]}
         assert set(briefs) == {"behavior", "regression-coverage", "second-look"}, briefs
         sessions = set()
         model_calls = 0
         for name, stage in result["stages"].items():
-            [attempt] = stage["attempts"]
+            if name == "behavior":
+                lost, attempt = stage["attempts"]
+                assert lost["key"] == old_key and lost["state"] == "expired" and lost["output"] is None, lost
+                assert attempt["key"]["generation"] == 2 and attempt["key"]["job"] == old_key["job"], attempt
+            else:
+                [attempt] = stage["attempts"]
             assert attempt["state"] == "succeeded" and attempt["key"]["device"] == "worker", attempt
             output = attempt["output"]
             assert output["revision"] == revision and output["usage"]["source"] == "provider", output
@@ -286,11 +342,11 @@
                     f'\nVerification procedure: {brief["verification"]}'
                 ), name
         assert len(sessions) == 5, sessions
-        report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=vm-check")))
-        assert report["budget"]["reservedNanoUsd"] == "0", report
+        report = json.loads(central.succeed(request("/v1/projects/fixture/budget?run=" + run)))
+        assert report["run"] == run and int(report["budget"]["reservedNanoUsd"]) > 0, report
         assert report["budget"]["estimatedSpentNanoUsd"] == str(350 * model_calls), report
         usage = report["usage"]
-        assert usage["reportedRequests"] == model_calls and usage["unknownRequests"] == 0, usage
+        assert usage["reportedRequests"] == model_calls and usage["unknownRequests"] == 1, usage
         assert usage["tokens"] == {
             "input": str(20 * model_calls), "output": str(7 * model_calls),
             "cacheRead": str(5 * model_calls), "cacheWrite": "0",

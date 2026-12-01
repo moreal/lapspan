@@ -1,5 +1,6 @@
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Lock
 
 
 def text(message):
@@ -10,19 +11,23 @@ def text(message):
 briefs = [
     {
         "slot": slot,
-        "scope": f"Review settings in the {slot} slot.",
-        "evidence": "Quote the changed line in src/settings.rs.",
+        "scope": f"Review patch admission in the {slot} slot.",
+        "evidence": "Quote the added patch validation in central/src/reviews.rs.",
         "verification": "Read the supplied patch before submitting the finding.",
     }
     for slot in ("behavior", "regression-coverage", "second-look")
 ]
 behavior = {
-    "file": "src/settings.rs", "line": 2, "evidence": "// TODO check failed saves",
-    "severity": "error", "message": "Handle failed saves before reporting success.",
+    "file": "central/src/reviews.rs", "line": 302,
+    "evidence": "let valid_patch = evidence::is_review_patch(&request.patch);",
+    "severity": "error", "message": "Check the behavior for patches without a changed line.",
 }
 regression = {
-    **behavior, "severity": "warning", "message": "Exercise a failed save in a regression test.",
+    **behavior, "severity": "warning", "message": "Exercise rejected patch admission in a regression test.",
 }
+stalled = Event()
+release_stall = Event()
+stall_lock = Lock()
 
 
 def next_call(payload):
@@ -33,7 +38,7 @@ def next_call(payload):
     results = [text(message) for message in messages if message["role"] == "tool"]
     step = len(results)
     if "swarm" in tools:
-        assert user == "Review settings behavior." and step <= 1
+        assert user.startswith("Review pika-pi patch admission.") and step <= 1
         if step == 0:
             return "swarm", {"workflow": "release-check", "workers": briefs}
     elif "read_patch" in tools:
@@ -44,7 +49,7 @@ def next_call(payload):
             return "read_patch", {}
         if step == 1:
             patch = json.loads(results[0])
-            assert "+// TODO check failed saves" in patch["diff"] and patch["nextCursor"] is None
+            assert "+        " + behavior["evidence"] in patch["diff"] and patch["nextCursor"] is None
             finding = regression if brief["slot"] == "regression-coverage" else behavior
             return "submit_review", {"findings": [finding]}
     else:
@@ -59,7 +64,19 @@ def next_call(payload):
 
 
 class ReviewProvider(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/fixture/stalled" or not stalled.is_set():
+            self.send_error(404)
+            return
+        self.send_response(204)
+        self.end_headers()
+
     def do_POST(self):
+        if self.path == "/fixture/release":
+            release_stall.set()
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
@@ -76,6 +93,16 @@ class ReviewProvider(BaseHTTPRequestHandler):
 
         if call:
             name, args = call
+            if name == "read_patch" and any(
+                briefs[0]["scope"] in text(message) for message in payload["messages"] if message["role"] == "user"
+            ):
+                with stall_lock:
+                    first = not stalled.is_set()
+                    stalled.set()
+                if first:
+                    release_stall.wait(120)
+                    self.send_error(503)
+                    return
             delta = {"tool_calls": [{
                 "index": 0, "id": f"call_{name}", "type": "function",
                 "function": {"name": name, "arguments": json.dumps(args)},
