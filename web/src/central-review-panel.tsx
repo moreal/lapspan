@@ -1,22 +1,13 @@
 import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { isImplementationReviewId, type CentralClient } from "./central-api";
-import { errorMessage, RunRequestError } from "./api";
-import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./issue-reviews";
+import { errorMessage } from "./api";
+import { labels, refreshesReview, ReviewDetails } from "./issue-reviews";
 import { ModelBudget } from "./central-budget";
+import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { beginTaskRequest } from "./task-requests";
 
 const defaultWorkflow = "review";
-
-type ReviewLoad =
-  | { kind: "loaded"; review: ReviewDetail }
-  | { kind: "unavailable"; id: string; message: string; review: ReviewDetail | undefined }
-  | { kind: "rejected"; id: string; message: string };
-
-function isTemporary(cause: unknown) {
-  if (cause instanceof RunRequestError) return cause.status === 408 || cause.status === 429 || cause.status >= 500;
-  return cause instanceof TypeError || cause instanceof DOMException && cause.name === "TimeoutError";
-}
 
 function reviewFromFragment() {
   const id = window.location.hash.slice(1);
@@ -37,25 +28,11 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
       return { error: errorMessage(cause, "Could not load review workflows.") };
     }
   });
-  const [review, { refetch: refreshReview }] = createResource(selected, async (id, { value }): Promise<ReviewLoad> => {
-    try {
-      return { kind: "loaded", review: await props.client.review(id, { project: props.project, issueId: props.issue }) };
-    } catch (cause) {
-      const message = errorMessage(cause, "Could not load the review.");
-      if (!isTemporary(cause)) return { kind: "rejected", id, message };
-      const previous = value?.kind === "rejected" ? undefined : value?.review;
-      return { kind: "unavailable", id, message, review: previous?.id === id ? previous : undefined };
-    }
+  const review = createTaskDetail({
+    selection: selected,
+    load: (id) => props.client.review(id, { project: props.project, issueId: props.issue }),
+    failureMessage: "Could not load the review.",
   });
-  const selectedReview = () => {
-    const result = review();
-    const current = result?.kind === "rejected" ? undefined : result?.review;
-    return current?.id === selected() ? current : undefined;
-  };
-  const refreshError = () => {
-    const result = review();
-    if (result && result.kind !== "loaded" && result.id === selected()) return result.message;
-  };
 
   function followFragment() {
     const id = reviewFromFragment();
@@ -78,8 +55,8 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
   }
 
   const timer = window.setInterval(() => {
-    if (!document.hidden && !review.loading && selected() &&
-        (review()?.kind === "unavailable" || refreshesReview(selectedReview()))) void refreshReview();
+    if (!document.hidden && !review.loading() &&
+        (review.unavailable() || refreshesReview(review.data()))) void review.refetch();
   }, 2500);
   onCleanup(() => window.clearInterval(timer));
 
@@ -99,7 +76,7 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
       <For each={history.ids()} fallback={<Show when={!history.initialLoading() && !history.error()}><li>No reviews.</li></Show>}>
         {(id) => <Show when={history.task(id)}>{(entry) => {
           const phase = () => {
-            const current = selectedReview();
+            const current = review.data();
             return current?.id === id ? current.phase : entry().phase;
           };
           return <li><button type="button" aria-pressed={selected() === id} onClick={() => chooseReview(id)}>
@@ -115,12 +92,12 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
       </button>
     </Show>
     <section id={linkedReview()} tabIndex={linkedReview() ? -1 : undefined} aria-label={selected() ? "Selected review" : undefined}>
-      <Show when={review.loading && !selectedReview()}><p role="status">Loading review…</p></Show>
-      <Show when={refreshError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-      <Show when={selectedReview()}>{(current) => <>
+      <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
+      <Show when={review.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+      <Show when={review.data()}>{(current) => <>
         <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void apply(async () => {
           await props.client.cancelReview(id);
-          void refreshReview();
+          void review.refetch();
           void history.refetch();
         })} />
         <ModelBudget client={props.client} project={props.project}

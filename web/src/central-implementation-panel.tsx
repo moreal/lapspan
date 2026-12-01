@@ -1,8 +1,9 @@
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
+import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
@@ -37,22 +38,16 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
-  const [detail, { refetch, mutate }] = createResource(selected, async (id) => {
-    try { return { task: await props.client.implementation(id) }; }
-    catch (cause) { return { error: errorMessage(cause, "Could not load the implementation task.") }; }
-  });
-  const selectedTask = createMemo<ImplementationDetail | undefined>((previous) => {
-    const id = selected();
-    const task = detail()?.task;
-    if (task?.id === id) return task;
-    return previous?.id === id ? previous : undefined;
+  const detail = createTaskDetail({
+    selection: selected,
+    load: (id) => props.client.implementation(id, { project: props.project, issueId: props.issue.id }),
+    failureMessage: "Could not load the implementation task.",
   });
 
   const timer = window.setInterval(() => {
-    const current = detail();
-    const task = current?.task;
-    if (!document.hidden && !busy() && !detail.loading && selected() &&
-        (current?.error || task && (active(task) || task.remoteReview && isReviewActive(task.remoteReview.phase)))) void refetch();
+    const task = detail.data();
+    if (!document.hidden && !busy() && !detail.loading() &&
+        (detail.unavailable() || task && (active(task) || task.remoteReview && isReviewActive(task.remoteReview.phase)))) void detail.refetch();
   }, 2500);
   onCleanup(() => window.clearInterval(timer));
 
@@ -62,7 +57,7 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
     setError("");
     try {
       const updated = await change();
-      if (selected() === updated.id) mutate({ task: updated });
+      detail.replace(updated);
       void history.refetch();
     } catch (cause) {
       setError(errorMessage(cause, "Could not update the implementation task."));
@@ -78,8 +73,8 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
       <For each={history.ids()} fallback={<Show when={!history.initialLoading() && !history.error()}><li>No implementation tasks.</li></Show>}>
         {(id) => <Show when={history.task(id)}>{(task) => {
           const label = () => {
-            const detail = selected() === id ? selectedTask() : undefined;
-            return status(detail ?? task(), detail?.question != null);
+            const current = selected() === id ? detail.data() : undefined;
+            return status(current ?? task(), current?.question != null);
           };
           return <li><button type="button" aria-pressed={selected() === id} onClick={() => select(id)}>
             <span>{task().outcome}</span><span>{label()}</span>
@@ -93,9 +88,9 @@ export function IssueImplementationPanel(props: { client: CentralClient; project
         {history.loadingOlder() ? "Loading…" : "Load older tasks"}
       </button>
     </Show>
-    <Show when={!detail.loading && detail()?.error}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-    <Show when={detail.loading && !selectedTask()}><p role="status">Loading implementation task…</p></Show>
-    <Show when={selectedTask()}>{(current) =>
+    <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+    <Show when={detail.loading() && !detail.data()}><p role="status">Loading implementation task…</p></Show>
+    <Show when={detail.data()}>{(current) =>
       <section aria-label="Implementation task details">
         <p role="status">{status(current(), current().question != null)}</p>
         <Show when={!cancelling(current()) && current().budgetHold}>{(hold) =>

@@ -346,7 +346,13 @@ export function centralClient(token: string) {
     cancelReview: async (id: string) => decode(await request(`${taskPath(id)}/cancel`, "POST"), detail),
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
-    implementation: async (id: string) => decode(await request(taskPath(id)), isImplementationDetail),
+    implementation: async (id: string, scope: { project: string; issueId: string }): Promise<ImplementationDetail> => {
+      const task = decode(await request(taskPath(id)), isImplementationDetail);
+      if (task.project !== scope.project || task.issueId !== scope.issueId) {
+        throw new Error("This implementation task does not belong to the current issue.");
+      }
+      return task;
+    },
     implementationEvents: async (id: string, cursor?: number) => {
       const page = decode(await request(`${taskPath(id)}/events${after(cursor)}`), record);
       if (!Array.isArray(page.events) || !taskStates.some((state) => state === page.state)) {
