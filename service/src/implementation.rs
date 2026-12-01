@@ -1,6 +1,6 @@
 use super::Cancellation;
 use super::cancellation::{OutputLimitExceeded, WorkerTimeout};
-use super::storage::Store;
+use super::storage::{OperatorCheckpoint, Store};
 use super::{Outcome, command, list, string, unix_ms, valid_id};
 use pika_pi_domain::artifacts::InputArtifacts;
 use serde_json::{Value, json};
@@ -162,6 +162,13 @@ struct AgentAttempt<'a> {
     session_id: String,
     started_at_ms: u64,
     spans: attempt_spans::AttemptSpans,
+    project_session: Option<ProjectSession>,
+}
+
+struct ProjectSession {
+    id: String,
+    prior: Option<OperatorCheckpoint>,
+    staged: Option<OperatorCheckpoint>,
 }
 
 impl<'a> AgentAttempt<'a> {
@@ -180,6 +187,7 @@ impl<'a> AgentAttempt<'a> {
             session_id,
             started_at_ms,
             spans,
+            project_session: None,
         })
     }
 
@@ -206,8 +214,19 @@ impl<'a> AgentAttempt<'a> {
             "toolSpans": self.spans.tools,
             "preparationSpans": self.spans.preparation,
         }));
+        let id = string(run, "id")?;
+        if succeeded && let Some(session) = &self.project_session {
+            return database.finish_operator_attempt(
+                &id,
+                &self.session_id,
+                run,
+                finished_at_ms,
+                session.prior.as_ref().map(|checkpoint| checkpoint.sha256.as_str()),
+                session.staged.as_ref().ok_or("The project Pi operator did not save its session")?,
+            );
+        }
         database.finish_implementation_attempt(
-            &string(run, "id")?,
+            &id,
             &self.session_id,
             run,
             succeeded,

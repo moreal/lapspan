@@ -1,10 +1,81 @@
 use super::{Cancellation, Outcome, command};
 use crate::implementation::MAX_IMPLEMENTATION_SPANS;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Command;
 
 const LAST_CHECK: &str = "$.implementationVerification.checks[#-1]";
+const OPERATOR_CHECKPOINT_BYTES: usize = 512 * 1024;
+const OPERATOR_CHECKPOINT_BASE64: usize = 4 * OPERATOR_CHECKPOINT_BYTES.div_ceil(3);
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OperatorCheckpoint {
+    pub session_id: String,
+    pub body_base64: String,
+    pub sha256: String,
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn operator_pi_id(operator_id: &str) -> String {
+    let Some(hash) = operator_id
+        .strip_prefix("operator-")
+        .filter(|hash| lower_hex(hash, 64))
+    else {
+        return String::new();
+    };
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hash[..8],
+        &hash[8..12],
+        &hash[12..16],
+        &hash[16..20],
+        &hash[20..32]
+    )
+}
+
+impl OperatorCheckpoint {
+    fn validate(&self, operator_id: &str) -> Outcome<()> {
+        let invalid = || "Invalid Pi operator checkpoint";
+        let expected = operator_pi_id(operator_id);
+        if expected.is_empty()
+            || self.session_id != expected
+            || !lower_hex(&self.sha256, 64)
+            || self.body_base64.len() > OPERATOR_CHECKPOINT_BASE64
+        {
+            return Err(invalid().into());
+        }
+        let body = STANDARD.decode(&self.body_base64).map_err(|_| invalid())?;
+        if body.is_empty()
+            || body.len() > OPERATOR_CHECKPOINT_BYTES
+            || STANDARD.encode(&body) != self.body_base64
+            || format!("{:x}", Sha256::digest(&body)) != self.sha256
+        {
+            return Err(invalid().into());
+        }
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let Some(entries) = payload["entries"].as_array() else {
+            return Err(invalid().into());
+        };
+        if payload["version"] != 1
+            || entries.len() < 2
+            || entries[0]["type"] != "session"
+            || entries[0]["id"] != expected
+        {
+            return Err(invalid().into());
+        }
+        Ok(())
+    }
+}
 
 pub trait Store: Send + Sync {
     fn new_id(&self) -> Outcome<String>;
@@ -37,6 +108,20 @@ pub trait Store: Send + Sync {
         succeeded: bool,
         at_ms: u64,
     ) -> Outcome<()>;
+    fn operator_checkpoint(&self, _operator_id: &str) -> Outcome<Option<OperatorCheckpoint>> {
+        Err("Project storage does not support Pi operator checkpoints".into())
+    }
+    fn finish_operator_attempt(
+        &self,
+        _id: &str,
+        _attempt_id: &str,
+        _run: &Value,
+        _finished_at_ms: u64,
+        _expected_previous_sha: Option<&str>,
+        _checkpoint: &OperatorCheckpoint,
+    ) -> Outcome<()> {
+        Err("Project storage does not support Pi operator checkpoints".into())
+    }
     fn receive_remote_review(&self, id: &str, review: &Value) -> Outcome<bool>;
     fn resume_budget(&self, id: &str, hold: &str) -> Outcome<bool>;
     fn cancel_run(&self, id: &str, at_ms: u64) -> Outcome<Option<Value>>;
@@ -313,6 +398,95 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn operator_checkpoint(&self, operator_id: &str) -> Outcome<Option<OperatorCheckpoint>> {
+        if operator_pi_id(operator_id).is_empty() {
+            return Err("Invalid project operator ID".into());
+        }
+        let document = self.document(&format!(
+            "SELECT json_object('sessionId', session_id, 'bodyBase64', body_base64, 'sha256', sha256)
+             FROM operator_checkpoints WHERE operator_id={};",
+            literal(operator_id)
+        ))?;
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let checkpoint: OperatorCheckpoint =
+            serde_json::from_value(document).map_err(|_| "Invalid saved Pi operator checkpoint")?;
+        checkpoint.validate(operator_id)?;
+        Ok(Some(checkpoint))
+    }
+
+    fn finish_operator_attempt(
+        &self,
+        id: &str,
+        attempt_id: &str,
+        run: &Value,
+        finished_at_ms: u64,
+        expected_previous_sha: Option<&str>,
+        checkpoint: &OperatorCheckpoint,
+    ) -> Outcome<()> {
+        let operator_id = run["operatorSessionId"]
+            .as_str()
+            .ok_or("Missing project operator ID")?;
+        checkpoint.validate(operator_id)?;
+        if run["id"] != id
+            || run["kind"] != "implementation"
+            || run["implementationBackend"] != "pi"
+            || !matches!(run["phase"].as_str(), Some("delegated" | "waiting"))
+            || expected_previous_sha
+                .is_some_and(|sha| !lower_hex(sha, 64) || sha == checkpoint.sha256)
+        {
+            return Err("Invalid Pi operator result checkpoint".into());
+        }
+        let scope = [
+            "project",
+            "projectKey",
+            "revision",
+            "targetRef",
+            "implementationModel",
+        ]
+        .map(|key| {
+            format!(
+                "json_quote(json_extract(document,'$.{key}'))={}",
+                literal(&run[key].to_string())
+            )
+        })
+        .join(" AND ");
+        let id = literal(id);
+        let attempt_id = literal(attempt_id);
+        let operator_id = literal(operator_id);
+        let session_id = literal(&checkpoint.session_id);
+        let body_base64 = literal(&checkpoint.body_base64);
+        let sha256 = literal(&checkpoint.sha256);
+        let previous = expected_previous_sha.map_or_else(|| "NULL".to_owned(), literal);
+        let document = literal(&run.to_string());
+        let changes = self.query(&format!(
+            "BEGIN IMMEDIATE;
+             UPDATE implementation_attempts
+             SET state='succeeded', finished_at_ms=max(started_at_ms, {finished_at_ms})
+             WHERE session_id={attempt_id} AND run_id={id} AND state='running'
+               AND role='operator' AND slot_id IS NULL
+               AND EXISTS (SELECT 1 FROM runs WHERE id={id}
+                   AND json_extract(document,'$.kind')='implementation'
+                   AND json_extract(document,'$.phase')='delegated'
+                   AND json_extract(document,'$.implementationBackend')='pi'
+                   AND json_extract(document,'$.operatorSessionId')={operator_id}
+                   AND {scope})
+               AND (SELECT sha256 FROM operator_checkpoints WHERE operator_id={operator_id}) IS {previous};
+             UPDATE runs SET document={document} WHERE id={id} AND changes()=1;
+             INSERT INTO operator_checkpoints(operator_id, session_id, attempt_id, body_base64, sha256)
+             SELECT {operator_id}, {session_id}, {attempt_id}, {body_base64}, {sha256} WHERE changes()=1
+             ON CONFLICT(operator_id) DO UPDATE SET session_id=excluded.session_id, attempt_id=excluded.attempt_id,
+                 body_base64=excluded.body_base64, sha256=excluded.sha256;
+             SELECT changes();
+             COMMIT;"
+        ))?;
+        if changes.trim() != "1" {
+            return Err("Run no longer accepts this Pi operator checkpoint".into());
+        }
+        Ok(())
+    }
+
     fn receive_remote_review(&self, id: &str, review: &Value) -> Outcome<bool> {
         self.changed(&format!(
             "UPDATE runs SET document=json_set(document,'$.remoteReview',json({}))
@@ -558,6 +732,14 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
              ON implementation_attempts(run_id, role, slot_id);
          CREATE UNIQUE INDEX IF NOT EXISTS implementation_attempt_active_scope
              ON implementation_attempts(run_id, role, coalesce(slot_id,'')) WHERE state='running';
+         CREATE TABLE IF NOT EXISTS operator_checkpoints(
+             operator_id TEXT PRIMARY KEY CHECK(length(operator_id)=73
+                 AND substr(operator_id,1,9)='operator-' AND substr(operator_id,10) NOT GLOB '*[^0-9a-f]*'),
+             session_id TEXT NOT NULL CHECK(length(session_id)=36),
+             attempt_id TEXT NOT NULL REFERENCES implementation_attempts(session_id),
+             body_base64 TEXT NOT NULL CHECK(length(body_base64) BETWEEN 4 AND {OPERATOR_CHECKPOINT_BASE64}),
+             sha256 TEXT NOT NULL CHECK(length(sha256)=64 AND sha256 NOT GLOB '*[^0-9a-f]*')
+         );
          CREATE TABLE IF NOT EXISTS run_event_implementation_attempt(
              cursor INTEGER PRIMARY KEY REFERENCES run_events(cursor) ON DELETE CASCADE,
              session_id TEXT NOT NULL REFERENCES implementation_attempts(session_id),
@@ -650,6 +832,200 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn operator_key(byte: char) -> String {
+        format!("operator-{}", byte.to_string().repeat(64))
+    }
+
+    fn operator_run(id: &str, operator_id: &str) -> Value {
+        json!({"id":id,"kind":"implementation","phase":"delegated","implementationBackend":"pi",
+            "operatorSessionId":operator_id,"project":"fixture","projectKey":"checkout","revision":"baseline",
+            "targetRef":"refs/heads/main","implementationModel":"fixture-model"})
+    }
+
+    fn operator_snapshot(operator_id: &str, private: &str) -> OperatorCheckpoint {
+        let session_id = operator_pi_id(operator_id);
+        let bytes = json!({"version":1,"entries":[
+            {"type":"session","id":session_id,"version":3,"cwd":"/work","timestamp":"2026-12-02T00:00:00Z"},
+            {"type":"message","id":"entry","parentId":null,"timestamp":"2026-12-02T00:00:00Z",
+             "message":{"role":"user","content":private}}
+        ]})
+        .to_string();
+        OperatorCheckpoint {
+            session_id,
+            body_base64: STANDARD.encode(bytes.as_bytes()),
+            sha256: format!("{:x}", Sha256::digest(bytes.as_bytes())),
+        }
+    }
+
+    #[test]
+    fn checkpoints_promote_with_operator_turns_and_remain_private_after_reopen() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-pi-operator-checkpoint-store-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let scope = operator_key('a');
+        assert_eq!(
+            operator_pi_id(&scope),
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        );
+        let first = operator_snapshot(&scope, "Private 'first' Pi context");
+        let newer = operator_snapshot(&scope, "Private next Pi context");
+        let start = operator_run("first", &scope);
+        assert!(database.operator_checkpoint(&scope).unwrap().is_none());
+        assert!(database.insert_run("first", &start).unwrap());
+        database
+            .begin_implementation_attempt("first", "ask-attempt", "operator", None, 10)
+            .unwrap();
+        let mut waiting = start.clone();
+        waiting["phase"] = json!("waiting");
+        waiting["question"] =
+            json!({"id":"question","question":"Which input?","reason":"Ambiguous"});
+        database
+            .finish_operator_attempt("first", "ask-attempt", &waiting, 20, None, &first)
+            .unwrap();
+        assert_eq!(database.load_run("first").unwrap(), waiting);
+        assert!(
+            database
+                .finish_operator_attempt("first", "ask-attempt", &waiting, 21, None, &first)
+                .is_err()
+        );
+        let events = database
+            .run_events("first", 0)
+            .unwrap()
+            .unwrap()
+            .to_string();
+        assert!(events.contains("\"state\":\"succeeded\""));
+        assert!(!events.contains(&first.body_base64));
+        drop(database);
+
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let restored = database.operator_checkpoint(&scope).unwrap().unwrap();
+        assert_eq!(restored.session_id, first.session_id);
+        assert_eq!(restored.sha256, first.sha256);
+        assert_eq!(restored.body_base64, first.body_base64);
+        assert!(
+            database
+                .operator_checkpoint(&operator_key('f'))
+                .unwrap()
+                .is_none()
+        );
+        assert!(database.operator_checkpoint("other").is_err());
+        let start = operator_run("next", &scope);
+        assert!(database.insert_run("next", &start).unwrap());
+        database
+            .begin_implementation_attempt("next", "next-attempt", "operator", None, 30)
+            .unwrap();
+        let mut next = start.clone();
+        next["operatorTurns"] = json!([{"decision":{"action":"delegate"}}]);
+        assert!(
+            database
+                .finish_operator_attempt("next", "next-attempt", &next, 40, None, &newer)
+                .is_err()
+        );
+        assert_eq!(database.load_run("next").unwrap(), start);
+        assert_eq!(
+            database
+                .operator_checkpoint(&scope)
+                .unwrap()
+                .unwrap()
+                .sha256,
+            first.sha256
+        );
+        database
+            .finish_operator_attempt(
+                "next",
+                "next-attempt",
+                &next,
+                41,
+                Some(&first.sha256),
+                &newer,
+            )
+            .unwrap();
+        assert_eq!(database.load_run("next").unwrap(), next);
+        assert_eq!(
+            database
+                .operator_checkpoint(&scope)
+                .unwrap()
+                .unwrap()
+                .sha256,
+            newer.sha256
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn operator_checkpoints_reject_invalid_payload_cancelled_attempt_and_scope_changes() {
+        let path = std::env::temp_dir().join(format!(
+            "pika-pi-operator-checkpoint-fences-{}.sqlite",
+            std::process::id()
+        ));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        let scope = operator_key('c');
+        let valid = operator_snapshot(&scope, "Valid private Pi context");
+        let first = operator_run("operator", &scope);
+        assert!(database.insert_run("operator", &first).unwrap());
+        database
+            .begin_implementation_attempt("operator", "operator-attempt", "operator", None, 10)
+            .unwrap();
+        let mut mismatched = first.clone();
+        mismatched["operatorSessionId"] = json!(operator_key('d'));
+        let other = operator_snapshot(
+            mismatched["operatorSessionId"].as_str().unwrap(),
+            "Wrong project",
+        );
+        assert!(
+            database
+                .finish_operator_attempt(
+                    "operator",
+                    "operator-attempt",
+                    &mismatched,
+                    20,
+                    None,
+                    &other
+                )
+                .is_err()
+        );
+        let mut invalid = operator_snapshot(&scope, "Tampered Pi context");
+        invalid.sha256 = "0".repeat(64);
+        assert!(
+            database
+                .finish_operator_attempt("operator", "operator-attempt", &first, 20, None, &invalid)
+                .is_err()
+        );
+        database.cancel_run("operator", 21).unwrap().unwrap();
+        assert!(
+            database
+                .finish_operator_attempt("operator", "operator-attempt", &first, 22, None, &valid)
+                .is_err()
+        );
+        assert_eq!(database.load_run("operator").unwrap()["phase"], "cancelled");
+        let second = operator_run("review", &scope);
+        assert!(database.insert_run("review", &second).unwrap());
+        database
+            .begin_implementation_attempt("review", "review-attempt", "tests", Some("tests"), 23)
+            .unwrap();
+        assert!(
+            database
+                .finish_operator_attempt("review", "review-attempt", &second, 30, None, &valid)
+                .is_err()
+        );
+        let mut codex = operator_run("codex", &scope);
+        let forged = codex.clone();
+        codex["implementationBackend"] = json!("codex");
+        assert!(database.insert_run("codex", &codex).unwrap());
+        database
+            .begin_implementation_attempt("codex", "codex-attempt", "operator", None, 30)
+            .unwrap();
+        assert!(
+            database
+                .finish_operator_attempt("codex", "codex-attempt", &forged, 40, None, &valid)
+                .is_err()
+        );
+        assert!(database.operator_checkpoint(&scope).unwrap().is_none());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn verification_artifacts_survive_reopen_and_require_a_live_attempt() {

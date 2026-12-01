@@ -11,10 +11,17 @@ EXECUTOR_TOKEN = "fixture-project-executor-token"
 PROJECT = "workspace-pi-fixture"
 EXECUTOR = "workspace-pi-runner"
 REQUEST_ID = "central-" + "8" * 32
+NEXT_REQUEST_ID = "central-" + "9" * 32
 MODEL_REQUEST = re.compile(fr"/v1/project-executor/{PROJECT}/model-requests/([a-f0-9]{{32}})/(reservation|settlement)")
 OUTCOME = "Change the fixture stylesheet to the selected color."
 CONSTRAINT = "Keep the stylesheet filename."
 CRITERION = "Use one CSS rule in the selected color."
+NEXT_OUTCOME = "Decide whether the stylesheet also needs a print rule."
+NEXT_CONSTRAINT = "Keep the accepted screen color intact."
+NEXT_CRITERION = "Confirm the intended print color before changing the stylesheet."
+NEXT_QUESTION = "Which color should the fixture print rule use?"
+MEMORY_FILE = "operator-context.txt"
+MEMORY = "pika-private-operator-context-31fc2e"
 QUESTION = "Which color should the fixture stylesheet use?"
 REASON = "The requested outcome depends on the selected color."
 ANSWER = "Use navy for the fixture stylesheet."
@@ -66,57 +73,91 @@ def response_chunks(model, request_id, reply):
         yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
 
 
+def original_read_id(history):
+    [(result_index, result)] = [(index, item) for index, item in enumerate(history)
+                                if item.get("type") == "function_call_output" and MEMORY in content_text(item["output"])]
+    [(call_index, call)] = [(index, item) for index, item in enumerate(history[:result_index])
+                            if item.get("type") == "function_call" and item["call_id"] == result["call_id"]]
+    assert call["name"] == "read" and json.loads(call["arguments"])["path"] == MEMORY_FILE
+    assert any(item.get("role") == "user" and OUTCOME in content_text(item["content"])
+               and ANSWER not in content_text(item["content"]) for item in history[:call_index])
+    return result["call_id"]
+
+
 def next_call(payload):
     assert payload["model"] == MODEL and payload["stream"] is True
     assert payload["store"] is False
     tools = {tool["name"] for tool in payload["tools"]}
     messages = payload["input"]
     user_index = max(index for index, message in enumerate(messages) if message.get("role") == "user")
-    context = "\n".join(content_text(message.get("content")) for message in messages[:user_index + 1])
-    assert all(instruction in context for instruction in (OUTCOME, CONSTRAINT, CRITERION))
+    context = content_text(messages[user_index]["content"])
+    next_issue = NEXT_OUTCOME in context
+    instructions = (NEXT_OUTCOME, NEXT_CONSTRAINT, NEXT_CRITERION) if next_issue else (OUTCOME, CONSTRAINT, CRITERION)
+    assert all(instruction in context for instruction in instructions) and MEMORY not in context
     results = [content_text(message["output"]) for message in messages[user_index + 1:]
                if message.get("type") == "function_call_output"]
     step = len(results)
     assert {"read", "complete_project_turn"} <= tools
+    restored_read = None
     if "You are the project operating agent" in context:
         assert not {"bash", "write", "edit"} & tools
-        phase = "operator-resume" if ANSWER in context else "operator-ask"
-        if step == 0:
-            return phase, ("read", {"path": "theme.css"})
-        assert BASELINE in results[0]
-        if step == 1:
-            if phase == "operator-resume":
-                assert QUESTION in context
-                decision = dict(action="delegate", summary="The color is selected.", scope=ANSWER,
-                                question="", reason="", workflow="")
-            else:
+        if next_issue or ANSWER in context:
+            restored_read = original_read_id(messages[:user_index])
+            phase = "operator-next-issue" if next_issue else "operator-resume"
+            if step == 0:
+                return phase, ("read", {"path": "theme.css"}), restored_read
+            assert (CHANGE if next_issue else BASELINE) in results[0] and MEMORY not in results[0]
+            if step == 1:
+                if next_issue:
+                    decision = dict(action="ask", summary="The print color needs a decision.", scope="",
+                                    question=NEXT_QUESTION, reason="The screen color is settled separately.", workflow="")
+                else:
+                    assert QUESTION in context
+                    decision = dict(action="delegate", summary="The color is selected.", scope=ANSWER,
+                                    question="", reason="", workflow="")
+                return phase, ("complete_project_turn", decision), restored_read
+            assert step == 2
+        else:
+            phase = "operator-ask"
+            assert MEMORY not in json.dumps(messages[:user_index])
+            if step == 0:
+                return phase, ("read", {"path": MEMORY_FILE}), None
+            assert MEMORY in results[0]
+            if step == 1:
+                return phase, ("read", {"path": "theme.css"}), None
+            assert BASELINE in results[1]
+            if step == 2:
                 decision = dict(action="ask", summary="The color needs a decision.", scope="",
                                 question=QUESTION, reason=REASON, workflow="")
-            return phase, ("complete_project_turn", decision)
+                return phase, ("complete_project_turn", decision), None
+            assert step == 3
     elif "Independently review the staged patch" in context:
+        assert MEMORY not in json.dumps(messages)
         assert "bash" in tools and not {"write", "edit"} & tools and ANSWER in context
         phase = "review-tests" if "git diff --cached) for tests" in context else "review-correctness"
         if step == 0:
-            return phase, ("bash", {"command": SANDBOX_PROBE + "; git diff --cached -- theme.css"})
+            return phase, ("bash", {"command": SANDBOX_PROBE + "; git diff --cached -- theme.css"}), None
         assert ISOLATED in results[0] and f"+{CHANGE}" in results[0]
         if step == 1:
-            return phase, ("complete_project_turn", {"approved": True, "reason": "The candidate stylesheet contains the selected navy rule."})
+            return phase, ("complete_project_turn", {"approved": True, "reason": "The candidate stylesheet contains the selected navy rule."}), None
+        assert step == 2
     else:
+        assert MEMORY not in json.dumps(messages)
         assert "Implement the task in this isolated checkout" in context
         assert {"bash", "edit", "write"} <= tools and context.count(ANSWER) >= 2
         phase = "implementation"
         if step == 0:
-            return phase, ("read", {"path": "theme.css"})
+            return phase, ("read", {"path": "theme.css"}), None
         assert BASELINE in results[0]
         if step == 1:
-            return phase, ("edit", {"path": "theme.css", "edits": [{"oldText": BASELINE, "newText": CHANGE}]})
+            return phase, ("edit", {"path": "theme.css", "edits": [{"oldText": BASELINE, "newText": CHANGE}]}), None
         if step == 2:
-            return phase, ("bash", {"command": SANDBOX_PROBE + "; cat theme.css"})
+            return phase, ("bash", {"command": SANDBOX_PROBE + "; cat theme.css"}), None
         assert ISOLATED in results[2] and CHANGE in results[2]
         if step == 3:
-            return phase, ("complete_project_turn", {"status": "ready", "summary": "Updated the selected color.", "question": "", "reason": ""})
-    assert step == (4 if phase == "implementation" else 2)
-    return phase, "Fixture stage complete."
+            return phase, ("complete_project_turn", {"status": "ready", "summary": "Updated the selected color.", "question": "", "reason": ""}), None
+        assert step == 4
+    return phase, "Fixture stage complete.", restored_read
 
 
 class ProjectPiProvider(BaseHTTPRequestHandler):
@@ -148,9 +189,9 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             request_id, event = route.groups()
             body = self.json_body()
             scope = {key: body[key] for key in ("executorId", "localInstance", "localRequestId", "sessionId")}
-            assert scope["executorId"] == EXECUTOR and scope["localRequestId"] == REQUEST_ID
+            assert scope["executorId"] == EXECUTOR and scope["localRequestId"] in (REQUEST_ID, NEXT_REQUEST_ID)
             assert re.fullmatch(r"[a-f0-9]{32}", scope["localInstance"])
-            assert scope["sessionId"].startswith(f"task-{REQUEST_ID}-")
+            assert scope["sessionId"].startswith(f"task-{scope['localRequestId']}-")
             with self.server.audit_lock:
                 billing = self.server.billing
                 if event == "reservation":
@@ -176,7 +217,7 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         try:
-            phase, reply = next_call(self.json_body())
+            phase, reply, restored_read = next_call(self.json_body())
         except (AssertionError, AttributeError, KeyError, TypeError, ValueError):
             self.send_error(400, "Unexpected project Pi fixture request")
             return
@@ -184,8 +225,10 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             if len(self.server.billing) <= len(self.server.audit):
                 self.send_error(400, "Missing project Pi budget reservation")
                 return
-            self.server.audit.append({"phase": phase, "step": reply[0] if isinstance(reply, tuple) else "end"})
-            request_id = len(self.server.audit)
+            request_id = len(self.server.audit) + 1
+            self.server.audit.append({"phase": phase, "step": reply[0] if isinstance(reply, tuple) else "end",
+                                      "callId": f"call_{request_id}" if isinstance(reply, tuple) else None,
+                                      "restoredReadId": restored_read})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()

@@ -1,7 +1,9 @@
 use super::project_runner::ProjectRunner;
 use super::swarm::{self, Workflows};
-use super::{AgentAttempt, Cancellation, Outcome, agent, checkout, string, unix_ms};
-use crate::storage::Store;
+use super::{
+    AgentAttempt, Cancellation, Outcome, ProjectSession, agent, checkout, string, unix_ms,
+};
+use crate::storage::{Store, operator_pi_id};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -205,7 +207,24 @@ impl Planner<'_> {
 
         let catalog = Workflows::configured()?;
         let session_id = string(run, "operatorSessionId")?;
-        let history = history_context(&self.database.operator_turns(&session_id)?);
+        let project_session = if matches!(self.runner, ProjectRunner::Pi(_)) {
+            let prior = self.database.operator_checkpoint(&session_id)?;
+            Some(ProjectSession {
+                id: operator_pi_id(&session_id),
+                prior,
+                staged: None,
+            })
+        } else {
+            None
+        };
+        let history = if project_session
+            .as_ref()
+            .is_some_and(|session| session.prior.is_some())
+        {
+            String::new()
+        } else {
+            history_context(&self.database.operator_turns(&session_id)?)
+        };
         let task_id = string(run, "id")?;
         let turn_id = self.database.new_id()?;
         let workspace = self.work.join("operator");
@@ -219,6 +238,7 @@ impl Planner<'_> {
             None,
             format!("{task_id}-operator-{turn_id}"),
         )?;
+        execution.project_session = project_session;
         let result = execution.spans.measure("checkout", || checkout(self.root, &workspace, self.revision, self.cancellation))
         .and_then(|()| agent(
             self.runner,

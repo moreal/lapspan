@@ -27,9 +27,10 @@ async function main() {
   process.once("SIGTERM", terminate);
   process.once("SIGINT", terminate);
   try {
-    const { stdout } = await exchangeModelFrames(child, {
+    const { stdout, projectCheckpoint } = await exchangeModelFrames(child, {
       descriptor: model,
       projectRequest: input.request,
+      projectSession: input.projectSession,
       request: (body, signal) => fetch(endpoint, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -41,7 +42,7 @@ async function main() {
     child.stdin.end();
     const [code] = await closed;
     if (code !== 0 || !stdout) throw new Error("Project Pi sandbox returned no result");
-    process.stdout.write(stdout + "\n");
+    process.stdout.write(JSON.stringify({ result: JSON.parse(stdout), ...(projectCheckpoint && { projectCheckpoint }) }) + "\n");
   } finally {
     terminate();
     await closed.catch(() => {});

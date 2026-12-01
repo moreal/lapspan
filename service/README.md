@@ -146,6 +146,14 @@ through Central. Local-only requests use the same provider connection directly
 through the project service. Accepted Pi runs keep their selected backend and
 model across restarts.
 
+The Pi project operator resumes the same project conversation after a restart
+and on later issues. The local service stores its private checkpoint separately
+from run output. It saves the checkpoint in the same transaction as the
+operator's accepted decision. Each model attempt still has its own session ID in
+the run timeline and model usage records.
+The live conversation keeps recent turns intact. When it reaches its storage
+or model context limit, it condenses older turns to their recorded decisions.
+
 On Linux the Pi implementation and review roles also have a sandboxed shell.
 On macOS those roles use file tools, and reviewers receive the staged diff as a
 read-only file. Required checks still run separately under the verification policy.

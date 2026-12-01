@@ -65,6 +65,16 @@ export function reviewSessionPayload(value) {
   return { sessionId, bodyBase64, sha256 };
 }
 
+function projectSessionPayload(value) {
+  if (!object(value) || Object.keys(value).length !== 2 || typeof value.sessionId !== "string" ||
+      !sessionIdPattern.test(value.sessionId) || !Object.hasOwn(value, "checkpoint")) {
+    throw new Error("Invalid project session scope");
+  }
+  const checkpoint = value.checkpoint === null ? null : reviewSessionPayload(value.checkpoint);
+  if (checkpoint && checkpoint.sessionId !== value.sessionId) throw new Error("Project session ID changed");
+  return { sessionId: value.sessionId, checkpoint };
+}
+
 function reviewTranscriptPayload(value) {
   const { sessionId, transcript } = value;
   if (typeof sessionId !== "string" || !sessionIdPattern.test(sessionId) ||
@@ -102,6 +112,11 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
   const recordTranscript = hello.reviewTranscript === true;
   if (hello.reviewTranscript !== undefined && (!recordTranscript || reviewSession !== undefined)) {
     throw new Error("Invalid review transcript mode");
+  }
+  const projectSession = hello.projectSession === undefined ? undefined : projectSessionPayload(hello.projectSession);
+  if ((projectSession !== undefined) !== (project && hello.projectRequest?.role === "operator") ||
+      (project && (reviewSession !== undefined || recordTranscript))) {
+    throw new Error("Invalid project session mode");
   }
   let pending = false;
   let broken = false;
@@ -188,6 +203,14 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
     model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens },
     fetch, close: () => input.destroy(),
     ...(project && { projectRequest: hello.projectRequest }),
+    ...(projectSession && {
+      projectSession,
+      saveProjectSession(snapshot) {
+        const checkpoint = reviewSessionPayload(snapshot);
+        if (checkpoint.sessionId !== projectSession.sessionId) throw new Error("Project session ID changed");
+        return savePrivate({ kind: "project_session_save", ...checkpoint }, "project_session_saved", "project session");
+      },
+    }),
     ...(reviewSession !== undefined && {
       reviewSession,
       saveReviewSession: (snapshot) => savePrivate(
@@ -210,11 +233,15 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   const session = model.reviewSession;
   const transcript = model.reviewTranscript;
   if (session && transcript) throw new Error("Conflicting review persistence modes");
+  const projectSession = model.projectSession === undefined ? undefined : projectSessionPayload(model.projectSession);
+  if ((projectSession !== undefined) !== (model.projectRequest?.role === "operator") ||
+      (model.projectRequest !== undefined && (session || transcript))) throw new Error("Invalid project session mode");
   signal.throwIfAborted();
   const reviewSession = session && await session.load(signal);
   signal.throwIfAborted();
   await writeFrame(child.stdin, { kind: "hello", model: model.descriptor,
     ...(session && { reviewSession }), ...(transcript && { reviewTranscript: true }),
+    ...(projectSession && { projectSession }),
     ...(model.projectRequest !== undefined && { projectRequest: model.projectRequest }) });
   let result;
   let commandFailed = false;
@@ -222,8 +249,20 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   let savedSessionId;
   let failureCapture = false;
   let failureSessionId;
+  let projectCheckpoint;
   for await (const frame of readFrames(child.stdout)) {
     if (!object(frame) || result !== undefined) throw new Error("Invalid model pipe frame");
+    if (frame.kind === "project_session_save") {
+      if (!projectSession || projectCheckpoint || Object.keys(frame).length !== 4) {
+        throw new Error("Invalid project session save");
+      }
+      const checkpoint = reviewSessionPayload(frame);
+      if (checkpoint.sessionId !== projectSession.sessionId) throw new Error("Project session ID changed");
+      signal.throwIfAborted();
+      projectCheckpoint = checkpoint;
+      await writeFrame(child.stdin, { kind: "project_session_saved" });
+      continue;
+    }
     if (frame.kind === "review_session_save") {
       if (!session || savedSessionId) throw new Error("Invalid review session save");
       signal.throwIfAborted();
@@ -265,6 +304,10 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
       continue;
     }
     if (frame.kind !== "model") {
+      if (model.projectRequest !== undefined && ((projectSession && !projectCheckpoint) || frame.kind !== undefined ||
+          Object.hasOwn(frame, "checkpoint") || Object.hasOwn(frame, "projectSession") || Object.hasOwn(frame, "bodyBase64"))) {
+        throw new Error("Invalid project session result");
+      }
       if (transcript && frame.version === 1 && frame.ok === false && frame.kind === undefined) {
         commandFailed = true;
         result = "";
@@ -284,7 +327,7 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
       if (Buffer.byteLength(result) > outputLimit) throw new Error("Model pipe result exceeds its limit");
       continue;
     }
-    if (savedSessionId || failureCapture || !object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
+    if (savedSessionId || projectCheckpoint || failureCapture || !object(frame.body) || ++count > maxRequests) throw new Error("Invalid model request frame");
     signal.throwIfAborted();
     const response = await model.request(frame.body, signal);
     if (response.status === 402) onBudgetDenied(response.headers.get("x-pika-required-nano-usd"));
@@ -304,6 +347,7 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   }
   return {
     stdout: result ?? "",
+    ...(result && projectCheckpoint && { projectCheckpoint }),
     ...(commandFailed && { commandFailed: true, ...(failureSessionId && { failureSessionId }) }),
   };
 }

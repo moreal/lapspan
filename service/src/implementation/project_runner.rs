@@ -4,6 +4,7 @@ use super::{
     AgentAttempt, Cancellation, ModelMeter, Outcome, configured_model_gateway, project_sandbox,
     runner, string,
 };
+use crate::storage::OperatorCheckpoint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -115,6 +116,13 @@ pub(super) struct PiProject {
     revision: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectReceipt {
+    result: Value,
+    project_checkpoint: Option<OperatorCheckpoint>,
+}
+
 impl PiProject {
     pub(super) fn run(
         &self,
@@ -189,11 +197,13 @@ impl PiProject {
             }
             None => Gateway::start_local(&self.config)?,
         };
-        let mut input = serde_json::to_vec(
-            &json!({"gateway":gateway.project_pi_access(),"request":{
-                "version":1,"sessionId":attempt.session_id,"revision":self.revision,"role":role,"prompt":prompt,"schema":schema,
-            }}),
-        )?;
+        let mut request = json!({"gateway":gateway.project_pi_access(),"request":{
+            "version":1,"sessionId":attempt.session_id,"revision":self.revision,"role":role,"prompt":prompt,"schema":schema,
+        }});
+        if let Some(session) = &attempt.project_session {
+            request["projectSession"] = json!({"sessionId":session.id,"checkpoint":session.prior});
+        }
+        let mut input = serde_json::to_vec(&request)?;
         input.push(b'\n');
         let mut process = Command::new(&self.broker);
         process.env_clear().args(argv);
@@ -208,9 +218,17 @@ impl PiProject {
         if let Some(required) = gateway.hold() {
             return Err(super::BudgetHold(required.parse()?).into());
         }
-        let output: Value = serde_json::from_str(
-            &result.map_err(|error| super::agent_command_error(error, timeout))?,
-        )?;
+        let response = result.map_err(|error| {
+            let error = super::agent_command_error(error, timeout);
+            if error.is::<super::AgentLimitError>() {
+                error
+            } else {
+                "Project Pi sandbox could not finish its turn.".into()
+            }
+        })?;
+        let receipt: ProjectReceipt =
+            serde_json::from_str(&response).map_err(|_| "Invalid project Pi receipt.")?;
+        let output = receipt.result;
         if output["version"] != 1
             || output["sessionId"] != attempt.session_id
             || output["revision"] != self.revision
@@ -218,6 +236,16 @@ impl PiProject {
             || !output["result"].is_object()
         {
             return Err("Project Pi response does not match its assignment.".into());
+        }
+        match (&mut attempt.project_session, receipt.project_checkpoint) {
+            (Some(session), Some(checkpoint)) => {
+                if checkpoint.session_id != session.id {
+                    return Err("Project Pi checkpoint does not match its assignment.".into());
+                }
+                session.staged = Some(checkpoint);
+            }
+            (None, None) => {}
+            _ => return Err("Invalid project Pi checkpoint receipt.".into()),
         }
         attempt.spans.observe_pi(&output["tools"]);
         let messages = output["messages"]
