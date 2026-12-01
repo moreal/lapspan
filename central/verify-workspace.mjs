@@ -1,13 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [origin, credentialFile, adminFile] = process.argv.slice(2);
+const [origin, credentialFile, adminFile, ...artifactArgs] = process.argv.slice(2);
+const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
+if (artifactArgs.length) {
+  assert.equal(artifactArgs.length, 5);
+  assert.match(artifactDigest, /^[a-f0-9]{64}$/);
+}
+const entryPath = artifactArgs.length
+  ? `/workspace/${encodeURIComponent(artifactProject)}/${encodeURIComponent(artifactIssue)}`
+  : "/workspace";
 const chrome = process.env.PIKA_CHROME_EXECUTABLE ??
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const token = (await readFile(credentialFile, "utf8")).trim();
@@ -17,7 +25,7 @@ const profile = join(directory, "chrome");
 const patch = join(directory, "changes.patch");
 const project = "browser-" + randomBytes(6).toString("hex");
 const browser = spawn(chrome, ["--headless", "--disable-background-networking",
-  "--remote-debugging-port=0", `--user-data-dir=${profile}`, origin + "/workspace"],
+  "--remote-debugging-port=0", `--user-data-dir=${profile}`, origin + entryPath],
   { stdio: "ignore" });
 let socket;
 
@@ -94,6 +102,38 @@ try {
     await waitFor("document.querySelector('input[type=password]') !== null", "operator form");
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
+  }
+  if (artifactArgs.length) {
+    const artifactRequests = [];
+    const artifactPath = `/v1/tasks/${encodeURIComponent(artifactTask)}/verification-artifacts/${artifactDigest}`;
+    socket.addEventListener("message", ({ data }) => {
+      const { method, params } = JSON.parse(data);
+      if (method === "Network.requestWillBeSent" && new URL(params.request.url).pathname === artifactPath) {
+        artifactRequests.push(params.request.method);
+      }
+    });
+    await send("Network.enable");
+    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
+    await signIn();
+    const selectTask = `[...document.querySelectorAll('[aria-labelledby="implementation-tasks-title"] li button')]
+      .find((button) => button.firstElementChild?.textContent === ${JSON.stringify(artifactOutcome)})`;
+    await waitFor(`Boolean(${selectTask})`, "implementation task");
+    await click(selectTask);
+    await waitFor(bodyHas(artifactTask), "selected implementation task");
+    const download = `[...document.querySelectorAll('[aria-label="Implementation task details"] button')]
+      .find((button) => button.textContent === "Download verification artifact")`;
+    await waitFor(`Boolean(${download})`, "verification artifact download");
+    assert.deepEqual(artifactRequests, []);
+    await click(download);
+    const file = join(directory, `verification-${artifactDigest}.json`);
+    const downloaded = await until(async () => {
+      try { return await readFile(file); }
+      catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    }, "artifact file");
+    assert.deepEqual(artifactRequests, ["GET"]);
+    assert.equal(createHash("sha256").update(downloaded).digest("hex"), artifactDigest);
+    console.log("PASS: operator clicked the verification artifact download in Chrome and the file matched its SHA-256");
+    await send("Page.navigate", { url: origin + "/workspace" });
   }
   await signIn();
   await waitFor(bodyHas("Register project"), "workspace");

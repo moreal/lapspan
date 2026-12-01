@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const databaseUrl = process.env.PIKA_TEST_IMPLEMENTATION_DATABASE_URL;
 assert.ok(databaseUrl, "PIKA_TEST_IMPLEMENTATION_DATABASE_URL must name an isolated loopback database");
@@ -179,6 +180,20 @@ function attribute(span, key) {
 }
 
 try {
+  const verifyInBrowser = verifyStyle && process.env.PIKA_TEST_IMPLEMENTATION_BROWSER === "1";
+  const candidate = process.env.PIKA_CHROME_EXECUTABLE ??
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const browserExecutable = verifyInBrowser
+    ? await access(candidate, constants.X_OK).then(() => candidate, () => undefined)
+    : undefined;
+  const centralAssets = browserExecutable ? fileURLToPath(new URL("web/dist/", repository)) : assets;
+  if (browserExecutable) {
+    await access(join(centralAssets, "central.html")).catch(() => {
+      throw new Error("Build the workspace with yarn --cwd web build before running the Chrome check.");
+    });
+  } else if (verifyInBrowser) {
+    console.log("SKIP: Chrome is unavailable for the optional verification artifact check");
+  }
   await Promise.all([mkdir(target), mkdir(assets)]);
   await Promise.all([
     writeFile(join(assets, "central.html"), "<title>Central implementation fixture</title>"),
@@ -302,7 +317,7 @@ exec "$PIKA_TEST_GIT" "$@"
     PIKA_DATABASE_URL_FILE: await credential("database-url", databaseUrl),
     PIKA_ADMIN_TOKEN_FILE: await credential("admin-token", admin),
     PIKA_OPERATOR_TOKEN_FILE: await credential("operator-token", operator),
-    PIKA_CENTRAL_WEB_ROOT: assets,
+    PIKA_CENTRAL_WEB_ROOT: centralAssets,
     PIKA_IMPLEMENTATION_EXECUTORS_FILE: await credential("executors.json", JSON.stringify({
       [project]: { executorId, token: executorToken },
       [otherProject]: { executorId, token: otherToken },
@@ -533,6 +548,13 @@ exec "$PIKA_TEST_GIT" "$@"
       PIKA_ADMIN_TOKEN_FILE: centralEnv.PIKA_OPERATOR_TOKEN_FILE,
     } });
     assert.deepEqual(JSON.parse(cliArtifact), document);
+    if (browserExecutable) {
+      const browser = await promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL("central/verify-workspace.mjs", repository)), centralOrigin,
+        centralEnv.PIKA_OPERATOR_TOKEN_FILE, "", project, issue, input.outcome, completed.id, sha256,
+      ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 90_000 });
+      process.stdout.write(browser.stdout);
+    }
     verificationArtifact = { path, document };
   }
   const traceTools = await waitFor("implementation tool spans", () => {

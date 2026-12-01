@@ -24,6 +24,12 @@ operator credential with Chrome and a temporary Central database to run
 `node central/verify-workspace.mjs <origin> <operator-token-file>`.
 Set `PIKA_CHROME_EXECUTABLE` if Chrome is installed at another path.
 
+To also test the implementation artifact download in Chrome on macOS, build
+the workspace with `yarn --cwd web build` and run
+`PIKA_TEST_IMPLEMENTATION_BROWSER=1 node central/verify-implementation.mjs`
+with `PIKA_TEST_IMPLEMENTATION_DATABASE_URL` set to an isolated loopback
+PostgreSQL database.
+
 Generate separate admin, enrollment, and Device tokens from 32 random bytes
 encoded as hexadecimal, for example with `openssl rand -hex 32`. Send tokens
 as `Authorization: Bearer <token>` over HTTPS. The Device generates its own
