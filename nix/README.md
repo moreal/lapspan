@@ -387,6 +387,16 @@ Import `inputs.pika-pi.nixosModules.project-executor`. The module reads the toke
 through a systemd credential. Central and the local service can run on separate
 machines.
 
+### Submit from macOS to a Linux project worker
+
+For background Pi work that needs Bash or cgroup limits, put the checkout,
+project service, and project executor on a Linux guest. Set the project
+service's `implementationBackend = "pi"` and enable
+`projectPiResourceLimits` when the role policy requests numeric limits.
+On the Mac, use `pika-pi task --central submit` against the same Central
+workspace. The checkout, worker scratch space, and final Git apply are on
+the Linux guest. The CLI reads status and results through Central.
+
 ### Model gateway for Central-assigned tasks
 
 Configure the gateway on the same host as the local project service. Use the
@@ -425,9 +435,10 @@ OTLP trace. The streaming model and OTLP receiver run inside the fixture.
 nix build .#checks.aarch64-linux.project-pi-vm
 ```
 
-The parallel variant selects an operator skill on the task, resumes the
-saved selection after restart, and verifies that two named reviewers
-inspect independent read-only copies of the same candidate at the same time.
+The parallel variant saves an operator skill and tighter implementation
+limits with the task. It restarts the services, inspects the Pi and Bash
+processes in the restricted cgroup, and verifies that two named reviewers
+inspect separate read-only copies of the same candidate at the same time.
 
 ```sh
 nix build .#checks.aarch64-linux.project-pi-parallel-vm
