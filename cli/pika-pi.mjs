@@ -14,7 +14,7 @@ import { centralClient } from "../pi-runtime/central-client.mjs";
 const usage = `Usage:
   pika-pi submit <issue-id> <markdown-path|-> <request-id>
   pika-pi config <agent> [--skills=name,...]
-  pika-pi run [--fixture] <agent> [--skills=name,...] [<markdown-path|->]
+  pika-pi run [--fixture] <agent> [--skills=name,...] [--sandbox=<json>] [<markdown-path|->]
   pika-pi resume [--fixture] <session-id> [<markdown-path|->]
   pika-pi session show <session-id>
   pika-pi list [phase]
@@ -421,11 +421,27 @@ async function main([command, ...args]) {
     const run = command === "run";
     const fixture = run && args[0] === "--fixture";
     const [agent, ...options] = fixture ? args.slice(1) : args;
-    const selection = options[0]?.startsWith("--skills=") ? options.shift().slice("--skills=".length) : undefined;
+    let selection;
+    let sandbox;
+    while (options[0]?.startsWith("--skills=") || (run && options[0]?.startsWith("--sandbox="))) {
+      const option = options.shift();
+      if (option.startsWith("--skills=") && selection === undefined) {
+        selection = option.slice("--skills=".length);
+      } else if (run && option.startsWith("--sandbox=") && sandbox === undefined) {
+        try {
+          sandbox = JSON.parse(option.slice("--sandbox=".length));
+        } catch {
+          throw new Error("Expected a JSON object for --sandbox");
+        }
+      } else {
+        throw new Error(usage);
+      }
+    }
     if (!agent || options.length > (run ? 1 : 0)) throw new Error(usage);
     const { resolveAgent } = await import("../pi-runtime/config.ts");
     const profile = await resolveAgent({
       agent, cwd: process.cwd(), skills: selection === undefined ? undefined : selection ? selection.split(",") : [],
+      sandboxOverride: sandbox,
     });
     if (!run) {
       print(profile);

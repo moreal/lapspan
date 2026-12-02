@@ -189,7 +189,7 @@ export type TurnTools = {
 export type OpenTurnTools = (profile: AgentProfile, signal?: AbortSignal) => Promise<TurnTools>;
 
 export type WorkerBrief = { instructions: string; evidence: string; verification: string };
-type WorkerAssignment = WorkerBrief & { skills?: string[] };
+export type WorkerAssignment = WorkerBrief & { skills?: string[]; sandbox?: unknown };
 
 export type ForegroundDispatchRequest =
   | { kind: "delegate"; tasks: (WorkerAssignment & { agent: string })[] }
@@ -423,6 +423,17 @@ function foregroundDispatchTools(
     skills: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
       uniqueItems: true, description: "Optional selection of the worker's permitted skills",
     })),
+    sandbox: Type.Optional(Type.Object({
+      workspace: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("read-only")])),
+      network: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("allowlisted")])),
+      web_origins: Type.Optional(Type.Array(Type.String(), { uniqueItems: true })),
+      tools: Type.Optional(Type.Array(Type.Union([Type.Literal("read"), Type.Literal("bash"), Type.Literal("webfetch")]),
+        { uniqueItems: true })),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 1 })),
+      cpu_percent: Type.Optional(Type.Integer({ minimum: 1 })),
+      memory_bytes: Type.Optional(Type.Integer({ minimum: 1 })),
+      max_processes: Type.Optional(Type.Integer({ minimum: 1 })),
+    }, { additionalProperties: false, description: "Optional restrictions on the worker's inherited sandbox policy" })),
   };
   async function run(id: string, request: ForegroundDispatchRequest, signal?: AbortSignal) {
     const result = await dispatch(id, request, signal);

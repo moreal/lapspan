@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { intersectSandbox, resolveAgent } from "./config.ts";
+import { intersectSandbox, narrowSandbox, parseSandboxOverride, resolveAgent, sandboxForRole } from "./config.ts";
 import { isRecord } from "./review.ts";
-import type { ForegroundDispatchRequest, WorkerBrief } from "./runtime.ts";
+import type { ForegroundDispatchRequest, WorkerAssignment, WorkerBrief } from "./runtime.ts";
 import type { TraceContext } from "./telemetry.ts";
 
 type AgentProfile = Awaited<ReturnType<typeof resolveAgent>>;
 type Aggregation = AgentProfile["workflows"][number]["aggregation"];
-type Task = WorkerBrief & { agent: string; slot?: string; skills?: string[] };
+type Task = WorkerAssignment & { agent: string; slot?: string };
 
 export type ChildRun = {
   runId: string;
@@ -142,14 +142,20 @@ export function createDelegationScheduler({
         throw new Error(`Child briefs must not exceed ${maxBriefBytes} bytes each`);
       }
     }
-    const profiles = await Promise.all(tasks.map(async ({ agent, skills }) => {
+    const profiles = await Promise.all(tasks.map(async ({ agent, skills, sandbox }) => {
       const child = await resolveProfile({ agent, cwd: profile.projectRoot, skills }).catch(() => {
         throw new Error(`Cannot resolve the configured profile or selected skills for child agent ${agent}`);
       });
       if (child.agent !== agent || child.projectRoot !== profile.projectRoot) {
         throw new Error("A child agent is outside the current project");
       }
-      return { ...child, sandbox: intersectSandbox(child.sandbox, profile.sandbox) };
+      const maximum = intersectSandbox(
+        sandboxForRole(child.sandbox, child.role), sandboxForRole(profile.sandbox, profile.role),
+      );
+      if (sandbox === undefined) return { ...child, sandbox: maximum };
+      const label = `child agent ${agent} sandbox`;
+      const sandboxOverride = parseSandboxOverride(sandbox, label);
+      return { ...child, sandbox: narrowSandbox(maximum, sandboxOverride, label), sandboxOverride };
     }));
     signal?.throwIfAborted();
     const lanes = Math.min(concurrency, tasks.length, maxActive - active);

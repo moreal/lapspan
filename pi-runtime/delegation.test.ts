@@ -74,7 +74,6 @@ delegates = ["worker"]
 workspace = "none"
 timeout_ms = 5000
 cpu_percent = 400
-tools = ["read", "webfetch"]
 web_origins = ["https://docs.example.com"]
 [agents.worker]
 skills = ["worker"]
@@ -83,6 +82,7 @@ memory_bytes = 2000
 max_processes = 20
 `);
   const root = await resolveAgent({ agent: "lead", cwd, userConfig });
+  assert.deepEqual(root.sandbox.tools, ["read", "webfetch"]);
   const childPolicy = (await resolveAgent({ agent: "worker", cwd, userConfig })).sandbox;
   assert.deepEqual(childPolicy.tools, ["read", "bash", "webfetch"]);
   assert.deepEqual(childPolicy.webOrigins, ["https://docs.example.com", "https://api.example.com:8443"]);
@@ -108,6 +108,19 @@ max_processes = 20
       { agent: "unapproved", ...brief("Also review.") },
     ] },
   }), /outside the current delegation policy/);
+  for (const sandbox of [
+    { workspace: "read-only" }, { timeout_ms: 5001 }, { cpu_percent: 401 },
+    { memory_bytes: 2001 }, { max_processes: 21 }, { tools: ["bash"] },
+    { web_origins: ["https://api.example.com:8443"] },
+  ]) {
+    await assert.rejects(dispatch({
+      profile: root, lineage: ["lead"],
+      request: { kind: "delegate", tasks: [
+        { agent: "worker", ...brief("Valid task.") },
+        { agent: "worker", ...brief("Also review."), sandbox },
+      ] },
+    }), /child agent worker sandbox.*exceeds/);
+  }
   assert.deepEqual(calls, []);
 
   const { results } = await dispatch({
@@ -115,7 +128,9 @@ max_processes = 20
     traceParent: { traceId: "trace", spanId: "parent" },
     request: { kind: "delegate", tasks: [
       { agent: "worker", ...brief("Review with your defaults.") },
-      { agent: "worker", ...brief("Review without skills."), skills: [] },
+      { agent: "worker", ...brief("Review without skills or network."), skills: [],
+        sandbox: { network: "none", tools: [], memory_bytes: 1000, timeout_ms: 2000 },
+      },
     ] },
   });
   assert.equal(results.length, 2);
@@ -124,11 +139,15 @@ max_processes = 20
     assert.equal(call.runId, results[index].runId);
     assert.equal(call.parentSessionId, "root-session");
     assert.deepEqual(call.lineage, ["lead", "worker"]);
-    assert.deepEqual(call.profile.sandbox, {
-      ...root.sandbox, resources: { cpuPercent: 400, memoryBytes: 2000, maxProcesses: 20 },
-    });
     assert.deepEqual(call.traceParent, { traceId: "trace", spanId: "parent" });
   }
+  assert.deepEqual(calls[0].profile.sandbox, {
+    ...root.sandbox, resources: { cpuPercent: 400, memoryBytes: 2000, maxProcesses: 20 },
+  });
+  assert.deepEqual(calls[1].profile.sandbox, {
+    ...root.sandbox, network: "none", webOrigins: [], tools: [], timeoutMs: 2000,
+    resources: { cpuPercent: 400, memoryBytes: 1000, maxProcesses: 20 },
+  });
   assert.notEqual(results[0].runId, results[1].runId);
 });
 

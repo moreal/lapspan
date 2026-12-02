@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { authorizeSavedSkills, resolveAgent } from "./config.ts";
+import { authorizeSavedSkills, parseSandboxOverride, resolveAgent, resumeSandbox } from "./config.ts";
 import { runSession } from "./runtime.ts";
 
 test("a nested project overrides catalog entries and selects distinct Pi skills", async (context) => {
@@ -196,6 +196,25 @@ max_processes = 50
     await writeFile(userConfig, `[sandbox]\n${source}\n[agents.lead]`);
     await assert.rejects(sandbox("lead"), expected);
   }
+});
+
+test("resumed sessions use the tighter of the saved restrictions and the current sandbox limits", () => {
+  const current = {
+    workspace: "none", network: "allowlisted", webOrigins: ["https://api.example.com", "https://new.example.com"],
+    timeoutMs: 800, tools: ["read", "webfetch"], resources: { cpuPercent: 90, maxProcesses: 12 },
+  } satisfies Parameters<typeof resumeSandbox>[0];
+  const saved = parseSandboxOverride({
+    workspace: "read-only", network: "allowlisted", web_origins: ["https://api.example.com/", "https://old.example.com"],
+    timeout_ms: 1000, tools: ["read", "bash"], cpu_percent: 80, memory_bytes: 1024,
+  }, "saved session sandbox");
+  assert.deepEqual(resumeSandbox(current, saved), {
+    ...current, webOrigins: ["https://api.example.com"], tools: ["read"],
+    resources: { cpuPercent: 80, memoryBytes: 1024, maxProcesses: 12 },
+  });
+  assert.deepEqual(resumeSandbox({ ...current, webOrigins: ["https://new.example.com"] }, saved), {
+    ...current, network: "none", webOrigins: [], tools: ["read"],
+    resources: { cpuPercent: 80, memoryBytes: 1024, maxProcesses: 12 },
+  });
 });
 
 test("WebFetch uses canonical operator origins that project and agent scopes can remove", async (context) => {

@@ -64,22 +64,22 @@ test("foreground run and resume read only declared skills and committed project 
       const payload = JSON.parse(await text(incoming));
       const messages: Message[] = payload.messages;
       const lastUser = messages.findLastIndex(({ role }) => role === "user");
-      const resumed = content(messages[lastUser]) === "Resume with narrower permissions.";
+      const restricted = ["Resume with narrower permissions.", "Keep the session restricted."].includes(content(messages[lastUser]));
       const system = messages.filter(({ role }) => role === "system").map(content).join("\n");
       const alias = /<location>([^<]+)<\/location>/.exec(system)?.[1];
       assert.ok(alias && alias.startsWith("/pika-"));
       assert.ok(!system.includes(skill), "the prompt exposed the host path of the selected skill");
       const tools = payload.tools.map(({ function: definition }: { function: { name: string } }) => definition.name);
       assert.deepEqual(tools, ["read"]);
-      const requests = resumed
+      const requests = restricted
         ? [alias, "/pika-project/src/feature.txt"]
         : [alias, "/pika-project/src/feature.txt", "/pika-project/untracked.txt", "/pika-project/linked-secret", hostCredential];
       const completed = messages.slice(lastUser + 1).filter(({ role }) => role === "tool");
       const results = completed.map(content).join("\n");
       assert.doesNotMatch(results, /DIRTY_FEATURE_MARKER|UNTRACKED_PRIVATE_MARKER|HOST_PRIVATE_MARKER/);
-      if (completed.length >= 1) assert.match(content(completed[0]), resumed ? /SECOND_SKILL_MARKER/ : /FIRST_SKILL_MARKER/);
+      if (completed.length >= 1) assert.match(content(completed[0]), restricted ? /SECOND_SKILL_MARKER/ : /FIRST_SKILL_MARKER/);
       if (completed.length >= 2) {
-        if (resumed) assert.doesNotMatch(content(completed[1]), /COMMITTED_FEATURE_MARKER/);
+        if (restricted) assert.doesNotMatch(content(completed[1]), /COMMITTED_FEATURE_MARKER/);
         else assert.match(content(completed[1]), /COMMITTED_FEATURE_MARKER/);
       }
       const next = requests[completed.length];
@@ -120,7 +120,7 @@ test("foreground run and resume read only declared skills and committed project 
     assert.doesNotMatch(result.stdout, /HOST_PRIVATE_MARKER|UNTRACKED_PRIVATE_MARKER|DIRTY_FEATURE_MARKER|foreground-fixture-key/);
     return JSON.parse(result.stdout);
   }
-  const result = await cli(["run", "reader"], "Read the declared inputs.");
+  const result = await cli(["run", "reader", '--sandbox={"workspace":"read-only"}'], "Read the declared inputs.");
   assert.equal(result.reply, "Foreground verified.");
   assert.deepEqual(result.toolCalls.map(({ ok }: { ok: boolean }) => ok), [true, true, false, false, false]);
   await writeSkill("SECOND_SKILL_MARKER");
@@ -128,4 +128,14 @@ test("foreground run and resume read only declared skills and committed project 
   const resumed = await cli(["resume", result.sessionId], "Resume with narrower permissions.");
   assert.equal(resumed.sessionId, result.sessionId);
   assert.deepEqual(resumed.toolCalls.map(({ ok }: { ok: boolean }) => ok), [true, false]);
+
+  await assert.rejects(cli(["run", "reader", '--sandbox={"workspace":"read-only"}'], "Try broader access."),
+    /session sandbox.workspace exceeds the allowed workspace access/);
+  await assert.rejects(cli(["run", "reader", "--sandbox={"], "Try invalid JSON."), /Expected a JSON object for --sandbox/);
+  await writeFile(join(config, "config.toml"), catalog);
+  const restricted = await cli(["run", "reader", '--sandbox={"workspace":"none"}', "--skills=foreground"],
+    "Keep the session restricted.");
+  assert.deepEqual(restricted.toolCalls.map(({ ok }: { ok: boolean }) => ok), [true, false]);
+  const restrictedResume = await cli(["resume", restricted.sessionId], "Keep the session restricted.");
+  assert.deepEqual(restrictedResume.toolCalls.map(({ ok }: { ok: boolean }) => ok), [true, false]);
 });

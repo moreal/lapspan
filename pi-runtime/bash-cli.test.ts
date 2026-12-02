@@ -89,7 +89,7 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
           ].join("\n"),
           "test ! -e local-scratch && printf '%s\\n' 'FRESH_SCRATCH'",
           "exit 7",
-          "while :; do :; done",
+          "sleep 4; printf 'PAST_SESSION_TIMEOUT'",
           "set -m 2>/dev/null || :; sleep 8 </dev/null >/dev/null 2>&1 & printf 'BACKGROUND_PID=%s\\n' \"$!\"",
           [
             "set -e",
@@ -163,9 +163,9 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   assert.equal((await cli(["run", "reader"], "Exercise the reviewer policy.")).reply, "Bash policy verified.");
   assert.equal((await cli(["run", "operator"], "Exercise Bash without egress.")).reply, "Bash policy verified.");
   assert.match(offlineShell ?? "", /OFFLINE_OK/);
-  await writeFile(operator, '[sandbox]\nworkspace = "read-only"\ntools = ["read", "bash", "webfetch"]\nnetwork = "allowlisted"\nweb_origins = ["https://example.com"]\ntimeout_ms = 1500\n' +
+  await writeFile(operator, '[sandbox]\nworkspace = "read-only"\ntools = ["read", "bash", "webfetch"]\nnetwork = "allowlisted"\nweb_origins = ["https://example.com"]\ntimeout_ms = 10000\n' +
     (cgroup ? "cpu_percent = 60\nmemory_bytes = 67108864\nmax_processes = 24\n" : ""));
-  const exercised = await cli(["run", "operator"], "Exercise Bash.");
+  const exercised = await cli(["run", "operator", '--sandbox={"timeout_ms":1500}'], "Exercise Bash.");
   assert.equal(exercised.reply, "Bash policy verified.");
   assert.deepEqual(exercised.toolCalls.map(({ name }: { name: string }) => name), Array(publicProbe ? 7 : 6).fill("bash"));
   assert.match(invocations[0].result, /COMMITTED_NOTES/);

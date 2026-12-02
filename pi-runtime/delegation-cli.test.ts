@@ -101,7 +101,7 @@ aggregation = "ordered-results"
         assert.deepEqual(starts, [], "rejecting a mixed batch must start zero children");
         assert.match(content(completed[0]), /outside the current delegation policy/);
         return { name: "delegate", args: { tasks: [
-          { agent: "slow", ...briefFor(slow), skills: [] },
+          { agent: "slow", ...briefFor(slow), skills: [], sandbox: { tools: [] } },
           { agent: "fast", ...briefFor(fast) },
           { agent: "broken", ...briefFor(broken) },
         ] } };
@@ -114,7 +114,8 @@ aggregation = "ordered-results"
         assert.equal(observedDirect[2].state, "failed");
         assert.ok(observedDirect[2].error);
         return { name: "swarm", args: { workflow: "inspection", workers: [
-          { slot: "verify", ...briefFor(verify), skills: [] }, { slot: "inspect", ...briefFor(inspect) },
+          { slot: "verify", ...briefFor(verify), skills: [], sandbox: { tools: [] } },
+          { slot: "inspect", ...briefFor(inspect) },
         ] } };
       case 3:
         observedNamed = assignments(completed[2]);
@@ -145,7 +146,7 @@ aggregation = "ordered-results"
       const lastUser = messages.findLastIndex(({ role }) => role === "user");
       const user = content(messages[lastUser]);
       const completed = messages.slice(lastUser + 1).filter(({ role }) => role === "tool");
-      const tools = payload.tools.map(({ function: { name } }: Tool) => name);
+      const tools = (payload.tools ?? []).map(({ function: { name } }: Tool) => name);
       let call: ToolCall | undefined;
       let reply = "Delegation verified.";
       if (user === rootPrompt) {
@@ -184,6 +185,7 @@ aggregation = "ordered-results"
           reply = "Fast evidence.";
         } else {
           assert.equal(alias, undefined, "an explicit empty skill list must override the child defaults");
+          assert.ok(!tools.includes("read"), "a worker override must remove the inherited read tool");
           if (instructions === slow) await waitFor(fastFinished.promise, "fast child did not finish first");
           reply = "Slow evidence.";
         }
@@ -251,6 +253,7 @@ aggregation = "ordered-results"
     assert.equal(saved.profile.delegation.slot, slot);
     assert.equal(saved.profile.agent, agent);
     assert.equal(saved.profile.role, "reviewer");
+    assert.deepEqual(saved.profile.sandboxOverride, agent === "slow" ? { tools: [] } : undefined);
     assert.deepEqual(saved.profile.skills.map(({ name }: { name: string }) => name), agent === "fast" ? ["evidence"] : []);
     const assigned = saved.messages.find(({ role }: Message) => role === "user");
     assert.ok(assigned);

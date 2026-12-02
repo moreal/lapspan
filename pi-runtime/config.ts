@@ -28,6 +28,7 @@ export type SandboxPolicy = {
   webOrigins: string[];
   resources?: SandboxResources;
 };
+type SandboxOverride = Partial<SandboxPolicy>;
 const maxSandboxTimeoutMs = 3_600_000;
 const resourceSettings: Record<
   "cpu_percent" | "memory_bytes" | "max_processes",
@@ -95,9 +96,12 @@ function canonicalWebOrigins(value: unknown, label: string): string[] {
   return origins;
 }
 
-function sandboxSettings(value: unknown, label: string): Partial<SandboxPolicy> {
-  const settings: Partial<SandboxPolicy> = {};
-  for (const [field, entry] of Object.entries(table(value, label))) {
+export function parseSandboxOverride(value: unknown, label: string): SandboxOverride {
+  if (!isRecord(value) || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new Error(`Expected an object for ${label}`);
+  }
+  const settings: SandboxOverride = {};
+  for (const [field, entry] of Object.entries(value)) {
     switch (field) {
       case "workspace":
         if (entry !== "none" && entry !== "read-only") {
@@ -142,7 +146,23 @@ function sandboxSettings(value: unknown, label: string): Partial<SandboxPolicy> 
         throw new Error(`Unknown setting ${label}.${field}`);
     }
   }
+  if (settings.network === "none" && settings.webOrigins?.length) {
+    throw new Error(`${label}.web_origins requires ${label}.network = allowlisted`);
+  }
   return settings;
+}
+
+export function sandboxOverrideInput(settings: SandboxOverride) {
+  return {
+    workspace: settings.workspace,
+    network: settings.network,
+    web_origins: settings.webOrigins,
+    timeout_ms: settings.timeoutMs,
+    tools: settings.tools,
+    cpu_percent: settings.resources?.cpuPercent,
+    memory_bytes: settings.resources?.memoryBytes,
+    max_processes: settings.resources?.maxProcesses,
+  };
 }
 
 function operatorSandbox(defaults: SandboxPolicy, settings: Partial<SandboxPolicy>): SandboxPolicy {
@@ -156,7 +176,7 @@ function operatorSandbox(defaults: SandboxPolicy, settings: Partial<SandboxPolic
   return policy;
 }
 
-function narrowSandbox(maximum: SandboxPolicy, settings: Partial<SandboxPolicy>, label: string): SandboxPolicy {
+export function narrowSandbox(maximum: SandboxPolicy, settings: SandboxOverride, label: string): SandboxPolicy {
   const policy = { ...maximum, ...settings };
   if (settings.resources) {
     for (const [field, { key }] of Object.entries(resourceSettings)) {
@@ -213,6 +233,18 @@ export function intersectSandbox(first: SandboxPolicy, second: SandboxPolicy): S
     policy.resources = resources;
   }
   return policy;
+}
+
+export function resumeSandbox(current: SandboxPolicy, settings: SandboxOverride): SandboxPolicy {
+  const requested = { ...current, ...settings };
+  if (settings.resources) requested.resources = { ...current.resources, ...settings.resources };
+  return intersectSandbox(current, requested);
+}
+
+export function sandboxForRole(policy: SandboxPolicy, role?: AgentRole): SandboxPolicy {
+  return role === "reviewer" && policy.tools.includes("bash")
+    ? { ...policy, tools: policy.tools.filter((tool) => tool !== "bash") }
+    : policy;
 }
 
 function insideProject(root: string, path: string): boolean {
@@ -340,7 +372,7 @@ async function readConfig(file: string, catalog: Catalog, project?: string): Pro
   }
   try {
     const config = table(parse(source), "config");
-    const sandbox = sandboxSettings(config.sandbox ?? {}, "sandbox");
+    const sandbox = parseSandboxOverride(config.sandbox ?? {}, "sandbox");
     catalog.sandbox = project
       ? narrowSandbox(catalog.sandbox, sandbox, "sandbox")
       : operatorSandbox(catalog.sandbox, sandbox);
@@ -389,7 +421,7 @@ async function readConfig(file: string, catalog: Catalog, project?: string): Pro
             break;
           case "sandbox": {
             const label = `agents.${name}.sandbox`;
-            merged.sandbox = narrowSandbox(merged.sandbox ?? catalog.sandbox, sandboxSettings(value, label), label);
+            merged.sandbox = narrowSandbox(merged.sandbox ?? catalog.sandbox, parseSandboxOverride(value, label), label);
             break;
           }
           default:
@@ -418,6 +450,7 @@ export async function resolveAgent(options: {
   cwd: string;
   userConfig?: string;
   skills?: string[];
+  sandboxOverride?: unknown;
 }) {
   const root = await projectRoot(options.cwd);
   const catalog: Catalog = {
@@ -447,6 +480,10 @@ export async function resolveAgent(options: {
     const canonical = await readableSkill(name, path);
     skills.push({ name, path: projectPath ? scopedSkill(name, root, canonical) : canonical });
   }
+  const maximum = sandboxForRole(agent.sandbox ?? catalog.sandbox, agent.role);
+  const label = "session sandbox";
+  const sandboxOverride = options.sandboxOverride === undefined ? undefined :
+    parseSandboxOverride(options.sandboxOverride, label);
   const profile = {
     projectRoot: root,
     agent: options.agent,
@@ -455,7 +492,8 @@ export async function resolveAgent(options: {
     skills,
     delegates: agent.delegates ?? [],
     workflows,
-    sandbox: agent.sandbox ?? catalog.sandbox,
+    sandbox: sandboxOverride ? narrowSandbox(maximum, sandboxOverride, label) : maximum,
+    ...(sandboxOverride && { sandboxOverride }),
   };
   userSkillGrants.set(profile, catalog.userSkills);
   return profile;

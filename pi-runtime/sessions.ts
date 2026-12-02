@@ -4,7 +4,9 @@ import { mkdir, readFile, readdir, rename, rmdir, writeFile } from "node:fs/prom
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
-import { authorizeSavedSkills, resolveAgent } from "./config.ts";
+import {
+  authorizeSavedSkills, parseSandboxOverride, resolveAgent, resumeSandbox, sandboxForRole, sandboxOverrideInput,
+} from "./config.ts";
 import { createDelegationScheduler, parseWorkerFindings } from "./delegation.ts";
 import { isRecord } from "./review.ts";
 import { runSession, type OpenTurnTools } from "./runtime.ts";
@@ -15,7 +17,7 @@ type ModelSource = "provider" | "fixture";
 type ResolvedAgent = Awaited<ReturnType<typeof resolveAgent>>;
 type Role = NonNullable<ResolvedAgent["role"]>;
 type DelegationLink = { rootSessionId: string; parentSessionId: string; slot?: string };
-type SavedProfile = Pick<ResolvedAgent, "projectRoot" | "agent" | "instructions" | "skills"> & {
+type SavedProfile = Pick<ResolvedAgent, "projectRoot" | "agent" | "instructions" | "skills" | "sandboxOverride"> & {
   role: Role;
   modelSource: ModelSource;
   delegation?: DelegationLink;
@@ -68,7 +70,12 @@ function parseProfile(value: unknown): SavedProfile {
     validateSessionId(link.parentSessionId);
     delegation = { rootSessionId: link.rootSessionId, parentSessionId: link.parentSessionId, slot: link.slot };
   }
-  return { projectRoot: value.projectRoot, agent: value.agent, role, instructions: value.instructions, skills, modelSource, delegation };
+  const sandboxOverride = value.sandboxOverride === undefined ? undefined :
+    parseSandboxOverride(value.sandboxOverride, "saved session sandbox");
+  return {
+    projectRoot: value.projectRoot, agent: value.agent, role, instructions: value.instructions,
+    skills, modelSource, delegation, sandboxOverride,
+  };
 }
 
 async function withSessionLock<T>(directory: string, action: () => Promise<T>): Promise<T> {
@@ -95,6 +102,7 @@ async function saveNewSession<T>(home: string, id: string, profile: ResolvedAgen
     await writeFile(join(directory, "profile.json"), JSON.stringify({
       version: 1, agent: profile.agent, projectRoot: profile.projectRoot, role, modelSource,
       instructions: profile.instructions, skills: profile.skills, delegation,
+      sandboxOverride: profile.sandboxOverride && sandboxOverrideInput(profile.sandboxOverride),
     }), { flag: "wx", mode: 0o600 });
     return action(directory, role);
   });
@@ -193,7 +201,9 @@ export async function resumeSession(id: string, prompt: string, fixtureOnly: boo
           const current = await resolveAgent({ agent: saved.agent, cwd: saved.projectRoot, skills: [] });
           if (current.projectRoot !== saved.projectRoot) throw new Error("The saved Pi project root has changed");
           const skills = await authorizeSavedSkills(current, saved.skills);
-          return { ...current, instructions: saved.instructions, skills };
+          const maximum = sandboxForRole(current.sandbox, saved.role);
+          const sandbox = saved.sandboxOverride ? resumeSandbox(maximum, saved.sandboxOverride) : maximum;
+          return { ...current, instructions: saved.instructions, skills, sandbox };
         },
       },
     }, home, saved.modelSource, execution);
@@ -225,5 +235,9 @@ export async function inspectSession(id: string) {
     }
   }
   const delegated = await delegatedRunIds(join(directory, "delegations"));
-  return { sessionId: id, profile, state, delegatedRunIds: delegated, messages };
+  return {
+    sessionId: id,
+    profile: { ...profile, sandboxOverride: profile.sandboxOverride && sandboxOverrideInput(profile.sandboxOverride) },
+    state, delegatedRunIds: delegated, messages,
+  };
 }

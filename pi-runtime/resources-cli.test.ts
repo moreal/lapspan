@@ -16,12 +16,13 @@ async function fixture(context: TestContext) {
   await mkdir(config);
   await writeFile(join(config, "SKILL.md"), "---\nname: marker\ndescription: Test skill\n---\nCGROUP_READ_MARKER\n");
   await writeFile(join(config, "config.toml"), '[skills]\nmarker = "SKILL.md"\n[agents.reader]\nskills = ["marker"]\n');
-  await writeFile(operator, "[sandbox]\ncpu_percent = 30\nmemory_bytes = 67108864\nmax_processes = 16\n");
+  await writeFile(operator, "[sandbox]\ncpu_percent = 60\n");
   await writeFile(brief, "Read the selected skill.");
   const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_")));
   async function run(root?: string, limaHome = join(directory, "missing-lima")) {
-    const result = await promisify(execFile)(command, ["run", "--fixture", "reader", brief], {
+    const sandbox = '--sandbox={"cpu_percent":30,"memory_bytes":67108864,"max_processes":16}';
+    const result = await promisify(execFile)(command, ["run", "--fixture", "reader", sandbox, brief], {
       cwd: directory, timeout: 20_000,
       env: {
         ...environment, PIKA_USER_CONFIG_FILE: operator, PIKA_SESSIONS_DIR: sessions,
