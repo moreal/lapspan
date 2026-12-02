@@ -85,6 +85,7 @@ impl AttemptSpans {
         for event in events.as_array().into_iter().flatten().take(MAX_TOOLS) {
             let name = match event["name"].as_str() {
                 Some("read") => "read",
+                Some("webfetch") => "webfetch",
                 Some("bash") => "command",
                 Some("write" | "edit") => "edit",
                 _ => continue,

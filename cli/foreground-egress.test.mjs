@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { lstat } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { request } from "node:http";
 import { createConnection } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
@@ -96,4 +98,25 @@ test("the shell socket is drained and in-flight upstream work is aborted before 
   await stopped.promise;
   await client;
   await assert.rejects(lstat(endpoint), { code: "ENOENT" });
+});
+
+test("a caller-owned private directory holds only the active egress socket", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "pika-egress-test-")));
+  const signal = new AbortController().signal;
+  const fetchWeb = async () => ({ body: "private socket reply" });
+  try {
+    const socket = await withEgressSocket(fetchWeb, signal, async (socket) => {
+      assert.equal(socket, join(directory, "socket"));
+      assert.deepEqual(await localRequest(socket, fetchPath("https://example.org/")), {
+        status: 200, body: { body: "private socket reply" },
+      });
+      return socket;
+    }, directory);
+    await assert.rejects(lstat(socket), { code: "ENOENT" });
+    assert.equal((await lstat(directory)).isDirectory(), true);
+    await chmod(directory, 0o755);
+    await assert.rejects(withEgressSocket(fetchWeb, signal, assert.fail, directory), /private egress socket directory/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

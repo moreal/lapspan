@@ -196,6 +196,32 @@ reduce tools, workspace access, time, and resource limits. It rejects unknown
 roles, unsafe Git paths, and settings that would widen permissions. Each run
 pins a digest of its effective role policy. A policy change requires a new run.
 
+External network access defaults to `none`. To grant an implementation role
+access to an HTTPS service, configure these settings in the trusted role file.
+
+```toml
+[roles.implementation]
+tools = ["read", "edit", "bash", "webfetch"]
+network = "allowlisted"
+webOrigins = ["https://docs.example.com", "https://packages.example.com"]
+```
+
+The pinned project can narrow `webOrigins` to a subset or set
+`network = "none"`. A role with WebFetch and a role with Bash use the same
+per-attempt HTTPS policy. For Bash on Linux, use the packaged `curl` tool
+with the private socket exposed to the attempt.
+
+```sh
+curl --fail --silent --show-error --unix-socket "$PIKA_EGRESS_SOCKET" \
+  --get --data-urlencode 'url=https://docs.example.com/guide' \
+  http://pika/v1/fetch
+```
+
+The broker supports HTTPS GET with a bounded text response. It checks exact
+origins, requires public DNS addresses, validates TLS, and rejects redirects.
+Direct connections from tools and their child processes stay disabled.
+The macOS project backend supports WebFetch and disables the Bash tool.
+
 Enable `projectPiResourceLimits = true` for per-attempt Linux CPU, memory, and
 process limits. The service keeps its systemd unit-wide limits as well. The
 macOS backend rejects numeric resource limits for project Pi roles.

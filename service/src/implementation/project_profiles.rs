@@ -23,6 +23,7 @@ pub(super) struct RoleProfile {
     pub(super) timeout: Duration,
     pub(super) write: bool,
     pub(super) resources: Option<Value>,
+    pub(super) web_origins: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -53,8 +54,8 @@ struct RoleConfig {
     instructions: Option<String>,
     timeout_ms: Option<u64>,
     workspace: Option<Workspace>,
-    #[serde(rename = "network")]
-    _network: Option<Network>,
+    network: Option<Network>,
+    web_origins: Option<Vec<String>>,
     resources: Resources,
 }
 
@@ -65,6 +66,7 @@ enum Tool {
     Bash,
     Write,
     Edit,
+    WebFetch,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -74,10 +76,11 @@ enum Workspace {
     Write,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Network {
     None,
+    Allowlisted,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -119,6 +122,7 @@ struct Policy {
     timeout: Duration,
     workspace: Workspace,
     resources: Resources,
+    web_origins: BTreeSet<String>,
 }
 
 impl Policy {
@@ -139,7 +143,58 @@ impl Policy {
             timeout,
             workspace,
             resources: Resources::default(),
+            web_origins: BTreeSet::new(),
         }
+    }
+
+    fn grant_network(&mut self, profile: &RoleConfig) -> Outcome<()> {
+        let origins = web_origins(profile.web_origins.as_deref().unwrap_or(&[]))?;
+        if profile.network == Some(Network::Allowlisted) {
+            if origins.is_empty() {
+                return Err("Trusted Pi role allowlisted network requires HTTPS webOrigins".into());
+            }
+        } else if !origins.is_empty() {
+            return Err("Trusted Pi role webOrigins require allowlisted network".into());
+        }
+        if profile
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.contains(&Tool::WebFetch))
+        {
+            if origins.is_empty() {
+                return Err(
+                    "A trusted Pi role can grant WebFetch only with allowlisted network".into(),
+                );
+            }
+            self.tools.push(Tool::WebFetch);
+        }
+        self.web_origins = origins;
+        Ok(())
+    }
+
+    fn narrow_network(&mut self, profile: &RoleConfig) -> Outcome<()> {
+        let origins = profile
+            .web_origins
+            .as_deref()
+            .map(web_origins)
+            .transpose()?;
+        if profile.network == Some(Network::None) {
+            if origins.is_some_and(|origins| !origins.is_empty()) {
+                return Err("Pi role webOrigins require allowlisted network".into());
+            }
+            self.web_origins.clear();
+        } else {
+            if profile.network == Some(Network::Allowlisted) && self.web_origins.is_empty() {
+                return Err("A Pi role cannot broaden its network access".into());
+            }
+            if let Some(origins) = origins {
+                if !origins.is_subset(&self.web_origins) {
+                    return Err("A Pi role cannot broaden its allowed HTTPS origins".into());
+                }
+                self.web_origins = origins;
+            }
+        }
+        Ok(())
     }
 
     fn narrow(&mut self, policy: &RoleConfig) -> Outcome<()> {
@@ -162,6 +217,9 @@ impl Policy {
         if self.workspace == Workspace::ReadOnly {
             self.tools
                 .retain(|tool| !matches!(tool, Tool::Write | Tool::Edit));
+        }
+        if self.web_origins.is_empty() {
+            self.tools.retain(|tool| *tool != Tool::WebFetch);
         }
         if let Some(ms) = policy.timeout_ms {
             let timeout = Duration::from_millis(ms);
@@ -239,9 +297,11 @@ impl ProjectProfiles {
             let trusted_role = trusted.roles.get(name);
             let project_role = project.roles.get(name);
             if let Some(role) = trusted_role {
+                policy.grant_network(role)?;
                 policy.narrow(role)?;
             }
             if let Some(role) = project_role {
+                policy.narrow_network(role)?;
                 policy.narrow(role)?;
             }
             if name == "reviewer"
@@ -276,6 +336,7 @@ impl ProjectProfiles {
                     timeout: policy.timeout,
                     write: policy.workspace == Workspace::Write,
                     resources: policy.resources.value()?,
+                    web_origins: policy.web_origins.into_iter().collect(),
                 },
             );
         }
@@ -287,6 +348,53 @@ impl ProjectProfiles {
             .get(name)
             .ok_or_else(|| "Unknown Pi project role".into())
     }
+}
+
+fn web_origins(values: &[String]) -> Outcome<BTreeSet<String>> {
+    fn origin(value: &str) -> Option<String> {
+        let (scheme, authority) = value.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        let authority = authority.strip_suffix('/').unwrap_or(authority);
+        let host = if let Some((host, port)) = authority.split_once(':') {
+            if !port.bytes().all(|byte| byte.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+                return None;
+            }
+            host
+        } else {
+            authority
+        };
+        if host.len() > 253
+            || !host.contains('.')
+            || host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+        {
+            return None;
+        }
+        let url = reqwest::Url::parse(value).ok()?;
+        if url.host_str()?.parse::<std::net::IpAddr>().is_ok() {
+            return None;
+        }
+        Some(url.origin().ascii_serialization())
+    }
+
+    let mut origins = BTreeSet::new();
+    for value in values {
+        let canonical =
+            origin(value).ok_or("Expected exact Pi role HTTPS origins with DNS hostnames")?;
+        if !origins.insert(canonical) {
+            return Err("Duplicate Pi role HTTPS origin".into());
+        }
+    }
+    Ok(origins)
 }
 
 fn parse_config(source: Option<&str>) -> Outcome<Config> {
@@ -725,6 +833,163 @@ mod tests {
                 .to_string()
                 .contains("must have the read tool")
         );
+    }
+
+    #[test]
+    fn project_egress_follows_the_trusted_ceiling_and_pinned_revision() {
+        let repo = Repo::new();
+        let default = repo.load(&repo.pin(), false).unwrap();
+        assert!(
+            default
+                .role("implementation")
+                .unwrap()
+                .web_origins
+                .is_empty()
+        );
+        fs::write(
+            repo.trusted(),
+            r#"
+            [roles.implementation]
+            network = "allowlisted"
+            webOrigins = ["https://DOCS.example.com:443/", "https://packages.example.com:8443"]
+            tools = ["read", "webfetch"]
+        "#,
+        )
+        .unwrap();
+        let inherited = repo.load(&repo.pin(), true).unwrap();
+        assert_eq!(
+            inherited.role("implementation").unwrap().web_origins,
+            [
+                "https://docs.example.com",
+                "https://packages.example.com:8443"
+            ]
+        );
+        assert!(inherited.role("reviewer").unwrap().web_origins.is_empty());
+
+        repo.write(
+            PROJECT_FILE,
+            r#"
+            [projectService.roles.implementation]
+            webOrigins = ["HTTPS://Docs.example.com/"]
+        "#,
+        );
+        let pin = repo.pin();
+        repo.write(
+            PROJECT_FILE,
+            r#"
+            [projectService.roles.implementation]
+            webOrigins = ["https://dirty.example.com"]
+        "#,
+        );
+        let profiles = repo.load(&pin, true).unwrap();
+        let implementation = profiles.role("implementation").unwrap();
+        assert_eq!(implementation.web_origins, ["https://docs.example.com"]);
+        assert_eq!(
+            implementation.agent,
+            Some(json!({
+                "tools":["read","webfetch"],"skills":[],"instructions":[],
+            }))
+        );
+        for settings in ["network = \"none\"", "webOrigins = []"] {
+            repo.write(
+                PROJECT_FILE,
+                &format!("[projectService.roles.implementation]\n{settings}"),
+            );
+            let narrowed = repo.load(&repo.pin(), true).unwrap();
+            let implementation = narrowed.role("implementation").unwrap();
+            assert!(implementation.web_origins.is_empty());
+            assert_eq!(
+                implementation.agent,
+                Some(json!({
+                    "tools":["read"],"skills":[],"instructions":[],
+                }))
+            );
+        }
+        for (settings, error) in [
+            (
+                "webOrigins = [\"https://packages.example.com\"]",
+                "cannot broaden its allowed HTTPS origins",
+            ),
+            (
+                "network = \"none\"\nwebOrigins = [\"https://docs.example.com\"]",
+                "require allowlisted network",
+            ),
+        ] {
+            repo.write(
+                PROJECT_FILE,
+                &format!("[projectService.roles.implementation]\n{settings}"),
+            );
+            assert!(
+                repo.load(&repo.pin(), true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(error)
+            );
+        }
+        for (settings, error) in [
+            (
+                "network = \"allowlisted\"",
+                "cannot broaden its network access",
+            ),
+            (
+                "tools = [\"webfetch\"]",
+                "tool is duplicated or exceeds its allowed scope",
+            ),
+        ] {
+            repo.write(
+                PROJECT_FILE,
+                &format!("[projectService.roles.reviewer]\n{settings}"),
+            );
+            assert!(
+                repo.load(&repo.pin(), true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(error)
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_project_egress_requires_distinct_https_dns_origins() {
+        for invalid in [
+            "HTTP://docs.example.com",
+            "https://localhost",
+            "https://[::1]",
+            "https://127.0.0.1",
+            "https://0x7f.0.0.1",
+            "https://foo_bar.example.com",
+            "https://docs.example.com.",
+            "https://docs.example.com:0",
+            "https://docs.example.com:65536",
+            "https://name@docs.example.com",
+            "https://docs.example.com/path",
+            "https://docs.example.com/?",
+            "https://docs.example.com/#",
+            "https://*.example.com",
+            " https://docs.example.com",
+            "https://docs.example.com ",
+        ] {
+            assert!(web_origins(&[invalid.into()]).is_err(), "{invalid}");
+        }
+        assert!(
+            web_origins(&[
+                "https://DOCS.example.com:443/".into(),
+                "https://docs.example.com".into()
+            ])
+            .is_err()
+        );
+        let repo = Repo::new();
+        let pin = repo.pin();
+        for settings in [
+            "network = \"allowlisted\"",
+            "webOrigins = [\"https://docs.example.com\"]",
+            "tools = [\"webfetch\"]",
+        ] {
+            fs::write(repo.trusted(), format!("[roles.operator]\n{settings}")).unwrap();
+            assert!(repo.load(&pin, true).is_err(), "{settings}");
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { withEgressSocket } from "../cli/foreground-egress.mjs";
 import { runProjectTurn } from "./project-turn.ts";
 import type { ReviewSessionSnapshot } from "./review-session.ts";
 
@@ -285,4 +286,107 @@ test("the Pi project turn rejects unsupported profile grants before calling the 
   await assert.rejects(runProjectTurn({ ...request, role: "reviewer",
     profile: { tools: ["write"], skills: [], instructions: [] } }, pipe), /project turn profile/);
   assert.equal(modelCalls, 0);
+});
+
+const webProfile = { tools: ["webfetch"], skills: [], instructions: [] };
+const webOrigin = "https://docs.example";
+const webBody = "Untrusted fixture response text.";
+
+test("project WebFetch sends only allowed URLs through its Unix socket", async (context) => {
+  const previousSocket = process.env.PIKA_EGRESS_SOCKET;
+  context.after(() => {
+    if (previousSocket === undefined) delete process.env.PIKA_EGRESS_SOCKET;
+    else process.env.PIKA_EGRESS_SOCKET = previousSocket;
+  });
+  const calls: string[] = [];
+  const allowed = webOrigin + "/guide?first=value+with+pluses&second=two";
+  const rejected = webOrigin + "/rejected";
+  await withEgressSocket(async (url: string) => {
+    calls.push(url);
+    if (url === rejected) throw new Error("Host rejects this fetch");
+    return { url, status: 200, contentType: "text/plain", body: webBody };
+  }, AbortSignal.timeout(10_000), async (socket: string) => {
+    process.env.PIKA_EGRESS_SOCKET = socket;
+    let step = 0;
+    const pipe = modelPipe((raw) => {
+      assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort(), ["complete_project_turn", "webfetch"]);
+      switch (step++) {
+        case 0: return [call(1, "webfetch", { url: "https://other.example/guide" })];
+        case 1:
+          assert.match(raw, /WebFetch requires an approved HTTPS URL/);
+          return [call(2, "webfetch", { url: rejected })];
+        case 2:
+          assert.match(raw, /HTTPS fetch failed or was not allowed/);
+          return [call(3, "webfetch", { url: allowed })];
+        case 3:
+          assert.ok(raw.includes(webBody));
+          return [call(4, "complete_project_turn", result)];
+        default: return [];
+      }
+    });
+    const response = await runProjectTurn({ ...request, profile: webProfile, webOrigins: [webOrigin] }, pipe);
+    assert.deepEqual(calls, [rejected, allowed]);
+    assert.deepEqual(response.tools.map(({ name, succeeded }) => ({ name, succeeded })), [
+      { name: "webfetch", succeeded: false },
+      { name: "webfetch", succeeded: false },
+      { name: "webfetch", succeeded: true },
+    ]);
+    assert.doesNotMatch(JSON.stringify(response.messages), /Untrusted fixture response text|first=value/);
+
+    let stepsWithoutWeb = 0;
+    const noWebTools = modelPipe((raw) => {
+      assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name), ["complete_project_turn"]);
+      return stepsWithoutWeb++ === 0 ? [call(1, "complete_project_turn", result)] : [];
+    });
+    const withoutWeb = await runProjectTurn({ ...request, webOrigins: [webOrigin],
+      profile: { ...webProfile, tools: [] } }, noWebTools);
+    assert.deepEqual(withoutWeb.result, result);
+  });
+
+  process.env.PIKA_EGRESS_SOCKET = "./not-a-bound-socket";
+  const unusedModel = modelPipe(() => { throw new Error("Model should not run without a valid egress policy"); });
+  await assert.rejects(runProjectTurn({ ...request, profile: webProfile, webOrigins: [webOrigin] }, unusedModel), /bound HTTPS egress socket/);
+  await assert.rejects(runProjectTurn({ ...request, profile: webProfile,
+    webOrigins: [webOrigin + "/path"] }, unusedModel), /Invalid Pi project WebFetch origins/);
+});
+
+test("narrowed WebFetch origins keep operator decisions and remove previous fetched text from restored context", async (context) => {
+  const previousSocket = process.env.PIKA_EGRESS_SOCKET;
+  context.after(() => {
+    if (previousSocket === undefined) delete process.env.PIKA_EGRESS_SOCKET;
+    else process.env.PIKA_EGRESS_SOCKET = previousSocket;
+  });
+  const origin = "https://current.example";
+  const operator = { ...request, role: "operator", profile: webProfile };
+  const checkpoints: ReviewSessionSnapshot[] = [];
+  await withEgressSocket(async (url: string) => ({
+    url, status: 200, contentType: "text/plain", body: webBody,
+  }), AbortSignal.timeout(10_000), async (socket: string) => {
+    process.env.PIKA_EGRESS_SOCKET = socket;
+    let step = 0;
+    const opening = modelPipe(() => {
+      switch (step++) {
+        case 0: return [call(1, "webfetch", { url: webOrigin + "/guide" })];
+        case 1: return [call(2, "complete_project_turn", result)];
+        default: return [];
+      }
+    });
+    await runProjectTurn({ ...operator, webOrigins: [webOrigin, origin] },
+      operatorPipe(opening, null, async (value) => { checkpoints.push(value); }));
+    const [checkpoint] = checkpoints;
+    assert.ok(checkpoint);
+    assert.ok(Buffer.from(checkpoint.bodyBase64, "base64").toString("utf8").includes(webBody));
+
+    step = 0;
+    const resumed = modelPipe((raw) => {
+      assert.match(raw, /Updated the fixture/);
+      assert.ok(raw.includes(origin));
+      assert.ok(!raw.includes(webOrigin));
+      assert.ok(!raw.includes(webBody));
+      return step++ === 0 ? [call(3, "complete_project_turn", result)] : [];
+    });
+    const response = await runProjectTurn({ ...operator, webOrigins: [origin], prompt: "Use the current scope." },
+      operatorPipe(resumed, checkpoint));
+    assert.deepEqual(response.result, result);
+  });
 });

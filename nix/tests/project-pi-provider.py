@@ -1,8 +1,11 @@
 import argparse
 import json
 import re
+import shlex
+import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock
+from threading import Lock, Thread
+from traceback import extract_tb
 
 
 MODEL = "fixture-project-pi"
@@ -33,6 +36,12 @@ ANSWER = "Use navy for the fixture stylesheet."
 BASELINE = "body { color: green; }"
 CHANGE = "body { color: navy; }"
 ISOLATED = "project-pi-isolation-confirmed"
+ALLOWED_ORIGIN = "https://allowed.pika.test:18443"
+NARROWED_ORIGIN = "https://narrowed.pika.test:18443"
+WEBFETCH_BODY = "pika-stock-webfetch-origin-confirmed"
+BASH_FETCH_BODY = "pika-bash-broker-origin-confirmed"
+NARROWED_BODY = "pika-removed-origin-must-not-be-read"
+SHARED_EGRESS = "project-pi-shared-egress-confirmed"
 SANDBOX_PROBE = (
     "set -eu; "
     "test ! -r /var/lib/pika-fixture-host-canary; "
@@ -47,6 +56,23 @@ ATTEMPT_GATE = (
     "touch .fixture-attempt-ready; "
     "while test ! -f .fixture-attempt-release; do sleep 0.1; done; "
     "rm .fixture-attempt-ready .fixture-attempt-release"
+)
+
+def socket_fetch(url):
+    return (
+        'curl --silent --show-error --max-time 10 --unix-socket "$PIKA_EGRESS_SOCKET" --get '
+        f'--data-urlencode {shlex.quote("url=" + url)} http://pika/v1/fetch'
+    )
+
+
+EGRESS_PROBE = (
+    'test -n "$PIKA_EGRESS_SOCKET"; '
+    f'allowed=$({socket_fetch(ALLOWED_ORIGIN + "/bash")} --fail); '
+    f'case "$allowed" in *{BASH_FETCH_BODY}*) ;; *) exit 1 ;; esac; '
+    f'denied=$({socket_fetch(NARROWED_ORIGIN + "/removed")} --output /dev/null --write-out "%{{http_code}}"); '
+    'test "$denied" = 403; '
+    "if (printf '%s\\n' probe >/dev/tcp/11.0.0.251/18443) 2>/dev/null; then exit 1; fi; "
+    f"printf '%s\\n' {SHARED_EGRESS}"
 )
 
 
@@ -165,7 +191,7 @@ def next_call(payload):
         assert MEMORY not in json.dumps(messages)
         assert SELECTED_SKILL_DESCRIPTION not in system and OPERATOR_INSTRUCTION not in system
         assert "Implement the task in this isolated checkout" in context
-        assert tools == {"read", "edit", "bash", "complete_project_turn"} and context.count(ANSWER) >= 2
+        assert tools == {"read", "edit", "bash", "webfetch", "complete_project_turn"} and context.count(ANSWER) >= 2
         phase = "implementation"
         if step == 0:
             return phase, ("read", {"path": "theme.css"}), None
@@ -173,12 +199,20 @@ def next_call(payload):
         if step == 1:
             return phase, ("edit", {"path": "theme.css", "edits": [{"oldText": BASELINE, "newText": CHANGE}]}), None
         if step == 2:
-            command = SANDBOX_PROBE + "; " + ATTEMPT_GATE + "; cat theme.css"
-            return phase, ("bash", {"command": command}), None
-        assert ISOLATED in results[2] and CHANGE in results[2]
+            return phase, ("webfetch", {"url": ALLOWED_ORIGIN + "/tool"}), None
+        assert json.loads(results[2]) == {
+            "url": ALLOWED_ORIGIN + "/tool", "status": 200, "contentType": "text/plain", "body": WEBFETCH_BODY,
+        }
         if step == 3:
+            return phase, ("webfetch", {"url": NARROWED_ORIGIN + "/removed"}), None
+        assert "WebFetch requires an approved HTTPS URL" in results[3] and NARROWED_BODY not in results[3]
+        if step == 4:
+            command = "; ".join((SANDBOX_PROBE, EGRESS_PROBE, ATTEMPT_GATE, "cat theme.css"))
+            return phase, ("bash", {"command": command}), None
+        assert all(marker in results[4] for marker in (ISOLATED, SHARED_EGRESS, CHANGE))
+        if step == 5:
             return phase, ("complete_project_turn", {"status": "ready", "summary": "Updated the selected color.", "question": "", "reason": ""}), None
-        assert step == 4
+        assert step == 6
     return phase, "Fixture stage complete.", restored_read
 
 
@@ -190,7 +224,8 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
         elif self.path == "/fixture/audit":
             with self.server.audit_lock:
                 body = json.dumps({"steps": self.server.audit, "billing": self.server.billing,
-                                   "requestsReceived": self.server.requests_received}).encode()
+                                   "requestsReceived": self.server.requests_received,
+                                   "webRequests": self.server.web_requests}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -245,7 +280,10 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             return
         try:
             phase, reply, restored_read = next_call(self.json_body())
-        except (AssertionError, AttributeError, KeyError, TypeError, ValueError):
+        except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:
+            failure = extract_tb(error.__traceback__)[-1]
+            self.log_error("Fixture request failed in %s at line %d (%s)", failure.name, failure.lineno,
+                           type(error).__name__)
             self.send_error(400, "Unexpected project Pi fixture request")
             return
         with self.server.audit_lock:
@@ -263,13 +301,42 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.wfile.write(chunk)
 
 
+class WebFixture(BaseHTTPRequestHandler):
+    def do_GET(self):
+        routes = {"/health": "fixture HTTPS ready", "/tool": WEBFETCH_BODY, "/bash": BASH_FETCH_BODY,
+                  "/removed": NARROWED_BODY}
+        text = routes.get(self.path)
+        if text is None:
+            self.send_error(404)
+            return
+        if self.path != "/health":
+            with self.server.audit_lock:
+                self.server.web_requests.append([self.headers["Host"], self.path])
+        body = text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", default=18787, type=int)
+    parser.add_argument("--tls-address", required=True)
+    parser.add_argument("--tls-cert", required=True)
+    parser.add_argument("--tls-key", required=True)
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), ProjectPiProvider) as server:
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(args.tls_cert, args.tls_key)
+    with (ThreadingHTTPServer((args.tls_address, 18443), WebFixture) as web,
+          ThreadingHTTPServer(("127.0.0.1", args.port), ProjectPiProvider) as server):
         server.audit = []
         server.billing = {}
         server.requests_received = {"provider": 0, "metering": 0}
         server.audit_lock = Lock()
+        server.web_requests = web.web_requests = []
+        web.audit_lock = server.audit_lock
+        web.socket = tls.wrap_socket(web.socket, server_side=True)
+        Thread(target=web.serve_forever, daemon=True).start()
         server.serve_forever()

@@ -3,15 +3,24 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub(super) fn argv(
-    workspace: &Path,
-    scratch: &Path,
-    executable: &Path,
-    runtime_paths: &[PathBuf],
-    linux_runner: Option<&Path>,
-    write: bool,
-    limited: bool,
-) -> Outcome<Vec<OsString>> {
+pub(super) struct Sandbox<'a> {
+    pub(super) workspace: &'a Path,
+    pub(super) scratch: &'a Path,
+    pub(super) executable: &'a Path,
+    pub(super) runtime_paths: &'a [PathBuf],
+    pub(super) write: bool,
+    pub(super) limited: bool,
+    pub(super) egress: Option<&'a Path>,
+}
+
+pub(super) fn argv(sandbox: Sandbox<'_>, linux_runner: Option<&Path>) -> Outcome<Vec<OsString>> {
+    let Sandbox {
+        workspace,
+        scratch,
+        executable,
+        runtime_paths,
+        ..
+    } = sandbox;
     let workspace_metadata = verification_sandbox::directory(workspace)?;
     let scratch_metadata = verification_sandbox::directory(scratch)?;
     let git = workspace.join(".git");
@@ -46,18 +55,10 @@ pub(super) fn argv(
     #[cfg(target_os = "macos")]
     {
         let _ = linux_runner;
-        if limited {
+        if sandbox.limited {
             return Err("Project Pi resource limits require Linux cgroup v2".into());
         }
-        darwin(
-            workspace,
-            scratch,
-            &git,
-            &resolved,
-            runtime_paths,
-            path,
-            write,
-        )
+        darwin(sandbox, &git, &resolved, path)
     }
     #[cfg(target_os = "linux")]
     {
@@ -78,29 +79,25 @@ pub(super) fn argv(
                 "The Pi executable must belong to a declared Nix runtime path on Linux".into(),
             );
         }
-        Ok(linux(
-            workspace,
-            scratch,
-            executable,
-            runtime_paths,
-            runner,
-            path,
-            write,
-            limited,
-        ))
+        Ok(linux(sandbox, runner, path))
     }
 }
 
 #[cfg(target_os = "macos")]
 fn darwin(
-    workspace: &Path,
-    scratch: &Path,
+    sandbox: Sandbox<'_>,
     git: &Path,
     executable: &Path,
-    runtime_paths: &[PathBuf],
     path: OsString,
-    write: bool,
 ) -> Outcome<Vec<OsString>> {
+    let Sandbox {
+        workspace,
+        scratch,
+        runtime_paths,
+        write,
+        egress,
+        ..
+    } = sandbox;
     fn filter(kind: &str, path: &Path) -> Outcome<String> {
         let path = path.to_str().ok_or("The Pi sandbox requires UTF-8 paths")?;
         Ok(format!("({kind} {})", serde_json::to_string(path)?))
@@ -140,6 +137,16 @@ fn darwin(
     } else {
         String::new()
     };
+    let network = if let Some(socket) = egress {
+        let endpoint = filter("literal", socket)?;
+        format!(
+            "(allow file-read-metadata file-test-existence {endpoint})\n\
+             (allow system-socket (socket-domain AF_UNIX))\n\
+             (allow network-outbound (remote unix-socket {endpoint}))"
+        )
+    } else {
+        String::new()
+    };
     let profile = format!(
         r#"(version 1)
 (deny default)
@@ -153,7 +160,8 @@ fn darwin(
 (allow file-read* {workspace_filter})
 (allow file-read* file-write* {scratch_filter})
 (deny file-write* {review_patch_filter})
-{writable_workspace}"#
+{writable_workspace}
+{network}"#
     );
     let assignment = |key: &str, value: &std::ffi::OsStr| {
         let mut result = OsString::from(key);
@@ -161,7 +169,7 @@ fn darwin(
         result.push(value);
         result
     };
-    Ok(vec![
+    let mut argv = vec![
         "/usr/bin/env".into(),
         "-i".into(),
         "-C".into(),
@@ -174,24 +182,30 @@ fn darwin(
         assignment("HOME", scratch.as_os_str()),
         assignment("TMPDIR", scratch.as_os_str()),
         assignment("PIKA_PROJECT_WORKSPACE", workspace.as_os_str()),
+    ];
+    if let Some(socket) = egress {
+        argv.push(assignment("PIKA_EGRESS_SOCKET", socket.as_os_str()));
+    }
+    argv.extend([
         "/usr/bin/sandbox-exec".into(),
         "-p".into(),
         profile.into(),
         executable.into(),
-    ])
+    ]);
+    Ok(argv)
 }
 
 #[cfg(target_os = "linux")]
-fn linux(
-    workspace: &Path,
-    scratch: &Path,
-    executable: &Path,
-    runtime_paths: &[PathBuf],
-    runner: PathBuf,
-    path: OsString,
-    write: bool,
-    limited: bool,
-) -> Vec<OsString> {
+fn linux(sandbox: Sandbox<'_>, runner: PathBuf, path: OsString) -> Vec<OsString> {
+    let Sandbox {
+        workspace,
+        scratch,
+        executable,
+        runtime_paths,
+        write,
+        limited,
+        egress,
+    } = sandbox;
     let mut argv = vec![runner.into_os_string()];
     argv.extend(
         [
@@ -259,6 +273,17 @@ fn linux(
             "--ro-bind".into(),
             patch.into(),
             "/scratch/review.patch".into(),
+        ]);
+    }
+    if let Some(socket) = egress {
+        let endpoint = "/input/pika-egress.sock";
+        argv.extend([
+            "--ro-bind".into(),
+            socket.into(),
+            endpoint.into(),
+            "--setenv".into(),
+            "PIKA_EGRESS_SOCKET".into(),
+            endpoint.into(),
         ]);
     }
     argv.extend([

@@ -1,4 +1,7 @@
 { pika }:
+let
+  webAddress = "11.0.0.251";
+in
 {
   name = "pika-pi-project-pi-vm";
 
@@ -18,7 +21,36 @@
         maxOutputTokens = 384;
       });
       checkRuntime = pkgs.closureInfo { rootPaths = [ pkgs.gnugrep ]; };
+      webFixtureTLS = pkgs.runCommand "pika-project-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+        mkdir -p "$out"
+        openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+          -keyout "$out/key.pem" -out "$out/cert.pem" -subj /CN=allowed.pika.test \
+          -addext subjectAltName=DNS:allowed.pika.test,DNS:narrowed.pika.test
+      '';
+      webFixtureCA = pkgs.writeText "pika-project-pi-test-ca.cjs" ''
+        const { syncBuiltinESMExports } = require("node:module");
+        const https = require("node:https");
+        const { readFileSync } = require("node:fs");
+        const certificate = readFileSync("${webFixtureTLS}/cert.pem", "utf8");
+        const fixtureHosts = new Set(["allowed.pika.test", "narrowed.pika.test"]);
+        const request = https.request;
+        https.request = (options, ...args) => request(
+          fixtureHosts.has(options?.hostname) ? { ...options, ca: [certificate] } : options,
+          ...args,
+        );
+        syncBuiltinESMExports();
+      '';
+      projectPi = pika.packages.${pkgs.stdenv.hostPlatform.system}.project-service.projectPi;
+      projectBroker = pkgs.writeShellScript "pika-project-pi-test-broker" ''
+        export NODE_OPTIONS=--require=${webFixtureCA}
+        exec ${projectPi}/bin/pika-pi-project-broker "$@"
+      '';
       trustedPiProfiles = pkgs.writeText "pika-project-pi-test-profiles.toml" ''
+        [roles.implementation]
+        tools = ["read", "edit", "bash", "webfetch"]
+        network = "allowlisted"
+        webOrigins = ["https://allowed.pika.test:18443", "https://narrowed.pika.test:18443"]
+
         [roles.implementation.resources]
         cpuPercent = 75
         memoryBytes = 536870912
@@ -27,10 +59,26 @@
     in {
       imports = [ pika.nixosModules.project-service ];
 
-      environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.git ];
+      environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.git pkgs.iproute2 ];
       environment.etc = {
         "pika-fixture-check-executable".text = lib.getExe pkgs.gnugrep;
         "pika-fixture-check-runtime".source = "${checkRuntime}/store-paths";
+        "pika-fixture-web-ca.pem".source = "${webFixtureTLS}/cert.pem";
+        "resolv.conf".text = "nameserver 127.0.0.1\n";
+      };
+      networking.resolvconf.enable = false;
+      services.resolved.enable = lib.mkForce false;
+      services.dnsmasq = {
+        enable = true;
+        resolveLocalQueries = false;
+        settings = {
+          interface = "lo";
+          listen-address = "127.0.0.1";
+          bind-interfaces = true;
+          no-resolv = true;
+          local = "/pika.test/";
+          host-record = "allowed.pika.test,narrowed.pika.test,${webAddress}";
+        };
       };
       users.groups.pika-workspace = {};
       users.users.pika-workspace = {
@@ -56,11 +104,14 @@
       };
       systemd.services.pika-pi-project-service = {
         wantedBy = lib.mkForce [];
-        environment.PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+        environment = {
+          PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+          PIKA_PROJECT_PI_BROKER = toString projectBroker;
+        };
         serviceConfig.EnvironmentFile = "/run/pika-fixture-checks.env";
       };
       systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
-        "${lib.getExe pkgs.python3} ${./project-pi-provider.py}";
+        "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem";
       systemd.tmpfiles.rules = [
         "f /run/pika-fixture-executor-token 0400 root root - fixture-project-executor-token"
         "f /run/pika-fixture-provider-token 0400 root root - fixture-project-pi-token"
@@ -104,7 +155,9 @@
     skills = ["plan-style"]
 
     [projectService.roles.implementation]
-    tools = ["read", "edit", "bash"]
+    tools = ["read", "edit", "bash", "webfetch"]
+    network = "allowlisted"
+    webOrigins = ["https://allowed.pika.test:18443"]
 
     [projectService.roles.implementation.resources]
     cpuPercent = 50
@@ -190,8 +243,14 @@
         }]
         checks_env = "PIKA_IMPLEMENTATION_CHECKS='" + json.dumps(checker) + "'"
         workspace.succeed("printf '%s\\n' " + shlex.quote(checks_env) + " > /run/pika-fixture-checks.env")
+        workspace.succeed("ip address add ${webAddress}/32 dev lo")
+        workspace.wait_for_unit("dnsmasq.service")
         workspace.succeed("systemctl start pika-fixture-project-pi.service")
         workspace.wait_until_succeeds(shlex.join(curl + [fixture + "/health"]))
+        for host in ("allowed", "narrowed"):
+            assert workspace.succeed(shlex.join(curl + [
+                "--noproxy", "*", "--cacert", "/etc/pika-fixture-web-ca.pem", f"https://{host}.pika.test:18443/health",
+            ])).strip() == "fixture HTTPS ready"
         workspace.succeed(f"systemctl start {unit}")
         workspace.wait_until_succeeds(shlex.join(curl + [api + "/internal/project-executor/identity"]))
         instance = get(api + "/internal/project-executor/identity")["instanceId"]
@@ -218,7 +277,7 @@
         post(task_path + "/answer", decision)
         post(task_path + "/answer", decision)
 
-    with subtest("Enforce the committed implementation limits on the worker and its Bash child"):
+    with subtest("Enforce the same web policy on the real Pi worker and its Bash child"):
         attempt = f"/var/lib/pika-pi-project/task-{request_id}-implementation/implementation"
         ready = attempt + "/.fixture-attempt-ready"
         release = attempt + "/.fixture-attempt-release"
@@ -273,7 +332,7 @@
                    for review in result["implementationReviews"]), result
         tool_spans = collections.Counter(span["name"] for attempt in result["implementationSpans"]
                                          for span in attempt["toolSpans"] if span["state"] == "succeeded")
-        assert tool_spans == {"read": 5, "edit": 1, "command": 3}, result["implementationSpans"]
+        assert tool_spans == {"read": 5, "edit": 1, "command": 3, "webfetch": 1}, result["implementationSpans"]
         assert "pika-fixture-host-canary" not in json.dumps(result)
         assert memory_marker not in json.dumps(result) and skill_marker not in json.dumps(result)
         workspace.fail("test -e " + shlex.quote(attempt_group))
@@ -320,11 +379,12 @@
         assert {phase: [row["step"] for row in rows] for phase, rows in phases.items()} == {
             "operator-ask": ["read", "read", "read", "complete_project_turn", "end"],
             "operator-resume": ["read", "complete_project_turn", "end"],
-            "implementation": ["read", "edit", "bash", "complete_project_turn", "end"],
+            "implementation": ["read", "edit", "webfetch", "webfetch", "bash", "complete_project_turn", "end"],
             "review-correctness": ["bash", "complete_project_turn", "end"],
             "review-tests": ["bash", "complete_project_turn", "end"],
             "operator-next-issue": ["read", "complete_project_turn", "end"],
         }, audit
+        assert audit["webRequests"] == [["allowed.pika.test:18443", "/tool"], ["allowed.pika.test:18443", "/bash"]], audit
         original_read_id = phases["operator-ask"][0]["callId"]
         for phase in ("operator-resume", "operator-next-issue"):
             assert {row["restoredReadId"] for row in phases[phase]} == {original_read_id}, audit
@@ -364,6 +424,16 @@
         git("add", profile_path)
         git("commit", "-qm", "Fixture exceeds the trusted CPU limit")
         verify_invalid_profile("5", "Exercise a CPU limit above the trusted ceiling.")
+
+    with subtest("Reject a committed policy that widens the trusted web origins before calling the model"):
+        git("switch", "-c", "widen-web-origins", result["commitSha"])
+        write_project_file(profile_path, role_policy.replace(
+            'webOrigins = ["https://allowed.pika.test:18443"]',
+            'webOrigins = ["https://allowed.pika.test:18443", "https://outside.pika.test:18443"]',
+        ))
+        git("add", profile_path)
+        git("commit", "-qm", "Fixture adds an origin outside the trusted ceiling")
+        verify_invalid_profile("7", "Exercise a web origin outside the trusted ceiling.")
 
     with subtest("Reject a tracked symlink as a selected skill before calling the model"):
         git("switch", "-c", "symlink-skill", result["commitSha"])

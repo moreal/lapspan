@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmod, mkdtemp, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,9 +28,9 @@ function respond(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-export async function withEgressSocket(fetchWeb, signal, execute) {
+export async function withEgressSocket(fetchWeb, signal, execute, privateDirectory) {
   signal.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "pika-egress-"));
+  const directory = privateDirectory ?? await mkdtemp(join(tmpdir(), "pika-egress-"));
   const lifetime = new AbortController();
   const pending = new Set();
   const sockets = new Set();
@@ -76,8 +76,16 @@ export async function withEgressSocket(fetchWeb, signal, execute) {
   server.on("upgrade", (_request, socket) => socket.destroy());
 
   try {
-    const socket = join(await realpath(directory), "socket");
-    if (Buffer.byteLength(socket) > maxSocketPathBytes) throw new Error("Foreground egress socket path is too long");
+    const canonical = await realpath(directory);
+    if (privateDirectory !== undefined) {
+      const metadata = await lstat(directory);
+      if (canonical !== directory || !metadata.isDirectory() || metadata.uid !== process.geteuid() ||
+          (metadata.mode & 0o077) !== 0) {
+        throw new Error("Expected a private egress socket directory");
+      }
+    }
+    const socket = join(canonical, "socket");
+    if (Buffer.byteLength(socket) > maxSocketPathBytes) throw new Error("Egress socket path is too long");
     signal.throwIfAborted();
     const listening = once(server, "listening");
     server.listen(socket);
@@ -91,6 +99,6 @@ export async function withEgressSocket(fetchWeb, signal, execute) {
     for (const socket of sockets) socket.destroy();
     await closed;
     await Promise.all(pending);
-    await rm(directory, { recursive: true, force: true });
+    if (privateDirectory === undefined) await rm(directory, { recursive: true, force: true });
   }
 }

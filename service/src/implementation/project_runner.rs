@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::env;
+use std::ffi::{CStr, OsStr};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,23 +71,14 @@ impl ProjectRunner {
                 } else {
                     None
                 };
-                let closure = env::var_os("PIKA_PROJECT_PI_RUNTIME_CLOSURE")
-                    .ok_or("Configure PIKA_PROJECT_PI_RUNTIME_CLOSURE with the trusted runtime closure file.")?;
-                let paths = fs::read_to_string(closure)?;
-                let paths: Vec<PathBuf> = paths
-                    .lines()
-                    .filter(|line| !line.is_empty())
-                    .map(PathBuf::from)
-                    .collect();
-                if paths.is_empty() || paths.len() > 500 {
-                    return Err("Invalid project Pi runtime closure.".into());
-                }
+                let paths = closure_paths("PIKA_PROJECT_PI_RUNTIME_CLOSURE")?;
                 Ok(Self::Pi(PiProject {
                     config,
                     runtime,
                     broker,
                     linux_runner,
                     paths,
+                    egress_paths: Vec::new(),
                     revision: revision.to_owned(),
                     profiles: None,
                 }))
@@ -115,6 +108,7 @@ pub(super) struct PiProject {
     broker: PathBuf,
     linux_runner: Option<PathBuf>,
     paths: Vec<PathBuf>,
+    egress_paths: Vec<PathBuf>,
     revision: String,
     profiles: Option<ProjectProfiles>,
 }
@@ -124,6 +118,27 @@ pub(super) struct PiProject {
 struct ProjectReceipt {
     result: Value,
     project_checkpoint: Option<OperatorCheckpoint>,
+}
+
+struct EgressDirectory(PathBuf);
+
+impl EgressDirectory {
+    fn new() -> Outcome<Self> {
+        let mut template = *b"/tmp/pika-project-egress-XXXXXX\0";
+        if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let path = CStr::from_bytes_until_nul(&template)?;
+        let mut directory = Self(PathBuf::from(OsStr::from_bytes(path.to_bytes())));
+        directory.0 = directory.0.canonicalize()?;
+        Ok(directory)
+    }
+}
+
+impl Drop for EgressDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 impl PiProject {
@@ -136,6 +151,7 @@ impl PiProject {
             super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
         let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout)?;
         let mut policy = Vec::new();
+        let mut shell_egress = false;
         for name in ["operator", "implementation", "reviewer"] {
             let role = profiles.role(name)?;
             if role.resources.is_some()
@@ -146,9 +162,24 @@ impl PiProject {
             {
                 return Err("Project Pi resource limits require a delegated Linux cgroup.".into());
             }
-            policy.push(json!({"role":name,"agent":role.agent,"write":role.write,
-                "timeoutMs":role.timeout.as_millis(),"resources":role.resources}));
+            let mut entry = json!({"role":name,"agent":role.agent,"write":role.write,
+                "timeoutMs":role.timeout.as_millis(),"resources":role.resources});
+            if !role.web_origins.is_empty() {
+                shell_egress |= entry["agent"]["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|tool| tool == "bash"));
+                entry["webOrigins"] = json!(role.web_origins);
+            }
+            policy.push(entry);
         }
+        self.egress_paths = if shell_egress {
+            closure_paths("PIKA_PROJECT_PI_EGRESS_CLOSURE")?
+                .into_iter()
+                .filter(|path| !self.paths.contains(path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let fingerprint = super::digest(
             &json!({"version":1,"platform":env::consts::OS,"roles":policy}).to_string(),
         );
@@ -224,14 +255,32 @@ impl PiProject {
         } else {
             Cow::Borrowed(prompt)
         };
+        let egress = (!profile.web_origins.is_empty())
+            .then(EgressDirectory::new)
+            .transpose()?;
+        let socket = egress.as_ref().map(|directory| directory.0.join("socket"));
+        let paths = if egress.is_some() && shell {
+            Cow::Owned(
+                self.paths
+                    .iter()
+                    .chain(&self.egress_paths)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            Cow::Borrowed(&self.paths)
+        };
         let argv = project_sandbox::argv(
-            &workspace,
-            &scratch,
-            &self.runtime,
-            &self.paths,
+            project_sandbox::Sandbox {
+                workspace: &workspace,
+                scratch: &scratch,
+                executable: &self.runtime,
+                runtime_paths: &paths,
+                write: profile.write,
+                limited: profile.resources.is_some(),
+                egress: socket.as_deref(),
+            },
             self.linux_runner.as_deref(),
-            profile.write,
-            profile.resources.is_some(),
         )?;
         let schema: Value = serde_json::from_slice(&fs::read(
             schema.ok_or("Missing project Pi result schema")?,
@@ -256,6 +305,14 @@ impl PiProject {
         }
         if let Some(resources) = &profile.resources {
             request["resources"] = resources.clone();
+        }
+        if let Some(directory) = &egress {
+            request["request"]["webOrigins"] = json!(profile.web_origins);
+            request["egress"] = json!({
+                "directory": directory.0,
+                "origins": profile.web_origins,
+                "timeoutMs": timeout.as_millis().min(30_000),
+            });
         }
         let mut input = serde_json::to_vec(&request)?;
         input.push(b'\n');
@@ -325,6 +382,21 @@ impl PiProject {
             .collect();
         Ok((output["result"].to_string(), messages))
     }
+}
+
+fn closure_paths(variable: &str) -> Outcome<Vec<PathBuf>> {
+    let closure = env::var_os(variable)
+        .ok_or_else(|| format!("Configure {variable} with the trusted runtime closure file."))?;
+    let contents = fs::read_to_string(closure)?;
+    let paths: Vec<_> = contents
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if paths.is_empty() || paths.len() > 500 {
+        return Err("Invalid project Pi runtime closure.".into());
+    }
+    Ok(paths)
 }
 
 fn executable(variable: &str) -> Outcome<PathBuf> {

@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { withEgressSocket } from "../cli/foreground-egress.mjs";
+import { createWebFetch } from "../cli/foreground-webfetch.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 import { readFrames, exchangeModelFrames } from "./model-pipe.mjs";
 
@@ -50,7 +52,11 @@ async function main() {
       typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
     throw new Error("Invalid project model route");
   }
-  const { resources } = input;
+  const { egress, resources } = input;
+  if (egress !== undefined && (!egress || typeof egress.directory !== "string" ||
+      !Array.isArray(egress.origins) || egress.origins.length === 0)) {
+    throw new Error("Invalid project egress policy");
+  }
   if (resources !== undefined && (!resources || typeof resources !== "object" || Array.isArray(resources) ||
       Object.keys(resources).some((name) => !["cpuPercent", "memoryBytes", "maxProcesses"].includes(name)))) {
     throw new Error("Invalid project resource limits");
@@ -60,9 +66,14 @@ async function main() {
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   try {
-    const run = (command) => execute(command, input, stopped);
-    const cgroup = resources === undefined ? undefined : await createCgroups(resources);
-    const receipt = cgroup ? await cgroup.run(argv, run, stopped.signal) : await run(argv);
+    const run = async () => {
+      const cgroup = resources === undefined ? undefined : await createCgroups(resources);
+      const launch = (command) => execute(command, input, stopped);
+      return cgroup ? await cgroup.run(argv, launch, stopped.signal) : await launch(argv);
+    };
+    const receipt = egress === undefined
+      ? await run()
+      : await withEgressSocket(createWebFetch(egress), stopped.signal, run, egress.directory);
     stopped.signal.throwIfAborted();
     process.stdout.write(JSON.stringify(receipt) + "\n");
   } finally {

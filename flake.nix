@@ -271,10 +271,12 @@
             meta.mainProgram = "pika-pi-central";
           };
           projectPi = pkgs.runCommand "pika-pi-project-runtime" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/pi-runtime" "$out/lib/pika-pi/sandbox"
+            mkdir -p "$out/bin" "$out/lib/pika-pi/pi-runtime" "$out/lib/pika-pi/sandbox" "$out/lib/pika-pi/cli"
             cp ${./pi-runtime/project-broker.mjs} "$out/lib/pika-pi/pi-runtime/project-broker.mjs"
             cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
             cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
+            cp ${./cli/foreground-egress.mjs} "$out/lib/pika-pi/cli/foreground-egress.mjs"
+            cp ${./cli/foreground-webfetch.mjs} "$out/lib/pika-pi/cli/foreground-webfetch.mjs"
             makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-project-turn" \
               --add-flags "--experimental-import-meta-resolve ${cliRuntime}/project-entry.mjs" \
               --set PIKA_PROJECT_BASH ${pkgs.bash}/bin/bash
@@ -282,9 +284,11 @@
               --add-flags "$out/lib/pika-pi/pi-runtime/project-broker.mjs"
           '';
           projectPiClosure = pkgs.closureInfo { rootPaths = [ projectPi pkgs.bash pkgs.git pkgs.coreutils ]; };
+          projectPiEgressClosure = pkgs.closureInfo { rootPaths = [ pkgs.curl ]; };
           projectService = pkgs.rustPlatform.buildRustPackage {
             pname = "pika-pi-service";
             version = "0.1.0";
+            passthru.projectPi = projectPi;
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
@@ -305,7 +309,7 @@
                 --set-default PIKA_PROJECT_PI_RUNTIME ${projectPi}/bin/pika-pi-project-turn \
                 --set-default PIKA_PROJECT_PI_BROKER ${projectPi}/bin/pika-pi-project-broker \
                 --set-default PIKA_PROJECT_PI_RUNTIME_CLOSURE ${projectPiClosure}/store-paths \
-                ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap --set-default PIKA_CGROUP_JOIN ${(linuxSandboxEnv pkgs).PIKA_CGROUP_JOIN}"} \
+                ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_PROJECT_PI_EGRESS_CLOSURE ${projectPiEgressClosure}/store-paths --set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap --set-default PIKA_CGROUP_JOIN ${(linuxSandboxEnv pkgs).PIKA_CGROUP_JOIN}"} \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.sqlite ]}
             '' + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
               install -Dm644 ${./nix/examples/macos/pika-pi-project-service.plist} \
