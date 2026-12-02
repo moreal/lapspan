@@ -20,7 +20,8 @@ def end(span):
 
 
 def assert_live_trace(
-    trace_payloads, trace_id, parent_span_id, task_id, call_count, denied_values, parallel_review=False
+    trace_payloads, trace_id, parent_span_id, task_id, call_count, denied_values, parallel_review=False,
+    review_recovery=None,
 ):
     payload = json.dumps(trace_payloads, ensure_ascii=False)
     for index, value in enumerate(denied_values):
@@ -76,21 +77,24 @@ def assert_live_trace(
         "operator": 2,
         "implementation": 1,
         "correctness": 1,
-        "tests": 1,
+        "tests": 2 if review_recovery else 1,
     }, roles
     review_attempts = [
         span for span in attempts.values()
         if attribute(span, "pika.agent.role") in {"correctness", "tests"}
+        and attribute(span, "pika.attempt.kind") != "retry"
     ]
     assert (max(map(start, review_attempts)) < min(map(end, review_attempts))) == parallel_review, (
         review_attempts
     )
     sessions = set()
     local_requests = set()
+    interrupted_session = review_recovery["interrupted"] if review_recovery else None
     for attempt in attempts.values():
         assert attempt["parentSpanId"] == root["spanId"], attempt
-        assert attribute(attempt, "pika.outcome") == "succeeded", attempt
         session = attribute(attempt, "pika.session.id")
+        outcome = "interrupted" if session == interrupted_session else "succeeded"
+        assert attribute(attempt, "pika.outcome") == outcome, attempt
         role = attribute(attempt, "pika.agent.role")
         match = re.fullmatch(
             rf"task-(central-[0-9a-f]{{32}})-{role}-[0-9a-f]{{32}}", session or ""
@@ -100,6 +104,17 @@ def assert_live_trace(
         sessions.add(session)
         local_requests.add(match[1])
     assert len(local_requests) == 1, local_requests
+
+    if review_recovery:
+        by_session = {attribute(span, "pika.session.id"): span for span in attempts.values()}
+        approved, interrupted, retried = (by_session[review_recovery[key]] for key in ("approved", "interrupted", "retry"))
+        assert attribute(approved, "pika.agent.role") == "correctness", approved
+        assert attribute(interrupted, "pika.agent.role") == attribute(retried, "pika.agent.role") == "tests"
+        assert attribute(interrupted, "pika.attempt.kind") == "initial", interrupted
+        assert attribute(retried, "pika.attempt.kind") == "retry", retried
+        assert interrupted.get("links", []) == [], interrupted
+        assert retried["links"] == [{"traceId": trace_id, "spanId": interrupted["spanId"], "flags": 1}], retried
+        assert end(approved) <= end(interrupted) <= start(retried), (approved, interrupted, retried)
 
     children = defaultdict(list)
     for name in (
@@ -123,8 +138,9 @@ def assert_live_trace(
 
     for attempt_id, attempt in attempts.items():
         role = attribute(attempt, "pika.agent.role")
-        expected = Counter({"pika.sandbox.prepare": 1})
-        if role in {"correctness", "tests"}:
+        session = attribute(attempt, "pika.session.id")
+        expected = Counter() if session == interrupted_session else Counter({"pika.sandbox.prepare": 1})
+        if role in {"correctness", "tests"} and session != interrupted_session:
             expected["pika.input.transfer"] = 1
         preparation = [
             span
@@ -138,6 +154,10 @@ def assert_live_trace(
         assert any(span["name"] == "gen_ai.chat" for span in children[attempt_id]), (
             attempt
         )
+        if review_recovery and role in {"correctness", "tests"}:
+            assert sum(span["name"] == "gen_ai.chat" for span in children[attempt_id]) == (
+                1 if session == interrupted_session else 3
+            ), children[attempt_id]
 
     tools = Counter(
         (
@@ -169,7 +189,7 @@ def assert_live_trace(
         if attribute(span, "pika.agent.role") in {"correctness", "tests"}
         and attribute(span, "pika.tool.name") == "command"
     ]
-    assert (max(map(start, reviewer_commands)) < min(map(end, reviewer_commands))) == parallel_review, (
+    assert (max(map(start, reviewer_commands)) < min(map(end, reviewer_commands))) == (parallel_review and not review_recovery), (
         reviewer_commands
     )
 

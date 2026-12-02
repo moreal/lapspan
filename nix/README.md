@@ -444,6 +444,15 @@ inspect separate read-only copies of the same candidate at the same time.
 nix build .#checks.aarch64-linux.project-pi-parallel-vm
 ```
 
+The restart variant kills the service after one reviewer has approved the
+candidate. It checks that only the unfinished reviewer is retried, that
+the approval and candidate stay bound to their original session and patch,
+and that OTLP links the replacement attempt to the interrupted one.
+
+```sh
+nix build .#checks.aarch64-linux.project-pi-parallel-restart-vm
+```
+
 ## Foreground cgroup limits
 
 Linux `pika-pi` can apply CPU, memory, and task limits to individual tool

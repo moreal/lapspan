@@ -1,10 +1,12 @@
-{ pika, parallelReview ? false }:
+{ pika, parallelReview ? false, restartDuringReview ? false }:
 let
   webAddress = "11.0.0.251";
   reviewWorkflow = "fixture-parallel-review";
 in
+assert !restartDuringReview || parallelReview;
 {
-  name = if parallelReview then "pika-pi-project-pi-swarm-vm" else "pika-pi-project-pi-vm";
+  name = if restartDuringReview then "pika-pi-project-pi-swarm-restart-vm"
+    else if parallelReview then "pika-pi-project-pi-swarm-vm" else "pika-pi-project-pi-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
@@ -158,6 +160,8 @@ in
     executor_unit = "pika-pi-project-executor.service"
     fixture = "http://127.0.0.1:18787"
     parallel_review = ${if parallelReview then "True" else "False"}
+    restart_during_review = ${if restartDuringReview then "True" else "False"}
+    review_recovery = None
     review_workflow = "${reviewWorkflow}"
     review_slots = [{"id": "behavior", "role": "correctness"}, {"id": "coverage", "role": "tests"}]
     review_plan = {"name": review_workflow, "concurrency": 2, "slots": review_slots} if parallel_review else None
@@ -256,6 +260,10 @@ in
         if trace:
             headers.append(("traceparent", trace))
         return request(central_api, path, method, body, headers)
+
+    def attempts_for_slot(event_page, slot):
+        return [event["attempt"] for event in event_page["events"]
+                if event.get("kind") == "implementation_attempt" and event["attempt"]["slotId"] == slot]
 
     def wait_for_central():
         workspace.wait_for_unit(central_unit)
@@ -479,7 +487,63 @@ in
                 workspace.fail("test -e " + shlex.quote(copy + "/.fixture-review-write"))
             assert len(separate_files) == 2, separate_files
             time.sleep(0.3)
-            workspace.succeed(shlex.join(["touch", *(path + "/.fixture-review-release" for path in scratch_paths)]))
+            release_paths = [path + "/.fixture-review-release" for path in scratch_paths]
+            workspace.succeed(shlex.join(["touch", *(release_paths[:1] if restart_during_review else release_paths)]))
+
+    if restart_during_review:
+        with subtest("Recover the saved approval and retry only the interrupted reviewer after a crash"):
+            def approval_visible(_last):
+                local, remote = get(api + task_path), central(central_path)
+                for task in (local, remote):
+                    assert task["state"] == "running", task
+                reviews = local["implementationReviews"]
+                return len(reviews) == 1 and reviews == remote["implementationReviews"]
+
+            retry(approval_visible, timeout_seconds=90)
+            partial = get(api + task_path)
+            [saved_review] = partial["implementationReviews"]
+            assert saved_review["slot"] == slots[0] and saved_review["approved"], partial
+            assert saved_review["patchSha256"] == candidate["patchSha256"], partial
+            [saved_session] = [session for session in partial["implementationSessions"]
+                               if session["sessionId"] == saved_review["sessionId"]]
+            [old_coverage] = attempts_for_slot(central(central_path + "/events"), slots[1])
+            assert old_coverage["state"] == "running" and old_coverage["retryOf"] is None, old_coverage
+            workspace.succeed("test -f " + shlex.quote(ready_paths[1]))
+            assert git("rev-parse", "HEAD") == baseline and git("status", "--porcelain") == ""
+
+            pid = int(workspace.succeed(f"systemctl show --value -p MainPID {unit}"))
+            assert pid > 0
+            workspace.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {unit}")
+            workspace.wait_until_succeeds(
+                f"pid=$(systemctl show --value -p MainPID {unit}); test \"$pid\" -gt 0 && test \"$pid\" -ne {pid} && "
+                + shlex.join(curl + [api + "/internal/project-executor/identity"])
+            )
+            assert get(api + "/internal/project-executor/identity")["instanceId"] == instance
+
+            def retry_visible(_last):
+                local = get(api + task_path)
+                assert local["state"] == "running", local
+                assert local["implementationReviews"] == [saved_review], local
+                assert local["patchSha256"] == candidate["patchSha256"], local
+                records = attempts_for_slot(central(central_path + "/events"), slots[1])
+                return len(records) == 3 and workspace.execute("test -f " + shlex.quote(ready_paths[1]))[0] == 0
+
+            retry(retry_visible, timeout_seconds=210)
+            local_records = attempts_for_slot(get(api + task_path + "/events"), slots[1])
+            assert local_records == attempts_for_slot(central(central_path + "/events"), slots[1]), local_records
+            initial, interrupted, retried = local_records
+            assert initial == old_coverage, local_records
+            assert interrupted["sessionId"] == initial["sessionId"] and interrupted["state"] == "interrupted", local_records
+            assert retried["state"] == "running" and retried["retryOf"] == interrupted["sessionId"], retried
+            assert retried["sessionId"] != interrupted["sessionId"], retried
+            assert retried["startedAtMs"] >= interrupted["finishedAtMs"], local_records
+            behavior_records = attempts_for_slot(get(api + task_path + "/events"), slots[0])
+            assert [(row["sessionId"], row["state"]) for row in behavior_records] == [
+                (saved_review["sessionId"], "running"), (saved_review["sessionId"], "succeeded"),
+            ], behavior_records
+            review_recovery = {"approved": saved_review["sessionId"], "interrupted": interrupted["sessionId"],
+                               "retry": retried["sessionId"]}
+            workspace.succeed(shlex.join(["touch", release_paths[1]]))
 
     with subtest("Apply the reviewed and verified Pi patch as one trusted service commit"):
         result = task_terminal(task_path, "succeeded", "failed", "cancelled")
@@ -508,6 +572,10 @@ in
                         if session.get("workflow") == review_workflow}
             assert sessions == {(review["slot"], review["sessionId"]) for review in reviews}, sessions
             assert len({session_id for _, session_id in sessions}) == 2, sessions
+            if review_recovery:
+                assert reviews[0] == saved_review and saved_session in result["implementationSessions"], result
+                assert reviews[1]["sessionId"] == review_recovery["retry"], reviews
+                assert result["resultTree"] == candidate["resultTree"] and result["patchSha256"] == candidate["patchSha256"], result
         tool_spans = collections.Counter(span["name"] for attempt in result["implementationSpans"]
                                          for span in attempt["toolSpans"] if span["state"] == "succeeded")
         assert tool_spans == {"read": 5, "edit": 1, "command": 3, "webfetch": 1}, result["implementationSpans"]
@@ -534,6 +602,12 @@ in
         assert completed["patchSha256"] == result["patchSha256"] and completed["issueId"] == issue, completed
         assert completed.get("implementationReviewPlan") == review_plan, completed
         assert completed["implementationReviews"] == result["implementationReviews"], completed
+        if review_recovery:
+            finished_attempts = attempts_for_slot(central(central_path + "/events"), slots[1])
+            assert finished_attempts == local_records + [{
+                **retried, "state": "succeeded", "finishedAtMs": finished_attempts[-1]["finishedAtMs"],
+            }], finished_attempts
+            assert finished_attempts[-1]["finishedAtMs"] >= retried["startedAtMs"], finished_attempts
         artifact_path = "/verification-artifacts/" + check["artifact"]["sha256"]
         assert central(central_path + artifact_path) == artifact
 
@@ -585,7 +659,7 @@ in
             "operator-resume": ["read", "complete_project_turn", "end"],
             "implementation": ["read", "edit", "webfetch", "webfetch", "bash", "complete_project_turn", "end"],
             "review-correctness": ["bash", "complete_project_turn", "end"],
-            "review-tests": ["bash", "complete_project_turn", "end"],
+            "review-tests": ["bash"] * (2 if review_recovery else 1) + ["complete_project_turn", "end"],
             "operator-next-issue": ["read", "complete_project_turn", "end"],
         }, audit
         assert audit["webRequests"] == [["allowed.pika.test:18443", "/tool"], ["allowed.pika.test:18443", "/bash"]], audit
@@ -618,7 +692,7 @@ in
                 span["name"] for payload in payloads for resource in payload["resourceSpans"]
                 for scope in resource["scopeSpans"] for span in scope["spans"] if span["traceId"] == trace_id
             )
-            return names["pika.implementation"] and names["pika.agent"] >= 5 and names["gen_ai.chat"] >= calls
+            return names["pika.implementation"] and names["pika.agent"] >= (6 if review_recovery else 5) and names["gen_ai.chat"] >= calls
 
         retry(trace_exported, timeout_seconds=60)
         denied_values = (
@@ -627,7 +701,7 @@ in
             "fixture-project-pi-token", admin_token, operator_token,
         )
         assert_live_trace(get(fixture + "/fixture/telemetry")["traces"], trace_id, parent_span_id,
-                          accepted["id"], calls, denied_values, parallel_review)
+                          accepted["id"], calls, denied_values, parallel_review, review_recovery)
 
     def verify_invalid_profile(digit, label, sandbox=None):
         invalid_request_id = "central-" + digit * 32

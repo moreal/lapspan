@@ -117,6 +117,11 @@
             pika = self;
             parallelReview = true;
           });
+          project-pi-parallel-restart-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix {
+            pika = self;
+            parallelReview = true;
+            restartDuringReview = true;
+          });
         });
 
       devShells = forSystems (system:
