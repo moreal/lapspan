@@ -39,7 +39,9 @@ test("a requested resource policy fails before conversation when its backend is 
   await assert.rejects(run(), /cgroup|PIKA_CGROUP_ROOT|foreground Lima/i);
   const [id] = await readdir(sessions);
   assert.ok(id);
-  assert.deepEqual(await readdir(join(sessions, id)), ["profile.json"]);
+  const saved = await readdir(join(sessions, id));
+  assert.ok(saved.includes("profile.json"));
+  assert.ok(saved.every((entry) => !entry.endsWith(".jsonl")));
 });
 
 test("a Lima cgroup applies a resource policy to the real macOS CLI read tool", {

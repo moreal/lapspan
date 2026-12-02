@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { mkdir, readFile, readdir, rename, rmdir, writeFile } from "node:fs/promises";
+import { closeSync, createReadStream, lstatSync, openSync } from "node:fs";
+import { mkdir, readFile, readdir, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -34,6 +34,8 @@ type Turn = {
 };
 
 const sessionIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const sessionLockFile = "session-lock.sqlite";
+const sqliteBusy = 5;
 
 export function validateSessionId(id: string) {
   if (!sessionIdPattern.test(id)) {
@@ -79,17 +81,39 @@ function parseProfile(value: unknown): SavedProfile {
 }
 
 async function withSessionLock<T>(directory: string, action: () => Promise<T>): Promise<T> {
-  const lock = join(directory, "active");
+  const { DatabaseSync } = await import("node:sqlite");
+  const lockPath = join(directory, sessionLockFile);
   try {
-    await mkdir(lock, { mode: 0o700 });
+    closeSync(openSync(lockPath, "wx", 0o600));
   } catch (error) {
-    if (isRecord(error) && error.code === "EEXIST") throw new Error("This Pi session is already open", { cause: error });
-    throw error;
+    if (!isRecord(error) || error.code !== "EEXIST") throw error;
   }
+  const lock = lstatSync(lockPath);
+  if (!lock.isFile() || (lock.mode & 0o077) !== 0) throw new Error("Invalid private Pi session lock file");
+  const database = new DatabaseSync(lockPath, { timeout: 0 });
   try {
-    return await action();
+    try {
+      database.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (isRecord(error) && error.errcode === sqliteBusy) throw new Error("This Pi session is already open", { cause: error });
+      throw error;
+    }
+    const active = join(directory, "active");
+    try {
+      await symlink(sessionLockFile, active);
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "EEXIST") throw error;
+      if (await readlink(active).catch(() => undefined) !== sessionLockFile) {
+        throw new Error("This Pi session is already open", { cause: error });
+      }
+    }
+    try {
+      return await action();
+    } finally {
+      await unlink(active);
+    }
   } finally {
-    await rmdir(lock);
+    database.close();
   }
 }
 
