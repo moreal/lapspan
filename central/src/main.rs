@@ -70,6 +70,16 @@ async fn main() -> Result<(), Failure> {
             service = service.with_workspace_ui(&web, operator.trim())?;
         }
     }
+    if let Some(path) = credential_path("oidc-config", "PIKA_OIDC_CONFIG_FILE")
+        && (env::var_os("PIKA_OIDC_CONFIG_FILE").is_some() || path.try_exists()?)
+    {
+        let settings = fs::read_to_string(path)?;
+        let secret = read_credential("oidc-client-secret", "PIKA_OIDC_CLIENT_SECRET_FILE")?;
+        let web = PathBuf::from(
+            env::var_os("PIKA_CENTRAL_WEB_ROOT").ok_or("workspace asset directory is required")?,
+        );
+        service = service.with_workspace_oidc(&web, &settings, &secret)?;
+    }
     if let Some(path) = credential_path(
         "implementation-executors",
         "PIKA_IMPLEMENTATION_EXECUTORS_FILE",

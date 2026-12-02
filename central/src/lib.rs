@@ -8,6 +8,7 @@ mod reviews;
 mod runtime_checkpoints;
 mod telemetry;
 mod workspace;
+mod workspace_auth;
 mod workspace_ui;
 
 use std::{
@@ -17,8 +18,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -83,7 +85,20 @@ impl Central<PgQueue> {
         if self.privileged(&operator) {
             return Err("operator token must differ from other privileged tokens".into());
         }
-        self.workspace_ui = Some(workspace_ui::WorkspaceUi::open(path, operator)?);
+        let oidc = self.workspace_ui.as_ref().and_then(|ui| ui.oidc.clone());
+        self.workspace_ui = Some(workspace_ui::WorkspaceUi::open(path, Some(operator), oidc)?);
+        Ok(self)
+    }
+
+    pub fn with_workspace_oidc(
+        mut self,
+        path: &std::path::Path,
+        settings: &str,
+        secret: &str,
+    ) -> Result<Self, StartupError> {
+        let oidc = workspace_auth::WorkspaceAuth::configure(settings, secret)?;
+        let operator = self.workspace_ui.as_ref().and_then(|ui| ui.operator);
+        self.workspace_ui = Some(workspace_ui::WorkspaceUi::open(path, operator, Some(oidc))?);
         Ok(self)
     }
 
@@ -227,6 +242,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .merge(runtime_checkpoints::routes::<Q>())
             .merge(reviews::sessions::routes::<Q>())
             .merge(reviews::transcript::routes::<Q>())
+            .layer(middleware::from_fn_with_state(
+                self.clone(),
+                workspace_origin::<Q>,
+            ))
             .with_state(self.clone())
     }
 
@@ -271,6 +290,15 @@ impl<Q> Central<Q> {
     }
 
     fn workspace_access(&self, headers: &HeaderMap) -> Result<WorkspaceAccess, ApiError> {
+        if !headers.contains_key(AUTHORIZATION) {
+            return self
+                .workspace_ui
+                .as_ref()
+                .and_then(|ui| ui.oidc.as_ref())
+                .filter(|oidc| oidc.accepts(headers))
+                .map(|_| WorkspaceAccess::Operator)
+                .ok_or(ApiError::Unauthorized);
+        }
         let token = bearer(headers)?;
         if bool::from(token.ct_eq(&self.admin)) {
             Ok(WorkspaceAccess::Administrator)
@@ -302,6 +330,28 @@ impl<Q> Central<Q> {
             Ok(token)
         }
     }
+}
+
+async fn workspace_origin<Q>(
+    State(central): State<Central<Q>>,
+    request: Request,
+    next: Next,
+) -> Reply
+where
+    Q: Send + Sync,
+{
+    if !request.method().is_safe()
+        && !request.headers().contains_key(AUTHORIZATION)
+        && let Some(oidc) = central
+            .workspace_ui
+            .as_ref()
+            .and_then(|ui| ui.oidc.as_ref())
+        && oidc.accepts(request.headers())
+        && !oidc.same_origin(request.headers())
+    {
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(next.run(request).await)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -757,6 +807,7 @@ fn check_lease(device: &str, key: &LeaseKey) -> Result<(), ApiError> {
 #[derive(Debug)]
 enum ApiError {
     Invalid(&'static str),
+    OidcUnavailable,
     ImplementationExecutorUnavailable,
     Unauthorized,
     ReviewSwarmForbidden,
@@ -787,6 +838,10 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+            Self::OidcUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "operator sign-in unavailable",
+            ),
             Self::ImplementationExecutorUnavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no implementation executor is configured for this project",

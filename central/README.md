@@ -13,11 +13,37 @@ The Nix package includes the web build. When running a Cargo build locally,
 build the frontend with `yarn --cwd web build` and set `PIKA_CENTRAL_WEB_ROOT`
 to the absolute path of `web/dist`.
 
-The operator token permits project and issue operations, discussion, and
+The operator role permits project and issue operations, discussion, and
 issue-linked reviews. Device administration and direct job operations require
-their existing credentials. The browser keeps the operator token in memory
-until sign-out or reload. When the operator credential is absent, Central
-continues to serve its API and the workspace page is disabled.
+their existing credentials. In token mode, the browser keeps the operator token
+in memory until sign-out or reload. Configure either an operator token or OpenID
+Connect to enable the workspace.
+
+### Authentik sign-in
+
+Create a confidential OpenID Connect application and register the exact
+redirect URI `https://pika.example.org/v1/operator/oidc/callback`. Assign
+the `openid` and `profile` scope mappings and restrict the application to
+the group you choose for Pika Pi operators. Central independently checks
+the `groups` claim returned by the provider's UserInfo endpoint.
+
+Set `PIKA_OIDC_CONFIG_FILE` to a JSON file with these fields:
+
+```json
+{
+  "issuer": "https://auth.example.org/application/o/pika-pi/",
+  "origin": "https://pika.example.org",
+  "clientId": "pika-pi",
+  "operatorGroup": "Pika Pi Operators"
+}
+```
+
+Set `PIKA_OIDC_CLIENT_SECRET_FILE` to a runtime file with the client secret.
+On NixOS, use `services.pika-pi.central.oidcConfigFile` and
+`oidcClientSecretFile`. Omit `operatorTokenFile` for OIDC-only sign-in.
+Browser sessions expire after eight hours or on Central restart. Central
+checks group membership on each sign-in and clears the local session on
+sign-out.
 
 The browser accepts a Git revision and a UTF-8 patch for review. Use an
 operator credential with Chrome and a temporary Central database to run

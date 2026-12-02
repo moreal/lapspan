@@ -395,12 +395,13 @@ function list<T>(value: unknown, check: (value: unknown) => value is T): T[] {
 
 export type CentralClient = ReturnType<typeof centralClient>;
 
-export function centralClient(token: string) {
+export function centralClient(token?: string) {
   function fetchResponse(path: string, method = "GET", payload?: unknown, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(10_000);
     return fetch(path, {
       method, redirect: "error", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: token === undefined ? { "Content-Type": "application/json" }
+        : { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     });
   }
@@ -443,6 +444,14 @@ export function centralClient(token: string) {
 
   return {
     login: () => request("/v1/operator/session"),
+    signInMethods: async () => {
+      const value = decode(await request("/v1/operator/sign-in"), record);
+      if (typeof value.oidc !== "boolean" || typeof value.token !== "boolean") {
+        throw new Error("Central returned an unexpected sign-in configuration.");
+      }
+      return { oidc: value.oidc, token: value.token };
+    },
+    logout: () => token === undefined ? request("/v1/operator/logout", "POST") : Promise.resolve(),
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),

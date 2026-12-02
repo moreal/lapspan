@@ -5,33 +5,48 @@ use std::{
 
 use axum::{
     Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Redirect},
-    routing::get,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
 };
 use pika_pi_queue::Queue;
+use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
-use crate::{ApiError, Central, Reply, WorkspaceAccess};
+use crate::{
+    ApiError, Central, Reply, WorkspaceAccess,
+    workspace_auth::{PENDING_COOKIE, WorkspaceAuth, expired_cookie},
+};
 
 #[derive(Clone)]
 pub struct WorkspaceUi {
     root: PathBuf,
-    operator: [u8; 32],
+    pub operator: Option<[u8; 32]>,
+    pub oidc: Option<WorkspaceAuth>,
 }
 
 impl WorkspaceUi {
-    pub fn open(root: &FsPath, operator: [u8; 32]) -> Result<Self, crate::StartupError> {
+    pub fn open(
+        root: &FsPath,
+        operator: Option<[u8; 32]>,
+        oidc: Option<WorkspaceAuth>,
+    ) -> Result<Self, crate::StartupError> {
         let root = root.canonicalize()?;
         if !root.join("central.html").is_file() {
             return Err("workspace build is missing central.html".into());
         }
-        Ok(Self { root, operator })
+        Ok(Self {
+            root,
+            operator,
+            oidc,
+        })
     }
 
     pub fn accepts(&self, credential: &[u8; 32]) -> bool {
-        bool::from(credential.ct_eq(&self.operator))
+        self.operator
+            .as_ref()
+            .is_some_and(|operator| bool::from(credential.ct_eq(operator)))
     }
 }
 
@@ -42,6 +57,97 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/workspace/{*path}", get(index::<Q>))
         .route("/assets/{name}", get(asset::<Q>))
         .route("/v1/operator/session", get(session::<Q>))
+        .route("/v1/operator/sign-in", get(sign_in::<Q>))
+        .route("/v1/operator/oidc/start", get(start::<Q>))
+        .route("/v1/operator/oidc/callback", get(callback::<Q>))
+        .route("/v1/operator/logout", post(logout::<Q>))
+}
+
+async fn sign_in<Q>(State(central): State<Central<Q>>) -> Reply {
+    let ui = central.workspace_ui.ok_or(ApiError::NotFound)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(serde_json::json!({
+            "oidc": ui.oidc.is_some(),
+            "token": ui.operator.is_some(),
+        })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct Start {
+    next: Option<String>,
+}
+
+fn redirect(location: &str) -> Response {
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        Redirect::to(location),
+    )
+        .into_response()
+}
+
+async fn start<Q>(State(central): State<Central<Q>>, Query(query): Query<Start>) -> Reply {
+    let oidc = central
+        .workspace_ui
+        .and_then(|ui| ui.oidc)
+        .ok_or(ApiError::NotFound)?;
+    let (url, cookie) = oidc.begin(query.next.as_deref()).await?;
+    let mut response = redirect(url.as_str());
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+async fn callback<Q>(
+    State(central): State<Central<Q>>,
+    headers: HeaderMap,
+    Query(query): Query<Callback>,
+) -> Reply {
+    let oidc = central
+        .workspace_ui
+        .and_then(|ui| ui.oidc)
+        .ok_or(ApiError::NotFound)?;
+    let mut response = match (query.state, query.code) {
+        (Some(state), Some(code)) => match oidc.finish(&headers, &state, code).await {
+            Ok((destination, session)) => {
+                let mut response = redirect(&destination);
+                response.headers_mut().append(header::SET_COOKIE, session);
+                response
+            }
+            Err(_) => redirect("/workspace?sign_in=failed"),
+        },
+        _ => redirect("/workspace?sign_in=failed"),
+    };
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, expired_cookie(PENDING_COOKIE)?);
+    Ok(response)
+}
+
+async fn logout<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
+    let oidc = central
+        .workspace_ui
+        .and_then(|ui| ui.oidc)
+        .ok_or(ApiError::NotFound)?;
+    let cookie = oidc.logout(&headers)?;
+    Ok((
+        StatusCode::NO_CONTENT,
+        [
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (header::SET_COOKIE, cookie),
+        ],
+    )
+        .into_response())
 }
 
 async fn home<Q: Queue + Clone>(State(central): State<Central<Q>>) -> Reply {

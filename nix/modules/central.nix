@@ -34,6 +34,16 @@ in
       default = null;
       description = "Absolute runtime path to the optional issue workspace operator token.";
     };
+    oidcConfigFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      description = "Absolute path to the public workspace OpenID Connect configuration in JSON.";
+    };
+    oidcClientSecretFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      description = "Absolute runtime path to the OpenID Connect client secret.";
+    };
     traceViewerUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.nonEmptyStr;
       default = null;
@@ -76,7 +86,13 @@ in
       message = "services.pika-pi.central.${name} must be an absolute runtime path outside the Nix store.";
     }) ([ "databaseUrlFile" "adminTokenFile" ]
       ++ lib.optional (cfg.operatorTokenFile != null) "operatorTokenFile"
-      ++ lib.optional (cfg.implementationExecutorsFile != null) "implementationExecutorsFile")
+      ++ lib.optional (cfg.implementationExecutorsFile != null) "implementationExecutorsFile"
+      ++ lib.optional (cfg.oidcClientSecretFile != null) "oidcClientSecretFile")
+    ++ [{
+      assertion = (cfg.oidcConfigFile == null) == (cfg.oidcClientSecretFile == null)
+        && (cfg.oidcConfigFile == null || lib.hasPrefix "/" cfg.oidcConfigFile);
+      message = "Set both Central OIDC files using absolute paths.";
+    }]
     ++ lib.optional (cfg.reviewSwarmConfigFile != null) {
       assertion = lib.hasPrefix "/" cfg.reviewSwarmConfigFile;
       message = "services.pika-pi.central.reviewSwarmConfigFile must be an absolute path.";
@@ -110,6 +126,10 @@ in
           "database-url:${cfg.databaseUrlFile}"
           "admin-token:${cfg.adminTokenFile}"
         ] ++ lib.optional (cfg.operatorTokenFile != null) "operator-token:${cfg.operatorTokenFile}"
+          ++ lib.optionals (cfg.oidcConfigFile != null && cfg.oidcClientSecretFile != null) [
+            "oidc-config:${cfg.oidcConfigFile}"
+            "oidc-client-secret:${cfg.oidcClientSecretFile}"
+          ]
           ++ lib.optional (cfg.implementationExecutorsFile != null) "implementation-executors:${cfg.implementationExecutorsFile}"
           ++ lib.optional (cfg.executionResourcePolicyFile != null) "execution-resource-policy:${cfg.executionResourcePolicyFile}"
           ++ lib.optional (cfg.reviewSwarmConfigFile != null) "review-swarm-config:${cfg.reviewSwarmConfigFile}";

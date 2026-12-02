@@ -48,34 +48,57 @@ function WorkspaceApp() {
   const [client, setClient] = createSignal<CentralClient>();
   const [token, setToken] = createSignal("");
   const login = action();
+  const browser = centralClient();
+  const [signIn] = createResource(async () => {
+    const result = await capture(browser.signInMethods);
+    if (result.data?.oidc) {
+      const session = await capture(browser.login);
+      if (!session.error) setClient(() => browser);
+    }
+    return result;
+  });
+  const oidcLogin = `/v1/operator/oidc/start?${new URLSearchParams({ next: window.location.pathname })}`;
+  const oidcFailed = new URLSearchParams(window.location.search).get("sign_in") === "failed";
   return <Show when={client()} fallback={
     <main class="page central-login">
       <header class="page-heading"><h1>Central workspace</h1></header>
       <section class="card" aria-label="Operator sign-in">
-        <form aria-label="Sign in" onSubmit={(event) => {
-          event.preventDefault();
-          void login.run(async () => {
-            const connection = centralClient(token().trim());
-            await connection.login();
-            setToken("");
-            setClient(() => connection);
-          });
-        }}>
-          <TextField class="field" required value={token()} onChange={setToken}>
-            <TextField.Label>Operator token</TextField.Label>
-            <TextField.Input class="input" type="password" autocomplete="off" />
-          </TextField>
-          <Show when={login.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-          <button class="review-action" type="submit" disabled={login.busy()}>Sign in</button>
-        </form>
+        <Show when={signIn()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+        <Show when={signIn()?.data?.oidc}>
+          <Show when={oidcFailed}><p class="error" role="alert">Sign-in failed. Try again or check your operator access.</p></Show>
+          <a class="review-action" href={oidcLogin}>Sign in with Authentik</a>
+        </Show>
+        <Show when={signIn()?.data?.token}>
+          <form aria-label="Sign in" onSubmit={(event) => {
+            event.preventDefault();
+            void login.run(async () => {
+              const connection = centralClient(token().trim());
+              await connection.login();
+              setToken("");
+              setClient(() => connection);
+            });
+          }}>
+            <TextField class="field" required value={token()} onChange={setToken}>
+              <TextField.Label>Operator token</TextField.Label>
+              <TextField.Input class="input" type="password" autocomplete="off" />
+            </TextField>
+            <Show when={login.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+            <button class="review-action" type="submit" disabled={login.busy()}>Sign in</button>
+          </form>
+        </Show>
       </section>
     </main>
   }>{(connection) => <TraceViewerProvider load={connection().traceViewer}>
-    <Workspace client={connection()} onSignOut={() => setClient(undefined)} />
+    <Workspace client={connection()} signOutError={login.error()} onSignOut={() => {
+      void login.run(async () => {
+        await connection().logout();
+        setClient(undefined);
+      });
+    }} />
   </TraceViewerProvider>}</Show>;
 }
 
-function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
+function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
   const [route, setRoute] = createSignal(workspaceRoute(window.location.pathname));
   const [projectPage, setProjectPage] = createSignal("");
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
@@ -124,6 +147,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void }) {
         </div>}</Show>
       </nav>
       <button type="button" onClick={props.onSignOut}>Sign out</button>
+      <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
