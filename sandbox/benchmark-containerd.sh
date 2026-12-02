@@ -225,7 +225,7 @@ def launch(name):
 
 
 def measure(run, count, template):
-    run_id = scope.name.rsplit(".", 1)[-1]
+    run_id = scope.name.rsplit(".", 1)[-1].encode().hex()
     names = [f"{backend}-{run_id}-{run}-{count}-{worker}" for worker in range(count)]
     for name in names:
         configure(name, template)

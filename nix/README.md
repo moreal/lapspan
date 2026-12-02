@@ -246,6 +246,25 @@ twice. The JSON lines include per-round load and runtime configuration, raw
 samples, and summary medians and ranges. A failed workload or cleanup ends the
 comparison without a summary.
 
+On 2026-12-02, the comparison ran on a disposable Debian 13 x86_64 VM with
+6 vCPUs and 8 GiB RAM on Proxmox VE 9.2 with nested AMD KVM. The VM ran
+Linux 6.12.101, gVisor 20261123.2, containerd 2.3.3, Kata 4.4.0 (Go runtime
+and QEMU), and Firecracker 1.18.0 with the upstream 6.18.62 guest kernel.
+Kata and Firecracker each used one vCPU and 512 MiB per sandbox. Each backend
+completed all 30 Node.js, Git, SQLite, and Rust probes and passed cleanup.
+
+| Backend | Single startup, ms | Four concurrent, per sandbox, ms | Four waiting sandboxes, PSS MiB | Cancel and clean up four, ms |
+| --- | ---: | ---: | ---: | ---: |
+| gVisor + containerd | 5,049 (5,041–5,106) | 5,061 (5,047–5,081) | 184.7 (183.0–191.8) | 221 (218–228) |
+| Kata + containerd | 4,177 (4,168–4,220) | 7,508 (7,155–7,615) | 1,762.1 (1,760.3–1,765.1) | 259 (198–338) |
+| Firecracker | 984 (915–990) | 1,032 (949–1,132) | 1,061.2 (1,054.8–1,068.8) | 114 (79–114) |
+
+Values show the median and observed range. Startup ends at the first workload
+marker. PSS includes the private containerd daemon for gVisor and Kata and
+samples the waiting processes after the tool probe. These measurements
+describe this nested-KVM host and the tested runtime configurations.
+[Raw samples and runtime metadata](../sandbox/benchmark-results/2026-12-02-proxmox.jsonl)
+
 ## macOS Device VM
 
 On macOS with Lima 2.3, create a VZ Device using the pinned Debian 13 guest.
