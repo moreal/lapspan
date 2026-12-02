@@ -52,6 +52,10 @@ test("the metered Pi planner sees only its assigned metadata and returns a diges
     assert.deepEqual(prompt.tools.map(({ function: tool }) => tool.name), ["plan_group"]);
     assert.ok(JSON.stringify(prompt.messages).includes(request.prompt));
     assert.ok(JSON.stringify(prompt.messages).includes("Retain the previous fields."));
+    const context = JSON.stringify(prompt.messages);
+    assert.match(context, /Selected skill plan-implementation/);
+    assert.match(context, /Name an observable acceptance check for each project/);
+    assert.doesNotMatch(context, /delegate-review|review-evidence/);
   });
   const result = await runDeviceGroupPlan(artifact, { modelPipe });
   assert.deepEqual(result.plan, plan);

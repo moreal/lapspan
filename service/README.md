@@ -168,6 +168,12 @@ Catalog paths are relative to the TOML file. A project catalog entry can supply
 its own tracked `SKILL.md`. A role can retain trusted skills already assigned to
 it. An explicit `skills = []` clears the selection.
 
+New runs give the operator the bundled `operate-project` skill when the
+role has Read and no explicit skill list. The project or operator can replace
+that default with a skill list. Runs already pinned to a policy resume with
+that policy. Central task group planning uses the bundled `plan-implementation`
+skill with the existing planning tool.
+
 ```toml
 [skills]
 change-review = "skills/change-review/SKILL.md"

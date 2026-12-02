@@ -15,12 +15,14 @@ const SKILL_BYTES: usize = 16 * 1024;
 const ALL_SKILL_BYTES: usize = 64 * 1024;
 const MAX_TOOLCHAINS: usize = 16;
 const ROLES: [&str; 3] = ["operator", "implementation", "reviewer"];
+const OPERATOR_SKILL: &str = include_str!("skills/operate-project/SKILL.md");
 type ReadGit<'a> = dyn Fn(&[&str], usize) -> Outcome<String> + 'a;
 
 pub(super) struct ProjectProfiles(BTreeMap<&'static str, RoleProfile>);
 
 pub(super) struct RoleProfile {
     pub(super) agent: Option<Value>,
+    pub(super) legacy_agent: Option<Value>,
     pub(super) timeout: Duration,
     pub(super) write: bool,
     pub(super) resources: Option<Value>,
@@ -341,7 +343,7 @@ impl ProjectProfiles {
             {
                 return Err("A Pi reviewer must be able to inspect the staged patch".into());
             }
-            let agent = if trusted_role.is_some() || project_role.is_some() {
+            let legacy_agent = if trusted_role.is_some() || project_role.is_some() {
                 let skills = selected_skills(
                     root,
                     revision,
@@ -360,9 +362,23 @@ impl ProjectProfiles {
             } else {
                 None
             };
+            let default_skill = name == "operator"
+                && policy.tools.contains(&Tool::Read)
+                && [trusted_role, project_role]
+                    .into_iter()
+                    .flatten()
+                    .all(|role| role.skills.is_none());
+            let mut agent = legacy_agent.clone();
+            if default_skill {
+                let profile = agent.get_or_insert_with(
+                    || json!({"tools": policy.tools, "instructions": policy.instructions}),
+                );
+                profile["skills"] = json!([{"name": "operate-project", "body": OPERATOR_SKILL}]);
+            }
             profiles.insert(
                 name,
                 RoleProfile {
+                    legacy_agent,
                     agent,
                     timeout: policy.timeout,
                     write: policy.workspace == Workspace::Write,
@@ -717,13 +733,85 @@ mod tests {
     }
 
     #[test]
+    fn operator_uses_the_builtin_skill_only_without_an_explicit_selection() {
+        let repo = Repo::new();
+        let profiles = repo.load(&repo.pin(), false).unwrap();
+        let operator = profiles.role("operator").unwrap();
+        assert!(operator.legacy_agent.is_none());
+        assert_eq!(
+            operator.agent.as_ref().unwrap()["skills"][0]["name"],
+            "operate-project"
+        );
+        assert!(profiles.role("implementation").unwrap().agent.is_none());
+        assert!(profiles.role("reviewer").unwrap().agent.is_none());
+
+        fs::write(
+            repo.trusted(),
+            "[roles.operator]\ninstructions = \"Check the boundary.\"",
+        )
+        .unwrap();
+        let profiles = repo.load(&repo.pin(), true).unwrap();
+        let operator = profiles.role("operator").unwrap();
+        let agent = operator.agent.as_ref().unwrap();
+        assert_eq!(agent["instructions"], json!(["Check the boundary."]));
+        assert_eq!(agent["skills"][0]["name"], "operate-project");
+        assert_eq!(
+            operator.legacy_agent,
+            Some(json!({
+                "tools":["read"],"instructions":["Check the boundary."],"skills":[],
+            }))
+        );
+
+        repo.write(PROJECT_FILE, "[projectService.roles.operator]\nskills = []");
+        let profiles = repo.load(&repo.pin(), true).unwrap();
+        assert_eq!(
+            profiles.role("operator").unwrap().agent.as_ref().unwrap()["skills"],
+            json!([])
+        );
+        repo.write(PROJECT_FILE, "[projectService.roles.operator]\ntools = []");
+        let profiles = repo.load(&repo.pin(), true).unwrap();
+        assert_eq!(
+            profiles.role("operator").unwrap().agent.as_ref().unwrap()["skills"],
+            json!([])
+        );
+
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.operator]\ntools = [\"read\"]",
+        );
+        fs::write(repo.trusted(), "[roles.operator]\nskills = []").unwrap();
+        let profiles = repo.load(&repo.pin(), true).unwrap();
+        let operator = profiles.role("operator").unwrap();
+        assert_eq!(operator.agent, operator.legacy_agent);
+        assert_eq!(operator.agent.as_ref().unwrap()["skills"], json!([]));
+
+        repo.write(".pika-pi/operator/SKILL.md", "Use this pinned skill.");
+        repo.write(
+            PROJECT_FILE,
+            r#"
+            [skills]
+            operate-project = "operator/SKILL.md"
+            [projectService.roles.operator]
+            skills = ["operate-project"]
+        "#,
+        );
+        let profiles = repo.load(&repo.pin(), true).unwrap();
+        let operator = profiles.role("operator").unwrap();
+        assert_eq!(operator.agent, operator.legacy_agent);
+        assert_eq!(
+            operator.agent.as_ref().unwrap()["skills"],
+            json!([{"name":"operate-project","body":"Use this pinned skill."}])
+        );
+    }
+
+    #[test]
     fn project_profiles_use_pinned_skills_and_inherit_or_replace_explicit_selections() {
         let repo = Repo::new();
         let default = repo.load(&repo.pin(), false).unwrap();
         let implementation = default.role("implementation").unwrap();
         assert!(implementation.write && implementation.agent.is_none());
         let operator = default.role("operator").unwrap();
-        assert!(!operator.write && operator.agent.is_none());
+        assert!(!operator.write && operator.legacy_agent.is_none());
 
         fs::create_dir(repo.0.join("proof")).unwrap();
         fs::write(repo.0.join("proof/SKILL.md"), "Trusted steps").unwrap();

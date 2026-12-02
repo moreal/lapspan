@@ -630,14 +630,13 @@ pub fn execute(
     }
     let mut project_runner = ProjectRunner::load(backend, &revision, pi_model.as_deref())?;
     if let ProjectRunner::Pi(pi) = &mut project_runner {
-        let profile_digest = pi.configure(&root, cancellation)?;
-        match run.get("implementationPolicySha256") {
-            None => {
-                run["implementationPolicySha256"] = json!(profile_digest);
-                database.save_run(id, &phase, &run)?;
-            }
-            Some(saved) if saved == &profile_digest => {}
-            Some(_) => return Err("Project Pi role policy changed after this task started.".into()),
+        let saved = run.get("implementationPolicySha256").map(|value| {
+            value.as_str().ok_or("Invalid saved project Pi role policy.")
+        }).transpose()?;
+        let profile_digest = pi.configure(&root, cancellation, saved)?;
+        if saved.is_none() {
+            run["implementationPolicySha256"] = json!(profile_digest);
+            database.save_run(id, &phase, &run)?;
         }
     }
     let work = state.join(format!("{id}-implementation"));

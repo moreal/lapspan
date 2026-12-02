@@ -495,9 +495,10 @@ async function runSessionTurn(
   if (customReviewTools.some((tool) => !reviewTools.includes(tool.name))) {
     throw new Error("Review tools are missing from the role policy");
   }
-  const selected = groupPlan ? [] : options.profile?.skills ?? [{
-    name: skillName,
-    path: join(import.meta.dirname, "skills", skillName, "SKILL.md"),
+  const defaultSkill = groupPlan ? "plan-implementation" : skillName;
+  const selected = (groupPlan ? undefined : options.profile?.skills) ?? [{
+    name: defaultSkill,
+    path: join(import.meta.dirname, "skills", defaultSkill, "SKILL.md"),
   }];
   const sandboxTools = foreground?.policy.tools ?? ["read"];
   const canRead = !groupPlan && (!foreground || sandboxTools.includes("read"));
@@ -505,11 +506,17 @@ async function runSessionTurn(
   const cwd = await mkdtemp(join(scratch, "pika-pi-"));
   try {
     const skillPaths = [];
+    let plannerInstructions: string | undefined;
     for (const { name, path } of selected) {
       options.signal?.throwIfAborted();
       const content = await (foreground ? foreground.tools.readSkill(path) : readFile(path)).catch((error: unknown) => {
         throw new Error(`Cannot read selected skill ${name} at ${path}`, { cause: error });
       });
+      if (groupPlan) {
+        const body = sdk.stripFrontmatter(content.toString("utf8")).trim();
+        if (!body) throw new Error("The selected implementation planning skill has no instructions");
+        plannerInstructions = `Selected skill ${name}\n${body}`;
+      }
       if (foreground) {
         const directory = join(cwd, "skills", String(skillPaths.length), basename(dirname(path)));
         const copy = join(directory, "SKILL.md");
@@ -542,9 +549,9 @@ async function runSessionTurn(
       }),
     };
     if (foreground) await rm(join(cwd, "skills"), { recursive: true, force: true });
-    const skillSummary = !canRead && guestSkills.skills.length
+    const skillSummary = plannerInstructions ?? (!canRead && guestSkills.skills.length
       ? `Selected skill descriptions\n${JSON.stringify(guestSkills.skills.map(({ name, description }) => ({ name, description })))}`
-      : undefined;
+      : undefined);
     const resourceLoader: ResourceLoader = {
       getExtensions: () => ({ extensions: [], errors: [], runtime: sdk.createExtensionRuntime() }),
       getSkills: () => canRead ? guestSkills : { ...guestSkills, skills: [] },

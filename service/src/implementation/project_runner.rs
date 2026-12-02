@@ -82,6 +82,7 @@ impl ProjectRunner {
                     role_paths: BTreeMap::new(),
                     revision: revision.to_owned(),
                     profiles: None,
+                    legacy_policy: false,
                 }))
             }
         }
@@ -112,6 +113,7 @@ pub(super) struct PiProject {
     role_paths: BTreeMap<&'static str, Vec<PathBuf>>,
     revision: String,
     profiles: Option<ProjectProfiles>,
+    legacy_policy: bool,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +149,7 @@ impl PiProject {
         &mut self,
         root: &Path,
         cancellation: &Cancellation,
+        saved: Option<&str>,
     ) -> Outcome<String> {
         let timeout =
             super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
@@ -161,6 +164,7 @@ impl PiProject {
             .collect();
         let bundles = toolchain_paths(selected)?;
         let mut policy = Vec::new();
+        let mut legacy = Vec::new();
         let mut egress_paths = None;
         let mut role_paths = BTreeMap::new();
         for (name, role) in roles {
@@ -199,12 +203,14 @@ impl PiProject {
             let mut included = BTreeSet::new();
             paths.retain(|path| included.insert(path.clone()));
             role_paths.insert(name, paths);
+            let mut legacy_entry = entry.clone();
+            legacy_entry["agent"] = json!(role.legacy_agent);
+            legacy.push(legacy_entry);
             policy.push(entry);
         }
+        let (fingerprint, legacy_policy) = resolve_policy(saved, &policy, &legacy)?;
+        self.legacy_policy = legacy_policy;
         self.role_paths = role_paths;
-        let fingerprint = super::digest(
-            &json!({"version":1,"platform":env::consts::OS,"roles":policy}).to_string(),
-        );
         self.profiles = Some(profiles);
         Ok(fingerprint)
     }
@@ -233,10 +239,15 @@ impl PiProject {
             .as_ref()
             .ok_or("Missing project Pi profiles")?
             .role(role)?;
+        let agent = if self.legacy_policy {
+            &profile.legacy_agent
+        } else {
+            &profile.agent
+        };
         let timeout = profile.timeout;
         let shell = cfg!(target_os = "linux")
             && role != "operator"
-            && profile.agent.as_ref().is_none_or(|agent| {
+            && agent.as_ref().is_none_or(|agent| {
                 agent["tools"]
                     .as_array()
                     .is_some_and(|tools| tools.iter().any(|tool| tool == "bash"))
@@ -323,7 +334,7 @@ impl PiProject {
         if let Some(session) = &attempt.project_session {
             request["projectSession"] = json!({"sessionId":session.id,"checkpoint":session.prior});
         }
-        if let Some(agent) = &profile.agent {
+        if let Some(agent) = agent {
             request["request"]["profile"] = agent.clone();
         }
         if let Some(resources) = &profile.resources {
@@ -407,6 +418,23 @@ impl PiProject {
     }
 }
 
+fn resolve_policy(
+    saved: Option<&str>,
+    roles: &[Value],
+    legacy: &[Value],
+) -> Outcome<(String, bool)> {
+    let fingerprint = |roles: &[Value]| {
+        super::digest(&json!({"version":1,"platform":env::consts::OS,"roles":roles}).to_string())
+    };
+    let current = fingerprint(roles);
+    match saved {
+        None => Ok((current, false)),
+        Some(saved) if saved == current => Ok((current, false)),
+        Some(saved) if saved == fingerprint(legacy) => Ok((saved.to_owned(), true)),
+        Some(_) => Err("Project Pi role policy changed after this task started.".into()),
+    }
+}
+
 fn closure_paths(variable: &str) -> Outcome<Vec<PathBuf>> {
     let closure = env::var_os(variable)
         .ok_or_else(|| format!("Configure {variable} with the trusted runtime closure file."))?;
@@ -483,4 +511,36 @@ fn executable(variable: &str) -> Outcome<PathBuf> {
         return Err(format!("{variable} must name an absolute executable path.").into());
     }
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_default_preserves_saved_runs_without_accepting_a_policy_change() {
+        let legacy = [json!({"role":"operator","agent":null,"timeoutMs":1000})];
+        let current = [json!({
+            "role":"operator","timeoutMs":1000,
+            "agent":{"tools":["read"],"skills":[{"name":"operate-project","body":"Packaged workflow"}],"instructions":[]}
+        })];
+        let (old, _) = resolve_policy(None, &legacy, &legacy).unwrap();
+        let (new, used_legacy) = resolve_policy(None, &current, &legacy).unwrap();
+        assert_ne!(new, old);
+        assert!(!used_legacy);
+        assert_eq!(
+            resolve_policy(Some(&new), &current, &legacy).unwrap(),
+            (new, false)
+        );
+        assert_eq!(
+            resolve_policy(Some(&old), &current, &legacy).unwrap(),
+            (old.clone(), true)
+        );
+
+        let mut changed_current = current;
+        let mut changed_legacy = legacy;
+        changed_current[0]["timeoutMs"] = json!(2000);
+        changed_legacy[0]["timeoutMs"] = json!(2000);
+        assert!(resolve_policy(Some(&old), &changed_current, &changed_legacy).is_err());
+    }
 }

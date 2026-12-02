@@ -52,6 +52,35 @@ function modelPipe(responses: (body: string) => object[]) {
   };
 }
 
+test("the bundled project operator skill is available through the scoped Read tool", async () => {
+  const name = "operate-project";
+  const path = `/pika-project-skills/${name}/SKILL.md`;
+  const body = await readFile(new URL("../service/src/implementation/skills/operate-project/SKILL.md", import.meta.url), "utf8");
+  let step = 0;
+  const pipe = modelPipe((raw) => {
+    const tools = JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort();
+    assert.deepEqual(tools, ["complete_project_turn", "read"]);
+    if (step++ === 0) {
+      assert.match(raw, /operate-project/);
+      assert.doesNotMatch(raw, /Give the worker a brief/);
+      return [call(1, "read", { path })];
+    }
+    if (step === 2) {
+      assert.match(raw, /Give the worker a brief/);
+      return [call(2, "complete_project_turn", result)];
+    }
+    return [];
+  });
+  const response = await runProjectTurn({
+    ...request,
+    role: "operator",
+    profile: { tools: ["read"], instructions: [], skills: [{ name, body }] },
+  }, operatorPipe(pipe, null));
+  assert.deepEqual(response.result, result);
+  assert.deepEqual(response.tools.map(({ name, succeeded }) => ({ name, succeeded })), [{ name: "read", succeeded: true }]);
+  assert.doesNotMatch(JSON.stringify(response.messages), /Give the worker a brief/);
+});
+
 test("Pi project turns scope tool selection and return only one typed decision", async (context) => {
   const workspace = await mkdtemp(join(tmpdir(), "pika-project-turn-test-"));
   context.after(() => rm(workspace, { recursive: true, force: true }));
