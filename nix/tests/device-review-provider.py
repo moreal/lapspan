@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock
 
@@ -49,11 +50,30 @@ snapshot_finding = {
     "file": "src/settings.py", "line": 2, "evidence": "DEFAULT_RETRY_LIMIT = 0",
     "severity": "warning", "message": "Automatic retries are disabled by default.",
 }
+cancel_prompt = "Cancel this review after both reviewers read the patch."
+cancel_patch_marker = "pika-cancel-private-review-patch-7fdb43"
+cancel_briefs = [
+    {
+        "slot": slot,
+        "scope": f"Read the cancellable patch in the {slot} slot.",
+        "evidence": "Identify the cancellation fixture in the supplied patch.",
+        "verification": "Read the supplied patch before proposing a finding.",
+    }
+    for slot in ("cancel-behavior", "cancel-tests")
+]
 stalled = Event()
 release_stall = Event()
 stall_lock = Lock()
+cancel_waits = set()
+release_cancel = Event()
+cancel_lock = Lock()
 traces = []
 trace_lock = Lock()
+
+
+@dataclass(frozen=True)
+class CancelGate:
+    slot: str
 
 
 def next_call(payload):
@@ -66,6 +86,20 @@ def next_call(payload):
     history = [text(message) for message in messages[:user_index] if message["role"] == "assistant"]
     results = [text(message) for message in messages[user_index + 1:] if message["role"] == "tool"]
     step = len(results)
+    if cancel_prompt in user:
+        if "swarm" in tools:
+            if step == 0:
+                return "swarm", {"workflow": "cancel-check", "workers": cancel_briefs}
+            assert step == 1
+            return "Cancellation fixture reviewers assigned."
+        assert {"read_patch", "submit_review"} <= tools.keys()
+        review = json.loads(user)
+        [brief] = [entry for entry in cancel_briefs if entry["scope"] in review["prompt"]]
+        if step == 0:
+            return "read_patch", {}
+        assert step == 1
+        assert cancel_patch_marker in json.loads(results[0])["diff"]
+        return CancelGate(brief["slot"])
     if snapshot_prompt in user:
         if "swarm" in tools:
             if step == 0:
@@ -201,6 +235,15 @@ class ReviewProvider(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/fixture/cancel-ready":
+            with cancel_lock:
+                ready = cancel_waits == {brief["slot"] for brief in cancel_briefs}
+            if not ready:
+                self.send_error(404)
+                return
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path != "/fixture/stalled" or not stalled.is_set():
             self.send_error(404)
             return
@@ -223,6 +266,11 @@ class ReviewProvider(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
             return
+        if self.path == "/fixture/cancel-release":
+            release_cancel.set()
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
@@ -237,6 +285,15 @@ class ReviewProvider(BaseHTTPRequestHandler):
             self.send_error(400)
             return
 
+        if isinstance(call, CancelGate):
+            with cancel_lock:
+                cancel_waits.add(call.slot)
+            release_cancel.wait(280)
+            try:
+                self.send_error(503)
+            except OSError:
+                pass
+            return
         tool_call = isinstance(call, tuple)
         if tool_call:
             name, args = call

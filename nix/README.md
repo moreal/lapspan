@@ -553,6 +553,14 @@ pika-pi checkout with a Linux builder for the target architecture.
 nix build .#checks.x86_64-linux.device-vm
 ```
 
+The focused cancellation check cancels a review while both packaged Pi
+reviewers are active. It checks process cleanup and verifies that both
+cancelled attempts appear under the same swarm trace.
+
+```sh
+nix build .#checks.x86_64-linux.device-cancel-vm
+```
+
 ### Re-enroll a revoked Device
 
 Keep the same Device ID and preserve the systemd state directory at

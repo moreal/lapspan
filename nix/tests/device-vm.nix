@@ -1,6 +1,6 @@
-{ pika }:
+{ pika, cancellationOnly ? false }:
 {
-  name = "pika-pi-device-vm";
+  name = if cancellationOnly then "pika-pi-device-cancel-vm" else "pika-pi-device-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
@@ -22,6 +22,16 @@
           aggregation = "review-findings"
           recordWorkerTranscripts = true
           groundedSynthesis = true
+
+          [workflows.cancel-check]
+          coordinator = "orchestrator"
+          workers = [
+            { slot = "cancel-behavior", agent = "correctness" },
+            { slot = "cancel-tests", agent = "tests" },
+          ]
+          concurrency = 2
+          aggregation = "review-findings"
+          recordWorkerTranscripts = true
         '');
       executors = pkgs.writeText "pika-pi-test-executors.json" (builtins.toJSON {
         fixture = { executorId = "producer"; token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; };
@@ -105,7 +115,7 @@
     in {
       imports = [ pika.nixosModules.device ];
 
-      environment.systemPackages = [ pkgs.curl pkgs.jq ];
+      environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.jq ];
       security.pki.certificateFiles = [ nodes.central.environment.etc."pika-test-tls.pem".source ];
 
       services.pika-pi.device = {
@@ -155,9 +165,10 @@
       ];
     };
 
-  testScript = ''
+  testScript = (if cancellationOnly then "" else ''
     import base64
     import hashlib
+  '') + ''
     import json
     import shlex
 
@@ -165,6 +176,12 @@
         "curl --fail --silent --show-error --connect-timeout 4 --max-time 10 "
         '-H "Authorization: Bearer $(cat /run/pika-test-admin)" '
     )
+    cli = (
+        "PIKA_CENTRAL_URL=https://central PIKA_ADMIN_TOKEN_FILE=/run/pika-test-admin "
+        "NODE_EXTRA_CA_CERTS=/etc/pika-test-tls.pem "
+        "/run/current-system/sw/bin/pika-pi task --central"
+    )
+    traces_url = "http://127.0.0.1:18786/fixture/traces"
 
     def request(path, method="GET", body=None):
         arguments = curl + "-X " + method + " "
@@ -212,6 +229,7 @@
         controls = device.succeed("cat " + shlex.quote("/sys/fs/cgroup" + group + "/cgroup.subtree_control"))
         assert set(controls.split()) == {"cpu", "memory", "pids"}, controls
 
+  '' + (if cancellationOnly then "" else ''
     with subtest("Rotate the Device credential without replacing its state directory"):
         identity = "/var/lib/pika-pi-device/identity.json"
         previous = "/run/pika-test-previous-identity.json"
@@ -276,11 +294,6 @@
         run = task["id"]
         assert run == "task-vm-check", task
         status = request("/v1/tasks/" + run)
-        cli = (
-            "PIKA_CENTRAL_URL=https://central PIKA_ADMIN_TOKEN_FILE=/run/pika-test-admin "
-            "NODE_EXTRA_CA_CERTS=/etc/pika-test-tls.pem "
-            "/run/current-system/sw/bin/pika-pi task --central"
-        )
         watch = cli + " watch " + shlex.quote(run)
         central.succeed("systemd-run --unit=pika-review-watch /bin/sh -c " + shlex.quote(
             watch + " > /run/pika-review-watch.log 2>&1"
@@ -509,7 +522,6 @@
             "cacheRead": str(5 * model_calls), "cacheWrite": "0",
         }, usage
 
-        traces_url = "http://127.0.0.1:18786/fixture/traces"
         retry(lambda _last: central.execute(
             "curl -fs " + traces_url + " | grep -q '\"name\": \"pika.review\"'"
         )[0] == 0, timeout_seconds=30)
@@ -662,5 +674,119 @@
         ), timeout_seconds=30)
         source_trace = json.dumps(source_review_spans())
         assert private_source not in source_trace and "DEFAULT_RETRY_LIMIT" not in source_trace
+  '') + ''
+    with subtest("Cancel both active sandboxed Pi reviewers through the Central task CLI"):
+        cancel_outcome = "Cancel this review after both reviewers read the patch."
+        cancel_marker = "pika-cancel-private-review-patch-7fdb43"
+        cancel_patch = (
+            "diff --git a/cancellation.txt b/cancellation.txt\nnew file mode 100644\n"
+            "--- /dev/null\n+++ b/cancellation.txt\n@@ -0,0 +1 @@\n"
+            + f"+{cancel_marker}\n"
+        )
+        cancel_slots = {"cancel-behavior", "cancel-tests"}
+        submitted = json.loads(central.succeed(request("/v1/tasks", "POST", {
+            "requestId": "vm-cancel",
+            "project": "fixture",
+            "outcome": cancel_outcome,
+            "criteria": ["Inspect the supplied diff before reporting findings."],
+            "review": {"workflow": "cancel-check", "revision": "a" * 40, "patch": cancel_patch},
+        })))
+        cancel_id = submitted["id"]
+        cancel_status = request("/v1/tasks/" + cancel_id)
+        provider = "http://127.0.0.1:18786/fixture"
+
+        def both_read_patch(last):
+            if central.execute("curl -fs " + provider + "/cancel-ready")[0] == 0:
+                return True
+            current = json.loads(central.succeed(cancel_status))
+            if last or current["phase"] in ("failed", "partial", "completed", "cancelled"):
+                log.error(central.succeed("journalctl -u review-provider.service -n 20 --no-pager"))
+                assert current["phase"] in ("planning", "reviewing"), current
+                log.error("Review did not reach both cancellation gates: " + json.dumps(current))
+            return False
+
+        retry(both_read_patch, timeout_seconds=300)
+        running = json.loads(central.succeed(cancel_status))
+        assert running["phase"] == "reviewing", running
+        active = {}
+        for slot in cancel_slots:
+            [attempt] = running["stages"][slot]["attempts"]
+            assert attempt["state"] == "leased" and attempt["output"] is None, attempt
+            active[slot] = attempt["key"]
+        assert len({(key["device"], key["worker"]) for key in active.values()}) == 2, active
+        units = {
+            "worker": "pika-pi-device.service",
+            "worker-follow-up": "pika-pi-device-follow-up.service",
+        }
+        cgroups = []
+        for device_id in {key["device"] for key in active.values()}:
+            control = device.succeed("systemctl show -p ControlGroup --value " + units[device_id]).strip()
+            assert control.startswith("/system.slice/"), control
+            cgroups += device.succeed(shlex.join([
+                "find", "/sys/fs/cgroup" + control, "-mindepth", "1", "-maxdepth", "1", "-type", "d",
+                "-name", "pika-tool-*",
+            ])).splitlines()
+        assert len(cgroups) == 2, cgroups
+        for group in cgroups:
+            assert "populated 1" in device.succeed("cat " + shlex.quote(group + "/cgroup.events")).splitlines()
+            assert device.succeed("cat " + shlex.quote(group + "/cgroup.procs")).split(), group
+
+        try:
+            cancelling = json.loads(central.succeed(cli + " cancel " + shlex.quote(cancel_id)))
+            assert cancelling["id"] == cancel_id and cancelling["phase"] in ("cancelling", "cancelled"), cancelling
+
+            def cleanup_confirmed(last):
+                current = json.loads(central.succeed(cancel_status))
+                if last:
+                    log.info("Cancellation status: " + json.dumps(current))
+                return current["phase"] == "cancelled" and current["cancellationCleanup"] == "confirmed"
+
+            retry(cleanup_confirmed, timeout_seconds=150)
+            cancelled = json.loads(central.succeed(cancel_status))
+            assert cancelled["state"] == "cancelled" and not cancelled["findings"], cancelled
+            assert "synthesis" not in cancelled["stages"] and cancel_marker not in json.dumps(cancelled), cancelled
+            for slot, key in active.items():
+                [attempt] = cancelled["stages"][slot]["attempts"]
+                assert attempt["key"] == key and attempt["state"] == "cancelled", attempt
+                assert attempt["output"] is None and not attempt.get("transcriptAvailable"), attempt
+                assert attempt["finished_at_ms"] <= attempt["cleanup_confirmed_at_ms"] < attempt["expires_at_ms"], attempt
+            for group in cgroups:
+                device.fail("test -e " + shlex.quote(group))
+        finally:
+            central.succeed("curl -fs -X POST " + provider + "/cancel-release")
+
+        def cancellation_spans():
+            return [
+                span
+                for batch in json.loads(central.succeed("curl -fs " + traces_url))
+                for resource in batch["resourceSpans"]
+                for scope in resource["scopeSpans"]
+                for span in scope["spans"]
+                if span["traceId"] == cancelled["traceId"]
+            ]
+
+        def attribute(span, key):
+            return next((item["value"]["stringValue"] for item in span["attributes"] if item["key"] == key), None)
+
+        retry(lambda _last: any(span["name"] == "pika.review" for span in cancellation_spans()), timeout_seconds=30)
+        spans = cancellation_spans()
+        [swarm] = [span for span in spans if span["name"] == "pika.swarm"]
+        [root] = [span for span in spans if span["name"] == "pika.review"]
+        parents = {span["spanId"]: span["parentSpanId"] for span in spans if "parentSpanId" in span}
+        assert parents[parents[swarm["parentSpanId"]]] == root["spanId"], spans
+        assert attribute(root, "pika.outcome") == "cancelled", root
+        workers = [
+            span for span in spans
+            if span["name"] == "pika.device.attempt" and attribute(span, "pika.stage") in cancel_slots
+        ]
+        assert {attribute(span, "pika.stage") for span in workers} == cancel_slots and len(workers) == 2, workers
+        assert all(span["parentSpanId"] == swarm["spanId"] and attribute(span, "pika.outcome") == "cancelled"
+                   for span in workers), workers
+        assert max(int(span["startTimeUnixNano"]) for span in workers) < min(
+            int(span["endTimeUnixNano"]) for span in workers
+        ), workers
+        trace = json.dumps(spans)
+        for private in (cancel_marker, cancel_outcome, "cancellation.txt", "fixture-review-token", "fixture-trace-token"):
+            assert private not in trace, private
   '';
 }
