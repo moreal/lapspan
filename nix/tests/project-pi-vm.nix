@@ -1,9 +1,10 @@
-{ pika }:
+{ pika, parallelReview ? false }:
 let
   webAddress = "11.0.0.251";
+  reviewWorkflow = "fixture-parallel-review";
 in
 {
-  name = "pika-pi-project-pi-vm";
+  name = if parallelReview then "pika-pi-project-pi-swarm-vm" else "pika-pi-project-pi-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
@@ -50,6 +51,13 @@ in
       projectBroker = pkgs.writeShellScript "pika-project-pi-test-broker" ''
         export NODE_OPTIONS=--require=${webFixtureCA}
         exec ${projectPi}/bin/pika-pi-project-broker "$@"
+      '';
+      fixtureSwarm = pkgs.writeText "pika-project-pi-test-swarm.toml" ''
+        [workflows.${reviewWorkflow}]
+        coordinator = "project-operator"
+        workers = [{ slot = "behavior", agent = "correctness" }, { slot = "coverage", agent = "tests" }]
+        concurrency = 2
+        aggregation = "review-approvals"
       '';
       trustedPiProfiles = pkgs.writeText "pika-project-pi-test-profiles.toml" ''
         [roles.implementation]
@@ -123,12 +131,15 @@ in
         environment = {
           PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
           PIKA_PROJECT_PI_BROKER = toString projectBroker;
+        } // lib.optionalAttrs parallelReview {
+          PIKA_IMPLEMENTATION_SWARM_CONFIG_FILE = toString fixtureSwarm;
         };
         serviceConfig.EnvironmentFile = "/run/pika-fixture-checks.env";
       };
       systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
         "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem"
-        + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool} --live-central";
+        + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool} --live-central"
+        + lib.optionalString parallelReview " --parallel-review";
       systemd.tmpfiles.rules = [
         "f /run/pika-fixture-provider-token 0400 root root - fixture-project-pi-token"
         "f /var/lib/pika-fixture-host-canary 0444 root root - readable-outside-worker"
@@ -146,6 +157,10 @@ in
     central_unit = "pika-pi-central.service"
     executor_unit = "pika-pi-project-executor.service"
     fixture = "http://127.0.0.1:18787"
+    parallel_review = ${if parallelReview then "True" else "False"}
+    review_workflow = "${reviewWorkflow}"
+    review_slots = [{"id": "behavior", "role": "correctness"}, {"id": "coverage", "role": "tests"}]
+    review_plan = {"name": review_workflow, "concurrency": 2, "slots": review_slots} if parallel_review else None
     api = "http://127.0.0.1:8785"
     central_api = "http://127.0.0.1:8765"
     project = "workspace-pi-fixture"
@@ -171,14 +186,14 @@ in
         "workflow": "",
     }
     delegate_decision = {
-        "action": "delegate",
+        "action": "swarm" if parallel_review else "delegate",
         "summary": "The color is selected.",
         "scope": "Change only the existing screen rule in theme.css.",
         "evidence": "Return the exact added CSS rule and the theme.css path as evidence.",
         "verification": "Compare the staged CSS rule with the selected color and report the result.",
         "question": "",
         "reason": "",
-        "workflow": "",
+        "workflow": review_workflow if parallel_review else "",
     }
     memory_marker = "pika-private-operator-context-31fc2e"
     skill_marker = "pika-selected-skill-body-f9c731"
@@ -252,8 +267,8 @@ in
         central(f"/v1/projects/{project}/issues/{issue}", "PUT",
                 {"title": title, "description": outcome, "criteria": criteria}, admin=True)
 
-    def git(*args):
-        return workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "git", "-C", checkout, *args])).strip()
+    def git(*args, directory=checkout):
+        return workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "git", "-C", directory, *args])).strip()
 
     def write_project_file(path, content):
         destination = shlex.quote(checkout + "/" + path)
@@ -416,6 +431,39 @@ in
         time.sleep(0.3)
         workspace.succeed("touch " + shlex.quote(release))
 
+    if parallel_review:
+        with subtest("Run both named reviewers against independent copies of the same immutable candidate"):
+            review_root = f"/var/lib/pika-pi-project/task-{request_id}-implementation/review-swarm"
+            slots = [slot["id"] for slot in review_slots]
+            scratch_paths = [f"{review_root}/{slot}.pi-scratch" for slot in slots]
+            ready_paths = [path + "/.fixture-review-ready" for path in scratch_paths]
+
+            def both_reviewers_running(_last):
+                progress = get(api + task_path)
+                assert progress["state"] == "running", progress
+                return workspace.execute(" && ".join("test -f " + shlex.quote(path) for path in ready_paths))[0] == 0
+
+            retry(both_reviewers_running, timeout_seconds=210)
+            candidate = get(api + task_path)
+            assert candidate["implementationReviewPlan"] == review_plan and candidate["implementationReviews"] == [], candidate
+            assert central(central_path)["state"] == "running"
+            assert git("rev-parse", "HEAD") == baseline
+            separate_files = set()
+            for slot in slots:
+                copy = f"{review_root}/{slot}"
+                assert git("rev-parse", "HEAD", directory=copy) == baseline
+                delta = shlex.join([
+                    "runuser", "-u", "pika-workspace", "--", "git", "-C", copy,
+                    "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", baseline, "--",
+                ])
+                digest = workspace.succeed(delta + " | sha256sum").split()[0]
+                assert digest == candidate["patchSha256"], (slot, digest, candidate["patchSha256"])
+                separate_files.add(workspace.succeed(shlex.join(["stat", "-c", "%d:%i", copy + "/theme.css"])).strip())
+                workspace.fail("test -e " + shlex.quote(copy + "/.fixture-review-write"))
+            assert len(separate_files) == 2, separate_files
+            time.sleep(0.3)
+            workspace.succeed(shlex.join(["touch", *(path + "/.fixture-review-release" for path in scratch_paths)]))
+
     with subtest("Apply the reviewed and verified Pi patch as one trusted service commit"):
         result = task_terminal(task_path, "succeeded", "failed", "cancelled")
         assert result["state"] == "succeeded", result
@@ -433,6 +481,16 @@ in
         ], result
         assert all(review["approved"] and review["patchSha256"] == result["patchSha256"]
                    for review in result["implementationReviews"]), result
+        assert result["implementationReviewPlan"] == review_plan, result
+        if parallel_review:
+            reviews = result["implementationReviews"]
+            assert [(review["slot"], review["focus"], review["workflow"]) for review in reviews] == [
+                (slot["id"], slot["role"], review_workflow) for slot in review_slots
+            ], reviews
+            sessions = {(session["slot"], session["sessionId"]) for session in result["implementationSessions"]
+                        if session.get("workflow") == review_workflow}
+            assert sessions == {(review["slot"], review["sessionId"]) for review in reviews}, sessions
+            assert len({session_id for _, session_id in sessions}) == 2, sessions
         tool_spans = collections.Counter(span["name"] for attempt in result["implementationSpans"]
                                          for span in attempt["toolSpans"] if span["state"] == "succeeded")
         assert tool_spans == {"read": 5, "edit": 1, "command": 3, "webfetch": 1}, result["implementationSpans"]
@@ -457,6 +515,8 @@ in
         completed = central(central_path)
         assert completed["traceId"] == trace_id and completed["commitSha"] == result["commitSha"], completed
         assert completed["patchSha256"] == result["patchSha256"] and completed["issueId"] == issue, completed
+        assert completed.get("implementationReviewPlan") == review_plan, completed
+        assert completed["implementationReviews"] == result["implementationReviews"], completed
         artifact_path = "/verification-artifacts/" + check["artifact"]["sha256"]
         assert central(central_path + artifact_path) == artifact
 
@@ -546,7 +606,7 @@ in
             "fixture-project-pi-token", admin_token, operator_token,
         )
         assert_live_trace(get(fixture + "/fixture/telemetry")["traces"], trace_id, parent_span_id,
-                          accepted["id"], calls, denied_values)
+                          accepted["id"], calls, denied_values, parallel_review)
 
     def verify_invalid_profile(digit, label):
         invalid_request_id = "central-" + digit * 32

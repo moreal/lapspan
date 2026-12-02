@@ -20,7 +20,7 @@ def end(span):
 
 
 def assert_live_trace(
-    trace_payloads, trace_id, parent_span_id, task_id, call_count, denied_values
+    trace_payloads, trace_id, parent_span_id, task_id, call_count, denied_values, parallel_review=False
 ):
     payload = json.dumps(trace_payloads, ensure_ascii=False)
     for index, value in enumerate(denied_values):
@@ -78,6 +78,13 @@ def assert_live_trace(
         "correctness": 1,
         "tests": 1,
     }, roles
+    review_attempts = [
+        span for span in attempts.values()
+        if attribute(span, "pika.agent.role") in {"correctness", "tests"}
+    ]
+    assert (max(map(start, review_attempts)) < min(map(end, review_attempts))) == parallel_review, (
+        review_attempts
+    )
     sessions = set()
     local_requests = set()
     for attempt in attempts.values():
@@ -157,6 +164,14 @@ def assert_live_trace(
         and attribute(span, "pika.tool.name") == "command"
     ]
     assert end(command) - start(command) >= 250_000_000, command
+    reviewer_commands = [
+        span for span in spans["pika.tool"]
+        if attribute(span, "pika.agent.role") in {"correctness", "tests"}
+        and attribute(span, "pika.tool.name") == "command"
+    ]
+    assert (max(map(start, reviewer_commands)) < min(map(end, reviewer_commands))) == parallel_review, (
+        reviewer_commands
+    )
 
     assert len(spans["gen_ai.chat"]) == call_count, len(spans["gen_ai.chat"])
     model_requests = set()

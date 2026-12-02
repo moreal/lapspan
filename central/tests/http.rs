@@ -10546,8 +10546,26 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
     assert_eq!(denial["requiredNanoUsd"], "70");
     let hold_id = "3".repeat(32);
     let hold = json!({"id":hold_id,"requiredNanoUsd":denial["requiredNanoUsd"]});
-    let waiting =
-        json!({"phase":"waiting","state":"waiting","resumeProtected":true,"budgetHold":hold});
+    let request_id = assignment["localRequest"]["requestId"].as_str().unwrap();
+    let trace = assignment["traceparent"]
+        .as_str()
+        .unwrap()
+        .split('-')
+        .nth(1)
+        .unwrap();
+    let session = format!("task-{request_id}-correctness-{}", "d".repeat(32));
+    let hash = "c".repeat(64);
+    let review = json!({"workflow":"strict","slot":"source","focus":"correctness","approved":true,
+        "reason":"The candidate stays within scope.","patchSha256":hash,"sessionId":session});
+    let span = json!({"role":"correctness","sessionId":session,"state":"succeeded",
+        "startedAtMs":1,"finishedAtMs":3,
+        "toolSpans":[{"name":"read","state":"succeeded","startedAtMs":1,"finishedAtMs":2}]});
+    let waiting = json!({"phase":"waiting","state":"waiting","resumeProtected":true,"budgetHold":hold,
+    "traceId":trace,"revision":"a".repeat(40),"resultTree":"b".repeat(40),"patchSha256":hash,
+    "resultDiff":"Reviewed fixture patch","implementationReviews":[review],"implementationSpans":[span],
+    "implementationReviewPlan":{"name":"strict","concurrency":2,"slots":[
+        {"id":"source","role":"correctness"},{"id":"coverage","role":"tests"}
+    ]}});
     let sync = format!("/v1/project-executor/{project}/{}/sync", tasks[0]);
     let phase_event =
         |cursor, phase: &str, state: &str| json!({"cursor":cursor,"phase":phase,"state":state});
@@ -10581,6 +10599,47 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
     assert_eq!(status["budgetHold"], hold);
     assert_eq!(status["state"], "waiting");
     assert!(status["question"].is_null());
+    for field in [
+        "implementationReviews",
+        "implementationSpans",
+        "implementationReviewPlan",
+    ] {
+        assert_eq!(status[field], waiting[field]);
+    }
+    call(
+        &app,
+        "POST",
+        &sync,
+        GRANT,
+        report(&instance, 2, json!([]), &waiting),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for (field, replacement) in [
+        ("implementationReviews", json!([])),
+        (
+            "implementationReviews",
+            json!([{
+                "focus":"tests","approved":true,"reason":"Unslotted review.","patchSha256":hash,
+                "workflow":"strict","slot":"coverage",
+                "sessionId":format!("task-{request_id}-tests-{}", "e".repeat(32))
+            }]),
+        ),
+        ("implementationSpans", json!([])),
+        ("patchSha256", json!("f".repeat(64))),
+    ] {
+        let mut altered = waiting.clone();
+        altered[field] = replacement;
+        call(
+            &app,
+            "POST",
+            &sync,
+            GRANT,
+            report(&instance, 2, json!([]), &altered),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
     let question = json!({"phase":"waiting","state":"waiting","resumeProtected":true,
                           "question":{"id":"unrelated","question":"Proceed?","reason":"Separate question."}});
     call(
@@ -10696,7 +10755,7 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
         "PUT",
         &reservation,
         GRANT,
-        request,
+        request.clone(),
         StatusCode::NO_CONTENT,
     )
     .await;
@@ -10711,6 +10770,91 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
     .await;
     assert_eq!(summary["budget"]["reservedNanoUsd"], "70");
     assert_eq!(summary["budget"]["availableNanoUsd"], "20");
+
+    let new_reservation =
+        format!("/v1/project-executor/{project}/model-requests/held-again/reservation");
+    let denial = call(
+        &restarted,
+        "PUT",
+        &new_reservation,
+        GRANT,
+        request,
+        StatusCode::PAYMENT_REQUIRED,
+    )
+    .await;
+    let mut held_again = waiting.clone();
+    held_again["budgetHold"] =
+        json!({"id":"4".repeat(32),"requiredNanoUsd":denial["requiredNanoUsd"]});
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        report(
+            &instance,
+            3,
+            json!([phase_event(4, "waiting", "waiting")]),
+            &held_again,
+        ),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let competing = poll(&restarted, competing_project, OTHER, &competing_instance).await;
+    assert_eq!(competing[0]["id"], "implementation-while-resuming");
+    call(
+        &restarted,
+        "POST",
+        &format!("{detail}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let cancellation = poll(&restarted, project, GRANT, &instance).await;
+    assert_eq!(cancellation[0]["action"]["kind"], "cancel");
+    assert!(cancellation[0].get("resumeBudget").is_none());
+    let mut cancelled = held_again;
+    cancelled["phase"] = json!("cancelled");
+    cancelled["state"] = json!("cancelled");
+    cancelled.as_object_mut().unwrap().remove("budgetHold");
+    let mut receipt = report(
+        &instance,
+        4,
+        json!([phase_event(5, "cancelled", "cancelled")]),
+        &cancelled,
+    );
+    receipt["actionId"] = cancellation[0]["action"]["id"].clone();
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        receipt,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let status = call(
+        &restarted,
+        "GET",
+        &detail,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(status["state"], "cancelled");
+    assert!(status.get("budgetHold").is_none());
+    for field in [
+        "implementationReviews",
+        "implementationSpans",
+        "implementationReviewPlan",
+    ] {
+        assert_eq!(status[field], waiting[field]);
+    }
+    assert_eq!(
+        poll(&restarted, competing_project, OTHER, &competing_instance).await,
+        competing
+    );
 }
 
 #[tokio::test]

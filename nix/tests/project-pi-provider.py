@@ -48,6 +48,7 @@ DELEGATION = {
     "reason": "",
     "workflow": "",
 }
+PARALLEL_WORKFLOW = "fixture-parallel-review"
 BASELINE = "body { color: green; }"
 CHANGE = "body { color: navy; }"
 ISOLATED = "project-pi-isolation-confirmed"
@@ -72,6 +73,12 @@ ATTEMPT_GATE = (
     "touch .fixture-attempt-ready; "
     "while test ! -f .fixture-attempt-release; do sleep 0.1; done; "
     "rm .fixture-attempt-ready .fixture-attempt-release"
+)
+REVIEW_GATE = (
+    'if (printf "%s\\n" probe >.fixture-review-write) 2>/dev/null; then exit 1; fi; '
+    'touch "$TMPDIR/.fixture-review-ready"; '
+    'while test ! -f "$TMPDIR/.fixture-review-release"; do sleep 0.1; done; '
+    'rm "$TMPDIR/.fixture-review-ready" "$TMPDIR/.fixture-review-release"'
 )
 
 def socket_fetch(url):
@@ -156,7 +163,7 @@ def hidden_tool(path):
     return f"if command -v {name} >/dev/null || test -e {shlex.quote(path)}; then exit 1; fi"
 
 
-def next_call(payload, tools_under_test):
+def next_call(payload, tools_under_test, parallel_review=False):
     assert payload["model"] == MODEL and payload["stream"] is True
     assert payload["store"] is False
     tools = {tool["name"] for tool in payload["tools"]}
@@ -174,6 +181,7 @@ def next_call(payload, tools_under_test):
                if message.get("type") == "function_call_output"]
     step = len(results)
     restored_read = None
+    delegation = {**DELEGATION, "action": "swarm", "workflow": PARALLEL_WORKFLOW} if parallel_review else DELEGATION
     if "You are the project operating agent" in context:
         assert tools == {"read", "complete_project_turn"}
         schema = next(tool["parameters"] for tool in payload["tools"] if tool["name"] == "complete_project_turn")
@@ -186,7 +194,7 @@ def next_call(payload, tools_under_test):
             if next_issue:
                 prior = [json.loads(item["arguments"]) for item in messages[:user_index]
                          if item.get("type") == "function_call" and item["name"] == "complete_project_turn"]
-                assert [decision for decision in prior if decision["action"] == "delegate"] == [DELEGATION]
+                assert [decision for decision in prior if decision["action"] in ("delegate", "swarm")] == [delegation]
             if step == 0:
                 return phase, ("read", {"path": "theme.css"}), restored_read
             assert (CHANGE if next_issue else BASELINE) in results[0] and MEMORY not in results[0]
@@ -196,7 +204,8 @@ def next_call(payload, tools_under_test):
                                    "The screen color is settled separately.")
                 else:
                     assert QUESTION in context
-                    decision = DELEGATION
+                    assert not parallel_review or PARALLEL_WORKFLOW in context
+                    decision = delegation
                 return phase, ("complete_project_turn", decision), restored_read
             assert step == 2
         else:
@@ -223,6 +232,7 @@ def next_call(payload, tools_under_test):
         phase = "review-tests" if "git diff --cached) for tests" in context else "review-correctness"
         if step == 0:
             command = "; ".join((SANDBOX_PROBE, *(hidden_tool(path) for path in tools_under_test),
+                                 *([REVIEW_GATE] if parallel_review else []),
                                  "git diff --cached -- theme.css"))
             return phase, ("bash", {"command": command}), None
         assert ISOLATED in results[0] and f"+{CHANGE}" in results[0]
@@ -356,7 +366,8 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         try:
-            phase, reply, restored_read = next_call(self.json_body(), self.server.tools_under_test)
+            phase, reply, restored_read = next_call(self.json_body(), self.server.tools_under_test,
+                                                    self.server.parallel_review)
         except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:
             failure = extract_tb(error.__traceback__)[-1]
             self.log_error("Fixture request failed in %s at line %d (%s)", failure.name, failure.lineno,
@@ -415,6 +426,7 @@ if __name__ == "__main__":
     parser.add_argument("--tls-key", required=True)
     parser.add_argument("--toolchains", nargs=2, required=True)
     parser.add_argument("--live-central", action="store_true")
+    parser.add_argument("--parallel-review", action="store_true")
     args = parser.parse_args()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.tls_cert, args.tls_key)
@@ -423,6 +435,7 @@ if __name__ == "__main__":
         server.audit = []
         server.billing = {}
         server.live_central = args.live_central
+        server.parallel_review = args.parallel_review
         server.first_model_waiting = Event()
         server.release_model = Event()
         server.telemetry = {"traces": [], "metrics": []}

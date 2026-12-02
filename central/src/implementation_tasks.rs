@@ -1037,6 +1037,50 @@ fn git_oid(value: &Value) -> bool {
     })
 }
 
+fn reviewer_spans(value: &Value) -> impl Iterator<Item = &Value> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|span| matches!(span["role"].as_str(), Some("correctness" | "tests")))
+}
+
+fn replayed_review_observation(incoming: &Value, projected: &Value, previous: &Value) -> bool {
+    if remote_reviews::has_local_review_activity(&json!({
+        "implementationVerification": incoming["implementationVerification"],
+        "commitSha": incoming["commitSha"],
+    })) {
+        return false;
+    }
+    let unchanged = |key: &str| {
+        projected
+            .get(key)
+            .is_none_or(|value| *value == previous[key])
+    };
+    let reviews_unchanged = unchanged("implementationReviews")
+        || (previous["implementationReviews"].is_null()
+            && projected["implementationReviews"]
+                .as_array()
+                .is_some_and(Vec::is_empty));
+    let spans_unchanged = match projected.get("implementationSpans") {
+        Some(spans) => reviewer_spans(spans).eq(reviewer_spans(&previous["implementationSpans"])),
+        None => reviewer_spans(&incoming["implementationSpans"])
+            .next()
+            .is_none(),
+    };
+    reviews_unchanged
+        && spans_unchanged
+        && [
+            "implementationReviewPlan",
+            "revision",
+            "resultTree",
+            "resultDiff",
+            "patchSha256",
+        ]
+        .into_iter()
+        .all(unchanged)
+}
+
 async fn sync<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path((project, id)): Path<(String, String)>,
@@ -1133,7 +1177,8 @@ async fn sync<Q: Queue + Clone>(
     if terminal(old_state) || task["after"] != input.after {
         return Ok(StatusCode::CONFLICT.into_response());
     }
-    if task["executionSlot"] != true {
+    let has_slot = task["executionSlot"] == true;
+    if !has_slot {
         let linked_pending = remote_review_linked
             && old_state == "running"
             && task["phase"] == "delegated"
@@ -1163,7 +1208,7 @@ async fn sync<Q: Queue + Clone>(
             });
         if input.rejected
             || !(observing_link || observing_question || cancelling)
-            || remote_reviews::has_local_review_activity(&input.observation)
+            || (linked_pending && remote_reviews::has_local_review_activity(&input.observation))
         {
             return Err(ApiError::Conflict);
         }
@@ -1293,6 +1338,9 @@ async fn sync<Q: Queue + Clone>(
     }
     if let Some(spans) = trace::accepted_spans(&task, &input.observation) {
         observation["implementationSpans"] = spans;
+    }
+    if !has_slot && !replayed_review_observation(&input.observation, &observation, previous) {
+        return Err(ApiError::Conflict);
     }
     if let Some(session) = input.observation["operatorSessionId"]
         .as_str()

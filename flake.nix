@@ -113,6 +113,10 @@
           device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { pika = self; });
           project-service-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-service-vm.nix { pika = self; });
           project-pi-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix { pika = self; });
+          project-pi-parallel-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix {
+            pika = self;
+            parallelReview = true;
+          });
         });
 
       devShells = forSystems (system:

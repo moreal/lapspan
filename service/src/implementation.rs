@@ -4,7 +4,7 @@ use super::storage::{OperatorCheckpoint, Store};
 use super::{Outcome, command, list, string, unix_ms, valid_id};
 use pika_pi_domain::artifacts::InputArtifacts;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -12,8 +12,7 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 mod agent_permissions;
@@ -825,7 +824,7 @@ pub fn execute(
         .into_iter()
         .enumerate()
         .filter_map(|(index, completed)| (!completed).then_some(index))
-        .collect::<Vec<_>>();
+        .collect::<VecDeque<_>>();
     if !pending.is_empty() {
         let schema = work.join("review-schema.json");
         fs::write(&schema, REVIEW_SCHEMA)?;
@@ -839,8 +838,9 @@ pub fn execute(
         if run["implementationReviews"].is_null() {
             run["implementationReviews"] = json!([]);
         }
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|scope| -> Outcome<()> {
+        let concurrency = schedule.concurrency.min(pending.len());
+        let remaining = Mutex::new(pending);
+        let hold = std::thread::scope(|scope| -> Outcome<Option<i64>> {
             let (send, receive) = mpsc::channel();
             let review = |slot: &swarm::Slot, execution: &mut AgentAttempt| {
                 review_patch(
@@ -869,15 +869,20 @@ pub fn execute(
                     }
                 })
             };
-            let concurrency = schedule.concurrency.min(pending.len());
             let mut workers = Vec::with_capacity(concurrency);
             for _ in 0..concurrency {
                 let send = send.clone();
-                let pending = &pending;
-                let next = &next;
+                let remaining = &remaining;
                 let slots = &schedule.slots;
                 workers.push(scope.spawn(move || -> Result<(), String> {
-                    while let Some(&index) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    loop {
+                        let index = remaining
+                            .lock()
+                            .map_err(|error| error.to_string())?
+                            .pop_front();
+                        let Some(index) = index else {
+                            break;
+                        };
                         cancellation.check().map_err(|error| error.to_string())?;
                         let slot = &slots[index];
                         let mut execution = AgentAttempt::start(
@@ -893,6 +898,9 @@ pub fn execute(
                         )
                         .map_err(|error| error.to_string())?;
                         let result = review(slot, &mut execution);
+                        if result.as_ref().is_err_and(|error| error.is::<BudgetHold>()) {
+                            remaining.lock().map_err(|error| error.to_string())?.clear();
+                        }
                         let finished = unix_ms().map_err(|error| error.to_string());
                         if send.send((execution, result, finished)).is_err() {
                             break;
@@ -941,11 +949,13 @@ pub fn execute(
                 }
             }
             saved?;
-            failed
-                .or_else(|| hold.map(|amount| BudgetHold(amount).into()))
-                .map_or(Ok(()), Err)
+            failed.map_or(Ok(hold), Err)
         })?;
-        if completed_reviews(&run, &hash, &schedule)?.contains(&false) {
+        let completed = completed_reviews(&run, &hash, &schedule)?;
+        if let Some(amount) = hold {
+            return Err(BudgetHold(amount).into());
+        }
+        if completed.contains(&false) {
             return Err("All independent review slots must complete before application.".into());
         }
     }
@@ -1059,9 +1069,10 @@ impl ReviewSchedule {
                     .collect(),
             },
         };
-        if run["taskRequest"]["requestId"]
-            .as_str()
-            .is_some_and(model_gateway::valid_request_id)
+        if schedule.name.is_none()
+            && run["taskRequest"]["requestId"]
+                .as_str()
+                .is_some_and(model_gateway::valid_request_id)
         {
             schedule.concurrency = 1;
         }
@@ -1482,27 +1493,33 @@ mod tests {
     }
 
     #[test]
-    fn central_caps_local_reviews_for_default_and_named_workflows() {
-        for operator_turns in [
-            json!([]),
-            json!([{
-                "answerCount":0,
-                "decision":{"action":"swarm","workflow":"strict","summary":"Review.","scope":"Update file.","question":"","reason":""},
-                "reviewSwarm":{
-                    "name":"strict","coordinator":"project-operator","aggregation":"review-approvals","concurrency":2,
-                    "workers":[{"slot":"correctness","agent":"correctness"},{"slot":"tests","agent":"tests"}]
-                }
-            }]),
+    fn central_serializes_default_reviews_and_honors_named_concurrency() {
+        for (operator_turns, expected_concurrency) in [
+            (json!([]), 1),
+            (
+                json!([{
+                    "answerCount":0,
+                    "decision":{"action":"swarm","workflow":"strict","summary":"Review.","scope":"Update file.","question":"","reason":""},
+                    "reviewSwarm":{
+                        "name":"strict","coordinator":"project-operator","aggregation":"review-approvals","concurrency":2,
+                        "workers":[{"slot":"correctness","agent":"correctness"},{"slot":"tests","agent":"tests"}]
+                    }
+                }]),
+                2,
+            ),
         ] {
             let mut run =
                 json!({"operatorTurns":operator_turns,"taskRequest":{"requestId":"local"}});
             assert_eq!(ReviewSchedule::resolved(&run).unwrap().concurrency, 2);
             run["taskRequest"]["requestId"] = json!("central-0123456789abcdef0123456789abcdef");
             let schedule = ReviewSchedule::resolved(&run).unwrap();
-            assert_eq!(schedule.concurrency, 1);
+            assert_eq!(schedule.concurrency, expected_concurrency);
             assert_eq!(schedule.slots.len(), 2);
             if run["operatorTurns"][0].is_object() {
-                assert_eq!(review_plan(&run).unwrap()["concurrency"], 1);
+                assert_eq!(
+                    review_plan(&run).unwrap()["concurrency"],
+                    expected_concurrency
+                );
             }
         }
     }
