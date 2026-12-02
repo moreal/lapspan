@@ -4,7 +4,8 @@ import re
 import shlex
 import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
+from time import sleep
 from traceback import extract_tb
 
 
@@ -16,6 +17,10 @@ EXECUTOR = "workspace-pi-runner"
 REQUEST_ID = "central-" + "8" * 32
 NEXT_REQUEST_ID = "central-" + "9" * 32
 MODEL_REQUEST = re.compile(fr"/v1/project-executor/{PROJECT}/model-requests/([a-f0-9]{{32}})/(reservation|settlement)")
+OTLP_SIGNALS = {
+    "/v1/traces": ("traces", "resourceSpans"),
+    "/v1/metrics": ("metrics", "resourceMetrics"),
+}
 OUTCOME = "Change the fixture stylesheet to the selected color."
 CONSTRAINT = "Keep the stylesheet filename."
 CRITERION = "Use one CSS rule in the selected color."
@@ -93,7 +98,7 @@ def content_text(content):
     return "".join(part.get("text", "") for part in (content or []))
 
 
-def response_chunks(model, request_id, reply):
+def response_chunks(model, request_id, reply, split_deltas):
     response = {"id": f"resp_{request_id}", "model": model, "status": "in_progress", "output": []}
     item = {"id": f"item_{request_id}", "status": "in_progress"}
     if isinstance(reply, tuple):
@@ -107,18 +112,23 @@ def response_chunks(model, request_id, reply):
         delta_type = "response.output_text.delta"
         delta = reply
         final_item = {**item, "status": "completed", "content": [{"type": "output_text", "text": delta, "annotations": []}]}
+    midpoint = len(delta) // 2
+    deltas = [delta[:midpoint], delta[midpoint:]] if split_deltas and midpoint else [delta]
     pieces = [
         {"type": "response.created", "response": response},
         {"type": "response.output_item.added", "output_index": 0, "item": item},
-        {"type": delta_type, "output_index": 0, "content_index": 0, "item_id": item["id"], "delta": delta},
+    ]
+    pieces.extend({"type": delta_type, "output_index": 0, "content_index": 0, "item_id": item["id"], "delta": part}
+                  for part in deltas)
+    pieces.extend([
         {"type": "response.output_item.done", "output_index": 0, "item": final_item},
         {"type": "response.completed", "response": {**response, "status": "completed", "output": [final_item],
             "usage": {"input_tokens": 25, "input_tokens_details": {"cached_tokens": 5},
                       "output_tokens": 7, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 32}}},
-    ]
+    ])
     for sequence, piece in enumerate(pieces):
         event = {**piece, "sequence_number": sequence}
-        yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+        yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode(), event["type"] == delta_type
 
 
 def original_read_id(history):
@@ -260,15 +270,25 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path == "/fixture/audit":
             with self.server.audit_lock:
-                body = json.dumps({"steps": self.server.audit, "billing": self.server.billing,
-                                   "requestsReceived": self.server.requests_received,
-                                   "webRequests": self.server.web_requests}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)
+                audit = {"steps": self.server.audit, "billing": self.server.billing,
+                         "requestsReceived": self.server.requests_received, "webRequests": self.server.web_requests}
+                if self.server.live_central:
+                    audit["firstModelWaiting"] = self.server.first_model_waiting.is_set() and not self.server.release_model.is_set()
+                body = json.dumps(audit).encode()
+            self.send_json(body)
+        elif self.path == "/fixture/telemetry":
+            with self.server.audit_lock:
+                body = json.dumps(self.server.telemetry).encode()
+            self.send_json(body)
         else:
             self.send_error(404)
+
+    def send_json(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def json_body(self):
         size = int(self.headers["Content-Length"])
@@ -276,6 +296,9 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size))
 
     def do_PUT(self):
+        if self.server.live_central:
+            self.send_error(404)
+            return
         route = MODEL_REQUEST.fullmatch(self.path)
         if not route or self.headers.get("Authorization") != f"Bearer {EXECUTOR_TOKEN}":
             self.send_error(401)
@@ -307,6 +330,23 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self):
+        if self.path == "/fixture/release-model" and self.server.live_central:
+            self.server.release_model.set()
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path in OTLP_SIGNALS:
+            signal, resource = OTLP_SIGNALS[self.path]
+            try:
+                batch = self.json_body()
+                assert isinstance(batch[resource], list)
+            except (AssertionError, KeyError, TypeError, ValueError):
+                self.send_error(400, "Unexpected OTLP JSON")
+                return
+            with self.server.audit_lock:
+                self.server.telemetry[signal].append(batch)
+            self.send_json(b"{}")
+            return
         if self.path != "/v1/responses":
             self.send_error(404)
             return
@@ -324,18 +364,28 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.send_error(400, "Unexpected project Pi fixture request")
             return
         with self.server.audit_lock:
-            if len(self.server.billing) <= len(self.server.audit):
+            if not self.server.live_central and len(self.server.billing) <= len(self.server.audit):
                 self.send_error(400, "Missing project Pi budget reservation")
                 return
             request_id = len(self.server.audit) + 1
             self.server.audit.append({"phase": phase, "step": reply[0] if isinstance(reply, tuple) else "end",
                                       "callId": f"call_{request_id}" if isinstance(reply, tuple) else None,
                                       "restoredReadId": restored_read})
+        if self.server.live_central and request_id == 1:
+            self.server.first_model_waiting.set()
+            released = self.server.release_model.wait(60)
+            self.server.first_model_waiting.clear()
+            if not released:
+                self.send_error(504, "First fixture model request was not released")
+                return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for chunk in response_chunks(MODEL, request_id, reply):
+        for chunk, is_delta in response_chunks(MODEL, request_id, reply, split_deltas=self.server.live_central):
+            if is_delta and self.server.live_central:
+                sleep(0.12)
             self.wfile.write(chunk)
+            self.wfile.flush()
 
 
 class WebFixture(BaseHTTPRequestHandler):
@@ -364,6 +414,7 @@ if __name__ == "__main__":
     parser.add_argument("--tls-cert", required=True)
     parser.add_argument("--tls-key", required=True)
     parser.add_argument("--toolchains", nargs=2, required=True)
+    parser.add_argument("--live-central", action="store_true")
     args = parser.parse_args()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.tls_cert, args.tls_key)
@@ -371,6 +422,10 @@ if __name__ == "__main__":
           ThreadingHTTPServer(("127.0.0.1", args.port), ProjectPiProvider) as server):
         server.audit = []
         server.billing = {}
+        server.live_central = args.live_central
+        server.first_model_waiting = Event()
+        server.release_model = Event()
+        server.telemetry = {"traces": [], "metrics": []}
         server.tools_under_test = args.toolchains
         server.requests_received = {"provider": 0, "metering": 0}
         server.audit_lock = Lock()

@@ -381,6 +381,9 @@ test("forwards only a fixed failure for permanent snapshot denials and retries c
 test("applies only the exact local request and reconciles an admission whose response was lost", async () => {
   const operatorSpan = { ...span, role: "operator", sessionId: "task-central-operator-attempt" };
   const tool = { name: "command", startedAtMs: 11, finishedAtMs: 14, state: "succeeded" };
+  const piTools = ["read", "webfetch", "write"].map(name => ({
+    ...tool, name, state: name === "webfetch" ? "failed" : "succeeded",
+  }));
   const preparation = { name: "checkout", startedAtMs: 10, finishedAtMs: 11, state: "succeeded" };
   let admitted = false;
   let published;
@@ -411,7 +414,9 @@ test("applies only the exact local request and reconciles an admission whose res
         implementationSpans: [operatorSpan, {
           ...span, prompt: "never sent upstream", toolSpans: [
             { ...tool, command: "never sent upstream", output: "never sent upstream" },
+            ...piTools.map(operation => ({ ...operation, input: "never sent upstream", output: "never sent upstream" })),
             { ...tool, finishedAtMs: 16 },
+            { ...tool, name: "private tool" },
           ],
           preparationSpans: [
             { ...preparation, path: "never sent upstream" },
@@ -456,7 +461,7 @@ test("applies only the exact local request and reconciles an admission whose res
   assert.equal(published.observation.resumeProtected, true);
   assert.equal(published.observation.operatorSessionId, `operator-${"d".repeat(64)}`);
   assert.deepEqual(published.observation.implementationSpans, [
-    operatorSpan, { ...span, toolSpans: [tool], preparationSpans: [preparation] },
+    operatorSpan, { ...span, toolSpans: [tool, ...piTools], preparationSpans: [preparation] },
   ]);
   assert.equal(published.observation.applicationStartedAtMs, 18);
   assert.deepEqual(published.observation.implementationReviews, [namedReview]);

@@ -290,7 +290,7 @@ function implementationSpan(value) {
   }
   const span = { role, sessionId, startedAtMs, finishedAtMs, state };
   for (const [field, maximum, names] of [
-    ["toolSpans", 16, ["command", "edit"]],
+    ["toolSpans", 16, ["command", "edit", "read", "webfetch", "write"]],
     ["preparationSpans", 2, ["checkout", "apply_review_patch"]],
   ]) {
     if (!Array.isArray(value[field]) || value[field].length > maximum) continue;

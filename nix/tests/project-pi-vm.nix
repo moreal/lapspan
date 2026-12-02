@@ -11,7 +11,7 @@ in
   nodes.workspace = { lib, pkgs, ... }:
     let
       gatewayConfig = pkgs.writeText "pika-project-pi-test-gateway.json" (builtins.toJSON {
-        centralUrl = "http://127.0.0.1:18787";
+        centralUrl = "http://127.0.0.1:8765";
         upstreamUrl = "http://127.0.0.1:18787/v1/responses";
         executorId = "workspace-pi-runner";
         provider = "fixture";
@@ -64,7 +64,10 @@ in
         maxProcesses = 64
       '';
     in {
-      imports = [ pika.nixosModules.project-service ];
+      imports = [
+        pika.nixosModules.project-service
+        (import ./project-pi-central-node.nix { inherit pika; })
+      ];
 
       environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.git pkgs.iproute2 ];
       environment.etc = {
@@ -125,32 +128,34 @@ in
       };
       systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
         "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem"
-        + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool}";
+        + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool} --live-central";
       systemd.tmpfiles.rules = [
-        "f /run/pika-fixture-executor-token 0400 root root - fixture-project-executor-token"
         "f /run/pika-fixture-provider-token 0400 root root - fixture-project-pi-token"
         "f /var/lib/pika-fixture-host-canary 0444 root root - readable-outside-worker"
       ];
       virtualisation.cores = 2;
-      virtualisation.memorySize = 2048;
+      virtualisation.memorySize = 3072;
     };
 
-  testScript = ''
+  testScript = builtins.readFile ./project-pi-central-assertions.py + "\n" + ''
     import collections
-    import json
     import shlex
+    import time
 
     unit = "pika-pi-project-service.service"
+    central_unit = "pika-pi-central.service"
+    executor_unit = "pika-pi-project-executor.service"
     fixture = "http://127.0.0.1:18787"
     api = "http://127.0.0.1:8785"
+    central_api = "http://127.0.0.1:8765"
+    project = "workspace-pi-fixture"
     checkout = "/var/lib/pika-fixture-checkout"
     curl = ["curl", "--fail", "--silent", "--show-error", "--connect-timeout", "4", "--max-time", "10"]
-    request_id = "central-" + "8" * 32
-    resume_token = "b" * 64
-    task_path = "/v1/tasks/task-" + request_id
-    next_request_id = "central-" + "9" * 32
-    next_task_path = "/v1/tasks/task-" + next_request_id
-    operator_session_path = "/v1/projects/workspace-pi-fixture/operator-session"
+    trace_id = "8291ca9612604ea49a987ac6e7426dbe"
+    parent_span_id = "10b526ee2c55f935"
+    traceparent = f"00-{trace_id}-{parent_span_id}-01"
+    operator_session_path = f"/v1/projects/{project}/operator-session"
+    budget_path = f"/v1/projects/{project}/budget"
     baseline_content = "body { color: green; }"
     change = "body { color: navy; }"
     outcome = "Change the fixture stylesheet to the selected color."
@@ -215,15 +220,37 @@ in
     ---
     This catalog item is not selected by any role.
     """
-    headers = []
-
     def get(url):
         return json.loads(workspace.succeed(shlex.join(curl + [url])))
 
-    def post(path, body):
-        return json.loads(workspace.succeed(shlex.join(curl + headers + [
-            "-H", "Content-Type: application/json", "--data", json.dumps(body), api + path,
-        ])))
+    def request(base, path, method="GET", body=None, headers=()):
+        command = curl + ["--request", method]
+        for key, value in headers:
+            command += ["-H", f"{key}: {value}"]
+        if body is not None:
+            command += ["-H", "Content-Type: application/json", "--data", json.dumps(body)]
+        result = workspace.succeed(shlex.join(command + [base + path]))
+        return json.loads(result) if result else None
+
+    def central(path, method="GET", body=None, admin=False, trace=None):
+        headers = [("Authorization", f"Bearer {admin_token if admin else operator_token}")]
+        if trace:
+            headers.append(("traceparent", trace))
+        return request(central_api, path, method, body, headers)
+
+    def wait_for_central():
+        workspace.wait_for_unit(central_unit)
+        workspace.wait_until_succeeds(shlex.join(curl + [
+            "-H", f"Authorization: Bearer {operator_token}", central_api + "/v1/projects",
+        ]))
+
+    def local_task_path(outcome):
+        [task] = [task for task in get(api + "/v1/tasks")["tasks"] if task["outcome"] == outcome]
+        return "/v1/tasks/" + task["id"]
+
+    def create_issue(issue, title, outcome, criteria):
+        central(f"/v1/projects/{project}/issues/{issue}", "PUT",
+                {"title": title, "description": outcome, "criteria": criteria}, admin=True)
 
     def git(*args):
         return workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "git", "-C", checkout, *args])).strip()
@@ -241,10 +268,7 @@ in
         return get(api + path)
 
     def project_headers(token):
-        return ["-H", f"x-pika-project-instance: {instance}", "-H", f"x-pika-project-resume-token: {token}"]
-
-    def create_issue(title, goal, criteria):
-        return post("/api/issues", {"title": title, "goal": goal, "criteria": criteria})["id"]
+        return [("x-pika-project-instance", instance), ("x-pika-project-resume-token", token)]
 
     def restart_with_backend(backend):
         workspace.succeed("sed -i '/^PIKA_PROJECT_IMPLEMENTATION_BACKEND=/d' /run/pika-fixture-checks.env")
@@ -293,31 +317,64 @@ in
         workspace.succeed(f"systemctl start {unit}")
         workspace.wait_until_succeeds(shlex.join(curl + [api + "/internal/project-executor/identity"]))
         instance = get(api + "/internal/project-executor/identity")["instanceId"]
-        headers = project_headers(resume_token)
+        admin_token = workspace.succeed("cat /run/pika-fixture-admin-token").strip()
+        operator_token = workspace.succeed("cat /run/pika-fixture-operator-token").strip()
+        wait_for_central()
+        central(f"/v1/projects/{project}", "PUT", {"name": project}, admin=True)
+        central("/v1/admin/model-rates", "PUT", {
+            "provider": "fixture", "model": "fixture-project-pi", "version": "v1",
+            "nanoUsdPerToken": {"input": 10, "output": 20, "cacheRead": 2, "cacheWrite": 4},
+        }, admin=True)
+        central(budget_path, "PUT", {"limitNanoUsd": 1000000}, admin=True)
 
     with subtest("Persist and answer the project operator's question across a restart"):
-        issue = create_issue("Choose the screen color", outcome, "Use the chosen screen color.")
-        request = {"requestId": request_id, "project": "workspace-pi-fixture", "issueId": issue, "outcome": outcome,
-                   "constraints": ["Keep the stylesheet filename."], "criteria": ["Use one CSS rule in the selected color."]}
-        accepted = post("/v1/tasks", request)
-        assert "/v1/tasks/" + accepted["id"] == task_path, accepted
-        assert post("/v1/tasks", request)["id"] == accepted["id"]
+        issue = "choose-screen-color"
+        create_issue(issue, "Choose the screen color", outcome, "Use the chosen screen color.")
+        submission = {"requestId": "stock-pi-screen", "project": project, "issueId": issue, "outcome": outcome,
+                      "constraints": ["Keep the stylesheet filename."], "criteria": ["Use one CSS rule in the selected color."]}
+        accepted = central("/v1/tasks", "POST", submission, trace=traceparent)
+        central_path = "/v1/tasks/" + accepted["id"]
+        assert accepted["state"] == "queued" and accepted["traceId"] == trace_id, accepted
+        assert central("/v1/tasks", "POST", submission)["id"] == accepted["id"]
+        assert get(api + "/v1/tasks")["tasks"] == []
+        time.sleep(0.3)
+        workspace.succeed(f"systemctl start {executor_unit}")
+
+        retry(lambda _last: get(fixture + "/fixture/audit")["firstModelWaiting"], timeout_seconds=120)
+        reserved = central(budget_path + "?run=" + accepted["id"])
+        assert int(reserved["budget"]["reservedNanoUsd"]) > 0, reserved
+        assert reserved["usage"]["reportedRequests"] == 0, reserved
+        request(fixture, "/fixture/release-model", "POST")
+
+        def central_waiting(_last):
+            task = central(central_path)
+            assert task["state"] not in ("failed", "cancelled", "succeeded"), task
+            return task["state"] == "waiting" and bool(task.get("question"))
+
+        retry(central_waiting, timeout_seconds=180)
+        task_path = local_task_path(outcome)
+        request_id = task_path.removeprefix("/v1/tasks/task-")
         waiting = task_terminal(task_path, "waiting", "succeeded", "failed", "cancelled")
         assert waiting["state"] == "waiting", waiting
-        assert waiting["issueId"] == issue and memory_marker not in json.dumps(waiting), waiting
+        assert central(central_path)["issueId"] == issue and memory_marker not in json.dumps(waiting), waiting
         assert waiting["question"]["question"] == ask_decision["question"], waiting
         assert [turn["decision"] for turn in waiting["operatorTurns"]] == [ask_decision], waiting
         waiting_cursor = get(api + task_path + "/events")["events"][-1]["cursor"]
         assert git("rev-parse", "HEAD") == baseline and git("status", "--porcelain") == ""
+        workspace.succeed(f"systemctl stop {executor_unit}")
         restart_with_backend("codex")
+        workspace.succeed(f"systemctl restart {central_unit}")
+        wait_for_central()
         resumed = get(api + task_path)
         assert resumed["question"] == waiting["question"]
         assert resumed["operatorTurns"] == waiting["operatorTurns"]
         [saved_session] = resumed["implementationSessions"]
         assert saved_session["profile"] == "operator" and {"role": "tool", "text": "read: completed"} in saved_session["messages"]
+        assert central(central_path)["question"] == waiting["question"]
         decision = {"questionId": waiting["question"]["id"], "answer": answer}
-        post(task_path + "/answer", decision)
-        post(task_path + "/answer", decision)
+        central(central_path + "/answer", "POST", decision)
+        central(central_path + "/answer", "POST", decision)
+        workspace.succeed(f"systemctl start {executor_unit}")
 
     with subtest("Enforce network policy and the narrowed toolchain in the real Pi implementation"):
         attempt = f"/var/lib/pika-pi-project/task-{request_id}-implementation/implementation"
@@ -356,6 +413,7 @@ in
                 scoped["bash"] = workspace.succeed(f"cat /proc/{pid}/cgroup").strip()
         assert scoped == {"pi": "0::" + attempt_group.removeprefix("/sys/fs/cgroup"),
                           "bash": "0::" + attempt_group.removeprefix("/sys/fs/cgroup")}, scoped
+        time.sleep(0.3)
         workspace.succeed("touch " + shlex.quote(release))
 
     with subtest("Apply the reviewed and verified Pi patch as one trusted service commit"):
@@ -390,23 +448,44 @@ in
         assert sum(event["phase"] == "queued" for event in events) == 1, events
         assert events[-1]["state"] == "succeeded", events
 
+        def central_finished(_last):
+            task = central(central_path)
+            assert task["state"] not in ("failed", "cancelled"), task
+            return task["state"] == "succeeded"
+
+        retry(central_finished, timeout_seconds=90)
+        completed = central(central_path)
+        assert completed["traceId"] == trace_id and completed["commitSha"] == result["commitSha"], completed
+        assert completed["patchSha256"] == result["patchSha256"] and completed["issueId"] == issue, completed
+        artifact_path = "/verification-artifacts/" + check["artifact"]["sha256"]
+        assert central(central_path + artifact_path) == artifact
+
     with subtest("Restore the same private Pi history for a different issue on the project"):
         restart_with_backend("pi")
         assert get(api + task_path)["operatorTurns"] == result["operatorTurns"]
-        headers = project_headers("c" * 64)
         next_outcome = "Decide whether the stylesheet also needs a print rule."
-        next_issue = create_issue("Choose a print rule", next_outcome, "Preserve the accepted screen rule.")
-        assert next_issue != issue
+        next_issue = "choose-print-rule"
+        create_issue(next_issue, "Choose a print rule", next_outcome, "Preserve the accepted screen rule.")
         next_request = {
-            "requestId": next_request_id, "project": "workspace-pi-fixture", "issueId": next_issue,
+            "requestId": "stock-pi-print", "project": project, "issueId": next_issue,
             "outcome": next_outcome, "constraints": ["Keep the accepted screen color intact."],
             "criteria": ["Confirm the intended print color before changing the stylesheet."],
         }
-        next_accepted = post("/v1/tasks", next_request)
-        assert "/v1/tasks/" + next_accepted["id"] == next_task_path, next_accepted
+        next_accepted = central("/v1/tasks", "POST", next_request)
+        next_central_path = "/v1/tasks/" + next_accepted["id"]
+        assert next_accepted["traceId"] != trace_id, next_accepted
+
+        def next_waits(_last):
+            task = central(next_central_path)
+            assert task["state"] not in ("failed", "cancelled", "succeeded"), task
+            return task["state"] == "waiting" and bool(task.get("question"))
+
+        retry(next_waits, timeout_seconds=180)
+        next_task_path = local_task_path(next_outcome)
         next_waiting = task_terminal(next_task_path, "waiting", "succeeded", "failed", "cancelled")
         assert next_waiting["state"] == "waiting", next_waiting
-        assert next_waiting["issueId"] == next_issue and next_waiting["revision"] == result["commitSha"], next_waiting
+        assert central(next_central_path)["issueId"] == next_issue, next_waiting
+        assert next_waiting["revision"] == result["commitSha"], next_waiting
         assert next_waiting["operatorSessionId"] == result["operatorSessionId"], next_waiting
         assert next_waiting["question"]["question"] == "Which color should the fixture print rule use?", next_waiting
         assert git("rev-parse", "HEAD") == result["commitSha"] and git("status", "--porcelain") == ""
@@ -416,11 +495,6 @@ in
         for path in [next_task_path, next_task_path + "/events", operator_session_path]:
             assert memory_marker not in json.dumps(get(api + path)), path
 
-        def billed(_last):
-            billing = get(fixture + "/fixture/audit")["billing"]
-            return bool(billing) and all(entry["settled"] for entry in billing.values())
-
-        retry(billed, timeout_seconds=45)
         audit = get(fixture + "/fixture/audit")
         phases = collections.defaultdict(list)
         for row in audit["steps"]:
@@ -437,22 +511,50 @@ in
         original_read_id = phases["operator-ask"][0]["callId"]
         for phase in ("operator-resume", "operator-next-issue"):
             assert {row["restoredReadId"] for row in phases[phase]} == {original_read_id}, audit
-        assert len(audit["billing"]) == len(audit["steps"]), audit
-        assert audit["requestsReceived"] == {"provider": len(audit["steps"]), "metering": 2 * len(audit["billing"])}, audit
-        assert all(entry["scope"]["localInstance"] == instance for entry in audit["billing"].values()), audit
-        requests = collections.defaultdict(set)
-        for entry in audit["billing"].values():
-            scope = entry["scope"]
-            requests[scope["localRequestId"]].add(scope["sessionId"])
-        assert {request: len(sessions) for request, sessions in requests.items()} == {request_id: 5, next_request_id: 1}, audit
+        assert audit["requestsReceived"] == {"provider": len(audit["steps"]), "metering": 0}, audit
+
+    with subtest("Verify PostgreSQL model settlement and the complete stock Pi OTLP trace"):
+        next_calls = len(phases["operator-next-issue"])
+        calls = len(audit["steps"]) - next_calls
+
+        def usage_for(task, count):
+            expected = {
+                "estimatedCostNanoUsd": str(350 * count), "unknownRequests": 0, "reportedRequests": count,
+                "tokens": {"input": str(20 * count), "output": str(7 * count), "cacheRead": str(5 * count), "cacheWrite": "0"},
+            }
+            def settled(_last):
+                ledger = central(budget_path + "?run=" + task)
+                return ledger["budget"]["reservedNanoUsd"] == "0" and ledger["usage"]["reportedRequests"] == count
+            retry(settled, timeout_seconds=60)
+            assert central(budget_path + "?run=" + task)["usage"] == expected
+
+        usage_for(accepted["id"], calls)
+        usage_for(next_accepted["id"], next_calls)
+
+        def trace_exported(_last):
+            payloads = get(fixture + "/fixture/telemetry")["traces"]
+            names = collections.Counter(
+                span["name"] for payload in payloads for resource in payload["resourceSpans"]
+                for scope in resource["scopeSpans"] for span in scope["spans"] if span["traceId"] == trace_id
+            )
+            return names["pika.implementation"] and names["pika.agent"] >= 5 and names["gen_ai.chat"] >= calls
+
+        retry(trace_exported, timeout_seconds=60)
+        denied_values = (
+            memory_marker, skill_marker, outcome, answer, baseline_content, change,
+            delegate_decision["evidence"], "pika-fixture-host-canary", "pika-stock-webfetch-origin-confirmed",
+            "fixture-project-pi-token", admin_token, operator_token,
+        )
+        assert_live_trace(get(fixture + "/fixture/telemetry")["traces"], trace_id, parent_span_id,
+                          accepted["id"], calls, denied_values)
 
     def verify_invalid_profile(digit, label):
         invalid_request_id = "central-" + digit * 32
         invalid_path = "/v1/tasks/task-" + invalid_request_id
         revision = git("rev-parse", "HEAD")
-        response = post("/v1/tasks", {
-            "requestId": invalid_request_id, "project": "workspace-pi-fixture", "outcome": label,
-        })
+        response = request(api, "/v1/tasks", "POST", {
+            "requestId": invalid_request_id, "project": project, "outcome": label,
+        }, project_headers("c" * 64))
         assert response["revision"] == revision, response
         failed = task_terminal(invalid_path, "waiting", "succeeded", "failed", "cancelled")
         assert failed["state"] == "failed" and failed.get("error"), failed

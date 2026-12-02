@@ -407,6 +407,16 @@ The [project-service VM check](tests/project-service-vm.nix) exercises these
 credentials through the systemd unit and verifies reservation and settlement
 against a loopback model and Central API fixture.
 
+The [project Pi VM check](tests/project-pi-vm.nix) runs the packaged Pi
+runtime, project executor, Central, and PostgreSQL in one NixOS VM. It
+submits an issue through Central, answers a saved question after a restart,
+then checks the reviewed Git commit, verification artifact, model costs, and
+OTLP trace. The streaming model and OTLP receiver run inside the fixture.
+
+```sh
+nix build .#checks.aarch64-linux.project-pi-vm
+```
+
 ## Foreground cgroup limits
 
 Linux `pika-pi` can apply CPU, memory, and task limits to individual tool
