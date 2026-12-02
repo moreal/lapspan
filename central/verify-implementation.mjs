@@ -473,9 +473,15 @@ exec "$PIKA_TEST_GIT" "$@"
   const applyingRun = await localRequest("/v1/tasks/" + applying.id);
   assert.equal(applyingRun.phase, "reviewed");
   assert.equal(applyingRun.commitSha, undefined);
+  assert.equal(applyingRun.applicationPreparedCommitSha, undefined);
   assert.ok(applyingRun.applicationStartedAtMs >= applyingRun.startedAtMs);
   await stop(bridge);
   await stop(local, "SIGKILL");
+  await writeFile(join(target, "follow-up.txt"), "Independent change after application.\n");
+  git("add", "follow-up.txt");
+  git("commit", "-qm", "Advance the fixture branch after application", "-m", "Assisted-by: Codex:gpt-6.2-sol");
+  const advancedHead = git("rev-parse", "HEAD");
+  assert.equal(git("rev-parse", advancedHead + "^"), appliedHead);
   await startLocal();
   await waitFor("interrupted application shutdown", () => !alive(applyingPid));
   startBridge();
@@ -487,12 +493,12 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.equal(completed.revision, baseline);
   assert.equal(completed.commitSha, appliedHead);
   assert.equal(completed.applicationStartedAtMs, applyingRun.applicationStartedAtMs);
-  assert.equal(git("rev-list", "--count", baseline + "..HEAD"), "1");
-  assert.equal(completed.commitSha, git("rev-parse", "HEAD"));
+  assert.equal(git("rev-list", "--count", baseline + "..HEAD"), "2");
+  assert.equal(git("rev-parse", "HEAD"), advancedHead);
   assert.deepEqual(git("show", "-s", "--format=%B", completed.commitSha).split("\n").filter(
     (line) => line.startsWith("Assisted-by: "),
   ), ["Assisted-by: Codex:" + modelRate.model]);
-  assert.equal(completed.resultTree, git("rev-parse", "HEAD^{tree}"));
+  assert.equal(completed.resultTree, git("rev-parse", appliedHead + "^{tree}"));
   assert.equal(completed.patchSha256, createHash("sha256").update(completed.resultDiff).digest("hex"));
   assert.equal(git("show", "HEAD:theme.css"), "body { color: indigo; }");
   assert.equal(completed.question, undefined);
@@ -613,7 +619,7 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.equal(BigInt(application.endTimeUnixNano), BigInt(completed.finishedAtMs) * 1_000_000n);
   assert.equal(application.status.code, 1);
   assert.ok(BigInt(testsTool.endTimeUnixNano) < BigInt(application.startTimeUnixNano));
-  console.log("PASS Git application resumed after the ref update with one commit and one complete application span");
+  console.log("PASS Git application recovered the original commit after the target branch advanced");
   const testAttempts = traces.filter((span) => span.traceId === testsTool.traceId
     && span.name === "pika.agent" && attribute(span, "pika.agent.role")?.stringValue === "tests");
   assert.equal(testAttempts.length, 2);
@@ -658,7 +664,7 @@ exec "$PIKA_TEST_GIT" "$@"
   const cancellationEvents = (await centralRequest(`${cancellationPath}/events`)).events;
   assert.equal(cancellationEvents.filter(({ kind }) => kind === "cancellation_requested").length, 1);
   assert.equal(cancellationEvents.at(-1).state, "cancelled");
-  assert.equal(git("rev-parse", "HEAD"), completed.commitSha);
+  assert.equal(git("rev-parse", "HEAD"), advancedHead);
   assert.equal(git("status", "--porcelain"), "");
   console.log("PASS Central relayed cancellation after bridge restart and the local worker stopped without changing Git");
 
@@ -699,7 +705,7 @@ exec "$PIKA_TEST_GIT" "$@"
   const unstartedEvents = (await localRequest(`/v1/tasks/${unstartedLocalId}/events`)).events;
   assert.deepEqual(unstartedEvents.map(({ state }) => state), ["cancelled"]);
   await assert.rejects(readFile(startedWorker), { code: "ENOENT" });
-  assert.equal(git("rev-parse", "HEAD"), completed.commitSha);
+  assert.equal(git("rev-parse", "HEAD"), advancedHead);
   assert.equal(git("status", "--porcelain"), "");
   console.log("PASS cancellation after polling persisted before local admission and rejected a delayed duplicate submission");
 

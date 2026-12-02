@@ -41,6 +41,7 @@ const AGENT_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 const DEFAULT_AGENT_TIMEOUT_MS: u64 = 1_800_000;
 const MAX_AGENT_TIMEOUT_MS: u64 = 86_400_000;
 pub(super) const MAX_IMPLEMENTATION_SPANS: usize = 64;
+pub(super) const PREPARED_COMMIT_SHA: &str = "applicationPreparedCommitSha";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum AgentLimitError {
@@ -1241,12 +1242,23 @@ fn apply(
             started
         }
     };
-    let result = root().and_then(|root| {
+    let application = root().and_then(|root| {
         if run["projectKey"] != project_key(&root)? {
             return Err("The configured project changed after submission.".into());
         }
-        apply_commit(&root, id, &run, cancellation)
+        prepare_application(&root, id, &run, cancellation).map(|application| (root, application))
     });
+    let result = match application {
+        Ok((_, Application::Recovered(sha))) => Ok(sha),
+        Ok((root, Application::Prepared(commit))) => {
+            if run.get(PREPARED_COMMIT_SHA).is_none() {
+                run[PREPARED_COMMIT_SHA] = json!(commit.sha);
+                database.save_run(id, "reviewed", &run)?;
+            }
+            commit.publish(&root, cancellation)
+        }
+        Err(error) => Err(error),
+    };
     match result {
         Ok(sha) => {
             run["commitSha"] = json!(sha);
@@ -1264,12 +1276,85 @@ fn apply(
     Ok(run)
 }
 
-fn apply_commit(
+enum Application {
+    Recovered(String),
+    Prepared(PreparedCommit),
+}
+
+struct PreparedCommit {
+    sha: String,
+    target_ref: String,
+    revision: String,
+    tree: String,
+}
+
+impl PreparedCommit {
+    fn publish(self, root: &Path, cancellation: &Cancellation) -> Outcome<String> {
+        verify_target_branch(root, &self.target_ref)?;
+        let index_tree = cancellation.command(git_process(root, &["write-tree"]), b"")?;
+        if index_tree.trim() != self.tree || worktree_changed(&target_status(root)?) {
+            return Err("The target worktree changed during application.".into());
+        }
+        cancellation.command(
+            git_process(root, &[
+                "update-ref",
+                "--no-deref",
+                "-m",
+                "pika-pi implementation",
+                &self.target_ref,
+                &self.sha,
+                &self.revision,
+            ]),
+            b"",
+        )
+        .map_err(|_| "Could not update the target branch to the local Git commit. Check the target repository.")?;
+        Ok(self.sha)
+    }
+}
+
+fn target_status(root: &Path) -> Outcome<String> {
+    git(
+        root,
+        &["status", "--porcelain", "--untracked-files=all"],
+        b"",
+    )
+}
+
+fn worktree_changed(status: &str) -> bool {
+    status
+        .lines()
+        .any(|line| line.as_bytes().get(1) != Some(&b' '))
+}
+
+fn commit_matches(
+    root: &Path,
+    sha: &str,
+    revision: &str,
+    tree: &str,
+    message: &str,
+) -> Outcome<bool> {
+    let details = git(
+        root,
+        &[
+            "show",
+            "-s",
+            "--no-notes",
+            "--no-show-signature",
+            "--format=%H%n%P%n%T%n%B",
+            sha,
+            "--",
+        ],
+        b"",
+    )?;
+    Ok(details == format!("{sha}\n{revision}\n{tree}\n{message}\n"))
+}
+
+fn prepare_application(
     root: &Path,
     id: &str,
     run: &Value,
     cancellation: &Cancellation,
-) -> Outcome<String> {
+) -> Outcome<Application> {
     let target_ref = string(run, "targetRef")
         .map_err(|_| "The reviewed run is missing its target branch ref.")?;
     validate_target_ref(root, &target_ref)?;
@@ -1304,21 +1389,39 @@ fn apply_commit(
     );
     let head = git(root, &["show-ref", "--verify", "--hash", &target_ref], b"")?;
     let head = head.trim();
+    let prepared = run
+        .get(PREPARED_COMMIT_SHA)
+        .map(|value| -> Outcome<String> {
+            let sha = value
+                .as_str()
+                .filter(|sha| {
+                    sha.len() == head.len()
+                        && sha
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                })
+                .ok_or("The saved local Git commit ID is invalid.")?;
+            if !commit_matches(root, sha, &revision, &tree, &message)? {
+                return Err("The saved local Git commit does not match the reviewed patch.".into());
+            }
+            Ok(sha.to_owned())
+        })
+        .transpose()?;
     if head != revision {
-        let details = git(
-            root,
-            &[
-                "show",
-                "-s",
-                "--no-notes",
-                "--no-show-signature",
-                "--format=%P%n%T%n%B",
-                head,
-            ],
-            b"",
-        )?;
-        if details == format!("{revision}\n{tree}\n{message}\n") {
-            return Ok(head.to_owned());
+        if let Some(sha) = prepared {
+            let status =
+                git_process(root, &["merge-base", "--is-ancestor", &sha, head]).status()?;
+            match status.code() {
+                Some(0) => return Ok(Application::Recovered(sha)),
+                Some(1) => {}
+                _ => {
+                    return Err(
+                        "Could not verify the saved Git commit on the target branch.".into(),
+                    );
+                }
+            }
+        } else if commit_matches(root, head, &revision, &tree, &message)? {
+            return Ok(Application::Recovered(head.to_owned()));
         }
         return Err("The target revision changed before application.".into());
     }
@@ -1327,17 +1430,18 @@ fn apply_commit(
     if git(root, &["rev-parse", &format!("{head}^{{tree}}")], b"")?.trim() == tree {
         return Err("The reviewed patch must change the target tree.".into());
     }
+    if let Some(sha) = prepared {
+        return Ok(Application::Prepared(PreparedCommit {
+            sha,
+            target_ref,
+            revision,
+            tree,
+        }));
+    }
     let index_tree = cancellation.command(git_process(root, &["write-tree"]), b"")?;
-    let status = git(
-        root,
-        &["status", "--porcelain", "--untracked-files=all"],
-        b"",
-    )?;
+    let status = target_status(root)?;
     if index_tree.trim() == tree {
-        if status
-            .lines()
-            .any(|line| line.as_bytes().get(1) != Some(&b' '))
-        {
+        if worktree_changed(&status) {
             return Err("The target worktree changed during application.".into());
         }
     } else {
@@ -1374,23 +1478,12 @@ fn apply_commit(
     }
     let sha = cancellation.command(commit, message.as_bytes())
         .map_err(|_| "Could not create the local Git commit. Check Git identity and signing configuration. The reviewed changes are staged.")?;
-    let sha = sha.trim();
-    verify_target_branch(root, &target_ref)?;
-    // HEAD can switch after the check. The write stays bound to the saved ref.
-    cancellation.command(
-        git_process(root, &[
-            "update-ref",
-            "--no-deref",
-            "-m",
-            "pika-pi implementation",
-            &target_ref,
-            sha,
-            &revision,
-        ]),
-        b"",
-    )
-    .map_err(|_| "Could not update the target branch to the local Git commit. Check the target repository.")?;
-    Ok(sha.to_owned())
+    Ok(Application::Prepared(PreparedCommit {
+        sha: sha.trim().to_owned(),
+        target_ref,
+        revision,
+        tree,
+    }))
 }
 
 #[cfg(test)]
@@ -1451,7 +1544,11 @@ mod tests {
         }
 
         fn apply(&self, id: &str, run: &Value) -> Outcome<String> {
-            apply_commit(&self.0, id, run, &Cancellation::default())
+            let cancellation = Cancellation::default();
+            match prepare_application(&self.0, id, run, &cancellation)? {
+                Application::Recovered(sha) => Ok(sha),
+                Application::Prepared(commit) => commit.publish(&self.0, &cancellation),
+            }
         }
 
         fn reviewed_run(&self) -> Value {
@@ -1650,6 +1747,66 @@ mod tests {
         wrong_parent["revision"] = wrong_parent["resultTree"].clone();
         assert!(repo.apply(RUN, &wrong_parent).is_err());
         assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "2");
+    }
+
+    #[test]
+    fn resumes_a_saved_commit_checkpoint_only_against_the_reviewed_target() {
+        use crate::storage::SqliteStore;
+
+        for situation in ["unchanged", "changed-index", "rewritten"] {
+            let repo = Repo::new();
+            let cancellation = Cancellation::default();
+            let mut run = repo.reviewed_run();
+            run["phase"] = json!("reviewed");
+            let Application::Prepared(commit) =
+                prepare_application(&repo.0, RUN, &run, &cancellation).unwrap()
+            else {
+                panic!("The reviewed commit was already applied");
+            };
+            let sha = commit.sha.clone();
+            let path = repo.0.join(".git/application-test.sqlite");
+            let database = SqliteStore::open(path.clone()).unwrap();
+            assert!(database.insert_run(RUN, &run).unwrap());
+            run[PREPARED_COMMIT_SHA] = json!(sha);
+            database.save_run(RUN, "reviewed", &run).unwrap();
+            drop(database);
+            let database = SqliteStore::open(path).unwrap();
+            let run = database.load_run(RUN).unwrap();
+            assert!(run["commitSha"].is_null());
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), run["revision"]);
+
+            match situation {
+                "changed-index" => {
+                    fs::write(repo.0.join("file"), "external edit\n").unwrap();
+                    repo.git(&["add", "file"]);
+                }
+                "rewritten" => {
+                    commit.publish(&repo.0, &cancellation).unwrap();
+                    repo.git(&["reset", "--hard", run["revision"].as_str().unwrap()]);
+                    repo.git(&["commit", "--allow-empty", "-qm", "Unrelated history"]);
+                }
+                _ => {}
+            }
+            let tip = repo.git(&["rev-parse", "HEAD"]);
+            let index = repo.git(&["write-tree"]);
+            let status = repo.git(&["status", "--porcelain"]);
+            let resumed = repo.apply(RUN, &run);
+            assert_eq!(repo.git(&["write-tree"]), index);
+            if situation == "unchanged" {
+                assert_eq!(resumed.unwrap(), sha);
+                assert_eq!(repo.git(&["rev-parse", "HEAD"]), sha);
+                assert_eq!(repo.git(&["status", "--porcelain"]), "");
+            } else {
+                let message = if situation == "rewritten" {
+                    "The target revision changed before application."
+                } else {
+                    "The target worktree changed during application."
+                };
+                assert_eq!(resumed.unwrap_err().to_string(), message);
+                assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
+                assert_eq!(repo.git(&["status", "--porcelain"]), status);
+            }
+        }
     }
 
     #[test]

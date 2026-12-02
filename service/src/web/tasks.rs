@@ -264,6 +264,7 @@ pub(super) fn public_run_response(status: u16, mut run: Value) -> Response {
     if let Some(fields) = run.as_object_mut() {
         fields.remove(RESUME_TOKEN_HASH);
         fields.remove("remoteReview");
+        fields.remove(crate::implementation::PREPARED_COMMIT_SHA);
     }
     if run["id"]
         .as_str()
