@@ -15,10 +15,18 @@ use super::{
     GroupMembership, ImplementationRequest, cancel_in, cancellable, group_plan, local_identifier,
     lock_task, reply, submit_in, trace, validate_instructions,
 };
-use crate::{ApiError, Central, Reply, WorkspaceAccess, check_identifier, reviews::TraceParent};
+use crate::{
+    ApiError, Central, Reply, WorkspaceAccess, check_identifier,
+    reviews::TraceParent,
+    telemetry::{Span, span_id},
+};
 
 const ID_PREFIX: &str = "group-";
 const MAX_TARGETS: usize = 8;
+
+fn trace_root_id(trace_id: &str, group_id: &str) -> String {
+    span_id(trace_id, &format!("implementation-group:{group_id}"), 0)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -135,25 +143,36 @@ async fn submit<Q>(
     let id = format!("{ID_PREFIX}{}", request.request_id);
     let document = json!(request);
     let upstream = TraceParent::from_headers(&headers);
+    let trace_pending = central.reviews.trace_sender().is_some()
+        && upstream
+            .as_ref()
+            .is_none_or(|context| context.flags & 1 != 0);
     let mut tx = central.reviews.pool().begin().await?;
     let trace_id = sqlx::query_scalar::<_, String>(
-        "INSERT INTO pika_implementation_task_groups(id,request,trace_id)
-         VALUES($1,$2,COALESCE($3,replace(gen_random_uuid()::text,'-','')))
+        "INSERT INTO pika_implementation_task_groups(id,request,trace_id,upstream_traceparent,trace_pending)
+         VALUES($1,$2,COALESCE($3,replace(gen_random_uuid()::text,'-','')),$4,$5)
          ON CONFLICT (id) DO NOTHING RETURNING trace_id",
     )
     .bind(&id)
     .bind(DbJson(&document))
     .bind(upstream.as_ref().map(|context| &context.trace))
+    .bind(upstream.as_ref().map(TraceParent::header))
+    .bind(trace_pending)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(trace_id) = trace_id {
+        let group_context = TraceParent {
+            parent: trace_root_id(&trace_id, &id),
+            trace: trace_id.clone(),
+            flags: upstream.map_or(1, |context| context.flags),
+        };
         if let Some(project) = request.planning_project.as_deref() {
             group_plan::stage(
                 &central,
                 &mut tx,
                 &id,
                 &trace_id,
-                upstream.as_ref(),
+                Some(&group_context),
                 access,
                 project,
                 &request,
@@ -165,7 +184,7 @@ async fn submit<Q>(
                 &mut tx,
                 &id,
                 &trace_id,
-                upstream.as_ref(),
+                Some(&group_context),
                 access,
                 request,
             )
@@ -188,6 +207,66 @@ async fn submit<Q>(
     }
     tx.commit().await?;
     reply(StatusCode::ACCEPTED, load(&central, access, &id).await?)
+}
+
+pub(super) async fn export_completed<Q>(central: &Central<Q>) -> Result<(), ApiError> {
+    let Some(sender) = central.reviews.trace_sender() else {
+        return Ok(());
+    };
+    let Ok(permit) = sender.try_reserve() else {
+        return Ok(());
+    };
+    let mut tx = central.reviews.pool().begin().await?;
+    let groups = sqlx::query_as::<_, (String, String, Option<String>, String, i64, i64)>(
+        "SELECT task_group.id, task_group.trace_id, task_group.upstream_traceparent, details.state,
+                (extract(epoch FROM task_group.created_at)*1000)::bigint,
+                (extract(epoch FROM GREATEST(task_group.created_at,plan.checked_at,(
+                    SELECT max(event.created_at) FROM pika_implementation_tasks task
+                    JOIN pika_implementation_task_events event ON event.task_id=task.id
+                    WHERE task.group_id=task_group.id
+                 )))*1000)::bigint
+         FROM pika_implementation_task_groups task_group
+         JOIN pika_implementation_task_group_details details USING (id)
+         LEFT JOIN pika_implementation_group_plans plan ON plan.group_id=task_group.id
+         WHERE task_group.trace_pending AND details.state IN ('succeeded','failed','cancelled')
+         ORDER BY task_group.created_at, task_group.id
+         LIMIT 32 FOR UPDATE OF task_group SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let ids = groups
+        .iter()
+        .map(|group| group.0.as_str())
+        .collect::<Vec<_>>();
+    sqlx::query("UPDATE pika_implementation_task_groups SET trace_pending=false WHERE id=ANY($1)")
+        .bind(ids)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let spans = groups
+        .into_iter()
+        .map(|(id, trace, upstream, state, start, end)| {
+            let upstream = upstream.as_deref().and_then(TraceParent::parse);
+            Span {
+                trace: &trace,
+                id: &trace_root_id(&trace, &id),
+                parent: upstream.as_ref().map(|context| context.parent.as_str()),
+                name: "pika.implementation.group",
+                start: start as f64,
+                end: end as f64,
+                outcome: &state,
+            }
+            .encode(&[
+                ("pika.run.id", &id),
+                ("pika.workflow.kind", "implementation-group"),
+            ])
+        })
+        .collect::<Vec<_>>();
+    permit.send(json!(spans));
+    Ok(())
 }
 
 pub(super) async fn create_children<Q>(

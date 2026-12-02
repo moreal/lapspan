@@ -6363,6 +6363,27 @@ async fn task_group_submits_atomically_and_replays_scoped_child_events() {
         assert_eq!(detail["groupId"], created["id"]);
         assert_eq!(detail["traceId"], created["traceId"]);
     }
+    let headers = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT upstream_traceparent FROM pika_implementation_tasks WHERE group_id=$1",
+    )
+    .bind(created["id"].as_str().unwrap())
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    let [child_header] = headers.as_slice() else {
+        panic!("expected one shared parent for browser-submitted children: {headers:?}");
+    };
+    let trace = created["traceId"].as_str().unwrap();
+    assert!(child_header.starts_with(&format!("00-{trace}-")));
+    assert!(child_header.ends_with("-01"));
+    let upstream = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT upstream_traceparent FROM pika_implementation_task_groups WHERE id=$1",
+    )
+    .bind(created["id"].as_str().unwrap())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(upstream.is_none());
     assert_ne!(targets[0]["id"], targets[1]["id"]);
     let mut different = request.clone();
     different["outcome"] = json!("Roll out different changes.");
@@ -6813,6 +6834,8 @@ async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan(
     const SOURCE_MARKER: &str = "unshared planning issue description";
     const DEVICE_ID: &str = "group-planner";
     const FOREIGN_DEVICE_ID: &str = "foreign-group-planner";
+    const TRACE_ID: &str = "12ec9e03417caae0148309a843f4f989";
+    const CALLER: &str = "24a80d321a800a2a";
 
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let assets = env::temp_dir().join(format!("pika-group-planner-{}", std::process::id()));
@@ -6959,10 +6982,45 @@ async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan(
     let mut wrong_issue = request.clone();
     wrong_issue["targets"][1]["issueId"] = json!("foreign-issue");
     submit(&app, wrong_issue, StatusCode::NOT_FOUND).await;
-    let group = submit(&app, request.clone(), StatusCode::ACCEPTED).await;
+    let caller_header = format!("00-{TRACE_ID}-{CALLER}-01");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(GROUPS)
+                .header("authorization", format!("Bearer {OTHER}"))
+                .header("content-type", "application/json")
+                .header("traceparent", &caller_header)
+                .body(Body::from(request.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let group: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(group["traceId"], TRACE_ID);
     assert_eq!(group["phase"], "planning");
     assert_eq!(group["planning"]["project"], API);
     assert_eq!(group["planning"]["state"], "pending");
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let (persisted_caller, group_header) = sqlx::query_as::<_, (String, String)>(
+        "SELECT task_group.upstream_traceparent, plan.upstream_traceparent
+         FROM pika_implementation_task_groups task_group
+         JOIN pika_implementation_group_plans plan ON plan.group_id=task_group.id
+         WHERE task_group.id=$1",
+    )
+    .bind(group["id"].as_str().unwrap())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(persisted_caller, caller_header);
+    assert_ne!(group_header, caller_header);
+    assert!(group_header.starts_with(&format!("00-{TRACE_ID}-")));
+    assert!(group_header.ends_with("-01"));
     let job = format!(
         "implementation-group-plan-{}",
         group["id"].as_str().unwrap()
@@ -7082,6 +7140,14 @@ async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan(
     service.advance_implementation_group_plans().await.unwrap();
     assert_eq!(group_status(&app, "group-planner-success").await, applied);
     assert_eq!(applied["planning"]["state"], "applied");
+    let parents = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT upstream_traceparent FROM pika_implementation_tasks WHERE group_id=$1",
+    )
+    .bind(applied["id"].as_str().unwrap())
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(parents, [group_header]);
     for index in 0..3 {
         let target = &applied["targets"][index];
         assert_eq!(target["issueId"], request["targets"][index]["issueId"]);

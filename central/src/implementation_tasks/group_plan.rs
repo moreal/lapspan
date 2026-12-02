@@ -140,7 +140,8 @@ pub(crate) async fn advance<Q: Queue>(central: &Central<Q>) -> Result<(), ApiErr
             error = Some(problem);
         }
     }
-    error.map_or(Ok(()), Err)
+    let exported = groups::export_completed(central).await;
+    error.map_or(exported, Err)
 }
 
 type PendingPlan = (DbJson<Request>, String, bool, Option<String>, DbJson<Job>);

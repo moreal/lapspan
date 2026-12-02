@@ -262,6 +262,10 @@ impl Reviews {
                 32,
                 include_str!("../migrations/032_execution_resources.sql"),
             ),
+            (
+                33,
+                include_str!("../migrations/033_implementation_group_traces.sql"),
+            ),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
