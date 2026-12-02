@@ -115,7 +115,7 @@ struct PlanWorker {
 }
 
 impl PlanWorker {
-    fn instructions(self, protocol: PlanProtocol) -> Option<(String, String)> {
+    fn instructions(self, protocol: &PlanProtocol) -> Option<(String, String)> {
         let Self {
             slot,
             scope,
@@ -124,8 +124,8 @@ impl PlanWorker {
         } = self;
         let prompt = match (protocol, evidence, verification) {
             (PlanProtocol::Named, None, None) => scope,
-            (PlanProtocol::NamedBrief, Some(evidence), Some(verification))
-                if valid_brief(&[&scope, &evidence, &verification]) =>
+            (protocol, Some(evidence), Some(verification))
+                if protocol.uses_briefs() && valid_brief(&[&scope, &evidence, &verification]) =>
             {
                 format!(
                     "{scope}\n\nEvidence to return: {evidence}\nVerification procedure: {verification}"
@@ -844,6 +844,9 @@ impl Request {
         if let Some(sha256) = source_snapshot {
             input["sourceSnapshotSha256"] = json!(sha256);
         }
+        if let Some(timeout_ms) = schedule.slot_timeout_ms(stage) {
+            input["sandboxTimeoutMs"] = json!(timeout_ms);
+        }
         Job {
             id: child_id(&self.id, stage),
             project: self.project.clone(),
@@ -864,12 +867,12 @@ impl Request {
         wake_round: i16,
         prompt: &str,
     ) -> Result<Decision, ApiError> {
-        let plan_protocol = schedule.plan_protocol;
+        let plan_protocol = &schedule.plan_protocol;
         let authored = self.authored_criteria();
-        let may_propose = authored.is_empty() && matches!(plan_protocol, PlanProtocol::NamedBrief);
+        let may_propose = authored.is_empty() && plan_protocol.uses_briefs();
         let plan_stage = questions::plan_stage(round);
         let may_ask = phase == "planning"
-            && matches!(plan_protocol, PlanProtocol::NamedBrief)
+            && plan_protocol.uses_briefs()
             && round < questions::MAX_ROUNDS;
         let pending = dispatches::pending(db, &self.id).await?;
         let plan_id = child_id(&self.id, &plan_stage);
@@ -884,7 +887,7 @@ impl Request {
                 if schedule.uses_slots() {
                     input["workers"] = json!(schedule.assignments());
                 }
-                if matches!(plan_protocol, PlanProtocol::NamedBrief) {
+                if plan_protocol.uses_briefs() {
                     input["structuredBriefs"] = json!(true);
                 }
                 if may_ask {
@@ -925,7 +928,7 @@ impl Request {
         else {
             return Ok(Decision::Failed(match plan_protocol {
                 PlanProtocol::Legacy => PLAN_ERROR,
-                PlanProtocol::Named | PlanProtocol::NamedBrief => SWARM_PLAN_ERROR,
+                _ => SWARM_PLAN_ERROR,
             }));
         };
         if phase == "planning" {
@@ -954,7 +957,7 @@ impl Request {
             authored
         };
         let criteria = criteria::enumerate(effective);
-        let structured_criteria = matches!(plan_protocol, PlanProtocol::NamedBrief)
+        let structured_criteria = plan_protocol.uses_briefs()
             && !criteria.is_empty()
             && criteria::valid(effective);
 
@@ -1043,7 +1046,7 @@ impl Request {
         let changed = self
             .patch
             .as_deref()
-            .filter(|_| matches!(plan_protocol, PlanProtocol::NamedBrief))
+            .filter(|_| plan_protocol.uses_briefs())
             .map(ChangedLines::from_patch);
         if let Some(wait) = awaiting {
             let mut completed = Vec::new();
@@ -1440,7 +1443,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
     let actions = &plan["actions"];
     let mut proposed = Vec::new();
     let mut wait = None;
-    let scopes = match schedule.plan_protocol {
+    let scopes = match &schedule.plan_protocol {
         PlanProtocol::Legacy => {
             let [
                 PlanAction::Delegate {
@@ -1458,7 +1461,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
             };
             vec![(first, first_scope), (second, second_scope)]
         }
-        PlanProtocol::Named | PlanProtocol::NamedBrief => {
+        protocol => {
             let [
                 NamedPlanAction::Swarm {
                     workflow,
@@ -1482,7 +1485,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
             }
             workers
                 .into_iter()
-                .map(|worker| worker.instructions(schedule.plan_protocol))
+                .map(|worker| worker.instructions(protocol))
                 .collect::<Option<Vec<_>>>()?
         }
     };
@@ -1491,8 +1494,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
         && scopes.iter().all(|(slot, instructions)| {
             schedule.workers.contains(slot)
                 && seen.insert(slot)
-                && (matches!(schedule.plan_protocol, PlanProtocol::NamedBrief)
-                    || valid_brief(&[instructions]))
+                && (schedule.plan_protocol.uses_briefs() || valid_brief(&[instructions]))
         }))
     .then_some(PlanAssignment {
         scopes,
@@ -1503,7 +1505,7 @@ fn planned_scopes(plan: &Value, schedule: &Schedule) -> Option<PlanAssignment> {
 
 fn delegation_span<'a>(
     plan: &'a Value,
-    protocol: PlanProtocol,
+    protocol: &PlanProtocol,
     profile: &str,
 ) -> Option<&'a Value> {
     plan["toolEvents"]
@@ -1514,7 +1516,7 @@ fn delegation_span<'a>(
                 PlanProtocol::Legacy => {
                     tool["name"] == "delegate" && tool["request"]["profile"] == profile
                 }
-                PlanProtocol::Named | PlanProtocol::NamedBrief => tool["name"] == "swarm",
+                _ => tool["name"] == "swarm",
             };
             matches_tool
                 && tool["ok"] == true

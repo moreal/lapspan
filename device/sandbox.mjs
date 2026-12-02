@@ -19,13 +19,19 @@ const resourceMaximums = { cpuPercent: 6_400, memoryBytes: Number.MAX_SAFE_INTEG
 const resourceCapabilities = { cpuPercent: "limit.cpu", memoryBytes: "limit.memory", maxProcesses: "limit.processes" };
 const capabilityName = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const maxCapabilities = 32;
+const maxTimeoutMs = 3_600_000;
+export const attemptTimeoutCapability = "sandbox.attempt-timeout";
+
+export function validSandboxTimeout(timeoutMs) {
+  return Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= maxTimeoutMs;
+}
 
 export function validCapabilities(value) {
   return Array.isArray(value) && value.length <= maxCapabilities && new Set(value).size === value.length &&
     value.every(name => typeof name === "string" && name.length <= 64 && capabilityName.test(name));
 }
 
-export function profileCapabilities(profile, platform = process.platform) {
+export function profileCapabilities(profile, platform = process.platform, { attemptTimeout = false } = {}) {
   const names = [platform === "linux" ? "sandbox.bubblewrap" : "sandbox.seatbelt"];
   if (profile.modelBroker) names.push("model.broker");
   if (profile.implementationGroupPlan) names.push("implementation.group.plan");
@@ -38,7 +44,9 @@ export function profileCapabilities(profile, platform = process.platform) {
   for (const [limit, name] of Object.entries(resourceCapabilities)) {
     if (profile.resources?.[limit] !== undefined) names.push(name);
   }
-  return names.concat(profile.capabilities ?? []);
+  names.push(...profile.capabilities ?? []);
+  if (attemptTimeout && names.length < maxCapabilities) names.push(attemptTimeoutCapability);
+  return names;
 }
 
 function stringArray(value) {
@@ -75,7 +83,7 @@ export async function loadProfiles(path, platform = process.platform) {
       resources, capabilities = [] } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
-        !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000 ||
+        !validSandboxTimeout(timeoutMs) ||
         typeof modelBroker !== "boolean" || typeof runtimeCheckpoint !== "boolean" ||
         typeof implementationGroupPlan !== "boolean" || (implementationGroupPlan && !modelBroker) ||
         typeof reviewSession !== "boolean" || (reviewSession && !modelBroker) ||

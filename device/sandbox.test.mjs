@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { work } from "./daemon.mjs";
-import { createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
+import { attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
 
 const runFile = promisify(execFile);
 const defaultExecutable = process.execPath;
@@ -63,6 +63,8 @@ test("Device profiles accept unique bounded toolchain labels and reserve room fo
   const profile = (await loadProfiles(path, "darwin")).get("review");
   assert.deepEqual(profile.capabilities, capabilities);
   assert.deepEqual(profileCapabilities(profile, "darwin"), ["sandbox.seatbelt", "model.broker", ...capabilities]);
+  assert.deepEqual(profileCapabilities(profile, "darwin", { attemptTimeout: true }),
+    ["sandbox.seatbelt", "model.broker", ...capabilities]);
   assert.deepEqual(profileCapabilities({ resources: { cpuPercent: 100, memoryBytes: 1024, maxProcesses: 32 } }, "linux"),
     ["sandbox.bubblewrap", "limit.cpu", "limit.memory", "limit.processes"]);
 });
@@ -233,6 +235,57 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
         session: ["sandbox.bubblewrap", "model.broker", "review.session"],
       },
     } });
+  }
+});
+
+test("a Device applies a negotiated timeout without widening or modifying the configured profile", async (context) => {
+  const config = { device: "fixture", capacity: 1, url: new URL("https://fixture.invalid") };
+  const key = { job: "review-tests", generation: 1, device: config.device, worker: "reviewer" };
+  const profile = { modelBroker: false, timeoutMs: 5000 };
+  const capabilities = profileCapabilities(profile, "darwin", { attemptTimeout: true });
+  assert.ok(capabilities.includes(attemptTimeoutCapability));
+  const execute = async ({ timeoutMs }, _input, _signal, _model, confirmCleanup) => {
+    confirmCleanup();
+    return { state: "succeeded", output: { timeoutMs } };
+  };
+  let shutdown;
+  let timeout;
+  let required;
+  let calls;
+  context.mock.method(globalThis, "fetch", (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    calls.push([route, JSON.parse(init.body)]);
+    if (route === "claim") return Response.json({ key, lease_for_ms: 30_000, job: {
+      id: key.job, project: "pika", profile: "tests", required_capabilities: required,
+      input: { sandboxTimeoutMs: timeout },
+    } });
+    shutdown.abort();
+    return new Response(null, { status: 204 });
+  });
+  for (const [requested, labels, expected] of [
+    [250, [attemptTimeoutCapability], 250],
+    [10_000, [attemptTimeoutCapability], 5000],
+    [undefined, [], 5000],
+    ...[undefined, null, 0, -1, 3_600_001, 1.5, "250"].map(value => [value, [attemptTimeoutCapability], /invalid sandbox attempt timeout/]),
+    [250, [], /unnegotiated sandbox attempt timeout/],
+  ]) {
+    timeout = requested;
+    required = labels;
+    shutdown = new AbortController();
+    calls = [];
+    const cleaned = [];
+    const sandboxes = new Map([["tests", { profile, capabilities, execute }]]);
+    const run = work(config, key.worker, sandboxes, "fixture-token", undefined, async (value) => cleaned.push(value),
+      AbortSignal.any([shutdown.signal, AbortSignal.timeout(1000)]));
+    if (typeof expected === "number") {
+      await run;
+      assert.deepEqual(calls.slice(1), [["complete", { key, result: { state: "succeeded", output: { timeoutMs: expected } } }]]);
+    } else {
+      await assert.rejects(run, expected);
+      assert.equal(calls.length, 1);
+    }
+    assert.deepEqual(cleaned, [key]);
+    assert.equal(profile.timeoutMs, 5000);
   }
 });
 

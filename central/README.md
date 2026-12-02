@@ -133,6 +133,14 @@ Set `requiredCapabilities` to require the same labels from the planner,
 reviewers, and synthesis profiles for this workflow. This setting is saved with
 the workflow schedule.
 
+Set `sandbox = { timeoutMs = 1500 }` on a worker slot to cap its sandbox
+execution time. Choose an integer from 1 to 3600000. The Device uses the
+shorter of this limit and its local profile deadline. Central saves the slot
+limit with the accepted workflow and assigns that slot only to a profile
+advertising `sandbox.attempt-timeout`. Upgrade Central and the Devices serving
+these slots before enabling this setting. Finish or cancel affected reviews
+before rolling Central back.
+
 Omit the workflow when submitting to select `review`. When the catalog omits
 `[workflows.review]`, Central uses its built-in two-reviewer definition. Use
 `--workflow=release-check` to select an alternative from the CLI, or choose a

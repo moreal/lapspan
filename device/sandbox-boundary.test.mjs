@@ -8,7 +8,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createSandbox, loadProfiles } from "./sandbox.mjs";
+import { work } from "./daemon.mjs";
+import { attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
 
 const exec = promisify(execFile);
 const runtimePathsFile = process.env.PIKA_TEST_DEVICE_NODE_CLOSURE;
@@ -169,4 +170,48 @@ test("Device cancellation waits for the worker and permitted descendants to stop
   assert.deepEqual(await processes(descendant), []);
   assert.equal(cleanup, true);
   assert.deepEqual(await readdir(join(state, "attempts")), []);
+});
+
+test("a dispatched timeout stops the sandbox and confirms cleanup before publishing failure", {
+  skip: !runtimePathsFile, timeout: 15_000,
+}, async (t) => {
+  const { execute, profile, state } = await sandbox(t, [
+    "-e", "setTimeout(() => console.log(JSON.stringify({ finished: true })), 2000)",
+  ]);
+  const capabilities = profileCapabilities(profile, process.platform, { attemptTimeout: true });
+  const sandboxes = new Map([["tests", { execute, profile, capabilities }]]);
+  const config = { device: "fixture", capacity: 1, url: new URL("https://fixture.invalid") };
+  const key = { job: "review-tests", generation: 1, device: config.device, worker: "reviewer" };
+  let timeout;
+  let shutdown;
+  let cleaned;
+  let result;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    const body = JSON.parse(init.body);
+    if (route === "claim") {
+      assert.ok(body.profile_capabilities.tests.includes(attemptTimeoutCapability));
+      return Response.json({ key, lease_for_ms: 30_000, job: {
+        id: key.job, project: "pika", profile: "tests",
+        ...(timeout && { required_capabilities: [attemptTimeoutCapability] }),
+        input: { ...input, sandboxTimeoutMs: timeout },
+      } });
+    }
+    assert.equal(route, "complete");
+    result = body.result;
+    shutdown.abort();
+    return new Response(null, { status: 204 });
+  });
+  for (timeout of [500, undefined]) {
+    shutdown = new AbortController();
+    cleaned = [];
+    await work(config, key.worker, sandboxes, "fixture-token", undefined, async (lease) => {
+      assert.deepEqual(await readdir(join(state, "attempts")), []);
+      cleaned.push(lease);
+    }, AbortSignal.any([shutdown.signal, AbortSignal.timeout(5000)]));
+    assert.deepEqual(cleaned, [key]);
+    assert.deepEqual(result, timeout
+      ? { state: "failed", output: { reason: "sandbox_timeout" } }
+      : { state: "succeeded", output: { finished: true } });
+  }
 });

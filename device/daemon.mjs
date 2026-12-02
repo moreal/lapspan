@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
-import { createSandbox, loadProfiles, profileCapabilities, validCapabilities } from "./sandbox.mjs";
+import { attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities, validCapabilities, validSandboxTimeout } from "./sandbox.mjs";
 import { loadModelBroker } from "./model-broker.mjs";
 import { reviewSessionCapability, reviewSessionClient, reviewTranscriptCapability, reviewTranscriptClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
@@ -171,6 +171,12 @@ function validateAssignment({ key, job, lease_for_ms: ttl }, sandboxes) {
   if (required !== undefined && (!validCapabilities(required) || !required.every(label => sandbox.capabilities.includes(label)))) {
     throw new Error("Central returned an assignment with unsupported profile capabilities");
   }
+  const timeout = job.input?.sandboxTimeoutMs;
+  if (required?.includes(attemptTimeoutCapability)) {
+    if (!validSandboxTimeout(timeout)) throw new Error("Central returned an invalid sandbox attempt timeout");
+    return { ...sandbox, profile: { ...sandbox.profile, timeoutMs: Math.min(sandbox.profile.timeoutMs, timeout) } };
+  }
+  if (timeout !== undefined) throw new Error("Central returned an unnegotiated sandbox attempt timeout");
   return sandbox;
 }
 
@@ -256,7 +262,8 @@ async function openProfileSandboxes(profiles, state, env, signal) {
       const isolation = resources && await createCgroups(resources, env);
       byLimits.set(key, await createSandbox(state, env, signal, isolation));
     }
-    sandboxes.set(name, { profile, execute: byLimits.get(key), capabilities: profileCapabilities(profile) });
+    const capabilities = profileCapabilities(profile, process.platform, { attemptTimeout: true });
+    sandboxes.set(name, { profile, execute: byLimits.get(key), capabilities });
   }
   return sandboxes;
 }

@@ -107,7 +107,7 @@ pub(super) async fn review<Q: Queue>(
             .or_else(|| {
                 planner
                     .filter(|_| !matches!(stage, "plan" | "synthesis" | "wake"))
-                    .and_then(|plan| delegation_span(plan, schedule.plan_protocol, stage))
+                    .and_then(|plan| delegation_span(plan, &schedule.plan_protocol, stage))
                     .filter(|span| timing(span).is_some())
                     .and_then(|span| span["spanId"].as_str())
             })

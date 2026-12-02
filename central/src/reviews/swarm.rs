@@ -8,22 +8,62 @@ use crate::{StartupError, check_identifier};
 
 pub(super) const REVIEW_WORKFLOW: &str = "review";
 const SOURCE_ONLY_CAPABILITY: &str = "review.snapshot-only";
+const ATTEMPT_TIMEOUT_CAPABILITY: &str = "sandbox.attempt-timeout";
 const MAX_CAPABILITIES: usize = 32;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct SlotSandbox {
+    #[serde(deserialize_with = "deserialize_timeout")]
+    timeout_ms: u32,
+}
+
+fn deserialize_timeout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let timeout = u32::deserialize(deserializer)?;
+    if !(1..=3_600_000).contains(&timeout) {
+        return Err(serde::de::Error::custom(
+            "timeoutMs must be an integer from 1 to 3600000",
+        ));
+    }
+    Ok(timeout)
+}
+
+fn deserialize_slot_sandboxes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, SlotSandbox>, D::Error> {
+    let slots = BTreeMap::<String, SlotSandbox>::deserialize(deserializer)?;
+    if !(1..=16).contains(&slots.len()) || slots.keys().any(|slot| !valid_slot(slot)) {
+        return Err(serde::de::Error::custom(
+            "expected 1–16 valid sandbox slots",
+        ));
+    }
+    Ok(slots)
+}
 
 fn default_workflow() -> String {
     REVIEW_WORKFLOW.into()
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum PlanProtocol {
     #[default]
     Legacy,
     Named,
     NamedBrief,
+    NamedBriefWithSandbox(
+        #[serde(deserialize_with = "deserialize_slot_sandboxes")] BTreeMap<String, SlotSandbox>,
+    ),
+}
+
+impl PlanProtocol {
+    pub fn uses_briefs(&self) -> bool {
+        matches!(self, Self::NamedBrief | Self::NamedBriefWithSandbox(_))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Schedule {
     #[serde(default = "default_workflow")]
     pub name: String,
@@ -94,6 +134,15 @@ impl Schedule {
         self.agents.get(slot).map_or(slot, String::as_str)
     }
 
+    pub fn slot_timeout_ms(&self, slot: &str) -> Option<u32> {
+        match &self.plan_protocol {
+            PlanProtocol::NamedBriefWithSandbox(slots) => {
+                slots.get(slot).map(|sandbox| sandbox.timeout_ms)
+            }
+            _ => None,
+        }
+    }
+
     pub fn uses_slots(&self) -> bool {
         self.name != REVIEW_WORKFLOW
             || !self.agents.is_empty()
@@ -132,17 +181,21 @@ impl Schedule {
         } else if self.record_worker_transcripts && PROFILES.contains(&profile) {
             required.push(super::transcript::CAPABILITY.into());
         }
+        if self.slot_timeout_ms(stage).is_some() {
+            required.push(ATTEMPT_TIMEOUT_CAPABILITY.into());
+        }
         required
     }
 
     pub fn fits_capabilities(&self, source_only: bool) -> bool {
         self.job_capabilities("synthesis", "orchestrator", source_only)
             .len()
-            .max(
-                self.job_capabilities("reviewer", PROFILES[0], source_only)
-                    .len(),
-            )
             <= MAX_CAPABILITIES
+            && self.workers.iter().all(|slot| {
+                self.job_capabilities(slot, self.agent(slot), source_only)
+                    .len()
+                    <= MAX_CAPABILITIES
+            })
     }
 }
 
@@ -219,6 +272,7 @@ enum Aggregation {
 struct Worker {
     slot: String,
     agent: String,
+    sandbox: Option<SlotSandbox>,
 }
 
 fn valid_slot(slot: &str) -> bool {
@@ -272,6 +326,7 @@ impl Catalog {
                                 | super::waits::CAPABILITY
                                 | super::transcript::CAPABILITY
                                 | super::synthesis::CAPABILITY
+                                | ATTEMPT_TIMEOUT_CAPABILITY
                         )
                         || !capabilities.insert(capability)
                 }) {
@@ -289,6 +344,18 @@ impl Catalog {
                     }
                     projects = Some(unique);
                 }
+                let slot_sandboxes: BTreeMap<_, _> = definition
+                    .workers
+                    .iter()
+                    .filter_map(|worker| {
+                        worker.sandbox.map(|sandbox| (worker.slot.clone(), sandbox))
+                    })
+                    .collect();
+                let plan_protocol = if slot_sandboxes.is_empty() {
+                    PlanProtocol::NamedBrief
+                } else {
+                    PlanProtocol::NamedBriefWithSandbox(slot_sandboxes)
+                };
                 let schedule = Schedule {
                     name: name.clone(),
                     workers: definition
@@ -303,7 +370,7 @@ impl Catalog {
                         .map(|worker| (worker.slot, worker.agent))
                         .collect(),
                     concurrency: definition.concurrency,
-                    plan_protocol: PlanProtocol::NamedBrief,
+                    plan_protocol,
                     required_capabilities: definition.required_capabilities,
                     resume_session: definition.resume_session,
                     durable_waits: definition.durable_waits,
@@ -366,6 +433,9 @@ aggregation = "review-findings"
         assert_eq!(schedule.name, "review");
         assert!(schedule.required_capabilities.is_empty());
         assert!(!schedule.uses_slots());
+        let persisted = serde_json::to_value(&schedule).unwrap();
+        assert_eq!(persisted["plan_protocol"], "named");
+        assert!(persisted.get("slotSandbox").is_none());
         assert_eq!(
             schedule.stages().collect::<Vec<_>>(),
             ["plan", "tests", "correctness", "synthesis"]
@@ -420,6 +490,102 @@ aggregation = "review-findings"
                 Catalog::parse(&format!("{REVIEW}requiredCapabilities = {requirements}")).is_err()
             );
         }
+    }
+
+    #[test]
+    fn persists_slot_timeouts_without_changing_sibling_job_requirements() {
+        let config = REVIEW.replace(
+            r#"slot = "tests", agent = "tests""#,
+            r#"slot = "tests", agent = "tests", sandbox = { timeoutMs = 1500 }"#,
+        );
+        let catalog = Catalog::parse(&config).unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        let saved = serde_json::to_value(schedule).unwrap();
+        assert_eq!(
+            saved["plan_protocol"],
+            serde_json::json!({
+                "named_brief_with_sandbox": {"tests": {"timeoutMs": 1500}}
+            })
+        );
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum PreviousPlanProtocol {
+            Legacy,
+            Named,
+            NamedBrief,
+        }
+        let legacy = Catalog::parse(REVIEW).unwrap();
+        let legacy = serde_json::to_value(legacy.schedule("review", "project").unwrap()).unwrap();
+        assert_eq!(legacy["plan_protocol"], "named_brief");
+        assert!(matches!(
+            serde_json::from_value::<PreviousPlanProtocol>(legacy["plan_protocol"].clone())
+                .unwrap(),
+            PreviousPlanProtocol::NamedBrief
+        ));
+        assert!(
+            serde_json::from_value::<PreviousPlanProtocol>(saved["plan_protocol"].clone()).is_err()
+        );
+        let mut detached = legacy;
+        detached["slotSandbox"] = serde_json::json!({"tests": {"timeoutMs": 1500}});
+        assert!(serde_json::from_value::<Schedule>(detached).is_err());
+        let mut empty = saved.clone();
+        empty["plan_protocol"] = serde_json::json!({"named_brief_with_sandbox": {}});
+        assert!(serde_json::from_value::<Schedule>(empty).is_err());
+        let recovered: Schedule = serde_json::from_value(saved).unwrap();
+        assert!(recovered.plan_protocol.uses_briefs());
+        let review: Request = serde_json::from_value(serde_json::json!({
+            "id": "review-timeout",
+            "project": "project",
+            "revision": "a".repeat(40),
+            "patch": "patch fixture",
+            "prompt": "Review fixture",
+        }))
+        .unwrap();
+        let restricted = review.job(&recovered, "tests", "tests", serde_json::json!({}));
+        assert_eq!(restricted.input["sandboxTimeoutMs"], 1500);
+        assert_eq!(
+            restricted.required_capabilities,
+            [super::ATTEMPT_TIMEOUT_CAPABILITY]
+        );
+        assert_eq!(restricted.profile, "tests");
+        for (stage, profile) in [
+            ("plan", "orchestrator"),
+            ("correctness", "correctness"),
+            ("synthesis", "orchestrator"),
+        ] {
+            let job = review.job(&recovered, stage, profile, serde_json::json!({}));
+            assert!(job.input.get("sandboxTimeoutMs").is_none());
+            assert!(job.required_capabilities.is_empty());
+        }
+        for invalid in [
+            "timeoutMs = 0",
+            "timeoutMs = -1",
+            "timeoutMs = 3600001",
+            "timeoutMs = 1.5",
+            r#"timeoutMs = "1500""#,
+            r#"timeoutMs = 1500, workspace = "readonly""#,
+            "",
+        ] {
+            assert!(Catalog::parse(&config.replace("timeoutMs = 1500", invalid)).is_err());
+        }
+        assert!(
+            Catalog::parse(&format!(
+                "{config}requiredCapabilities = [\"{}\"]",
+                super::ATTEMPT_TIMEOUT_CAPABILITY,
+            ))
+            .is_err()
+        );
+        let capabilities = (0..31)
+            .map(|index| format!("capability.{index}"))
+            .collect::<Vec<_>>();
+        let bounded = Catalog::parse(&format!(
+            "{config}requiredCapabilities = {}",
+            serde_json::json!(capabilities),
+        ))
+        .unwrap();
+        let bounded = bounded.schedule("review", "project").unwrap();
+        assert!(bounded.fits_capabilities(false));
+        assert!(!bounded.fits_capabilities(true));
     }
 
     #[test]
