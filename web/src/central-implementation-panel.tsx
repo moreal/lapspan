@@ -11,6 +11,7 @@ import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { TaskAnswerForm } from "./task-answer-form";
 import { beginTaskRequest } from "./task-requests";
+import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
 
 const labels: Record<ImplementationTask["state"], string> = {
@@ -113,7 +114,7 @@ export function IssueImplementationPanel(props: {
           </div>}</Show>
           <div><dt>Phase</dt><dd>{current().phase}</dd></div>
           <Show when={current().commitSha}>{(commit) => <div><dt>Commit</dt><dd><code>{commit()}</code></dd></div>}</Show>
-          <Show when={current().traceId}>{(trace) => <div><dt>Trace ID</dt><dd><code>{trace()}</code></dd></div>}</Show>
+          <Show when={current().traceId}>{(trace) => <div><dt>Trace ID</dt><dd><TraceReference id={trace()} /></dd></div>}</Show>
           <Show when={current().operatorSessionId}>{(sessionId) => <div><dt>Project operator session</dt><dd><code>{sessionId()}</code></dd></div>}</Show>
           <Show when={current().remoteReview}>{(review) => <div>
             <dt>Remote review</dt>

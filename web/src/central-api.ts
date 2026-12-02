@@ -443,6 +443,7 @@ export function centralClient(token: string) {
 
   return {
     login: () => request("/v1/operator/session"),
+    traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
     devices: async (project: string, signal: AbortSignal) => {

@@ -1,10 +1,11 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, put},
 };
+use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::Queue;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,6 +56,7 @@ struct Position<T> {
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
+        .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/projects", get(list_projects::<Q>))
         .route(
             "/v1/projects/{project}",
@@ -75,6 +77,16 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}/issues/{issue}/comments",
             get(list_comments::<Q>).post(post_comment::<Q>),
         )
+}
+
+async fn trace_viewer<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
+    central.workspace_access(&headers)?;
+    let template = central.trace_viewer.as_ref().map(TraceViewer::template);
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"template": template})),
+    )
+        .into_response())
 }
 
 fn text(value: &str, max: usize) -> Result<(), ApiError> {

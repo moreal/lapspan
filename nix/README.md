@@ -66,6 +66,11 @@ To export [workflow traces](../central/README.md#workflow-traces), configure
 and set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/json` in that environment.
 For collector authentication, load the OTLP header setting from a runtime
 environment file through `serviceConfig.EnvironmentFile`.
+To link from the workspace to your trace viewer, set
+`services.pika-pi.central.traceViewerUrl = "https://jaeger.example.org/trace/{traceId}";`
+using the viewer URL reachable from your browser. The workspace substitutes one
+trace ID placeholder in the path, query, or fragment. The URL may use HTTPS or
+loopback HTTP and must omit credentials.
 
 ## Device
 
@@ -349,6 +354,9 @@ database lives under `/var/lib/pika-pi-project` and stays there across restarts.
 Point the project executor at `http://127.0.0.1:8765`. For local Pi patch
 reviews and issue refinement, set `profilesFile` to the generated launcher
 profiles. [Local service settings](../service/README.md)
+
+Set `services.pika-pi.project-service.traceViewerUrl` to a viewer URL template
+to show the same trace links in the local workspace.
 
 ## Project executor
 

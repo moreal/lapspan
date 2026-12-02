@@ -9,6 +9,7 @@ import { ModelBudget } from "./central-budget";
 import { DeviceInventory } from "./central-devices";
 import { devicesLink, issueLink, projectLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
+import { TraceViewerProvider } from "./trace-reference";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -69,7 +70,9 @@ function WorkspaceApp() {
         </form>
       </section>
     </main>
-  }>{(connection) => <Workspace client={connection()} onSignOut={() => setClient(undefined)} />}</Show>;
+  }>{(connection) => <TraceViewerProvider load={connection().traceViewer}>
+    <Workspace client={connection()} onSignOut={() => setClient(undefined)} />
+  </TraceViewerProvider>}</Show>;
 }
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void }) {

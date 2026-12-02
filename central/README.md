@@ -376,6 +376,13 @@ terminal phase. Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to supply the full
 traces URL. `OTEL_EXPORTER_OTLP_HEADERS` and
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` configure collector credentials.
 
+Set `PIKA_TRACE_VIEWER_URL=https://jaeger.example.org/trace/{traceId}` on Central
+or the local project service to enable trace links in its workspace. Use an
+absolute HTTPS or loopback HTTP URL with no credentials and exactly one literal
+`{traceId}` in its path, query, or fragment. The same-origin
+`GET /v1/trace-viewer` endpoint returns `{"template": null}` when the setting
+is absent. Central requires workspace authorization for the endpoint.
+
 The API's `traceId` identifies the exported workflow. The trace contains
 queue waits, budget waits, Device attempts (including failed, expired, or cancelled
 attempts), and Pi agent and tool spans from accepted results. Reviewer

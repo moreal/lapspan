@@ -34,6 +34,12 @@ in
       default = null;
       description = "Absolute runtime path to the optional issue workspace operator token.";
     };
+    traceViewerUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      example = "https://jaeger.example.org/trace/{traceId}";
+      description = "Optional absolute HTTPS or loopback HTTP trace viewer URL template with one {traceId} placeholder.";
+    };
     implementationExecutorsFile = lib.mkOption {
       type = lib.types.nullOr lib.types.nonEmptyStr;
       default = null;
@@ -91,6 +97,8 @@ in
         PIKA_PORT = toString cfg.port;
         PIKA_EXECUTION_CONCURRENCY = toString cfg.executionConcurrency;
         PIKA_IMPLEMENTATION_CONCURRENCY = toString cfg.implementationConcurrency;
+      } // lib.optionalAttrs (cfg.traceViewerUrl != null) {
+        PIKA_TRACE_VIEWER_URL = lib.replaceStrings [ "%" ] [ "%%" ] cfg.traceViewerUrl;
       };
 
       serviceConfig = {

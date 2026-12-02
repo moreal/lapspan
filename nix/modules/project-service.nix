@@ -95,6 +95,12 @@ in
       default = 8765;
       description = "Fixed loopback HTTP port for the local task API.";
     };
+    traceViewerUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      example = "https://jaeger.example.org/trace/{traceId}";
+      description = "Optional absolute HTTPS or loopback HTTP trace viewer URL template with one {traceId} placeholder.";
+    };
     checkout = lib.mkOption {
       type = lib.types.nonEmptyStr;
       description = "Absolute runtime path to the project Git checkout.";
@@ -231,6 +237,8 @@ in
         PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
         PIKA_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
         PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+      } // lib.optionalAttrs (cfg.traceViewerUrl != null) {
+        PIKA_TRACE_VIEWER_URL = lib.replaceStrings [ "%" ] [ "%%" ] cfg.traceViewerUrl;
       } // lib.optionalAttrs (cfg.codexHome != null) {
         CODEX_HOME = cfg.codexHome;
       } // lib.optionalAttrs (cfg.codexExecutable != null) {

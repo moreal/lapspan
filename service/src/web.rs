@@ -12,6 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
+use pika_pi_domain::trace_viewer::TraceViewer;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -27,6 +28,7 @@ type ResponseError = (u16, &'static str);
 
 struct App {
     central: Option<central::Central>,
+    trace_viewer: Option<TraceViewer>,
     project: String,
     instance_id: String,
     state: PathBuf,
@@ -1108,6 +1110,7 @@ async fn request_policy(State(web): State<Arc<Web>>, request: Request, next: Nex
 fn router(web: Arc<Web>) -> Router {
     Router::new()
         .merge(tasks::routes())
+        .route("/v1/trace-viewer", get(trace_viewer))
         .route(
             "/api/runs",
             post(submit_request).layer(Extension(Submission::Run)),
@@ -1183,6 +1186,11 @@ fn router(web: Arc<Web>) -> Router {
         .with_state(web)
 }
 
+async fn trace_viewer(State(web): State<Arc<Web>>) -> Response {
+    let template = web.app.trace_viewer.as_ref().map(TraceViewer::template);
+    json_response(200, json!({"template": template}))
+}
+
 fn error_response(status: u16, message: &str) -> Response {
     json_response(status, json!({"error":message}))
 }
@@ -1215,6 +1223,7 @@ pub fn serve(
     let profiles: Value = serde_json::from_slice(&fs::read(profiles)?)?;
     let app = Arc::new(App {
         central: central::Central::configure()?,
+        trace_viewer: TraceViewer::from_env()?,
         project: tasks::configured_project()?,
         instance_id: database.instance_id()?,
         state,

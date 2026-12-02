@@ -1,6 +1,7 @@
 use std::{env, error::Error, fs, net::IpAddr, path::PathBuf, time::Duration};
 
 use pika_pi_central::Central;
+use pika_pi_domain::trace_viewer::TraceViewer;
 use tokio::{
     net::TcpListener,
     signal::{
@@ -25,9 +26,11 @@ async fn main() -> Result<(), Failure> {
     let lease_ms = env::var("PIKA_LEASE_MS")
         .unwrap_or_else(|_| "30000".into())
         .parse()?;
+    let trace_viewer = TraceViewer::from_env()?;
     let mut service = Central::connect(&database, &admin, Duration::from_millis(lease_ms))
         .await?
-        .with_telemetry_from_env();
+        .with_telemetry_from_env()
+        .with_trace_viewer(trace_viewer);
     if let Some(value) = env::var_os("PIKA_EXECUTION_CONCURRENCY") {
         service = service.with_execution_concurrency(
             value

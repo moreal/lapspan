@@ -22,6 +22,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
+use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::{
     Claim, CleanupConfirmation, Completion, ExecutionResources, Job, Lease, LeaseKey, PgQueue,
     Queue, QueueError, valid_capability,
@@ -41,6 +42,7 @@ pub struct Central<Q = PgQueue> {
     reviews: reviews::Reviews,
     admin: [u8; 32],
     workspace_ui: Option<workspace_ui::WorkspaceUi>,
+    trace_viewer: Option<TraceViewer>,
     implementation_executors: implementation_tasks::Executors,
     implementation_concurrency: u16,
     execution_concurrency: u16,
@@ -63,6 +65,7 @@ impl Central<PgQueue> {
             reviews,
             admin,
             workspace_ui: None,
+            trace_viewer: None,
             implementation_executors: implementation_tasks::Executors::default(),
             implementation_concurrency: 8,
             execution_concurrency: 32,
@@ -86,6 +89,11 @@ impl Central<PgQueue> {
 
     pub fn with_telemetry_from_env(mut self) -> Self {
         self.reviews.set_trace_sender(telemetry::from_env());
+        self
+    }
+
+    pub fn with_trace_viewer(mut self, viewer: Option<TraceViewer>) -> Self {
+        self.trace_viewer = viewer;
         self
     }
 

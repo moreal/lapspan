@@ -7,6 +7,7 @@ import { ImplementationReviewRoster } from "./implementation-review-roster";
 import { ProjectOperatorSession } from "./project-operator";
 import { entityLink, sessionLink } from "./routes";
 import { RunMetrics } from "./run-metrics";
+import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
 
 const stageLabels = {
@@ -191,7 +192,7 @@ function ImplementationResult(props: { run: Run; error: string }) {
           <Show when={props.run.budgetHold}>{(hold) => <p>{budgetHoldMessage(hold())}</p>}</Show>
           <Show when={props.run.commitSha || props.run.traceId}>
             <dl class="metadata">
-              <Show when={props.run.traceId}>{(trace) => <><dt>Trace ID</dt><dd><code>{trace()}</code></dd></>}</Show>
+              <Show when={props.run.traceId}>{(trace) => <><dt>Trace ID</dt><dd><TraceReference id={trace()} /></dd></>}</Show>
               <Show when={props.run.commitSha}>{(sha) => <><dt>Commit SHA</dt><dd><code>{sha()}</code></dd></>}</Show>
             </dl>
           </Show>

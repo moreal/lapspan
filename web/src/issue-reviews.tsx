@@ -6,6 +6,7 @@ import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewConversationPanel, type LoadReviewConversation, type ReviewAttemptRef, type ReviewConversation } from "./review-conversation";
 import { TaskAnswerForm } from "./task-answer-form";
 import { beginTaskRequest } from "./task-requests";
+import { TraceReference } from "./trace-reference";
 
 export const labels: Record<string, string> = {
   planning: "Planning", waiting: "Waiting for input", reviewing: "Reviewing", synthesizing: "Synthesizing", cancelling: "Cancelling",
@@ -621,7 +622,7 @@ export function ReviewDetails(props: {
           <div><dt>Source snapshot</dt><dd><code>{sha()}</code></dd></div>
         }</Show>
         <Show when={current().workflow}>{(workflow) => <div><dt>Workflow</dt><dd><code>{workflow()}</code></dd></div>}</Show>
-        <div><dt>Trace</dt><dd><code>{current().traceId}</code></dd></div>
+        <div><dt>Trace</dt><dd><TraceReference id={current().traceId} /></dd></div>
         <Show when={current().cancellationCleanup}>{(cleanup) =>
           <div><dt>Cancellation cleanup</dt><dd>{cleanupLabels[cleanup()]}</dd></div>
         }</Show>

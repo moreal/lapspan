@@ -3,6 +3,7 @@ import type { Run, Session, Span, ToolEvent } from "./api";
 import { CodeBlock } from "./code-block";
 
 import { entityLink, runLink, sessionLink } from "./routes";
+import { TraceReference } from "./trace-reference";
 
 function spanTime(span: Span) {
   return `${span.durationMs.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
@@ -10,7 +11,7 @@ function spanTime(span: Span) {
 
 function SpanDetail(props: { span: Span }) {
   return <dl class="trace-fields">
-    <dt>Trace ID</dt><dd>{props.span.traceId}</dd>
+    <dt>Trace ID</dt><dd><TraceReference id={props.span.traceId} /></dd>
     <dt>Span ID</dt><dd>{props.span.spanId}</dd>
     <Show when={props.span.parentSpanId}>{(parent) => <><dt>Parent span</dt><dd>{parent()}</dd></>}</Show>
     <dt>Started</dt><dd>{new Date(props.span.startedAtMs).toLocaleString()}</dd>

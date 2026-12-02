@@ -143,3 +143,4 @@ impl Run {
 }
 
 pub mod artifacts;
+pub mod trace_viewer;
