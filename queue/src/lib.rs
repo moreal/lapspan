@@ -28,6 +28,14 @@ pub struct Claim<'a> {
     pub ttl: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutionResources {
+    pub cpu_percent: i64,
+    pub memory_bytes: i64,
+    pub max_processes: i64,
+}
+
 pub fn valid_capability(name: &str) -> bool {
     name.len() <= 64
         && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -190,6 +198,26 @@ pub trait Queue: Send + Sync {
         &self,
         worker: Claim<'_>,
     ) -> impl Future<Output = Result<Option<Lease>, QueueError>> + Send;
+    fn claim_with_resources(
+        &self,
+        _worker: Claim<'_>,
+        _profile_resources: &BTreeMap<String, ExecutionResources>,
+    ) -> impl Future<Output = Result<Option<Lease>, QueueError>> + Send {
+        async {
+            Err(QueueError::Invalid(
+                "queue backend lacks resource accounting",
+            ))
+        }
+    }
+    fn occupied_resources(
+        &self,
+    ) -> impl Future<Output = Result<Option<ExecutionResources>, QueueError>> + Send {
+        async {
+            Err(QueueError::Invalid(
+                "queue backend lacks resource accounting",
+            ))
+        }
+    }
     fn occupied_slots(&self) -> impl Future<Output = Result<i64, QueueError>> + Send;
     fn active_workers(
         &self,

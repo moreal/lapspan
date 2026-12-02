@@ -10865,3 +10865,131 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
     let revoked = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(revoked["devices"][0]["status"], "revoked");
 }
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn unweighted_executor_assignment_does_not_reuse_an_inactive_reservation() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let first = "weighted-executor-first";
+    let second = "weighted-executor-second";
+    let first_instance = "1".repeat(32);
+    let second_instance = "2".repeat(32);
+    let executors = json!({
+        first: {"executorId":"solver","token":GRANT},
+        second: {"executorId":"solver","token":OTHER},
+    })
+    .to_string();
+    let limit = json!({"cpuPercent":100,"memoryBytes":4096,"maxProcesses":16});
+    let weight = json!({"cpuPercent":50,"memoryBytes":2048,"maxProcesses":8});
+    let policy = json!({
+        "limit":limit,
+        "projectExecutors":{first:{"solver":weight},second:{"solver":weight}},
+    })
+    .to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&executors)
+            .unwrap()
+    };
+    let weighted = open()
+        .await
+        .with_execution_resource_policy(&policy)
+        .unwrap()
+        .router();
+    let unweighted = open().await.router();
+    for project in [first, second] {
+        call(
+            &weighted,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+
+    let submit = async |project: &str, request: &str| {
+        call(
+            &weighted,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({"project":project,"requestId":request,"outcome":"Implement the change."}),
+            StatusCode::ACCEPTED,
+        )
+        .await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let poll = async |app: &Router, project: &str, token: &str, instance: &str| {
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            token,
+            json!({"executorId":"solver","localInstance":instance}),
+            StatusCode::OK,
+        )
+        .await["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let finish = async |project: &str, id: &str, token: &str, instance: &str| {
+        call(
+            &weighted,
+            "POST",
+            &format!("/v1/project-executor/{project}/{id}/sync"),
+            token,
+            json!({
+                "executorId":"solver","localInstance":instance,"after":0,
+                "events":[{"cursor":1,"phase":"failed","state":"failed"}],
+                "observation":{"phase":"failed","state":"failed"},
+            }),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    };
+
+    let initial = submit(first, "previous-weighted-period").await;
+    assert_eq!(
+        poll(&weighted, first, GRANT, &first_instance).await,
+        [initial.clone()]
+    );
+    let shared = submit(first, "share-weighted-period").await;
+    let assignments = poll(&unweighted, first, GRANT, &first_instance).await;
+    assert_eq!(assignments.len(), 2);
+    assert!(assignments.contains(&initial) && assignments.contains(&shared));
+    finish(first, &initial, GRANT, &first_instance).await;
+
+    let fits = submit(second, "shares-resource-limit").await;
+    assert_eq!(
+        poll(&weighted, second, OTHER, &second_instance).await,
+        [fits.clone()]
+    );
+    finish(second, &fits, OTHER, &second_instance).await;
+    finish(first, &shared, GRANT, &first_instance).await;
+
+    let no_reservation = submit(first, "new-unweighted-period").await;
+    assert_eq!(
+        poll(&unweighted, first, GRANT, &first_instance).await,
+        [no_reservation.clone()]
+    );
+    let gated = submit(second, "wait-for-known-resources").await;
+    assert!(
+        poll(&weighted, second, OTHER, &second_instance)
+            .await
+            .is_empty()
+    );
+    finish(first, &no_reservation, GRANT, &first_instance).await;
+    assert_eq!(
+        poll(&weighted, second, OTHER, &second_instance).await,
+        [gated]
+    );
+}

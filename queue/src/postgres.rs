@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
 
 use crate::{
-    BlockedJob, Claim, CleanupConfirmation, Completion, Event, Job, JobSnapshot, Lease, LeaseKey,
-    LockedLease, Queue, QueueError, valid_capability,
+    BlockedJob, Claim, CleanupConfirmation, Completion, Event, ExecutionResources, Job,
+    JobSnapshot, Lease, LeaseKey, LockedLease, Queue, QueueError, valid_capability,
 };
 
 #[derive(Clone)]
@@ -36,6 +36,7 @@ impl PgQueue {
             (2, include_str!("../migrations/002_blocked_jobs.sql")),
             (3, include_str!("../migrations/003_attempt_cleanup.sql")),
             (4, include_str!("../migrations/004_job_capabilities.sql")),
+            (5, include_str!("../migrations/005_attempt_resources.sql")),
         ] {
             let pending =
                 sqlx::query("INSERT INTO pika_queue_migrations VALUES ($1) ON CONFLICT DO NOTHING")
@@ -50,6 +51,95 @@ impl PgQueue {
         }
         tx.commit().await?;
         Ok(Self { pool })
+    }
+
+    async fn claim_attempt(
+        &self,
+        worker: Claim<'_>,
+        profile_resources: Option<&BTreeMap<String, ExecutionResources>>,
+    ) -> Result<Option<Lease>, QueueError> {
+        let ttl = lease_millis(worker.ttl)?;
+        if worker.device.is_empty() || worker.worker.is_empty() || worker.capacity < 1 {
+            return Err(QueueError::Invalid(
+                "claim requires a Device, a worker and positive capacity",
+            ));
+        }
+
+        self.reap_expired().await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("INSERT INTO pika_queue_device_locks (id) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(worker.device)
+            .execute(&mut *tx)
+            .await?;
+        lock_device(&mut tx, worker.device).await?;
+        let available = sqlx::query_scalar::<_, bool>(
+            "SELECT count(*) < $2 AND count(*) FILTER (WHERE worker = $3) = 0
+             FROM pika_queue_attempts WHERE device = $1 AND state = 'leased' AND expires_at > clock_timestamp()",
+        ).bind(worker.device).bind(worker.capacity).bind(worker.worker).fetch_one(&mut *tx).await?;
+        if !available {
+            return Ok(None);
+        }
+
+        let candidate = sqlx::query_as::<_, (String, String, String, Value, i32, i32, Vec<String>)>(
+            "WITH next AS (
+                 SELECT id FROM pika_queue_jobs
+                 WHERE state = 'queued' AND project = ANY($1) AND profile = ANY($2)
+                     AND required_capabilities <@ ARRAY(
+                         SELECT jsonb_array_elements_text($3::jsonb -> profile)
+                     )
+                 ORDER BY submitted_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE pika_queue_jobs AS job SET state = 'leased', generation = generation + 1
+             FROM next WHERE job.id = next.id
+             RETURNING job.id, project, profile, input, max_attempts, generation, required_capabilities",
+        )
+        .bind(worker.projects)
+        .bind(worker.profiles)
+        .bind(Json(worker.profile_capabilities))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((id, project, profile, input, max_attempts, generation, required_capabilities)) =
+            candidate
+        else {
+            return Ok(None);
+        };
+        let reservation = profile_resources.and_then(|resources| resources.get(&profile));
+        sqlx::query(
+            "INSERT INTO pika_queue_attempts (
+                job_id, generation, device, worker, expires_at,
+                reserved_cpu_percent, reserved_memory_bytes, reserved_max_processes
+             )
+             VALUES ($1, $2, $3, $4, clock_timestamp() + $5 * interval '1 millisecond', $6, $7, $8)",
+        )
+        .bind(&id)
+        .bind(generation)
+        .bind(worker.device)
+        .bind(worker.worker)
+        .bind(ttl)
+        .bind(reservation.map(|resources| resources.cpu_percent))
+        .bind(reservation.map(|resources| resources.memory_bytes))
+        .bind(reservation.map(|resources| resources.max_processes))
+        .execute(&mut *tx)
+        .await?;
+        event(&mut tx, &id, generation, "leased").await?;
+        tx.commit().await?;
+        let key = LeaseKey {
+            job: id.clone(),
+            generation,
+            device: worker.device.into(),
+            worker: worker.worker.into(),
+        };
+        Ok(Some(Lease {
+            job: Job {
+                id,
+                project,
+                profile,
+                required_capabilities,
+                input,
+                max_attempts,
+            },
+            key,
+        }))
     }
 }
 
@@ -175,81 +265,58 @@ impl Queue for PgQueue {
     }
 
     async fn claim(&self, worker: Claim<'_>) -> Result<Option<Lease>, QueueError> {
-        let ttl = lease_millis(worker.ttl)?;
-        if worker.device.is_empty() || worker.worker.is_empty() || worker.capacity < 1 {
+        self.claim_attempt(worker, None).await
+    }
+
+    async fn claim_with_resources(
+        &self,
+        worker: Claim<'_>,
+        profile_resources: &BTreeMap<String, ExecutionResources>,
+    ) -> Result<Option<Lease>, QueueError> {
+        const MAX_RESOURCE_COMPONENT: i64 = 9_007_199_254_740_991;
+        if worker.profiles.iter().any(|profile| {
+            profile_resources.get(*profile).is_none_or(|resources| {
+                ![
+                    resources.cpu_percent,
+                    resources.memory_bytes,
+                    resources.max_processes,
+                ]
+                .into_iter()
+                .all(|value| (1..=MAX_RESOURCE_COMPONENT).contains(&value))
+            })
+        }) {
             return Err(QueueError::Invalid(
-                "claim requires a Device, a worker and positive capacity",
+                "weighted claims require positive safe integer resources for every profile",
             ));
         }
+        self.claim_attempt(worker, Some(profile_resources)).await
+    }
 
-        self.reap_expired().await?;
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO pika_queue_device_locks (id) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(worker.device)
-            .execute(&mut *tx)
+    async fn occupied_resources(&self) -> Result<Option<ExecutionResources>, QueueError> {
+        let (cpu_percent, memory_bytes, max_processes) =
+            sqlx::query_as::<_, (Option<i64>, Option<i64>, Option<i64>)>(
+                "SELECT CASE WHEN count(*) = count(reserved_cpu_percent)
+                             THEN COALESCE(sum(reserved_cpu_percent), 0)::bigint END,
+                        CASE WHEN count(*) = count(reserved_memory_bytes)
+                             THEN COALESCE(sum(reserved_memory_bytes), 0)::bigint END,
+                        CASE WHEN count(*) = count(reserved_max_processes)
+                             THEN COALESCE(sum(reserved_max_processes), 0)::bigint END
+                 FROM pika_queue_attempts
+                 WHERE state = 'leased'
+                    OR (state IN ('expired', 'cancelled') AND cleanup_confirmed_at IS NULL)",
+            )
+            .fetch_one(&self.pool)
             .await?;
-        lock_device(&mut tx, worker.device).await?;
-        let available = sqlx::query_scalar::<_, bool>(
-            "SELECT count(*) < $2 AND count(*) FILTER (WHERE worker = $3) = 0
-             FROM pika_queue_attempts WHERE device = $1 AND state = 'leased' AND expires_at > clock_timestamp()",
-        ).bind(worker.device).bind(worker.capacity).bind(worker.worker).fetch_one(&mut *tx).await?;
-        if !available {
-            return Ok(None);
-        }
-
-        let candidate = sqlx::query_as::<_, (String, String, String, Value, i32, i32, Vec<String>)>(
-            "WITH next AS (
-                 SELECT id FROM pika_queue_jobs
-                 WHERE state = 'queued' AND project = ANY($1) AND profile = ANY($2)
-                     AND required_capabilities <@ ARRAY(
-                         SELECT jsonb_array_elements_text($3::jsonb -> profile)
-                     )
-                 ORDER BY submitted_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-             )
-             UPDATE pika_queue_jobs AS job SET state = 'leased', generation = generation + 1
-             FROM next WHERE job.id = next.id
-             RETURNING job.id, project, profile, input, max_attempts, generation, required_capabilities",
-        )
-        .bind(worker.projects)
-        .bind(worker.profiles)
-        .bind(Json(worker.profile_capabilities))
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some((id, project, profile, input, max_attempts, generation, required_capabilities)) =
-            candidate
-        else {
-            return Ok(None);
-        };
-        sqlx::query(
-            "INSERT INTO pika_queue_attempts (job_id, generation, device, worker, expires_at)
-             VALUES ($1, $2, $3, $4, clock_timestamp() + $5 * interval '1 millisecond')",
-        )
-        .bind(&id)
-        .bind(generation)
-        .bind(worker.device)
-        .bind(worker.worker)
-        .bind(ttl)
-        .execute(&mut *tx)
-        .await?;
-        event(&mut tx, &id, generation, "leased").await?;
-        tx.commit().await?;
-        let key = LeaseKey {
-            job: id.clone(),
-            generation,
-            device: worker.device.into(),
-            worker: worker.worker.into(),
-        };
-        Ok(Some(Lease {
-            job: Job {
-                id,
-                project,
-                profile,
-                required_capabilities,
-                input,
-                max_attempts,
-            },
-            key,
-        }))
+        Ok(match (cpu_percent, memory_bytes, max_processes) {
+            (Some(cpu_percent), Some(memory_bytes), Some(max_processes)) => {
+                Some(ExecutionResources {
+                    cpu_percent,
+                    memory_bytes,
+                    max_processes,
+                })
+            }
+            _ => None,
+        })
     }
 
     async fn occupied_slots(&self) -> Result<i64, QueueError> {

@@ -279,7 +279,45 @@ See the [NixOS settings](../nix/README.md#project-executor) and
 Set `PIKA_EXECUTION_CONCURRENCY` on Central to cap implementation reservations
 and Device leases together. The default is 32, and the accepted range is 1 to
 1024. Replicas sharing a database must use the same limits. A Device lease
-releases capacity when its queue attempt completes, cancels, or is reaped.
+releases its slot when its queue attempt completes, cancels, or is reaped.
+
+Set `PIKA_EXECUTION_RESOURCE_POLICY_FILE` to enable a shared CPU, memory, and
+process reservation limit. On NixOS, set `executionResourcePolicyFile` on
+`services.pika-pi.central`. The policy is an operator-owned JSON file. Use the
+same policy on every Central replica sharing the database.
+
+```json
+{
+  "limit": {"cpuPercent": 200, "memoryBytes": 1073741824, "maxProcesses": 128},
+  "deviceProfiles": {
+    "review-device": {
+      "correctness": {"cpuPercent": 50, "memoryBytes": 268435456, "maxProcesses": 32}
+    }
+  },
+  "projectExecutors": {
+    "app": {
+      "app-executor": {"cpuPercent": 150, "memoryBytes": 805306368, "maxProcesses": 96}
+    }
+  }
+}
+```
+
+CPU is a percentage of one logical CPU. Configure each Device profile from its
+enforced per-attempt limits and each project executor from the enforced limits
+of its whole service unit. Central reserves these declared values and waits
+until every resource fits alongside the existing execution slot limits. A
+Device reserves resources for each lease. A project executor shares one
+reservation across its admitted tasks and releases it when its last execution
+slot is released. Each allocation is tied to the authenticated Device or
+project executor identified in the policy.
+
+An expired or cancelled Device attempt retains its resources until the matching
+attempt confirms cleanup. After independently confirming that a lost or revoked
+Device's attempt has stopped, an administrator can post its original lease key
+to `/v1/admin/devices/{device}/execution-cleanup`. That endpoint accepts expired
+or cancelled attempts. When enabling the policy, drain existing
+unweighted work first. Outstanding unweighted leases, unconfirmed cleanup, or
+unweighted project execution slots hold new admissions until they clear.
 
 ### Implementation task admission
 
@@ -306,9 +344,9 @@ the full history. After a local service restart, the interrupted attempt retains
 its session ID and the retry references it. Traces link the two spans when Central
 exports the finished task.
 Completed, failed, and cancelled tasks release their slots when the executor
-reports the final state after cleanup. Local-only implementation tasks and
-Device reviews have separate execution limits. Answer Central tasks through
-Central so their execution can wait for a slot.
+reports the final state after cleanup. The local service limits local-only
+implementation tasks. Device leases also follow their per-Device and per-worker
+limits. Answer Central tasks through Central so execution can wait for a slot.
 
 ### Project task groups
 

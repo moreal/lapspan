@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, env, time::Duration};
 
 use pika_pi_queue::{
-    AttemptState, Claim, CleanupConfirmation, Completion, Job, JobState, LeaseKey, PgQueue, Queue,
-    QueueError,
+    AttemptState, Claim, CleanupConfirmation, Completion, ExecutionResources, Job, JobState,
+    LeaseKey, PgQueue, Queue, QueueError,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -313,15 +313,7 @@ async fn queue_contract() {
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_QUEUE_TEST_DATABASE"]
 async fn cleanup_confirmation_migrates_existing_attempts() {
-    let url = env::var("PIKA_QUEUE_TEST_DATABASE").unwrap();
-    let pool = PgPool::connect(&url).await.unwrap();
-    sqlx::query("CREATE SCHEMA prior_queue")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-    let separator = if url.contains('?') { '&' } else { '?' };
-    let url = format!("{url}{separator}options=-csearch_path%3Dprior_queue");
+    let url = isolated_queue_schema("prior_queue", "CREATE SCHEMA prior_queue").await;
     let pool = PgPool::connect(&url).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/001_lease_queue.sql"))
         .execute(&pool)
@@ -353,6 +345,7 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
     let attempt = &existing.attempts[0];
     assert_eq!(attempt.state, AttemptState::Cancelled);
     assert!(attempt.cleanup_confirmed_at_ms.is_none());
+    assert_eq!(queue.occupied_resources().await.unwrap(), None);
     assert_eq!(
         queue.confirm_cleanup(&attempt.key).await.unwrap(),
         CleanupConfirmation::Confirmed
@@ -360,6 +353,161 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
     let confirmed = queue.inspect("existing").await.unwrap().unwrap();
     assert_eq!(confirmed.state, JobState::Cancelled);
     assert!(confirmed.attempts[0].cleanup_confirmed_at_ms.is_some());
+    assert_eq!(
+        queue.occupied_resources().await.unwrap(),
+        Some(ExecutionResources::default())
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_QUEUE_TEST_DATABASE"]
+async fn resource_reservations_follow_attempts_and_cleanup_across_restarts() {
+    let url = isolated_queue_schema("weighted_queue", "CREATE SCHEMA weighted_queue").await;
+    let queue = PgQueue::connect(&url).await.unwrap();
+    let zero = ExecutionResources::default();
+    let original = ExecutionResources {
+        cpu_percent: 100,
+        memory_bytes: 128 * 1024 * 1024,
+        max_processes: 8,
+    };
+    let replacement = ExecutionResources {
+        cpu_percent: 175,
+        memory_bytes: 64 * 1024 * 1024,
+        max_processes: 12,
+    };
+    let original_profile = BTreeMap::from([("isolated".into(), original)]);
+    let replacement_profile = BTreeMap::from([("isolated".into(), replacement)]);
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(zero));
+
+    let retry = job("weighted-release", 2);
+    queue.submit(&retry).await.unwrap();
+    let first_worker = worker("weighted-first-device", "worker-0", 2);
+    for unavailable in [
+        BTreeMap::new(),
+        BTreeMap::from([(
+            "isolated".into(),
+            ExecutionResources {
+                max_processes: 0,
+                ..original
+            },
+        )]),
+        BTreeMap::from([(
+            "isolated".into(),
+            ExecutionResources {
+                memory_bytes: 9_007_199_254_740_992,
+                ..original
+            },
+        )]),
+    ] {
+        assert!(matches!(
+            queue.claim_with_resources(first_worker, &unavailable).await,
+            Err(QueueError::Invalid(_))
+        ));
+        assert_eq!(queue.occupied_resources().await.unwrap(), Some(zero));
+    }
+    let first = queue
+        .claim_with_resources(first_worker, &original_profile)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.job.id, retry.id);
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(original));
+    assert_eq!(queue.release_device(first_worker.device).await.unwrap(), 1);
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(original));
+    drop(queue);
+
+    let queue = PgQueue::connect(&url).await.unwrap();
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(original));
+    let replacement_worker = worker("weighted-second-device", "worker-0", 2);
+    let second = queue
+        .claim_with_resources(replacement_worker, &replacement_profile)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.key.job, second.key.job);
+    assert_eq!(first.key.generation + 1, second.key.generation);
+    let overlap = ExecutionResources {
+        cpu_percent: 275,
+        memory_bytes: 192 * 1024 * 1024,
+        max_processes: 20,
+    };
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(overlap));
+    assert!(queue.cancel(&retry.id).await.unwrap());
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(overlap));
+
+    let replica = PgQueue::connect(&url).await.unwrap();
+    assert_eq!(replica.occupied_resources().await.unwrap(), Some(overlap));
+    let wrong = LeaseKey {
+        device: second.key.device.clone(),
+        ..first.key.clone()
+    };
+    assert_eq!(
+        replica.confirm_cleanup(&wrong).await.unwrap(),
+        CleanupConfirmation::Rejected
+    );
+    assert_eq!(replica.occupied_resources().await.unwrap(), Some(overlap));
+    for _ in 0..2 {
+        assert_eq!(
+            replica.confirm_cleanup(&first.key).await.unwrap(),
+            CleanupConfirmation::Confirmed
+        );
+        assert_eq!(queue.occupied_resources().await.unwrap(), Some(replacement));
+    }
+
+    let legacy = job("unweighted-active", 1);
+    queue.submit(&legacy).await.unwrap();
+    let legacy_lease = queue.claim(first_worker).await.unwrap().unwrap();
+    assert_eq!(replica.occupied_resources().await.unwrap(), None);
+    assert!(
+        queue
+            .complete(&legacy_lease.key, &Completion::Succeeded(json!({})))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        replica.occupied_resources().await.unwrap(),
+        Some(replacement)
+    );
+    assert_eq!(
+        queue.confirm_cleanup(&second.key).await.unwrap(),
+        CleanupConfirmation::Confirmed
+    );
+    assert_eq!(replica.occupied_resources().await.unwrap(), Some(zero));
+
+    let mut compiler = job("weighted-compiler", 1);
+    compiler.profile = "compiler".into();
+    queue.submit(&compiler).await.unwrap();
+    let alternatives = BTreeMap::from([
+        ("isolated".into(), original),
+        ("compiler".into(), replacement),
+    ]);
+    let claim = Claim {
+        profiles: &["isolated", "compiler"],
+        ..first_worker
+    };
+    let assignment = replica
+        .claim_with_resources(claim, &alternatives)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(assignment.job.id, compiler.id);
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(replacement));
+    assert!(
+        queue
+            .complete(&assignment.key, &Completion::Succeeded(json!({})))
+            .await
+            .unwrap()
+    );
+    assert_eq!(queue.occupied_resources().await.unwrap(), Some(zero));
+}
+
+async fn isolated_queue_schema(schema: &str, create: &'static str) -> String {
+    let url = env::var("PIKA_QUEUE_TEST_DATABASE").unwrap();
+    let pool = PgPool::connect(&url).await.unwrap();
+    sqlx::query(create).execute(&pool).await.unwrap();
+    pool.close().await;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}options=-csearch_path%3D{schema}")
 }
 
 async fn capability_requirements_survive_requeue(first: &PgQueue, second: &PgQueue) {

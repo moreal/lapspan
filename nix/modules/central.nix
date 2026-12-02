@@ -50,6 +50,12 @@ in
       default = 32;
       description = "Maximum combined number of implementation slots and Device leases across Central instances.";
     };
+    executionResourcePolicyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      example = "/etc/pika-pi/execution-resources.json";
+      description = "Absolute path to the operator-managed Central execution resource policy.";
+    };
     reviewSwarmConfigFile = lib.mkOption {
       type = lib.types.nullOr lib.types.nonEmptyStr;
       default = null;
@@ -68,6 +74,10 @@ in
     ++ lib.optional (cfg.reviewSwarmConfigFile != null) {
       assertion = lib.hasPrefix "/" cfg.reviewSwarmConfigFile;
       message = "services.pika-pi.central.reviewSwarmConfigFile must be an absolute path.";
+    }
+    ++ lib.optional (cfg.executionResourcePolicyFile != null) {
+      assertion = lib.hasPrefix "/" cfg.executionResourcePolicyFile;
+      message = "services.pika-pi.central.executionResourcePolicyFile must be an absolute path.";
     };
 
     systemd.services.pika-pi-central = {
@@ -93,6 +103,7 @@ in
           "admin-token:${cfg.adminTokenFile}"
         ] ++ lib.optional (cfg.operatorTokenFile != null) "operator-token:${cfg.operatorTokenFile}"
           ++ lib.optional (cfg.implementationExecutorsFile != null) "implementation-executors:${cfg.implementationExecutorsFile}"
+          ++ lib.optional (cfg.executionResourcePolicyFile != null) "execution-resource-policy:${cfg.executionResourcePolicyFile}"
           ++ lib.optional (cfg.reviewSwarmConfigFile != null) "review-swarm-config:${cfg.reviewSwarmConfigFile}";
         Restart = "on-failure";
         RestartSec = "5s";

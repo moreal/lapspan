@@ -1,4 +1,5 @@
 mod budget;
+mod execution_resources;
 mod implementation_tasks;
 mod model_checkpoints;
 mod registry;
@@ -22,8 +23,8 @@ use axum::{
     routing::{get, post, put},
 };
 use pika_pi_queue::{
-    Claim, CleanupConfirmation, Completion, Job, Lease, LeaseKey, PgQueue, Queue, QueueError,
-    valid_capability,
+    Claim, CleanupConfirmation, Completion, ExecutionResources, Job, Lease, LeaseKey, PgQueue,
+    Queue, QueueError, valid_capability,
 };
 use registry::{DeviceGrant, Registry};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ pub struct Central<Q = PgQueue> {
     implementation_executors: implementation_tasks::Executors,
     implementation_concurrency: u16,
     execution_concurrency: u16,
+    execution_resource_policy: Option<execution_resources::Policy>,
     ttl: Duration,
 }
 
@@ -64,6 +66,7 @@ impl Central<PgQueue> {
             implementation_executors: implementation_tasks::Executors::default(),
             implementation_concurrency: 8,
             execution_concurrency: 32,
+            execution_resource_policy: None,
             ttl,
         })
     }
@@ -114,12 +117,25 @@ impl Central<PgQueue> {
         self.execution_concurrency = concurrency;
         Ok(self)
     }
+
+    pub fn with_execution_resource_policy(mut self, config: &str) -> Result<Self, StartupError> {
+        self.execution_resource_policy = Some(execution_resources::Policy::parse(config)?);
+        Ok(self)
+    }
 }
 
 impl<Q: Queue> Central<Q> {
     async fn execution_admission(
         &self,
-    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, i64, i64), ApiError> {
+    ) -> Result<
+        (
+            sqlx::Transaction<'static, sqlx::Postgres>,
+            i64,
+            i64,
+            Option<ExecutionResources>,
+        ),
+        ApiError,
+    > {
         const EXECUTION_ADMISSION_LOCK: i64 = 24_780_915_617_490_373;
         let mut tx = self.reviews.pool().begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -136,10 +152,23 @@ impl<Q: Queue> Central<Q> {
         if implementations + leases >= limit && leases > 0 && self.queue.reap_expired().await? > 0 {
             leases = self.queue.occupied_slots().await?;
         }
+        let resources = if let Some(policy) = &self.execution_resource_policy {
+            let executors = execution_resources::executor_usage(&mut tx).await?;
+            let devices = self.queue.occupied_resources().await?;
+            executors.zip(devices).map(|(executors, devices)| {
+                execution_resources::subtract(
+                    execution_resources::subtract(policy.limit, executors),
+                    devices,
+                )
+            })
+        } else {
+            None
+        };
         Ok((
             tx,
             implementations,
             (limit - implementations - leases).max(0),
+            resources,
         ))
     }
 }
@@ -174,6 +203,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .route(
                 "/v1/admin/devices/{device}/workers",
                 get(device_workers::<Q>),
+            )
+            .route(
+                "/v1/admin/devices/{device}/execution-cleanup",
+                post(confirm_fenced_cleanup::<Q>),
             )
             .route("/v1/devices/{device}/enroll", post(enroll::<Q>))
             .route("/v1/devices/{device}/claim", post(claim::<Q>))
@@ -430,7 +463,7 @@ async fn claim<Q: Queue + Clone>(
             .or_default()
             .sort_unstable();
     }
-    let (admission, _, remaining) = central.execution_admission().await?;
+    let (admission, _, remaining, resources) = central.execution_admission().await?;
     access
         .record_worker(&device, &worker.worker, &worker.profile_capabilities)
         .await?;
@@ -445,23 +478,38 @@ async fn claim<Q: Queue + Clone>(
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
-    let profiles = worker
+    let mut profiles = worker
         .profiles
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
-    let lease = central
-        .queue
-        .claim(Claim {
-            device: &device,
-            worker: &worker.worker,
-            capacity: i64::from(worker.capacity.min(access.grant.capacity)),
-            projects: &projects,
-            profiles: &profiles,
-            profile_capabilities: &worker.profile_capabilities,
-            ttl: central.ttl,
-        })
-        .await?;
+    let weights = central.execution_resource_policy.as_ref().map(|policy| {
+        profiles
+            .iter()
+            .filter_map(|profile| {
+                let cost = *policy.device(&device)?.get(*profile)?;
+                resources.filter(|remaining| execution_resources::fits(cost, *remaining))?;
+                Some(((*profile).to_owned(), cost))
+            })
+            .collect::<BTreeMap<_, _>>()
+    });
+    if let Some(weights) = &weights {
+        profiles.retain(|profile| weights.contains_key(*profile));
+    }
+    let request = Claim {
+        device: &device,
+        worker: &worker.worker,
+        capacity: i64::from(worker.capacity.min(access.grant.capacity)),
+        projects: &projects,
+        profiles: &profiles,
+        profile_capabilities: &worker.profile_capabilities,
+        ttl: central.ttl,
+    };
+    let lease = match &weights {
+        Some(weights) if weights.is_empty() => None,
+        Some(weights) => central.queue.claim_with_resources(request, weights).await?,
+        None => central.queue.claim(request).await?,
+    };
     access.commit().await?;
     admission.commit().await?;
     Ok(match lease {
@@ -529,7 +577,26 @@ async fn confirm_cleanup<Q: Queue + Clone>(
         return Ok(StatusCode::GONE.into_response());
     }
     check_lease(&device, &key)?;
-    let status = match central.queue.confirm_cleanup(&key).await? {
+    confirm_attempt_cleanup(&central.queue, &key).await
+}
+
+async fn confirm_fenced_cleanup<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    Json(key): Json<LeaseKey>,
+) -> Reply {
+    central.admin(&headers)?;
+    check_identifier(&device)?;
+    if device != key.device {
+        return Ok(StatusCode::GONE.into_response());
+    }
+    check_lease(&device, &key)?;
+    confirm_attempt_cleanup(&central.queue, &key).await
+}
+
+async fn confirm_attempt_cleanup<Q: Queue>(queue: &Q, key: &LeaseKey) -> Reply {
+    let status = match queue.confirm_cleanup(key).await? {
         CleanupConfirmation::Confirmed => StatusCode::NO_CONTENT,
         CleanupConfirmation::Pending => return Err(ApiError::Conflict),
         CleanupConfirmation::Rejected => StatusCode::GONE,

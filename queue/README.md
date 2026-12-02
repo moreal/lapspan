@@ -5,6 +5,12 @@ access, worker capabilities, and capacity before leasing a job. The result path
 uses the active lease generation to authorize writes. Lease transitions and
 application data can share the same PostgreSQL transaction.
 
+For weighted admission, serialize the capacity check and
+`claim_with_resources` across competing claimers. The queue stores the selected
+profile's reservation with its attempt. `occupied_resources` counts active
+leases and expired or cancelled attempts awaiting cleanup. It returns
+`None` while one of those attempts lacks a recorded reservation.
+
 | Engine | Recovery and result behavior verified |
 | --- | --- |
 | PostgreSQL | Workers compete for leases. An expired lease can be reassigned with a higher generation. Late results from the old generation are rejected. An identical retry of an accepted completion returns the original result. The test also exercises cancellation and lease capacity. |

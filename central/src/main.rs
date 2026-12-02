@@ -44,6 +44,13 @@ async fn main() -> Result<(), Failure> {
                 .parse()?,
         )?;
     }
+    if let Some(path) = credential_path(
+        "execution-resource-policy",
+        "PIKA_EXECUTION_RESOURCE_POLICY_FILE",
+    ) && (env::var_os("PIKA_EXECUTION_RESOURCE_POLICY_FILE").is_some() || path.try_exists()?)
+    {
+        service = service.with_execution_resource_policy(&fs::read_to_string(path)?)?;
+    }
     if let Some(path) = credential_path("review-swarm-config", "PIKA_REVIEW_SWARM_CONFIG_FILE")
         && (env::var_os("PIKA_REVIEW_SWARM_CONFIG_FILE").is_some() || path.try_exists()?)
     {

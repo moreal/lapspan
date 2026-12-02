@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::{post, put},
 };
-use pika_pi_queue::Queue;
+use pika_pi_queue::{ExecutionResources, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     ApiError, Central, Reply, StartupError, WorkspaceAccess, bearer, check_identifier, digest,
-    reviews::TraceParent,
+    execution_resources::fits, reviews::TraceParent,
 };
 
 pub(super) mod attempts;
@@ -635,6 +635,87 @@ pub(super) async fn bind_instance(
     Ok(())
 }
 
+enum ExecutorReservation {
+    Existing,
+    Unweighted,
+    Weighted(ExecutionResources),
+}
+
+impl ExecutorReservation {
+    async fn admission<Q>(
+        central: &Central<Q>,
+        tx: &mut Transaction<'_, Postgres>,
+        project: &str,
+        executor: &str,
+        available: Option<ExecutionResources>,
+    ) -> Result<Option<Self>, ApiError> {
+        let Some(policy) = &central.execution_resource_policy else {
+            return Ok(Some(Self::Unweighted));
+        };
+        let Some(available) = available else {
+            return Ok(None);
+        };
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pika_implementation_tasks
+             WHERE project=$1 AND executor_id=$2 AND execution_slot)",
+        )
+        .bind(project)
+        .bind(executor)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active {
+            return Ok(Some(Self::Existing));
+        }
+        Ok(policy
+            .executor(project, executor)
+            .filter(|cost| fits(*cost, available))
+            .map(Self::Weighted))
+    }
+
+    async fn reserve(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        project: &str,
+        executor: &str,
+    ) -> Result<(), ApiError> {
+        match self {
+            Self::Existing => {}
+            Self::Unweighted => {
+                sqlx::query(
+                    "DELETE FROM pika_implementation_executor_resources reservation
+                     WHERE project=$1 AND executor_id=$2 AND NOT EXISTS (
+                         SELECT 1 FROM pika_implementation_tasks
+                         WHERE project=reservation.project AND executor_id=reservation.executor_id
+                           AND execution_slot
+                     )",
+                )
+                .bind(project)
+                .bind(executor)
+                .execute(&mut **tx)
+                .await?;
+            }
+            Self::Weighted(cost) => {
+                sqlx::query(
+                    "INSERT INTO pika_implementation_executor_resources
+                     (project,executor_id,cpu_percent,memory_bytes,max_processes)
+                     VALUES($1,$2,$3,$4,$5)
+                     ON CONFLICT (project,executor_id) DO UPDATE SET
+                     cpu_percent=EXCLUDED.cpu_percent,memory_bytes=EXCLUDED.memory_bytes,
+                     max_processes=EXCLUDED.max_processes",
+                )
+                .bind(project)
+                .bind(executor)
+                .bind(cost.cpu_percent)
+                .bind(cost.memory_bytes)
+                .bind(cost.max_processes)
+                .execute(&mut **tx)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 async fn poll<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path(project): Path<String>,
@@ -652,10 +733,26 @@ async fn poll<Q: Queue + Clone>(
         true,
     )
     .await?;
-    let (mut tx, occupied, total_remaining) = central.execution_admission().await?;
+    let (mut tx, occupied, total_remaining, resources_remaining) =
+        central.execution_admission().await?;
     let mut remaining = (i64::from(central.implementation_concurrency) - occupied)
         .max(0)
         .min(total_remaining);
+    let mut reservation = if remaining > 0 {
+        ExecutorReservation::admission(
+            &central,
+            &mut tx,
+            &project,
+            &input.executor_id,
+            resources_remaining,
+        )
+        .await?
+    } else {
+        None
+    };
+    if reservation.is_none() {
+        remaining = 0;
+    }
     let candidates = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT jsonb_strip_nulls(jsonb_build_object('id',task.id,'localRequest',local_request,
             'after',local_cursor,'action',action,'traceId',trace_id,'upstream',task.upstream_traceparent,'resumeToken',resume_token,
@@ -681,7 +778,7 @@ async fn poll<Q: Queue + Clone>(
          ORDER BY (action->>'kind' IS NOT DISTINCT FROM 'cancel') DESC, last_polled_at NULLS FIRST,
                   task.created_at, task.id
          LIMIT 8 FOR UPDATE OF task SKIP LOCKED",
-    ).bind(&project).bind(input.executor_id).bind(remaining > 0)
+    ).bind(&project).bind(&input.executor_id).bind(remaining > 0)
         .bind(&remote_reviews::TERMINAL_PHASES[..]).fetch_all(&mut *tx).await?;
     let mut tasks = Vec::with_capacity(candidates.len());
     let mut budget = None;
@@ -726,6 +823,11 @@ async fn poll<Q: Queue + Clone>(
             fields.insert("resumeBudget".into(), json!(hold_id));
         }
         let id = task["id"].as_str().ok_or(ApiError::Storage)?;
+        if acquire && let Some(reservation) = reservation.take() {
+            reservation
+                .reserve(&mut tx, &project, &input.executor_id)
+                .await?;
+        }
         sqlx::query("UPDATE pika_implementation_tasks SET dispatched=true,execution_slot=execution_slot OR $2,last_polled_at=clock_timestamp() WHERE id=$1")
             .bind(id).bind(acquire).execute(&mut *tx).await?;
         remaining -= i64::from(acquire);
