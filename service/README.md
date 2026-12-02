@@ -223,6 +223,23 @@ The `reviewer` selection applies to local project review sessions. A linked
 Central review still uses its Device profiles, and standalone review submissions
 reject project role selections.
 
+Use `--sandbox` to narrow a Pi implementation task's role policies through
+the local service or Central.
+
+```sh
+pika-pi task submit local instructions.md change-settings \
+  --sandbox='{"implementation":{"resources":{"cpuPercent":40},"timeoutMs":180000}}'
+```
+
+The request stores a `sandbox` object keyed by `operator`, `implementation`,
+or `reviewer`. Each role can restrict `tools`, `workspace`, `network`,
+`webOrigins`, `toolchains`, `timeoutMs`, and `resources`. Omitted fields
+inherit the trusted and pinned project policy. Empty tool, origin, and
+toolchain arrays remove those grants. The service checks restrictions before
+starting the model and persists the request and effective policy across
+restarts. Central only assigns restricted work to connectors and services
+that support the policy. A linked Device review retains its own sandbox.
+
 External network access defaults to `none`. To grant an implementation role
 access to an HTTPS service, configure these settings in the trusted role file.
 

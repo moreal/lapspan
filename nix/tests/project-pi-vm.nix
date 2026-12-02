@@ -200,6 +200,8 @@ in
     profile_path = ".pika-pi/config.toml"
     selected_skill_file = ".pika-pi/skills/plan-style/SKILL.md"
     task_skills = {"operator": ["plan-style"], "reviewer": []} if parallel_review else None
+    task_limits = {"cpuPercent": 45, "memoryBytes": 369098752, "maxProcesses": 28}
+    task_sandbox = {"implementation": {"resources": task_limits, "timeoutMs": 240000}} if parallel_review else None
     operator_default_skills = [] if task_skills else ["plan-style"]
     role_policy = f"""
     [skills]
@@ -353,10 +355,13 @@ in
         }
         if task_skills:
             submission["skills"] = task_skills
+        if task_sandbox:
+            submission["sandbox"] = task_sandbox
         accepted = central("/v1/tasks", "POST", submission, trace=traceparent)
         central_path = "/v1/tasks/" + accepted["id"]
         assert accepted["state"] == "queued" and accepted["traceId"] == trace_id, accepted
         assert accepted["taskRequest"].get("skills") == task_skills, accepted
+        assert accepted["taskRequest"].get("sandbox") == task_sandbox, accepted
         assert central("/v1/tasks", "POST", submission)["id"] == accepted["id"]
         assert get(api + "/v1/tasks")["tasks"] == []
         time.sleep(0.3)
@@ -379,6 +384,7 @@ in
         waiting = task_terminal(task_path, "waiting", "succeeded", "failed", "cancelled")
         assert waiting["state"] == "waiting", waiting
         assert waiting["taskRequest"].get("skills") == task_skills, waiting
+        assert waiting["taskRequest"].get("sandbox") == task_sandbox, waiting
         assert central(central_path)["issueId"] == issue and memory_marker not in json.dumps(waiting), waiting
         assert waiting["question"]["question"] == ask_decision["question"], waiting
         assert [turn["decision"] for turn in waiting["operatorTurns"]] == [ask_decision], waiting
@@ -390,6 +396,7 @@ in
         wait_for_central()
         resumed = get(api + task_path)
         assert resumed["question"] == waiting["question"]
+        assert resumed["taskRequest"].get("sandbox") == task_sandbox, resumed
         assert resumed["operatorTurns"] == waiting["operatorTurns"]
         [saved_session] = resumed["implementationSessions"]
         assert saved_session["profile"] == "operator" and {"role": "tool", "text": "read: completed"} in saved_session["messages"]
@@ -419,10 +426,12 @@ in
         ])).splitlines()
         assert attempt_group.startswith(cgroup_root + "/"), attempt_group
         quota, period = map(int, workspace.succeed("cat " + shlex.quote(attempt_group + "/cpu.max")).split())
-        assert quota > 0 and quota * 100 == period * 50, (quota, period)
-        assert workspace.succeed("cat " + shlex.quote(attempt_group + "/memory.max")).strip() == "402653184"
+        assert quota > 0 and quota * 100 == period * (task_limits["cpuPercent"] if task_sandbox else 50), (quota, period)
+        assert int(workspace.succeed("cat " + shlex.quote(attempt_group + "/memory.max")).strip()) == (
+            task_limits["memoryBytes"] if task_sandbox else 402653184)
         assert workspace.succeed("cat " + shlex.quote(attempt_group + "/memory.swap.max")).strip() == "0"
-        assert workspace.succeed("cat " + shlex.quote(attempt_group + "/pids.max")).strip() == "32"
+        assert int(workspace.succeed("cat " + shlex.quote(attempt_group + "/pids.max")).strip()) == (
+            task_limits["maxProcesses"] if task_sandbox else 32)
         processes = workspace.succeed("cat " + shlex.quote(attempt_group + "/cgroup.procs")).split()
         scoped = {}
         for pid in processes:
@@ -541,6 +550,8 @@ in
         }
         if task_skills:
             next_request["skills"] = task_skills
+        if task_sandbox:
+            next_request["sandbox"] = task_sandbox
         next_accepted = central("/v1/tasks", "POST", next_request)
         next_central_path = "/v1/tasks/" + next_accepted["id"]
         assert next_accepted["traceId"] != trace_id, next_accepted
@@ -618,7 +629,7 @@ in
         assert_live_trace(get(fixture + "/fixture/telemetry")["traces"], trace_id, parent_span_id,
                           accepted["id"], calls, denied_values, parallel_review)
 
-    def verify_invalid_profile(digit, label):
+    def verify_invalid_profile(digit, label, sandbox=None):
         invalid_request_id = "central-" + digit * 32
         invalid_path = "/v1/tasks/task-" + invalid_request_id
         revision = git("rev-parse", "HEAD")
@@ -627,6 +638,8 @@ in
         }
         if task_skills:
             submission["skills"] = task_skills
+        if sandbox:
+            submission["sandbox"] = sandbox
         response = request(api, "/v1/tasks", "POST", submission, project_headers("c" * 64))
         assert response["revision"] == revision, response
         failed = task_terminal(invalid_path, "waiting", "succeeded", "failed", "cancelled")
@@ -634,6 +647,14 @@ in
         assert not failed.get("implementationSessions"), failed
         assert git("rev-parse", "HEAD") == revision and git("status", "--porcelain") == ""
         assert get(fixture + "/fixture/audit") == audit
+
+    if task_sandbox:
+        with subtest("Reject a task that exceeds the pinned sandbox ceiling before calling the model"):
+            verify_invalid_profile("8", "Exercise a task CPU limit above the pinned ceiling.",
+                                   {"implementation": {"resources": {"cpuPercent": 60}}})
+            rejection = "Pi role resource limit exceeds its allowed range"
+            workspace.succeed(
+                "journalctl --unit=pika-pi-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
 
     with subtest("Reject a committed policy that widens operator tools before calling the model"):
         git("switch", "-c", "widen-tools", result["commitSha"])

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -24,8 +25,12 @@ const reviewerAssignmentPattern = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const traceIdPattern = /^(?!0{32}$)[0-9a-f]{32}$/;
 const traceParentPattern = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/;
 const implementationRoles = new Set(["operator", "implementation", "correctness", "tests"]);
-const projectSkillRoles = ["operator", "implementation", "reviewer"];
+const projectRoles = ["operator", "implementation", "reviewer"];
 const skillNamePattern = /^[a-z0-9_-]{1,64}$/;
+const sandboxTools = new Set(["read", "bash", "write", "edit", "webfetch"]);
+const toolchainNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const webOriginPattern = /^https:\/\/([^:/]+)(?::([0-9]+))?\/?$/i;
+const dnsLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const maxArtifactBytes = 64 * 1024;
 const maxPollResponseBytes = 5 * 1024 * 1024;
@@ -138,17 +143,19 @@ function taskRequest(value, project, artifactFormat = "content") {
   }
   const artifacts = inputArtifacts(value.inputArtifacts, artifactFormat);
   const skills = projectSkills(value.skills);
+  const sandbox = projectSandbox(value.sandbox);
   return { requestId, project, outcome, constraints, criteria,
-    ...(artifacts.length ? { inputArtifacts: artifacts } : {}), ...(skills ? { skills } : {}) };
+    ...(artifacts.length ? { inputArtifacts: artifacts } : {}), ...(skills ? { skills } : {}),
+    ...(sandbox ? { sandbox } : {}) };
 }
 
 function projectSkills(value) {
   if (value === undefined) return;
-  if (!object(value) || Object.keys(value).some(role => !projectSkillRoles.includes(role))) {
+  if (!object(value) || Object.keys(value).some(role => !projectRoles.includes(role))) {
     throw new Error("Invalid project task skill selection.");
   }
   const selected = {};
-  for (const role of projectSkillRoles) {
+  for (const role of projectRoles) {
     if (!Object.hasOwn(value, role)) continue;
     const names = value[role];
     if (!Array.isArray(names) || names.length > 16 || new Set(names).size !== names.length ||
@@ -158,6 +165,67 @@ function projectSkills(value) {
     selected[role] = names;
   }
   if (Object.keys(selected).length) return selected;
+}
+
+function sandboxOrigin(value) {
+  if (!text(value, 270)) return;
+  const authority = webOriginPattern.exec(value);
+  if (!authority) return;
+  const [, host, port] = authority;
+  if (host.length > 253 || !host.includes(".") || host.split(".").some(label => !dnsLabelPattern.test(label)) ||
+      (port !== undefined && (+port === 0 || +port > 65_535))) return;
+  const url = URL.parse(value);
+  if (url && !isIP(url.hostname)) return url.origin;
+}
+
+function sandboxList(value, maxEntries, canonical) {
+  if (!Array.isArray(value) || value.length > maxEntries) return false;
+  const keys = value.map(canonical);
+  return keys.every(Boolean) && new Set(keys).size === keys.length;
+}
+
+function projectSandbox(value) {
+  if (value === undefined) return;
+  const invalid = () => new Error("Invalid project task sandbox policy.");
+  const positiveLimit = (limit, maximum) => natural(limit) && limit > 0 && limit <= maximum;
+  const resourceLimits = { cpuPercent: 100_000, memoryBytes: Number.MAX_SAFE_INTEGER, maxProcesses: 65_535 };
+  const validators = {
+    tools: list => sandboxList(list, sandboxTools.size, tool => sandboxTools.has(tool) && tool),
+    workspace: mode => mode === "read-only" || mode === "write",
+    network: mode => mode === "none" || mode === "allowlisted",
+    webOrigins: list => sandboxList(list, 32, sandboxOrigin),
+    toolchains: list => sandboxList(list, 16, name => typeof name === "string" && toolchainNamePattern.test(name) && name),
+    timeoutMs: limit => positiveLimit(limit, 86_400_000),
+  };
+  if (!object(value) || Object.keys(value).some(role => !projectRoles.includes(role))) throw invalid();
+  const sandbox = {};
+  for (const role of projectRoles) {
+    if (!Object.hasOwn(value, role)) continue;
+    const input = value[role];
+    if (!object(input) || Object.keys(input).some(key => key !== "resources" && !Object.hasOwn(validators, key))) {
+      throw invalid();
+    }
+    const projected = {};
+    for (const [key, valid] of Object.entries(validators)) {
+      if (!Object.hasOwn(input, key)) continue;
+      if (!valid(input[key])) throw invalid();
+      projected[key] = input[key];
+    }
+    if (projected.network === "none" && projected.webOrigins?.length) throw invalid();
+    if (Object.hasOwn(input, "resources")) {
+      const limits = input.resources;
+      if (!object(limits) || Object.keys(limits).some(key => !Object.hasOwn(resourceLimits, key))) throw invalid();
+      const resources = {};
+      for (const [key, maximum] of Object.entries(resourceLimits)) {
+        if (!Object.hasOwn(limits, key)) continue;
+        if (!positiveLimit(limits[key], maximum)) throw invalid();
+        resources[key] = limits[key];
+      }
+      if (Object.keys(resources).length) projected.resources = resources;
+    }
+    if (Object.keys(projected).length) sandbox[role] = projected;
+  }
+  if (Object.keys(sandbox).length) return sandbox;
 }
 
 function taskManifest({ inputArtifacts, ...request }) {
@@ -604,6 +672,9 @@ async function syncTask(raw, config, central, local, prefix) {
   if (request.skills !== undefined && !config.projectTaskSkills) {
     throw new Error("Local project service does not support Central task skill selection.");
   }
+  if (request.sandbox !== undefined && !config.projectTaskSandbox) {
+    throw new Error("Local project service does not support Central task sandbox policies.");
+  }
   const manifest = taskManifest(request);
   const action = taskAction(raw.action);
   const localId = `task-${request.requestId}`;
@@ -700,20 +771,27 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
   }
   const localInstance = identity.instanceId;
   const projectTaskSkills = identity.projectTaskSkills === true;
+  const projectTaskSandbox = identity.projectTaskSandbox === true;
   const local = localClient({ "x-pika-project-instance": localInstance });
   const prefix = `/v1/project-executor/${config.project}`;
-  const poll = projectTaskSkills ? `${prefix}/poll?projectTaskSkills=true` : `${prefix}/poll`;
+  const capabilities = new URLSearchParams();
+  if (projectTaskSkills) capabilities.set("projectTaskSkills", "true");
+  if (projectTaskSandbox) capabilities.set("projectTaskSandbox", "true");
+  const poll = capabilities.size ? `${prefix}/poll?${capabilities}` : `${prefix}/poll`;
   const { document } = await central(poll, {
     executorId: config.executorId, localInstance,
   }, [200], maxPollResponseBytes);
   if (!object(document) || !Array.isArray(document.tasks) || document.tasks.length > 100) {
     throw new Error("Invalid Central project task poll response.");
   }
+  const syncConfig = {
+    ...config, localInstance, projectTaskSkills, projectTaskSandbox,
+    verificationArtifacts: document.verificationArtifacts === true,
+  };
   for (const task of document.tasks) {
     if (signal.aborted) break;
     try {
-      await syncTask(task, { ...config, localInstance, projectTaskSkills, verificationArtifacts: document.verificationArtifacts === true },
-        central, local, prefix);
+      await syncTask(task, syncConfig, central, local, prefix);
     } catch (error) {
       if (!signal.aborted) report(error.message);
     }

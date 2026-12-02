@@ -784,6 +784,91 @@ test("does not request or dispatch skill overrides when the local identity lacks
   assert.deepEqual(bridge.errors, ["Local project service does not support Central task skill selection."]);
 });
 
+test("forwards negotiated sandbox policies and reconciles their persisted request", async () => {
+  const operator = { tools: [], workspace: "read-only" };
+  const sandbox = {
+    implementation: {
+      resources: { maxProcesses: 25, cpuPercent: 50, memoryBytes: 16_777_216 },
+      timeoutMs: 10_000,
+      toolchains: ["ci-tools"],
+      webOrigins: ["HTTPS://Docs.Example.test:443/"],
+      network: "allowlisted",
+      workspace: "write",
+      tools: ["read", "edit", "bash"],
+    },
+    operator: { ...operator, resources: {} },
+    reviewer: {},
+  };
+  const { implementation } = sandbox;
+  const expected = { ...localRequest, sandbox: { operator, implementation } };
+  let assigned = { ...localRequest, sandbox };
+  let stored;
+  const bridge = fixture(request => {
+    if (request.path === `${prefix}/poll?projectTaskSkills=true&projectTaskSandbox=true`) {
+      assert.deepEqual(request.body, { executorId: config.executorId, localInstance: instanceId });
+      return { tasks: [{ id, after: 0, localRequest: assigned }] };
+    }
+    if (request.path === privatePath) return stored ? detail("queued", "queued", { taskRequest: stored }) : 404;
+    if (request.path === "/v1/tasks") {
+      assert.deepEqual(request.body, expected);
+      stored = { ...localRequest, sandbox: { implementation, operator } };
+      return 202;
+    }
+    if (request.path === `${taskPath}/events?after=0`) {
+      return { phase: "queued", state: "queued", events: [event(1, "queued", "queued")] };
+    }
+    assert.equal(request.path, `${prefix}/${id}/sync`);
+    assert.deepEqual(request.body.observation, { phase: "queued", state: "queued" });
+    return 204;
+  }, undefined, { projectTaskSkills: true, projectTaskSandbox: true });
+
+  await bridge.run();
+  assert.deepEqual(bridge.errors, []);
+  assert.equal(bridge.calls.at(-1).path, `${prefix}/${id}/sync`);
+
+  stored = { ...localRequest };
+  await bridge.run();
+  assert.deepEqual(bridge.errors, ["Local task identity does not match the Central request."]);
+  assert.equal(bridge.calls.at(-1).path, privatePath);
+
+  assigned = { ...localRequest, sandbox: { reviewer: { resources: {} } } };
+  await bridge.run();
+  assert.equal(bridge.errors.length, 1);
+  assert.equal(bridge.calls.at(-1).path, `${prefix}/${id}/sync`);
+});
+
+test("rejects an assignment with sandbox restrictions without a negotiated sandbox capability", async () => {
+  const bridge = fixture(request => {
+    assert.equal(request.path, `${prefix}/poll?projectTaskSkills=true`);
+    return { tasks: [{ id, after: 0, localRequest: { ...localRequest, sandbox: { operator: { network: "none" } } } }] };
+  }, undefined, { projectTaskSkills: true, projectTaskSandbox: "true" });
+  await bridge.run();
+  assert.equal(bridge.calls.length, 2);
+  assert.deepEqual(bridge.errors, ["Local project service does not support Central task sandbox policies."]);
+});
+
+test("rejects malformed sandbox fields before contacting the project task endpoint", async () => {
+  const invalidRoles = [
+    null, { skills: [] }, { tools: null }, { tools: ["read", "read"] }, { tools: ["exec"] },
+    { workspace: "none" }, { network: "all" }, { toolchains: ["_internal"] },
+    { toolchains: Array.from({ length: 17 }, (_, index) => `tool-${index}`) },
+    { webOrigins: ["https://docs.example.test/a"] }, { webOrigins: ["https://127.0.0.1"] },
+    { webOrigins: ["https://docs.example.test", "HTTPS://DOCS.EXAMPLE.TEST:443/"] },
+    { network: "none", webOrigins: ["https://docs.example.test"] },
+    { timeoutMs: 0 }, { timeoutMs: 86_400_001 }, { resources: null }, { resources: { diskBytes: 10 } },
+    { resources: { cpuPercent: 100_001 } }, { resources: { memoryBytes: Number.MAX_SAFE_INTEGER + 1 } },
+    { resources: { maxProcesses: 65_536 } },
+  ];
+  const policies = [null, [], { tests: {} }, ...invalidRoles.map(reviewer => ({ reviewer }))];
+  const bridge = fixture(request => {
+    assert.equal(request.path, `${prefix}/poll?projectTaskSandbox=true`);
+    return { tasks: policies.map(sandbox => ({ id, after: 0, localRequest: { ...localRequest, sandbox } })) };
+  }, undefined, { projectTaskSandbox: true });
+  await bridge.run();
+  assert.equal(bridge.calls.length, 2);
+  assert.deepEqual(bridge.errors, policies.map(() => "Invalid project task sandbox policy."));
+});
+
 test("dispatches all eight tasks in a poll response expanded by JSON escaping", async () => {
   const control = "\u0001";
   const artifact = inputArtifact("evidence.txt", control.repeat(64 * 1024));

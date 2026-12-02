@@ -1,4 +1,8 @@
 use super::{Cancellation, Outcome, git_process};
+use pika_pi_domain::project_sandbox::{
+    ProjectSandbox, SandboxNetwork as Network, SandboxRole, SandboxTool as Tool,
+    SandboxWorkspace as Workspace, canonical_web_origin, valid_toolchain_name,
+};
 use pika_pi_domain::project_skills::{ProjectSkills, valid_selection, valid_skill_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,28 +69,23 @@ struct RoleConfig {
     resources: Resources,
 }
 
-#[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Tool {
-    Read,
-    Bash,
-    Write,
-    Edit,
-    WebFetch,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-#[serde(rename_all = "kebab-case")]
-enum Workspace {
-    ReadOnly,
-    Write,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Network {
-    None,
-    Allowlisted,
+impl From<&SandboxRole> for RoleConfig {
+    fn from(role: &SandboxRole) -> Self {
+        Self {
+            tools: role.tools.clone(),
+            workspace: role.workspace,
+            network: role.network,
+            web_origins: role.web_origins.clone(),
+            toolchains: role.toolchains.clone(),
+            timeout_ms: role.timeout_ms,
+            resources: Resources {
+                cpu_percent: role.resources.cpu_percent,
+                memory_bytes: role.resources.memory_bytes,
+                max_processes: role.resources.max_processes,
+            },
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -271,6 +270,12 @@ impl Policy {
         self.resources = self.resources.narrow(policy.resources)?;
         Ok(())
     }
+
+    fn narrow_project_scope(&mut self, role: &RoleConfig) -> Outcome<()> {
+        self.narrow_network(role)?;
+        self.narrow(role)?;
+        self.narrow_toolchains(role.toolchains.as_deref())
+    }
 }
 
 impl ProjectProfiles {
@@ -280,6 +285,7 @@ impl ProjectProfiles {
         cancellation: &Cancellation,
         max_timeout: Duration,
         selections: &ProjectSkills,
+        sandbox: &ProjectSandbox,
     ) -> Outcome<Self> {
         let trusted_file = env::var_os("PIKA_PROJECT_PI_PROFILES_FILE").map(PathBuf::from);
         let read_git = |args: &[&str], limit| {
@@ -294,6 +300,7 @@ impl ProjectProfiles {
             trusted_file.as_deref(),
             &read_git,
             selections,
+            sandbox,
         )
     }
 
@@ -304,6 +311,7 @@ impl ProjectProfiles {
         trusted_file: Option<&Path>,
         read_git: &ReadGit<'_>,
         selections: &ProjectSkills,
+        sandbox: &ProjectSandbox,
     ) -> Outcome<Self> {
         if !object_id(revision) {
             return Err("Pi profiles require a full pinned Git revision".into());
@@ -337,9 +345,11 @@ impl ProjectProfiles {
                 policy.set_toolchains(role.toolchains.as_deref().unwrap_or(&[]))?;
             }
             if let Some(role) = project_role {
-                policy.narrow_network(role)?;
-                policy.narrow(role)?;
-                policy.narrow_toolchains(role.toolchains.as_deref())?;
+                policy.narrow_project_scope(role)?;
+            }
+            let task_role = sandbox.for_role(name);
+            if let Some(role) = task_role {
+                policy.narrow_project_scope(&RoleConfig::from(role))?;
             }
             if name == "reviewer"
                 && !policy.tools.contains(&Tool::Read)
@@ -351,6 +361,7 @@ impl ProjectProfiles {
             let legacy_agent = if trusted_role.is_some()
                 || project_role.is_some()
                 || override_skills.is_some()
+                || task_role.is_some()
             {
                 let skills = selected_skills(
                     root,
@@ -409,45 +420,10 @@ impl ProjectProfiles {
 }
 
 fn web_origins(values: &[String]) -> Outcome<BTreeSet<String>> {
-    fn origin(value: &str) -> Option<String> {
-        let (scheme, authority) = value.split_once("://")?;
-        if !scheme.eq_ignore_ascii_case("https") {
-            return None;
-        }
-        let authority = authority.strip_suffix('/').unwrap_or(authority);
-        let host = if let Some((host, port)) = authority.split_once(':') {
-            if !port.bytes().all(|byte| byte.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
-                return None;
-            }
-            host
-        } else {
-            authority
-        };
-        if host.len() > 253
-            || !host.contains('.')
-            || host.split('.').any(|label| {
-                label.is_empty()
-                    || label.len() > 63
-                    || label.starts_with('-')
-                    || label.ends_with('-')
-                    || !label
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            })
-        {
-            return None;
-        }
-        let url = reqwest::Url::parse(value).ok()?;
-        if url.host_str()?.parse::<std::net::IpAddr>().is_ok() {
-            return None;
-        }
-        Some(url.origin().ascii_serialization())
-    }
-
     let mut origins = BTreeSet::new();
     for value in values {
-        let canonical =
-            origin(value).ok_or("Expected exact Pi role HTTPS origins with DNS hostnames")?;
+        let canonical = canonical_web_origin(value)
+            .ok_or("Expected exact Pi role HTTPS origins with DNS hostnames")?;
         if !origins.insert(canonical) {
             return Err("Duplicate Pi role HTTPS origin".into());
         }
@@ -498,21 +474,13 @@ fn validate_config(config: Config) -> Outcome<Config> {
             let unique: BTreeSet<_> = toolchains.iter().collect();
             if toolchains.len() > MAX_TOOLCHAINS
                 || unique.len() != toolchains.len()
-                || toolchains.iter().any(|name| !toolchain_name(name))
+                || toolchains.iter().any(|name| !valid_toolchain_name(name))
             {
                 return Err("Invalid Pi role toolchain selection".into());
             }
         }
     }
     Ok(config)
-}
-
-pub(super) fn toolchain_name(name: &str) -> bool {
-    valid_skill_name(name)
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
 }
 
 fn relative_skill_path(path: &str, base: &Path) -> Outcome<PathBuf> {
@@ -723,6 +691,16 @@ mod tests {
             trusted: bool,
             selections: &ProjectSkills,
         ) -> Outcome<ProjectProfiles> {
+            self.load_with_options(revision, trusted, selections, &ProjectSandbox::default())
+        }
+
+        fn load_with_options(
+            &self,
+            revision: &str,
+            trusted: bool,
+            selections: &ProjectSkills,
+            sandbox: &ProjectSandbox,
+        ) -> Outcome<ProjectProfiles> {
             let read_git = |args: &[&str], limit| {
                 let out = git_process(&self.root(), args).output()?;
                 if !out.status.success() || out.stdout.len() > limit {
@@ -737,6 +715,7 @@ mod tests {
                 trusted.then(|| self.trusted()).as_deref(),
                 &read_git,
                 selections,
+                sandbox,
             )
         }
     }
@@ -744,6 +723,81 @@ mod tests {
     impl Drop for Repo {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn task_sandbox_narrows_pinned_roles_and_preserves_unselected_roles() {
+        let repo = Repo::new();
+        fs::write(
+            repo.trusted(),
+            r#"[roles.implementation]
+tools = ["read", "write", "webfetch"]
+network = "allowlisted"
+webOrigins = ["https://pinned.example", "https://operator.example"]
+timeoutMs = 20000
+resources = { cpuPercent = 200, memoryBytes = 200000, maxProcesses = 40 }
+"#,
+        )
+        .unwrap();
+        repo.write(
+            PROJECT_FILE,
+            r#"[projectService.roles.implementation]
+webOrigins = ["https://pinned.example"]
+timeoutMs = 15000
+resources = { cpuPercent = 100, maxProcesses = 30 }
+"#,
+        );
+        let revision = repo.pin();
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntools = []",
+        );
+        let sandbox = serde_json::from_value(json!({
+            "operator":{"tools":[]},
+            "implementation": {
+                "workspace":"read-only", "network":"none", "webOrigins":[],
+                "timeoutMs":5000, "resources":{"memoryBytes":100000, "maxProcesses":20},
+            },
+        }))
+        .unwrap();
+        let profiles = repo
+            .load_with_options(&revision, true, &ProjectSkills::default(), &sandbox)
+            .unwrap();
+        let role = profiles.role("implementation").unwrap();
+        assert_eq!(role.agent.as_ref().unwrap()["tools"], json!(["read"]));
+        assert_eq!(role.timeout, Duration::from_secs(5));
+        assert!(!role.write);
+        assert!(role.web_origins.is_empty());
+        assert_eq!(
+            role.resources,
+            Some(json!({"cpuPercent":100, "memoryBytes":100000, "maxProcesses":20}))
+        );
+        let operator = profiles.role("operator").unwrap().agent.as_ref().unwrap();
+        assert_eq!(operator["tools"], json!([]));
+        assert_eq!(operator["skills"], json!([]));
+        assert!(profiles.role("reviewer").unwrap().agent.is_none());
+
+        for (value, message) in [
+            (json!({"implementation":{"timeoutMs":16000}}), "timeout"),
+            (
+                json!({"implementation":{"resources":{"cpuPercent":101}}}),
+                "resource",
+            ),
+            (
+                json!({"implementation":{"webOrigins":["https://operator.example"]}}),
+                "origins",
+            ),
+            (json!({"implementation":{"tools":["edit"]}}), "scope"),
+            (json!({"operator":{"workspace":"write"}}), "workspace"),
+            (json!({"reviewer":{"tools":[]}}), "inspect the staged patch"),
+        ] {
+            let sandbox = serde_json::from_value(value).unwrap();
+            let error = repo
+                .load_with_options(&revision, true, &ProjectSkills::default(), &sandbox)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(message), "{error}");
         }
     }
 

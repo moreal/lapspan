@@ -392,7 +392,7 @@ impl App {
     }
 
     fn create(&self, body: &[u8]) -> Outcome<Value> {
-        let input: Value = serde_json::from_slice(body)?;
+        let input = tasks::standalone_review_input(body)?;
         let prompt = string(&input, "prompt")?;
         let (revision, patch) = if input.get("patch").is_some() {
             let revision = input

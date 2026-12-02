@@ -11383,3 +11383,167 @@ async fn project_skill_selections_survive_idempotent_admission_and_executor_disp
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn project_sandbox_restrictions_survive_replay_and_fence_executor_slot_admission() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "sandbox-selection";
+    let executors = json!({project: {"executorId":"solver","token":GRANT}}).to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&executors)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":project}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let restrictions = json!({"implementation":{
+        "tools":["read","edit"],
+        "timeoutMs":10000,
+        "resources":{"cpuPercent":50}
+    }});
+    let submit = async |app: &Router, payload: Value, status| {
+        call(app, "POST", "/v1/tasks", ADMIN, payload, status).await
+    };
+    let restricted = json!({"requestId":"sandbox-override","project":project,
+        "outcome":"Apply bounded restrictions.","sandbox":restrictions});
+    let restricted_id = submit(&app, restricted.clone(), StatusCode::ACCEPTED).await;
+    assert_eq!(restricted_id["taskRequest"]["sandbox"], restrictions);
+    let legacy = json!({"requestId":"sandbox-legacy","project":project,"outcome":"Use defaults."});
+    let legacy_id = submit(&app, legacy.clone(), StatusCode::ACCEPTED).await;
+    let with_skills = json!({"requestId":"sandbox-skills","project":project,
+        "outcome":"Select project skills.","skills":{"operator":[]}});
+    let skills_id = submit(&app, with_skills, StatusCode::ACCEPTED).await;
+    let with_both = json!({"requestId":"sandbox-both","project":project,
+        "outcome":"Select skills with explicit restrictions.","skills":{"operator":[]},
+        "sandbox":restrictions});
+    let both_id = submit(&app, with_both, StatusCode::ACCEPTED).await;
+
+    let app = open().await;
+    let replay = submit(&app, restricted.clone(), StatusCode::OK).await;
+    assert_eq!(replay["id"], restricted_id["id"]);
+    assert_eq!(replay["taskRequest"]["sandbox"], restrictions);
+    let mut changed = restricted;
+    changed["sandbox"]["implementation"]["timeoutMs"] = json!(20000);
+    submit(&app, changed, StatusCode::CONFLICT).await;
+    let mut empty = legacy;
+    for absence in [
+        json!({}),
+        json!({"implementation":{}}),
+        json!({"reviewer":{"resources":{}}}),
+    ] {
+        empty["sandbox"] = absence;
+        let replay = submit(&app, empty.clone(), StatusCode::OK).await;
+        assert_eq!(replay["id"], legacy_id["id"]);
+        assert!(replay["taskRequest"].get("sandbox").is_none());
+    }
+
+    let poll = async |query: &str| {
+        call(
+            &app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll{query}"),
+            GRANT,
+            json!({"executorId":"solver","localInstance":"a".repeat(32)}),
+            StatusCode::OK,
+        )
+        .await
+    };
+    let ids = [
+        legacy_id["id"].as_str().unwrap(),
+        skills_id["id"].as_str().unwrap(),
+        restricted_id["id"].as_str().unwrap(),
+        both_id["id"].as_str().unwrap(),
+    ];
+    let assigned_ids = |assignments: &Value| {
+        assignments["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    for (query, admitted) in [
+        ("", &ids[..1]),
+        (
+            "?projectTaskSkills=true&projectTaskSandbox=false",
+            &ids[..2],
+        ),
+    ] {
+        let assignments = poll(query).await;
+        assert_eq!(
+            assigned_ids(&assignments),
+            admitted.iter().map(|id| (*id).to_owned()).collect()
+        );
+        let filtered: Vec<(bool, bool)> = sqlx::query_as(
+            "SELECT dispatched,execution_slot FROM pika_implementation_tasks WHERE id=ANY($1)",
+        )
+        .bind(&ids[2..])
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(filtered, [(false, false), (false, false)]);
+    }
+
+    let sandbox_only = poll("?projectTaskSandbox=true").await;
+    assert_eq!(
+        assigned_ids(&sandbox_only),
+        [ids[0], ids[2]].into_iter().map(str::to_owned).collect()
+    );
+    let both = poll("?projectTaskSandbox=true&projectTaskSkills=true").await;
+    assert_eq!(
+        assigned_ids(&both),
+        ids.into_iter().map(str::to_owned).collect()
+    );
+    for task in both["tasks"].as_array().unwrap() {
+        if task["id"] == restricted_id["id"] || task["id"] == both_id["id"] {
+            assert_eq!(task["localRequest"]["sandbox"], restrictions);
+        } else {
+            assert!(task["localRequest"].get("sandbox").is_none());
+        }
+    }
+    let downgraded = poll("").await;
+    assert_eq!(
+        assigned_ids(&downgraded),
+        [ids[0]].into_iter().map(str::to_owned).collect()
+    );
+
+    let invalid = json!({"requestId":"sandbox-invalid","project":project,
+        "outcome":"Reject explicit null.","sandbox":null});
+    submit(&app, invalid, StatusCode::UNPROCESSABLE_ENTITY).await;
+
+    let review = json!({"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"});
+    submit(
+        &app,
+        json!({"requestId":"sandbox-review","project":project,"outcome":"Review.","review":review,
+            "sandbox":{"operator":{"tools":[]}}}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let mut standalone = review;
+    standalone["id"] = json!("standalone-sandbox");
+    standalone["project"] = json!(project);
+    standalone["prompt"] = json!("Review.");
+    standalone["sandbox"] = json!({"operator":{"tools":[]}});
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        standalone,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+}

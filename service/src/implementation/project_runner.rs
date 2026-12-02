@@ -6,6 +6,7 @@ use super::{
     runner, string,
 };
 use crate::storage::OperatorCheckpoint;
+use pika_pi_domain::project_sandbox::{ProjectSandbox, valid_toolchain_name};
 use pika_pi_domain::project_skills::ProjectSkills;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -152,10 +153,12 @@ impl PiProject {
         cancellation: &Cancellation,
         saved: Option<&str>,
         skills: &ProjectSkills,
+        sandbox: &ProjectSandbox,
     ) -> Outcome<String> {
         let timeout =
             super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
-        let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout, skills)?;
+        let profiles =
+            ProjectProfiles::load(root, &self.revision, cancellation, timeout, skills, sandbox)?;
         let roles = ["operator", "implementation", "reviewer"]
             .into_iter()
             .map(|name| profiles.role(name).map(|role| (name, role)))
@@ -210,7 +213,7 @@ impl PiProject {
             legacy.push(legacy_entry);
             policy.push(entry);
         }
-        let (fingerprint, legacy_policy) = resolve_policy(saved, &policy, &legacy)?;
+        let (fingerprint, legacy_policy) = resolve_policy(saved, &policy, &legacy, sandbox)?;
         self.legacy_policy = legacy_policy;
         self.role_paths = role_paths;
         self.profiles = Some(profiles);
@@ -424,15 +427,22 @@ fn resolve_policy(
     saved: Option<&str>,
     roles: &[Value],
     legacy: &[Value],
+    sandbox: &ProjectSandbox,
 ) -> Outcome<(String, bool)> {
     let fingerprint = |roles: &[Value]| {
-        super::digest(&json!({"version":1,"platform":env::consts::OS,"roles":roles}).to_string())
+        let mut policy = json!({"version":1,"platform":env::consts::OS,"roles":roles});
+        if !sandbox.is_empty() {
+            policy["sandbox"] = json!(sandbox);
+        }
+        super::digest(&policy.to_string())
     };
     let current = fingerprint(roles);
     match saved {
         None => Ok((current, false)),
         Some(saved) if saved == current => Ok((current, false)),
-        Some(saved) if saved == fingerprint(legacy) => Ok((saved.to_owned(), true)),
+        Some(saved) if sandbox.is_empty() && saved == fingerprint(legacy) => {
+            Ok((saved.to_owned(), true))
+        }
         Some(_) => Err("Project Pi role policy changed after this task started.".into()),
     }
 }
@@ -471,10 +481,7 @@ fn toolchain_paths(names: BTreeSet<&str>) -> Outcome<BTreeMap<&str, Vec<PathBuf>
         return Err("Pi toolchain catalog must be a canonical Nix store file.".into());
     }
     let bundles: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(catalog)?)?;
-    if !bundles
-        .keys()
-        .all(|name| super::project_profiles::toolchain_name(name))
-    {
+    if !bundles.keys().all(|name| valid_toolchain_name(name)) {
         return Err("Invalid Pi toolchain catalog name.".into());
     }
     names
@@ -521,21 +528,22 @@ mod tests {
 
     #[test]
     fn a_new_default_preserves_saved_runs_without_accepting_a_policy_change() {
+        let sandbox = ProjectSandbox::default();
         let legacy = [json!({"role":"operator","agent":null,"timeoutMs":1000})];
         let current = [json!({
             "role":"operator","timeoutMs":1000,
             "agent":{"tools":["read"],"skills":[{"name":"operate-project","body":"Packaged workflow"}],"instructions":[]}
         })];
-        let (old, _) = resolve_policy(None, &legacy, &legacy).unwrap();
-        let (new, used_legacy) = resolve_policy(None, &current, &legacy).unwrap();
+        let (old, _) = resolve_policy(None, &legacy, &legacy, &sandbox).unwrap();
+        let (new, used_legacy) = resolve_policy(None, &current, &legacy, &sandbox).unwrap();
         assert_ne!(new, old);
         assert!(!used_legacy);
         assert_eq!(
-            resolve_policy(Some(&new), &current, &legacy).unwrap(),
+            resolve_policy(Some(&new), &current, &legacy, &sandbox).unwrap(),
             (new, false)
         );
         assert_eq!(
-            resolve_policy(Some(&old), &current, &legacy).unwrap(),
+            resolve_policy(Some(&old), &current, &legacy, &sandbox).unwrap(),
             (old.clone(), true)
         );
 
@@ -543,6 +551,22 @@ mod tests {
         let mut changed_legacy = legacy;
         changed_current[0]["timeoutMs"] = json!(2000);
         changed_legacy[0]["timeoutMs"] = json!(2000);
-        assert!(resolve_policy(Some(&old), &changed_current, &changed_legacy).is_err());
+        assert!(resolve_policy(Some(&old), &changed_current, &changed_legacy, &sandbox).is_err());
+    }
+
+    #[test]
+    fn saved_task_policy_restores_the_explicit_sandbox_and_rejects_its_removal() {
+        let roles = [json!({"role":"operator", "timeoutMs":1000})];
+        let selected: ProjectSandbox =
+            serde_json::from_value(json!({"operator":{"timeoutMs":1000}})).unwrap();
+        let (saved, _) = resolve_policy(None, &roles, &roles, &selected).unwrap();
+        let restored = serde_json::from_str(&serde_json::to_string(&selected).unwrap()).unwrap();
+        assert_eq!(
+            resolve_policy(Some(&saved), &roles, &roles, &restored).unwrap(),
+            (saved.clone(), false)
+        );
+        assert!(resolve_policy(Some(&saved), &roles, &roles, &ProjectSandbox::default()).is_err());
+        let changed = [json!({"role":"operator", "timeoutMs":2000})];
+        assert!(resolve_policy(Some(&saved), &changed, &changed, &restored).is_err());
     }
 }

@@ -14,7 +14,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use pika_pi_domain::{artifacts::InputArtifacts, project_skills::ProjectSkills};
+use pika_pi_domain::{
+    artifacts::InputArtifacts, project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, sync::Arc};
@@ -24,7 +27,7 @@ const MAX_INSTRUCTIONS: usize = 16_384;
 const VERIFICATION_ARTIFACT_NOT_FOUND: ResponseError = (404, "Verification artifact not found.");
 const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
 const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 7] = [
     "requestId",
     "project",
     "outcome",
@@ -32,7 +35,6 @@ const FIELDS: [&str; 8] = [
     "criteria",
     "issueId",
     "inputArtifacts",
-    "skills",
 ];
 const STATES: [&str; 6] = [
     "queued",
@@ -110,10 +112,29 @@ fn valid_project_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
+pub(super) fn standalone_review_input(body: &[u8]) -> Outcome<Value> {
+    #[derive(Deserialize)]
+    struct Input {
+        #[serde(default)]
+        sandbox: ProjectSandbox,
+        #[serde(flatten)]
+        review: Value,
+    }
+
+    let input: Input = serde_json::from_slice(body)?;
+    if !input.sandbox.is_empty() {
+        return Err(
+            "Project sandbox restrictions are only supported for implementation tasks.".into(),
+        );
+    }
+    Ok(input.review)
+}
+
 async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
     json_response(
         200,
-        json!({"project":web.app.project,"instanceId":web.app.instance_id,"projectTaskSkills":true}),
+        json!({"project":web.app.project,"instanceId":web.app.instance_id,
+            "projectTaskSkills":true,"projectTaskSandbox":true}),
     )
 }
 
@@ -355,6 +376,16 @@ async fn list(State(web): State<Arc<Web>>, uri: Uri) -> Response {
     .await
 }
 
+#[derive(Deserialize)]
+struct TaskInput {
+    #[serde(default)]
+    skills: ProjectSkills,
+    #[serde(default)]
+    sandbox: ProjectSandbox,
+    #[serde(flatten)]
+    body: Value,
+}
+
 struct TaskRequest<'a> {
     request_id: &'a str,
     project: &'a str,
@@ -363,7 +394,8 @@ struct TaskRequest<'a> {
     criteria: Vec<&'a str>,
     issue_id: Option<&'a str>,
     input_artifacts: InputArtifacts,
-    skills: ProjectSkills,
+    skills: &'a ProjectSkills,
+    sandbox: &'a ProjectSandbox,
 }
 
 fn instruction(value: &Value) -> Option<&str> {
@@ -387,7 +419,8 @@ fn instructions<'a>(input: &'a Value, key: &'static str) -> Result<Vec<&'a str>,
 }
 
 impl<'a> TaskRequest<'a> {
-    fn parse(input: &'a Value) -> Result<Self, &'static str> {
+    fn parse(request: &'a TaskInput) -> Result<Self, &'static str> {
+        let input = &request.body;
         let object = input.as_object().ok_or("Expected a task object.")?;
         if object.keys().any(|key| !FIELDS.contains(&key.as_str())) {
             return Err("Unknown task field.");
@@ -430,12 +463,6 @@ impl<'a> TaskRequest<'a> {
                 |_| "Expected valid input artifacts whose SHA-256 hashes match their content.",
             )?
             .unwrap_or_default();
-        let skills = input
-            .get("skills")
-            .map(|value| serde_json::from_value(value.clone()))
-            .transpose()
-            .map_err(|_| "Expected an object with valid skill names for operator, implementation or reviewer.")?
-            .unwrap_or_default();
         Ok(Self {
             request_id,
             project,
@@ -444,7 +471,8 @@ impl<'a> TaskRequest<'a> {
             criteria,
             issue_id,
             input_artifacts,
-            skills,
+            skills: &request.skills,
+            sandbox: &request.sandbox,
         })
     }
 
@@ -461,6 +489,9 @@ impl<'a> TaskRequest<'a> {
         }
         if !self.skills.is_empty() {
             request["skills"] = json!(self.skills);
+        }
+        if !self.sandbox.is_empty() {
+            request["sandbox"] = json!(self.sandbox);
         }
         request
     }
@@ -910,8 +941,8 @@ fn record_cancellation(
     body: &[u8],
     parent: Option<&TraceParent>,
 ) -> Result<Value, ResponseError> {
-    let input = serde_json::from_slice::<Value>(body)
-        .map_err(|_| (400, "Expected a JSON task request."))?;
+    let input = serde_json::from_slice::<TaskInput>(body)
+        .map_err(|_| (400, "Expected a valid JSON task request."))?;
     let request = TaskRequest::parse(&input).map_err(|error| (400, error))?;
     if request.request_id != central_request_id || request.issue_id.is_some() {
         return Err((
@@ -948,9 +979,9 @@ pub(super) fn submit(
     token: Option<&str>,
 ) -> Response {
     let app = &web.app;
-    let input = match serde_json::from_slice::<Value>(body) {
+    let input = match serde_json::from_slice::<TaskInput>(body) {
         Ok(input) => input,
-        Err(_) => return error_response(400, "Expected a JSON task request."),
+        Err(_) => return error_response(400, "Expected a valid JSON task request."),
     };
     let request = match TaskRequest::parse(&input) {
         Ok(request) => request,
@@ -998,6 +1029,12 @@ pub(super) fn submit(
             "Project skill selection requires the Pi implementation backend.",
         );
     }
+    if !request.sandbox.is_empty() && run["implementationBackend"] != "pi" {
+        return error_response(
+            400,
+            "Project sandbox restrictions require the Pi implementation backend.",
+        );
+    }
     run["taskRequest"] = document;
     if let Some(hash) = token_hash {
         run[RESUME_TOKEN_HASH] = json!(hash);
@@ -1030,21 +1067,26 @@ fn replay_response(app: &App, run: Value, token: Option<&str>) -> Response {
 }
 
 #[cfg(test)]
-mod skill_selection_tests {
+mod task_input_tests {
     use super::*;
 
+    fn document(input: Value) -> Result<Value, &'static str> {
+        let input = serde_json::from_value::<TaskInput>(input)
+            .map_err(|_| "Expected a valid JSON task request.")?;
+        Ok(TaskRequest::parse(&input)?.document())
+    }
+
     #[test]
-    fn task_request_preserves_explicit_empty_selection_for_replay() {
+    fn task_request_preserves_explicit_empty_skill_selection_for_replay() {
         let original = json!({"requestId":"example", "project":"fixture", "outcome":"Run"});
-        let default = TaskRequest::parse(&original).unwrap().document();
+        let default = document(original.clone()).unwrap();
         assert!(default.get("skills").is_none());
         let mut input = original.clone();
         input["skills"] = json!({});
-        assert_eq!(TaskRequest::parse(&input).unwrap().document(), default);
+        assert_eq!(document(input.clone()).unwrap(), default);
         input["skills"] = json!({"operator": [], "implementation": ["proof"]});
-        let request = TaskRequest::parse(&input).unwrap();
-        assert_eq!(request.document()["skills"], input["skills"]);
-        assert_ne!(request.document(), default);
+        assert_eq!(document(input.clone()).unwrap()["skills"], input["skills"]);
+        assert_ne!(document(input.clone()).unwrap(), default);
         for invalid in [
             json!({"operator": null}),
             json!({"operator": ["proof", "proof"]}),
@@ -1053,7 +1095,55 @@ mod skill_selection_tests {
             Value::Null,
         ] {
             input["skills"] = invalid;
-            assert!(TaskRequest::parse(&input).is_err());
+            assert!(document(input.clone()).is_err());
+        }
+    }
+
+    #[test]
+    fn task_request_canonicalizes_empty_sandbox_and_preserves_explicit_restrictions() {
+        let original = json!({"requestId":"example", "project":"fixture", "outcome":"Run"});
+        let default = document(original.clone()).unwrap();
+        let mut input = original;
+        for empty in [
+            json!({}),
+            json!({"operator":{}}),
+            json!({"reviewer":{"resources":{}}}),
+        ] {
+            input["sandbox"] = empty;
+            assert_eq!(document(input.clone()).unwrap(), default);
+        }
+        input["sandbox"] = json!({"operator":{"tools":[]},"implementation":{"timeoutMs":10000}});
+        let original_override = document(input.clone()).unwrap();
+        assert_eq!(original_override["sandbox"], input["sandbox"]);
+        input["sandbox"]["implementation"]["timeoutMs"] = json!(20000);
+        assert_ne!(document(input.clone()).unwrap(), original_override);
+        input["sandbox"] = Value::Null;
+        assert!(document(input).is_err());
+    }
+
+    #[test]
+    fn raw_task_input_rejects_duplicate_skill_or_sandbox_fields() {
+        for input in [
+            r#"{"skills":{"operator":[],"operator":[]}}"#,
+            r#"{"sandbox":{"implementation":{},"implementation":{}}}"#,
+            r#"{"sandbox":{},"sandbox":{}}"#,
+        ] {
+            assert!(serde_json::from_str::<TaskInput>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn standalone_review_rejects_sandbox_restrictions() {
+        let original = json!({"prompt":"Review this patch."});
+        let mut input = original.clone();
+        input["sandbox"] = json!({"reviewer":{"resources":{}}});
+        assert_eq!(
+            standalone_review_input(&serde_json::to_vec(&input).unwrap()).unwrap(),
+            original
+        );
+        for invalid in [json!({"reviewer":{"tools":[]}}), Value::Null] {
+            input["sandbox"] = invalid;
+            assert!(standalone_review_input(&serde_json::to_vec(&input).unwrap()).is_err());
         }
     }
 }

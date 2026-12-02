@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_domain::project_skills::ProjectSkills;
+use pika_pi_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
 use pika_pi_queue::{Attempt, AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1592,6 +1592,8 @@ pub(super) struct StandaloneRequest {
     review: Request,
     #[serde(default)]
     skills: ProjectSkills,
+    #[serde(default)]
+    sandbox: ProjectSandbox,
 }
 
 pub(super) async fn submit<Q: Queue + Clone>(
@@ -1602,6 +1604,11 @@ pub(super) async fn submit<Q: Queue + Clone>(
     if !input.skills.is_empty() {
         return Err(ApiError::Invalid(
             "skill selection is only supported for implementation tasks",
+        ));
+    }
+    if !input.sandbox.is_empty() {
+        return Err(ApiError::Invalid(
+            "project sandbox restrictions are only supported for implementation tasks",
         ));
     }
     let mut request = input.review;

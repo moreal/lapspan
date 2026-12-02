@@ -7,7 +7,9 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use pika_pi_domain::{artifacts::InputArtifacts, project_skills::ProjectSkills};
+use pika_pi_domain::{
+    artifacts::InputArtifacts, project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
+};
 use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,6 +83,8 @@ struct TaskRequest {
     input_artifacts: InputArtifacts,
     #[serde(default)]
     skills: ProjectSkills,
+    #[serde(default)]
+    sandbox: ProjectSandbox,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +102,11 @@ impl TaskRequest {
         if !self.skills.is_empty() {
             return Err(ApiError::Invalid(
                 "skill selection is only supported for implementation tasks",
+            ));
+        }
+        if !self.sandbox.is_empty() {
+            return Err(ApiError::Invalid(
+                "project sandbox restrictions are only supported for implementation tasks",
             ));
         }
         if !self.input_artifacts.is_empty() {
@@ -161,6 +170,7 @@ async fn submit<Q: Queue + Clone>(
                 criteria: input.criteria,
                 input_artifacts: input.input_artifacts,
                 skills: input.skills,
+                sandbox: input.sandbox,
             },
         )
         .await;
