@@ -28,7 +28,7 @@
         "name": "workflow",
         "label": "Workflow",
         "type": "custom",
-        "query": "Review : review,Implementation : implementation",
+        "query": "Review : review,Implementation : implementation,Task group : implementation-group",
         "current": {
           "text": [
             "All"
@@ -54,6 +54,11 @@
           {
             "text": "Implementation",
             "value": "implementation",
+            "selected": false
+          },
+          {
+            "text": "Task group",
+            "value": "implementation-group",
             "selected": false
           }
         ]

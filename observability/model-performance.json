@@ -28,7 +28,7 @@
         "name": "source",
         "label": "Source",
         "type": "custom",
-        "query": "Device : device,CLI : cli,Implementation : implementation",
+        "query": "Device : device,CLI : cli,Implementation : implementation,Group planning : group-planning",
         "current": {
           "text": "Device",
           "value": "device"
@@ -47,6 +47,11 @@
           {
             "text": "Implementation",
             "value": "implementation",
+            "selected": false
+          },
+          {
+            "text": "Group planning",
+            "value": "group-planning",
             "selected": false
           }
         ]

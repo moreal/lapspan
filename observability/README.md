@@ -1,6 +1,6 @@
 # Model performance in Grafana
 
-Import [model-performance.json](model-performance.json) in Grafana under **Dashboards → New → Import** and select a Prometheus data source. The dashboard opens on **Device** measurements. Select **CLI** for direct CLI calls or **Implementation** for Codex calls made through the project gateway. Filter by provider, model, and outcome. [Grafana dashboard import](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/)
+Import [model-performance.json](model-performance.json) in Grafana under **Dashboards → New → Import** and select a Prometheus data source. The dashboard opens on **Device** measurements. Select **CLI** for direct CLI calls, **Implementation** for project gateway calls, or **Group planning** for Central's observations of task group planner calls. Filter by provider, model, and outcome. [Grafana dashboard import](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/)
 
 Each row compares per-provider and per-model p50, p95, and p99 over time. The adjacent heatmap shows the bucket distribution for the selected models combined. Select one model to inspect its distribution. The bottom panel shows the observation rate for each metric and model.
 
@@ -16,7 +16,8 @@ The dashboard computes percentiles from histogram buckets, so the values are est
 
 Import [workflow-performance.json](workflow-performance.json) with the same
 Prometheus source. Filter by workflow kind, role, stage, and outcome to
-compare p50 and p95 duration and sample rates. Central exports the workflow
+compare p50 and p95 duration and sample rates. Select **Task group** to see
+group planning and planner attempts. Central exports the workflow
 timeline at completion. Device and implementation model calls appear as their
 settlements arrive, linked to the lease or agent attempt that made the call.
 The traces include the outcome, duration, and any observed first-output timing,
@@ -105,7 +106,10 @@ The implementation pipeline derives histograms with the signal-to-metrics
 connector from `pika-pi.central` spans and labels them
 `pika_telemetry_source="implementation"`. It retains the provider, model,
 agent role and outcome, and assigns processing timestamps to deltas before
-accumulation. [Signal-to-metrics connector](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.133.0/connector/signaltometricsconnector)
+accumulation. Central task group planner spans pass through the same pipeline
+with `pika_telemetry_source="group-planning"` and the `orchestrator` role. Use
+one source per comparison because a Device can report the same planner call.
+[Signal-to-metrics connector](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.133.0/connector/signaltometricsconnector)
 
 Device histograms are cumulative and carry a Device instance identity. The Collector uses one batch shard and assigns processing timestamps to CLI deltas before accumulating them. This lets it count overlapping turns in processing order, including turns that finish earlier and export later. Send a given CLI metric stream to the same Collector instance. Accumulation is in memory and starts over after a Collector restart or stream expiration. [Collector delta-to-cumulative processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.133.0/processor/deltatocumulativeprocessor)
 

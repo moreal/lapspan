@@ -39,9 +39,9 @@ processors:
     traces:
       span:
         - instrumentation_scope.name != "pika-pi.central"
-        - attributes["pika.workflow.kind"] != "implementation" and attributes["pika.workflow.kind"] != "review" and attributes["pika.workflow.kind"] != "runtime"
+        - attributes["pika.workflow.kind"] != "implementation" and attributes["pika.workflow.kind"] != "implementation-group" and attributes["pika.workflow.kind"] != "review" and attributes["pika.workflow.kind"] != "runtime"
         - >-
-          not IsMatch(name, "^(gen_ai[.]chat|pika[.](implementation([.](verify|apply))?|review|runtime([.]recovery)?|queue[.]wait|budget[.]wait|operator[.]wait|device[.]attempt|sandbox[.](prepare|setup)|input[.](verify|transfer)|agent|tool|delegate|swarm|model[.]recovery|verification|synthesis))$")
+          not IsMatch(name, "^(gen_ai[.]chat|pika[.](implementation([.](verify|apply|group([.]plan)?))?|review|runtime([.]recovery)?|queue[.]wait|budget[.]wait|operator[.]wait|device[.]attempt|sandbox[.](prepare|setup)|input[.](verify|transfer)|agent|tool|delegate|swarm|model[.]recovery|verification|synthesis))$")
   transform/workflow_dimensions:
     error_mode: propagate
     trace_statements:
@@ -59,6 +59,9 @@ processors:
             set(span.attributes["pika.role"], span.attributes["pika.agent.role"])
             where span.attributes["pika.agent.role"] == "orchestrator" or span.attributes["pika.agent.role"] == "operator" or span.attributes["pika.agent.role"] == "implementation" or span.attributes["pika.agent.role"] == "correctness" or span.attributes["pika.agent.role"] == "tests"
           - >-
+            set(span.attributes["pika.role"], "orchestrator")
+            where span.attributes["pika.workflow.kind"] == "implementation-group" and span.attributes["pika.stage"] == "plan"
+          - >-
             set(span.attributes["pika.attempt.kind"], "none")
             where span.attributes["pika.attempt.kind"] != "initial" and span.attributes["pika.attempt.kind"] != "retry" and span.attributes["pika.attempt.kind"] != "budget_resume"
           - >-
@@ -75,9 +78,11 @@ processors:
       span:
         - instrumentation_scope.name != "pika-pi.central"
         - name != "gen_ai.chat"
-        - attributes["pika.workflow.kind"] != "implementation"
         - >-
-          attributes["pika.agent.role"] != "operator" and attributes["pika.agent.role"] != "implementation" and attributes["pika.agent.role"] != "correctness" and attributes["pika.agent.role"] != "tests"
+          not ((attributes["pika.workflow.kind"] == "implementation" and
+            (attributes["pika.agent.role"] == "operator" or attributes["pika.agent.role"] == "implementation" or
+             attributes["pika.agent.role"] == "correctness" or attributes["pika.agent.role"] == "tests")) or
+            (attributes["pika.workflow.kind"] == "implementation-group" and attributes["pika.stage"] == "plan"))
   transform/implementation_model_resource:
     error_mode: propagate
     trace_statements:
@@ -88,6 +93,8 @@ processors:
       - context: span
         statements:
           - set(span.attributes["pika.telemetry.source"], "implementation")
+          - set(span.attributes["pika.telemetry.source"], "group-planning") where span.attributes["pika.workflow.kind"] == "implementation-group"
+          - set(span.attributes["pika.agent.role"], "orchestrator") where span.attributes["pika.workflow.kind"] == "implementation-group"
 
 connectors:
   spanmetrics/workflow:

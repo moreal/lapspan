@@ -180,7 +180,7 @@ test("Device exports timing for observed provider output without blocking settle
   });
   const bridge = broker.forLease({ job: { project: "private-project", profile: "correctness" }, key: { job: "private-job" } },
     async (path, body) => {
-      if (path.endsWith("/settlement")) settlements.push(body.usage);
+      if (path.endsWith("/settlement")) settlements.push(body);
       return 204;
     });
   const payload = { model: "model", messages: [{ role: "user", content: "PRIVATE_PROMPT" }] };
@@ -192,7 +192,11 @@ test("Device exports timing for observed provider output without blocking settle
   await Promise.all([waitForReport(), runModel()]);
   // The collector is still waiting to respond while two concurrent streams settle.
   await Promise.all([runModel(), runModel()]);
-  assert.deepEqual(settlements, Array(3).fill({ input: 30, output: 12, cacheRead: 0, cacheWrite: 0 }));
+  assert.deepEqual(settlements.map(({ usage }) => usage),
+    Array(3).fill({ input: 30, output: 12, cacheRead: 0, cacheWrite: 0 }));
+  const [emitted, ...singleFrame] = settlements.map(({ telemetry }) => telemetry);
+  assert.ok(emitted.firstOutputMs < emitted.lastOutputMs && emitted.lastOutputMs <= emitted.durationMs);
+  assert.ok(singleFrame.every(telemetry => !Object.hasOwn(telemetry, "lastOutputMs")));
   assert.equal(reports.length, 1);
   const next = waitForReport();
   reports[0].response.writeHead(503).end();
@@ -226,6 +230,7 @@ test("Device exports timing for observed provider output without blocking settle
   const firstDelay = full[first][0].sum;
   assert.ok(firstDelay >= 0.03, `Only real output starts the generation timer, got ${firstDelay}s`);
   const generationTime = 12 / full[rate][0].sum;
+  assert.ok(Math.abs(generationTime - (emitted.lastOutputMs - emitted.firstOutputMs) / 1000) < 0.001);
   assert.ok(generationTime >= 0.03 && generationTime < point.sum - firstDelay - 0.04,
     `Provider usage and terminal metadata must not extend ${generationTime}s of generation`);
   assert.equal(concurrent[duration][0].count, "3");

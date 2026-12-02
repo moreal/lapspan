@@ -368,15 +368,17 @@ export async function loadModelBroker(state, env = process.env) {
           const complete = async (outcome, usage, firstOutput, lastOutput) => {
             const span = { startedAtMs, durationMs: performance.now() - started };
             const firstOutputMs = firstOutput === undefined ? undefined : firstOutput - started;
+            const generationMs = lastOutput > firstOutput ? lastOutput - firstOutput : undefined;
             try {
               await settle(usage, {
                 ...span, outcome, ...(firstOutputMs === undefined ? {} : { firstOutputMs }),
+                ...(generationMs === undefined ? {} : { lastOutputMs: lastOutput - started }),
               });
             } finally {
               void exportMetrics?.({
                 provider, model: id, span, outcome, usage, firstOutputMs,
-                outputTokensPerSecond: usage && lastOutput > firstOutput
-                  ? usage.output * 1_000 / (lastOutput - firstOutput) : undefined,
+                outputTokensPerSecond: usage && generationMs !== undefined
+                  ? usage.output * 1_000 / generationMs : undefined,
               }, agentRole(job.profile)).catch(() => {});
             }
           };
