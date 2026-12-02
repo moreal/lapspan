@@ -87,7 +87,8 @@ impl AttemptSpans {
                 Some("read") => "read",
                 Some("webfetch") => "webfetch",
                 Some("bash") => "command",
-                Some("write" | "edit") => "edit",
+                Some("write") => "write",
+                Some("edit") => "edit",
                 _ => continue,
             };
             let (Some(started), Some(duration), Some(succeeded)) = (
@@ -130,5 +131,29 @@ impl AttemptSpans {
     fn now(&self) -> u64 {
         self.epoch_ms
             .saturating_add(self.started.elapsed().as_millis() as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AttemptSpans;
+    use serde_json::json;
+
+    #[test]
+    fn pi_reads_writes_and_edits_keep_distinct_operation_names() {
+        let mut spans = AttemptSpans::new(0);
+        spans.observe_pi(&json!([
+            {"name":"read","startedAtMs":0,"durationMs":0,"succeeded":true,"path":"private"},
+            {"name":"write","startedAtMs":0,"durationMs":0,"succeeded":true,"content":"private"},
+            {"name":"edit","startedAtMs":0,"durationMs":0,"succeeded":false,"input":"private"}
+        ]));
+        assert_eq!(
+            serde_json::to_value(spans.tools).unwrap(),
+            json!([
+                {"name":"read","startedAtMs":0,"finishedAtMs":0,"state":"succeeded"},
+                {"name":"write","startedAtMs":0,"finishedAtMs":0,"state":"succeeded"},
+                {"name":"edit","startedAtMs":0,"finishedAtMs":0,"state":"failed"}
+            ])
+        );
     }
 }

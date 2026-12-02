@@ -121,7 +121,8 @@ export function IssueImplementationPanel(props: {
           </div>}</Show>
         </dl>
         <Show when={current().id} keyed>{(taskId) =>
-          <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)} />
+          <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)}
+            attempts={current().implementationSpans ?? []} />
         }</Show>
         <ImplementationAttempts task={current()} />
         <Show when={current().inputArtifacts?.length}>

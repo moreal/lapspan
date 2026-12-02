@@ -618,6 +618,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .central-progress-session[open] { flex-basis: 100%; order: 1; }
 .central-progress-session .metadata { margin: .25rem 0 0; padding: 0; }
 .central-workspace .central-progress-session > summary { margin-block: 0; }
+.central-tool-activity { margin-block-start: .5rem; }
 
 .review-attempt-times {
   display: grid;

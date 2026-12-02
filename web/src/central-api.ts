@@ -107,14 +107,26 @@ interface TaskGroupRequest {
 const implementationRoles = ["operator", "implementation", "correctness", "tests"] as const;
 const terminalStates = ["succeeded", "failed", "cancelled"] as const;
 const finishedAttemptStates = [...terminalStates, "interrupted"] as const;
+const toolNames = ["read", "write", "edit", "command", "webfetch"] as const;
+const maxToolSpans = 16;
 
-interface ImplementationAttempt {
+export interface ImplementationToolSpan {
+  name: (typeof toolNames)[number];
+  state: "succeeded" | "failed";
+  startedAtMs: number;
+  finishedAtMs: number;
+}
+
+export interface ImplementationAttempt {
   role: (typeof implementationRoles)[number];
   sessionId: string;
   state: (typeof terminalStates)[number];
   startedAtMs: number;
   finishedAtMs: number;
+  toolSpans?: ImplementationToolSpan[] | null;
 }
+
+type ObservedImplementationAttempt = Omit<ImplementationAttempt, "toolSpans"> & { toolSpans?: unknown };
 
 type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "sessionId" | "startedAtMs"> & {
   slotId: string | null;
@@ -162,6 +174,10 @@ export interface ImplementationDetail extends ImplementationTask {
   remoteReview?: RemoteReview | null;
   error?: unknown;
 }
+
+type ObservedImplementationDetail = Omit<ImplementationDetail, "implementationSpans"> & {
+  implementationSpans?: ObservedImplementationAttempt[] | null;
+};
 
 export interface BudgetSummary {
   project: string;
@@ -243,10 +259,23 @@ const isDevice = (value: unknown): value is Device =>
   isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
   Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
 
-const isImplementationAttempt = (value: unknown): value is ImplementationAttempt =>
+const isImplementationToolSpan = (value: unknown): value is ImplementationToolSpan =>
+  record(value) && toolNames.some((name) => name === value.name) &&
+  (value.state === "succeeded" || value.state === "failed") &&
+  isTimestamp(value.startedAtMs) && isTimestamp(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs;
+
+const isImplementationAttempt = (value: unknown): value is ObservedImplementationAttempt =>
   record(value) && implementationRoles.some((role) => role === value.role) &&
   typeof value.sessionId === "string" && terminalStates.some((state) => state === value.state) &&
   isTimestamp(value.startedAtMs) && isTimestamp(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs;
+
+function projectToolSpans({ toolSpans, ...attempt }: ObservedImplementationAttempt): ImplementationAttempt {
+  const tools = Array.isArray(toolSpans) ? toolSpans.slice(0, maxToolSpans)
+    .filter((tool): tool is ImplementationToolSpan => isImplementationToolSpan(tool) &&
+      tool.startedAtMs >= attempt.startedAtMs && tool.finishedAtMs <= attempt.finishedAtMs)
+    .map(({ name, state, startedAtMs, finishedAtMs }) => ({ name, state, startedAtMs, finishedAtMs })) : [];
+  return { ...attempt, ...(tools.length && { toolSpans: tools }) };
+}
 
 const isAttemptSessionId = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9-]{1,160}$/.test(value);
@@ -312,7 +341,7 @@ export const isImplementationReviewId = (value: unknown): value is string =>
 const isRemoteReview = (value: unknown): value is RemoteReview =>
   record(value) && isImplementationReviewId(value.id) && reviewPhases.some((phase) => phase === value.phase);
 
-const isImplementationDetail = (value: unknown): value is ImplementationDetail =>
+const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.question == null || isTaskQuestion(value.question)) &&
@@ -329,6 +358,12 @@ const isImplementationDetail = (value: unknown): value is ImplementationDetail =
   (value.implementationReviews == null || Array.isArray(value.implementationReviews) && value.implementationReviews.every(isImplementationReview)) &&
   (value.remoteReview == null || isRemoteReview(value.remoteReview)) &&
   isImplementationTask(value);
+
+function parseImplementationDetail(value: unknown): ImplementationDetail {
+  const task = decode(value, isImplementationDetail);
+  const spans = task.implementationSpans;
+  return { ...task, implementationSpans: spans == null ? spans : spans.map(projectToolSpans) };
+}
 
 const nonnegativeDecimal = (value: unknown): value is string =>
   typeof value === "string" && /^\d+$/.test(value);
@@ -454,7 +489,7 @@ export function centralClient(token: string) {
       return file;
     },
     implementation: async (id: string, scope: { project: string; issueId: string }): Promise<ImplementationDetail> => {
-      const task = decode(await request(taskPath(id)), isImplementationDetail);
+      const task = parseImplementationDetail(await request(taskPath(id)));
       if (task.project !== scope.project || task.issueId !== scope.issueId) {
         throw new Error("This implementation task does not belong to the current issue.");
       }
@@ -463,11 +498,11 @@ export function centralClient(token: string) {
     implementationEvents: async (id: string, cursor?: number) =>
       parseEventPage(await request(`${taskPath(id)}/events${after(cursor)}`), parseImplementationEvent, cursor),
     submitImplementation: async (submission: ImplementationTaskRequest) =>
-      decode(await request("/v1/tasks", "POST", submission), isImplementationDetail),
+      parseImplementationDetail(await request("/v1/tasks", "POST", submission)),
     answerImplementation: async (id: string, questionId: string, answer: string) =>
-      decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), isImplementationDetail),
+      parseImplementationDetail(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer })),
     cancelImplementation: async (id: string) =>
-      decode(await request(`${taskPath(id)}/cancel`, "POST"), isImplementationDetail),
+      parseImplementationDetail(await request(`${taskPath(id)}/cancel`, "POST")),
     taskGroups: async () => list(decode(await request(taskGroupsPath), record).items, isTaskGroup),
     taskGroup: async (id: string) => decode(await request(taskGroupPath(id)), isTaskGroup),
     taskGroupEvents: async (id: string, cursor?: number) =>

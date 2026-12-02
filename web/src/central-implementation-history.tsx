@@ -1,6 +1,6 @@
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
-import type { CentralClient, ImplementationDetail } from "./central-api";
+import type { CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationToolSpan } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 
@@ -22,6 +22,9 @@ const attemptLabels = {
   interrupted: { phase: "cancelled", label: "Interrupted" },
   cancelled: { phase: "cancelled", label: "Cancelled" },
 } satisfies Record<Attempt["state"], { phase: string; label: string }>;
+const toolLabels: Record<ImplementationToolSpan["name"], string> = {
+  read: "Read", write: "Write", edit: "Edit", command: "Command", webfetch: "WebFetch",
+};
 
 function Timestamp(props: { ms: number }) {
   const date = () => new Date(props.ms);
@@ -32,6 +35,23 @@ function eventTimestamp(event: ProgressEvent) {
   if (event.kind !== "implementation_attempt") return event.createdAtMs;
   const instant = event.attempt.finishedAtMs ?? event.attempt.startedAtMs;
   return Number.isFinite(new Date(instant).getTime()) ? instant : event.createdAtMs;
+}
+
+function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null }) {
+  const ordered = () => [...(props.spans ?? [])].sort((left, right) => left.startedAtMs - right.startedAtMs);
+  return <div class="central-tool-activity">
+    <Show when={ordered().length} fallback={<p class="muted">No tool activity recorded.</p>}>
+      <DataTable label="Tool activity" columns={["Tool", "Status", "Started", "Finished", "Duration"]} numeric={["Duration"]}>
+        <For each={ordered()}>{(tool) => <tr>
+          <th scope="row">{toolLabels[tool.name]}</th>
+          <td><StatusLabel {...attemptLabels[tool.state]} /></td>
+          <td><Timestamp ms={tool.startedAtMs} /></td>
+          <td><Timestamp ms={tool.finishedAtMs} /></td>
+          <td class="numeric">{(tool.finishedAtMs - tool.startedAtMs).toLocaleString()} ms</td>
+        </tr>}</For>
+      </DataTable>
+    </Show>
+  </div>;
 }
 
 export function ImplementationAttempts(props: { task: ImplementationDetail }) {
@@ -47,7 +67,10 @@ export function ImplementationAttempts(props: { task: ImplementationDetail }) {
           <For each={props.task.implementationSpans}>{(attempt) =>
             <tr>
               <th scope="row">{roleLabels[attempt.role]}</th>
-              <td><code>{attempt.sessionId}</code></td>
+              <td><details>
+                <summary><code>{attempt.sessionId}</code></summary>
+                <ToolActivity spans={attempt.toolSpans} />
+              </details></td>
               <td><StatusLabel {...attemptLabels[attempt.state]} /></td>
               <td><Timestamp ms={attempt.startedAtMs} /></td>
               <td><Timestamp ms={attempt.finishedAtMs} /></td>
@@ -80,7 +103,7 @@ export function ImplementationAttempts(props: { task: ImplementationDetail }) {
   </>;
 }
 
-function eventContent(event: ProgressEvent) {
+function eventContent(event: ProgressEvent, executionAttempts: () => readonly ImplementationAttempt[] | undefined) {
   switch (event.kind) {
     case "answer_accepted": return <span>Answer accepted</span>;
     case "cancellation_requested": return <span>Cancellation requested</span>;
@@ -105,6 +128,10 @@ function eventContent(event: ProgressEvent) {
               <dt>Retry of</dt><dd><code>{session()}</code></dd>
             </>}</Show>
           </dl>
+          <Show when={attempt.state !== "running" && executionAttempts()}>{(spans) =>
+            <ToolActivity spans={spans().find((entry) =>
+              entry.sessionId === attempt.sessionId && entry.role === attempt.role)?.toolSpans} />
+          }</Show>
         </details>
       </>;
     }
@@ -115,6 +142,7 @@ function eventContent(event: ProgressEvent) {
 export function ImplementationProgress<T extends ProgressEvent>(props: {
   loadPage: (cursor?: number) => Promise<{ events: T[]; finished: boolean }>;
   subject?: (event: T) => string;
+  attempts?: readonly ImplementationAttempt[];
 }) {
   const [events, setEvents] = createSignal<T[]>([]);
   const [more, setMore] = createSignal(false);
@@ -155,7 +183,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
       <For each={events()}>{(event) =>
         <li>
           <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
-          {eventContent(event)}
+          {eventContent(event, () => props.attempts)}
           <Timestamp ms={eventTimestamp(event)} />
         </li>
       }</For>

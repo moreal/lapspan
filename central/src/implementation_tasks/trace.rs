@@ -106,7 +106,7 @@ pub(super) fn application_times(observation: &Value) -> Option<(i64, i64)> {
 }
 
 const TIMED_SPANS: [(&str, usize, &[&str]); 2] = [
-    ("toolSpans", 16, &["command", "edit", "read", "webfetch"]),
+    ("toolSpans", 16, &["command", "edit", "read", "webfetch", "write"]),
     ("preparationSpans", 2, &["checkout", "apply_review_patch"]),
 ];
 
@@ -576,6 +576,7 @@ mod tests {
                     {"name":"command","state":"failed","startedAtMs":52,"finishedAtMs":64,"output":"private"},
                     {"name":"read","state":"succeeded","startedAtMs":65,"finishedAtMs":67,"path":"private"},
                     {"name":"webfetch","state":"succeeded","startedAtMs":68,"finishedAtMs":69,"url":"private","body":"private"},
+                    {"name":"write","state":"succeeded","startedAtMs":70,"finishedAtMs":71,"path":"secret","content":"private"},
                     {"name":"edit","state":"succeeded","startedAtMs":60,"finishedAtMs":80},
                     {"name":"private command","state":"succeeded","startedAtMs":60,"finishedAtMs":65}
                 ],
@@ -596,7 +597,8 @@ mod tests {
                 "toolSpans":[
                     {"name":"command","state":"failed","startedAtMs":52,"finishedAtMs":64},
                     {"name":"read","state":"succeeded","startedAtMs":65,"finishedAtMs":67},
-                    {"name":"webfetch","state":"succeeded","startedAtMs":68,"finishedAtMs":69}
+                    {"name":"webfetch","state":"succeeded","startedAtMs":68,"finishedAtMs":69},
+                    {"name":"write","state":"succeeded","startedAtMs":70,"finishedAtMs":71}
                 ],
                 "preparationSpans":[{"name":"checkout","state":"succeeded","startedAtMs":50,"finishedAtMs":52}],
             }]),
