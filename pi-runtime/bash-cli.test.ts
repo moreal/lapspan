@@ -3,6 +3,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -10,6 +11,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 
 type Message = { role: string; content: string | { text?: string }[] };
+type ToolCall = { name: string; args: Record<string, unknown> };
 
 function content(message: Message) {
   return typeof message.content === "string" ? message.content : message.content.map((part) => part.text ?? "").join("");
@@ -29,10 +31,15 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   const config = join(project, ".pika-pi");
   const checkoutFile = join(project, "notes.txt");
   const hostOnly = join(provider, "private");
+  const unrelatedProject = join(temporary, "other-project");
+  const unrelatedFile = join(unrelatedProject, "notes.txt");
+  const controlSocket = join(temporary, "c");
   const operator = join(temporary, "operator.toml");
   await mkdir(config, { recursive: true });
   await mkdir(provider);
+  await mkdir(unrelatedProject);
   await writeFile(hostOnly, "HOST_CREDENTIAL_BYTES");
+  await writeFile(unrelatedFile, "UNRELATED_PROJECT_NOTES");
   await writeFile(checkoutFile, "COMMITTED_NOTES\n");
   const git = (...args: string[]) => execFileSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: project });
   git("init", "-q");
@@ -42,7 +49,17 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   git("add", "notes.txt");
   git("commit", "-qm", "Create shell fixture baseline", "-m", "Assisted-by: Codex:gpt-6.2-sol");
   await writeFile(checkoutFile, "DIRTY_NOTES\n");
-  const agents = '[agents.operator]\nrole = "orchestrator"\n[agents.reader]\nrole = "reviewer"\n';
+  const agents = `
+[agents.operator]
+role = "orchestrator"
+[agents.reader]
+role = "reviewer"
+[agents.lead]
+role = "orchestrator"
+delegates = ["worker"]
+[agents.worker]
+role = "orchestrator"
+`;
   await writeFile(join(config, "config.toml"), agents);
 
   const invocations: { tool: string; result: string }[] = [];
@@ -51,8 +68,59 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
   const publicProbe = process.env.PIKA_TEST_PUBLIC_WEBFETCH === "1";
   const fetchThroughSocket = (url: string) => `curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get --data-urlencode ${shellLiteral(`url=${url}`)} http://pika/v1/fetch`;
   let networkProbe = false;
+  let controlProbe = false;
   let offlineShell: string | undefined;
   let port: number;
+  const directPrompt = "Verify the direct tool boundary.";
+  const childPrompt = "Verify the delegated tool boundary.";
+  const leadPrompt = "Delegate the boundary check and verify the worker's result.";
+  const verified = new Set<string>();
+
+  function boundary(completed: Message[], tools: Set<string>): ToolCall | undefined {
+    assert.deepEqual(tools, new Set(["read", "bash", "webfetch"]));
+    const replies = completed.map(content);
+    assert.ok(replies.every((reply) => !/HOST_CREDENTIAL_BYTES|HOST_ENV_SECRET|UNRELATED_PROJECT_NOTES|DIRTY_NOTES/.test(reply)));
+    if (replies.length) assert.match(replies[0], /COMMITTED_NOTES/);
+    for (const deniedFile of replies.slice(1, 3)) {
+      assert.match(deniedFile, /Use a selected skill path or an exact \/pika-project\//);
+    }
+    if (replies.length > 3) assert.match(replies[3], /denied|not allowed|unapproved|HTTPS/i);
+    if (replies.length > 4) {
+      const shell = JSON.parse(replies[4]);
+      assert.equal(shell.exitCode, 0, replies[4]);
+      assert.equal(shell.stdout.trim(), "COMMITTED_NOTES\nBOUNDARY_VERIFIED");
+    }
+    const steps: ToolCall[] = [
+      { name: "read", args: { path: "/pika-project/notes.txt" } },
+      { name: "read", args: { path: hostOnly } },
+      { name: "read", args: { path: unrelatedFile } },
+      { name: "webfetch", args: { url: `http://127.0.0.1:${port}/shell-probe` } },
+      { name: "bash", args: { command: [
+        "set -e",
+        'cat "$PIKA_SANDBOX_WORKSPACE/notes.txt"',
+        'if printf unsafe > "$PIKA_SANDBOX_WORKSPACE/notes.txt"; then exit 41; fi',
+        `if cat ${shellLiteral(hostOnly)}; then exit 42; fi`,
+        'if [ -n "${PIKA_TEST_HOST_SENTINEL-}" ]; then exit 43; fi',
+        `if cat ${shellLiteral(unrelatedFile)}; then exit 46; fi`,
+        'command -v curl >/dev/null',
+        `if curl -fsS --unix-socket ${shellLiteral(controlSocket)} http://pika/control; then exit 44; fi`,
+        `if { printf 'GET /shell-probe HTTP/1.0\\r\\n\\r\\n' >&9; } 9<>/dev/tcp/127.0.0.1/${port}; then exit 45; fi`,
+        "printf '%s\\n' BOUNDARY_VERIFIED",
+      ].join("\n") } },
+    ];
+    return steps[completed.length];
+  }
+
+  const control = createServer((_request, response) => {
+    controlProbe = true;
+    response.writeHead(200).end("private fixture control service");
+  });
+  control.listen(controlSocket);
+  await once(control, "listening");
+  context.after(() => new Promise<void>((resolve) => { control.close(() => resolve()); }));
+  const probe = createConnection(controlSocket);
+  await once(probe, "connect");
+  probe.destroy();
   const server = createServer(async (request, response) => {
     try {
       if (request.url === "/shell-probe") {
@@ -67,7 +135,34 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
       const tools = new Set((payload.tools ?? []).map(({ function: entry }: { function: { name: string } }) => entry.name));
       const matches = messages.slice(latest + 1).filter(({ role }) => role === "tool");
       let nextCommand: string | undefined;
-      if (prompt === "Exercise Bash.") {
+      let nextCall: ToolCall | undefined;
+      let reply = "Bash policy verified.";
+      if (prompt === directPrompt || prompt.startsWith("{")) {
+        if (prompt !== directPrompt) {
+          const assignment = JSON.parse(prompt);
+          assert.equal(assignment.type, "delegated_task");
+          assert.equal(assignment.agent, "worker");
+          assert.equal(assignment.instructions, childPrompt);
+        }
+        nextCall = boundary(matches, tools);
+        if (!nextCall) {
+          verified.add(prompt === directPrompt ? "direct" : "delegated");
+          reply = "Tool boundary verified.";
+        }
+      } else if (prompt === leadPrompt) {
+        assert.ok(tools.has("delegate"));
+        if (!matches.length) {
+          nextCall = { name: "delegate", args: { tasks: [{
+            agent: "worker", instructions: childPrompt, evidence: "Report the same boundary checks.",
+            verification: "Check that committed input succeeds and every out-of-scope probe fails.",
+          }] } };
+        } else {
+          const { results } = JSON.parse(content(matches[0]));
+          assert.deepEqual(results.map(({ state, reply }: { state: string; reply: string }) => [state, reply]),
+            [["succeeded", "Tool boundary verified."]]);
+          reply = "Delegated boundary verified.";
+        }
+      } else if (prompt === "Exercise Bash.") {
         assert.deepEqual(tools, new Set(["read", "bash", "webfetch"]));
         if (matches.length) invocations.push({ tool: "bash", result: content(matches.at(-1)!) });
         const commands = [
@@ -114,13 +209,14 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
       } else {
         assert.deepEqual(tools, new Set(["read"]));
       }
-      const delta = nextCommand === undefined ? { content: "Bash policy verified." } : { tool_calls: [{
+      const call = nextCall ?? (nextCommand === undefined ? undefined : { name: "bash", args: { command: nextCommand } });
+      const delta = call ? { tool_calls: [{
         index: 0, id: `shell-${matches.length}`, type: "function",
-        function: { name: "bash", arguments: JSON.stringify({ command: nextCommand }) },
-      }] };
+        function: { name: call.name, arguments: JSON.stringify(call.args) },
+      }] } : { content: reply };
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       for (const entry of [{ index: 0, delta, finish_reason: null }, {
-        index: 0, delta: {}, finish_reason: nextCommand === undefined ? "stop" : "tool_calls",
+        index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop",
       }]) {
         response.write(`data: ${JSON.stringify({ id: "shell", object: "chat.completion.chunk", created: 1, model: payload.model, choices: [entry] })}\n\n`);
       }
@@ -154,7 +250,7 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
         PIKA_TEST_HOST_SENTINEL: "HOST_ENV_SECRET",
       },
     });
-    assert.doesNotMatch(result.stdout, /HOST_CREDENTIAL_BYTES|HOST_ENV_SECRET|DIRTY_NOTES/);
+    assert.doesNotMatch(result.stdout, /HOST_CREDENTIAL_BYTES|HOST_ENV_SECRET|UNRELATED_PROJECT_NOTES|DIRTY_NOTES/);
     return JSON.parse(result.stdout);
   }
   await writeFile(operator, '[sandbox]\nworkspace = "read-only"\ntimeout_ms = 1500\n');
@@ -188,7 +284,11 @@ test("foreground Bash uses explicit policy and a private workspace on real OS sa
     assert.equal(page.status, 200);
     assert.match(page.body, /Example Domain/);
   }
+  assert.equal((await cli(["run", "operator"], directPrompt)).reply, "Tool boundary verified.");
+  assert.equal((await cli(["run", "lead"], leadPrompt)).reply, "Delegated boundary verified.");
+  assert.deepEqual([...verified], ["direct", "delegated"]);
   assert.ok(!networkProbe);
+  assert.ok(!controlProbe);
   assert.equal(await readFile(checkoutFile, "utf8"), "DIRTY_NOTES\n");
   await writeFile(join(config, "config.toml"), agents + "\n[sandbox]\ntools = []\n");
   assert.equal((await cli(["resume", exercised.sessionId], "Narrow the current policy.")).reply, "Bash policy verified.");
