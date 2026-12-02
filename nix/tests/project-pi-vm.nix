@@ -622,9 +622,12 @@ in
         invalid_request_id = "central-" + digit * 32
         invalid_path = "/v1/tasks/task-" + invalid_request_id
         revision = git("rev-parse", "HEAD")
-        response = request(api, "/v1/tasks", "POST", {
+        submission: dict[str, object] = {
             "requestId": invalid_request_id, "project": project, "outcome": label,
-        }, project_headers("c" * 64))
+        }
+        if task_skills:
+            submission["skills"] = task_skills
+        response = request(api, "/v1/tasks", "POST", submission, project_headers("c" * 64))
         assert response["revision"] == revision, response
         failed = task_terminal(invalid_path, "waiting", "succeeded", "failed", "cancelled")
         assert failed["state"] == "failed" and failed.get("error"), failed
@@ -683,5 +686,7 @@ in
         git("commit", "-qm", "Fixture replaces the selected skill with a symlink")
         assert git("ls-tree", "HEAD", selected_skill_file).startswith("120000 blob ")
         verify_invalid_profile("6", "Exercise a selected skill tracked as a symlink.")
+        rejection = "run task-central-" + "6" * 32 + ": Pinned Pi profile inputs must be regular tracked files"
+        workspace.succeed("journalctl --unit=pika-pi-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
   '';
 }
