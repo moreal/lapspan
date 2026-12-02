@@ -158,6 +158,48 @@ On Linux the Pi implementation and review roles also have a sandboxed shell.
 On macOS those roles use file tools, and reviewers receive the staged diff as a
 read-only file. Required checks still run separately under the verification policy.
 
+#### Pi project role profiles
+
+Use `projectPiProfilesFile` in the NixOS module or set
+`PIKA_PROJECT_PI_PROFILES_FILE` to the trusted TOML file. A project can further
+configure its roles under `projectService.roles` in `.pika-pi/config.toml` at the
+task's Git revision. The trusted file uses the same settings under `roles`.
+Catalog paths are relative to the TOML file. A project catalog entry can supply
+its own tracked `SKILL.md`. A role can retain trusted skills already assigned to
+it. An explicit `skills = []` clears the selection.
+
+```toml
+[skills]
+change-review = "skills/change-review/SKILL.md"
+
+[projectService.roles.operator]
+tools = ["read"]
+skills = ["change-review"]
+instructions = "Delegate with a concrete scope and a verification step."
+
+[projectService.roles.implementation]
+tools = ["read", "edit", "bash"]
+timeoutMs = 120000
+
+[projectService.roles.implementation.resources]
+cpuPercent = 50
+memoryBytes = 402653184
+maxProcesses = 32
+
+[projectService.roles.reviewer]
+workspace = "read-only"
+network = "none"
+```
+
+The service resolves all roles before calling the model. Project policy can
+reduce tools, workspace access, time, and resource limits. It rejects unknown
+roles, unsafe Git paths, and settings that would widen permissions. Each run
+pins a digest of its effective role policy. A policy change requires a new run.
+
+Enable `projectPiResourceLimits = true` for per-attempt Linux CPU, memory, and
+process limits. The service keeps its systemd unit-wide limits as well. The
+macOS backend rejects numeric resource limits for project Pi roles.
+
 The default `codex` backend requires `PIKA_CODEX_EXECUTABLE` to point to native
 Codex CLI 0.172.0 or later and `PIKA_IMPLEMENTATION_MODEL=gpt-6.2-sol`. Local-only
 Codex tasks use the configured Codex authentication.

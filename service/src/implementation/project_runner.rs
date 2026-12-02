@@ -1,5 +1,6 @@
 use super::agent_permissions::Access;
 use super::model_gateway::Gateway;
+use super::project_profiles::ProjectProfiles;
 use super::{
     AgentAttempt, Cancellation, ModelMeter, Outcome, configured_model_gateway, project_sandbox,
     runner, string,
@@ -86,6 +87,7 @@ impl ProjectRunner {
                     linux_runner,
                     paths,
                     revision: revision.to_owned(),
+                    profiles: None,
                 }))
             }
         }
@@ -114,6 +116,7 @@ pub(super) struct PiProject {
     linux_runner: Option<PathBuf>,
     paths: Vec<PathBuf>,
     revision: String,
+    profiles: Option<ProjectProfiles>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +127,35 @@ struct ProjectReceipt {
 }
 
 impl PiProject {
+    pub(super) fn configure(
+        &mut self,
+        root: &Path,
+        cancellation: &Cancellation,
+    ) -> Outcome<String> {
+        let timeout =
+            super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
+        let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout)?;
+        let mut policy = Vec::new();
+        for name in ["operator", "implementation", "reviewer"] {
+            let role = profiles.role(name)?;
+            if role.resources.is_some()
+                && (!cfg!(target_os = "linux")
+                    || ["PIKA_CGROUP_ROOT", "PIKA_CGROUP_JOIN"]
+                        .iter()
+                        .any(|name| env::var_os(name).is_none_or(|value| value.is_empty())))
+            {
+                return Err("Project Pi resource limits require a delegated Linux cgroup.".into());
+            }
+            policy.push(json!({"role":name,"agent":role.agent,"write":role.write,
+                "timeoutMs":role.timeout.as_millis(),"resources":role.resources}));
+        }
+        let fingerprint = super::digest(
+            &json!({"version":1,"platform":env::consts::OS,"roles":policy}).to_string(),
+        );
+        self.profiles = Some(profiles);
+        Ok(fingerprint)
+    }
+
     pub(super) fn run(
         &self,
         workspace: &Path,
@@ -140,17 +172,27 @@ impl PiProject {
             "implementation" => "implementation",
             _ => "reviewer",
         };
-        let write = matches!(access, Access::Write);
-        if write != (role == "implementation") {
+        if matches!(access, Access::Write) != (role == "implementation") {
             return Err("Project Pi attempt access does not match its role.".into());
         }
-        let timeout =
-            super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
+        let profile = self
+            .profiles
+            .as_ref()
+            .ok_or("Missing project Pi profiles")?
+            .role(role)?;
+        let timeout = profile.timeout;
+        let shell = cfg!(target_os = "linux")
+            && role != "operator"
+            && profile.agent.as_ref().is_none_or(|agent| {
+                agent["tools"]
+                    .as_array()
+                    .is_some_and(|tools| tools.iter().any(|tool| tool == "bash"))
+            });
         let workspace = workspace.canonicalize()?;
         let scratch = output.with_extension("pi-scratch");
         fs::DirBuilder::new().mode(0o700).create(&scratch)?;
         let scratch = scratch.canonicalize()?;
-        let prompt = if cfg!(target_os = "macos") && role == "reviewer" {
+        let prompt = if !shell && role == "reviewer" {
             let patch = super::git(
                 &workspace,
                 &[
@@ -163,16 +205,21 @@ impl PiProject {
                 b"",
             )?;
             fs::write(scratch.join("review.patch"), patch)?;
-            let directory = scratch
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or("Invalid Pi scratch path")?;
+            let artifact = if cfg!(target_os = "linux") {
+                "/scratch/review.patch".to_owned()
+            } else {
+                let directory = scratch
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("Invalid Pi scratch path")?;
+                format!("../{directory}/review.patch")
+            };
             Cow::Owned(format!(
-                "{prompt}\n\nRead the staged candidate with the read tool at ../{directory}/review.patch. This role has no shell on this host."
+                "{prompt}\n\nRead the staged candidate with the read tool at {artifact}. This role has no shell."
             ))
-        } else if cfg!(target_os = "macos") && role == "implementation" {
+        } else if !shell && role == "implementation" {
             Cow::Owned(format!(
-                "{prompt}\n\nUse the file tools. This role has no shell on this host. Report which proposed verification commands could not run."
+                "{prompt}\n\nUse the available tools. This role has no shell. Report which proposed verification commands could not run."
             ))
         } else {
             Cow::Borrowed(prompt)
@@ -183,7 +230,8 @@ impl PiProject {
             &self.runtime,
             &self.paths,
             self.linux_runner.as_deref(),
-            write,
+            profile.write,
+            profile.resources.is_some(),
         )?;
         let schema: Value = serde_json::from_slice(&fs::read(
             schema.ok_or("Missing project Pi result schema")?,
@@ -203,10 +251,24 @@ impl PiProject {
         if let Some(session) = &attempt.project_session {
             request["projectSession"] = json!({"sessionId":session.id,"checkpoint":session.prior});
         }
+        if let Some(agent) = &profile.agent {
+            request["request"]["profile"] = agent.clone();
+        }
+        if let Some(resources) = &profile.resources {
+            request["resources"] = resources.clone();
+        }
         let mut input = serde_json::to_vec(&request)?;
         input.push(b'\n');
         let mut process = Command::new(&self.broker);
         process.env_clear().args(argv);
+        if profile.resources.is_some() {
+            for name in ["PIKA_CGROUP_ROOT", "PIKA_CGROUP_JOIN"] {
+                process.env(
+                    name,
+                    env::var_os(name).ok_or("Missing project Pi cgroup configuration")?,
+                );
+            }
+        }
         let result = cancellation.command_with_limits(
             process,
             &input,

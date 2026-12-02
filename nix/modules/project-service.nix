@@ -11,6 +11,56 @@ let
     && separate value "/nix/store"
     && separate value statePath;
   writablePath = value: lib.replaceStrings [ "%" ] [ "%%" ] (builtins.toJSON value);
+  serviceArgs = [
+    "${cfg.package}/bin/pika-pi-service"
+    "serve" "127.0.0.1:${toString cfg.port}"
+    statePath cfg.webPackage cfg.profilesFile
+  ];
+  currentCgroup = ''
+    group=$(${lib.getExe pkgs.gnused} -n 's/^0:://p' /proc/self/cgroup)
+    case "$group/" in
+      /|*//*|*/./*|*/../*) echo 'Invalid pika-pi project cgroup' >&2; exit 1 ;;
+      /*) ;;
+      *) echo 'Missing pika-pi project cgroup' >&2; exit 1 ;;
+    esac
+  '';
+  checkServiceLimits = ''
+    read -r quota period < "$root/cpu.max"
+    read -r memory < "$root/memory.max"
+    read -r swap < "$root/memory.swap.max"
+    read -r tasks < "$root/pids.max"
+    if ! [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ && $memory =~ ^[0-9]+$ && $tasks =~ ^[0-9]+$ && $swap == 0 ]] ||
+       ! (( quota > 0 && period > 0 && quota * 100 <= period * ${toString cfg.resources.cpuPercent}
+            && memory > 0 && memory <= ${toString cfg.resources.memoryBytes}
+            && tasks > 0 && tasks <= ${toString cfg.resources.maxTasks} )); then
+      echo 'pika-pi project cgroup limits are unavailable' >&2
+      exit 1
+    fi
+  '';
+  startDelegated = pkgs.writeShellScript "pika-pi-project-service-delegated" ''
+    set -euo pipefail
+    ${currentCgroup}
+    case "$group" in
+      /*/daemon) root=/sys/fs/cgroup''${group%/daemon} ;;
+      *) echo 'pika-pi project service requires its delegated daemon subgroup' >&2; exit 1 ;;
+    esac
+    ${checkServiceLimits}
+    for attempt in "$root"/pika-tool-*; do
+      [[ -d "$attempt" ]] || continue
+      printf '1\n' > "$attempt/cgroup.kill"
+      for retry in {1..100}; do
+        if ${pkgs.coreutils}/bin/rmdir "$attempt" 2>/dev/null; then break; fi
+        ${pkgs.coreutils}/bin/sleep 0.02
+      done
+      if [[ -e "$attempt" ]]; then
+        echo 'Could not remove an abandoned pika-pi project sandbox cgroup' >&2
+        exit 1
+      fi
+    done
+    printf '+cpu +memory +pids\n' > "$root/cgroup.subtree_control"
+    export PIKA_CGROUP_ROOT="$root"
+    exec ${lib.escapeShellArgs serviceArgs}
+  '';
 in
 {
   options.services.pika-pi.project-service = {
@@ -64,6 +114,12 @@ in
       default = "${pkgs.writeText "pika-pi-project-profiles.json" "{}"}";
       description = "JSON profiles for the local patch review interface.";
     };
+    projectPiProfilesFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      description = "Absolute path to trusted TOML settings and ceilings for project Pi roles.";
+    };
+    projectPiResourceLimits = lib.mkEnableOption "delegated cgroup v2 limits for individual Pi project attempts";
     modelGateway = lib.mkOption {
       type = lib.types.nullOr (lib.types.submodule {
         options = {
@@ -121,7 +177,8 @@ in
       }
       {
         assertion = lib.all (lib.hasPrefix "/") ([ cfg.snapshotExecutable cfg.profilesFile ]
-          ++ lib.optional (cfg.codexExecutable != null) cfg.codexExecutable);
+          ++ lib.optional (cfg.codexExecutable != null) cfg.codexExecutable
+          ++ lib.optional (cfg.projectPiProfilesFile != null) cfg.projectPiProfilesFile);
         message = "The pika-pi executables and profile configuration must use absolute paths.";
       }
       {
@@ -161,35 +218,22 @@ in
         CODEX_HOME = cfg.codexHome;
       } // lib.optionalAttrs (cfg.codexExecutable != null) {
         PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
+      } // lib.optionalAttrs (cfg.projectPiProfilesFile != null) {
+        PIKA_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
       } // lib.optionalAttrs (cfg.modelGateway != null) {
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
       };
 
-      preStart = ''
-        group=$(${lib.getExe pkgs.gnused} -n 's/^0:://p' /proc/self/cgroup)
-        [[ $group == /* && $group != / ]]
+      preStart = lib.optionalString (!cfg.projectPiResourceLimits) ''
+        ${currentCgroup}
         root=/sys/fs/cgroup$group
-        read -r quota period < "$root/cpu.max"
-        read -r memory < "$root/memory.max"
-        read -r swap < "$root/memory.swap.max"
-        read -r tasks < "$root/pids.max"
-        if ! [[ $quota =~ ^[0-9]+$ && $period =~ ^[0-9]+$ && $memory =~ ^[0-9]+$ && $tasks =~ ^[0-9]+$ && $swap == 0 ]] ||
-           ! (( quota > 0 && period > 0 && quota * 100 <= period * ${toString cfg.resources.cpuPercent}
-                && memory > 0 && memory <= ${toString cfg.resources.memoryBytes}
-                && tasks > 0 && tasks <= ${toString cfg.resources.maxTasks} )); then
-          echo 'pika-pi project cgroup limits are unavailable' >&2
-          exit 1
-        fi
+        ${checkServiceLimits}
       '';
 
       serviceConfig = {
-        ExecStart = utils.escapeSystemdExecArgs [
-          "${cfg.package}/bin/pika-pi-service"
-          "serve" "127.0.0.1:${toString cfg.port}"
-          statePath cfg.webPackage cfg.profilesFile
-        ];
+        ExecStart = utils.escapeSystemdExecArgs (if cfg.projectPiResourceLimits then [ startDelegated ] else serviceArgs);
         User = cfg.user;
         StateDirectory = stateDirectory;
         StateDirectoryMode = "0700";
@@ -201,12 +245,15 @@ in
         OOMPolicy = "continue";
         NoNewPrivileges = true;
         PrivateTmp = true;
-        ProtectControlGroups = true;
+        ProtectControlGroups = !cfg.projectPiResourceLimits;
         ProtectSystem = "strict";
         ReadWritePaths = map writablePath ([ cfg.checkout ] ++ lib.optional (cfg.codexHome != null) cfg.codexHome);
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
+      } // lib.optionalAttrs cfg.projectPiResourceLimits {
+        Delegate = "cpu memory pids";
+        DelegateSubgroup = "daemon";
       } // lib.optionalAttrs (cfg.modelGateway != null) {
         LoadCredential = [
           "model-executor-token:${cfg.modelGateway.executorTokenFile}"

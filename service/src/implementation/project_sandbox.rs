@@ -10,6 +10,7 @@ pub(super) fn argv(
     runtime_paths: &[PathBuf],
     linux_runner: Option<&Path>,
     write: bool,
+    limited: bool,
 ) -> Outcome<Vec<OsString>> {
     let workspace_metadata = verification_sandbox::directory(workspace)?;
     let scratch_metadata = verification_sandbox::directory(scratch)?;
@@ -45,6 +46,9 @@ pub(super) fn argv(
     #[cfg(target_os = "macos")]
     {
         let _ = linux_runner;
+        if limited {
+            return Err("Project Pi resource limits require Linux cgroup v2".into());
+        }
         darwin(
             workspace,
             scratch,
@@ -82,6 +86,7 @@ pub(super) fn argv(
             runner,
             path,
             write,
+            limited,
         ))
     }
 }
@@ -185,6 +190,7 @@ fn linux(
     runner: PathBuf,
     path: OsString,
     write: bool,
+    limited: bool,
 ) -> Vec<OsString> {
     let mut argv = vec![runner.into_os_string()];
     argv.extend(
@@ -228,6 +234,9 @@ fn linux(
         .map(OsString::from),
     );
     argv.push(path);
+    if limited {
+        argv.push("--unshare-cgroup".into());
+    }
     for runtime in runtime_paths {
         argv.extend(["--ro-bind".into(), runtime.into(), runtime.into()]);
     }
@@ -243,10 +252,16 @@ fn linux(
             "/work/.git".into(),
         ]);
     }
+    argv.extend(["--bind".into(), scratch.into(), "/scratch".into()]);
+    let patch = scratch.join("review.patch");
+    if patch.is_file() {
+        argv.extend([
+            "--ro-bind".into(),
+            patch.into(),
+            "/scratch/review.patch".into(),
+        ]);
+    }
     argv.extend([
-        "--bind".into(),
-        scratch.into(),
-        "/scratch".into(),
         "--symlink".into(),
         "/scratch".into(),
         "/tmp".into(),

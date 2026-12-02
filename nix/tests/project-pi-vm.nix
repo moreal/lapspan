@@ -18,10 +18,16 @@
         maxOutputTokens = 384;
       });
       checkRuntime = pkgs.closureInfo { rootPaths = [ pkgs.gnugrep ]; };
+      trustedPiProfiles = pkgs.writeText "pika-project-pi-test-profiles.toml" ''
+        [roles.implementation.resources]
+        cpuPercent = 75
+        memoryBytes = 536870912
+        maxProcesses = 64
+      '';
     in {
       imports = [ pika.nixosModules.project-service ];
 
-      environment.systemPackages = [ pkgs.curl pkgs.git ];
+      environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.git ];
       environment.etc = {
         "pika-fixture-check-executable".text = lib.getExe pkgs.gnugrep;
         "pika-fixture-check-runtime".source = "${checkRuntime}/store-paths";
@@ -39,12 +45,14 @@
         port = 8785;
         checkout = "/var/lib/pika-fixture-checkout";
         implementationBackend = "pi";
+        projectPiProfilesFile = toString trustedPiProfiles;
+        projectPiResourceLimits = true;
         modelGateway = {
           configFile = toString gatewayConfig;
           executorTokenFile = "/run/pika-fixture-executor-token";
           upstreamTokenFile = "/run/pika-fixture-provider-token";
         };
-        resources.agentTimeoutMs = 120000;
+        resources.agentTimeoutMs = 240000;
       };
       systemd.services.pika-pi-project-service = {
         wantedBy = lib.mkForce [];
@@ -82,6 +90,42 @@
     outcome = "Change the fixture stylesheet to the selected color."
     answer = "Use navy for the fixture stylesheet."
     memory_marker = "pika-private-operator-context-31fc2e"
+    skill_marker = "pika-selected-skill-body-f9c731"
+    profile_path = ".pika-pi/config.toml"
+    selected_skill_file = ".pika-pi/skills/plan-style/SKILL.md"
+    role_policy = """
+    [skills]
+    plan-style = "skills/plan-style/SKILL.md"
+    unselected = "skills/unselected/SKILL.md"
+
+    [projectService.roles.operator]
+    instructions = "pika-committed-operator-instruction-f9c731"
+    tools = ["read"]
+    skills = ["plan-style"]
+
+    [projectService.roles.implementation]
+    tools = ["read", "edit", "bash"]
+
+    [projectService.roles.implementation.resources]
+    cpuPercent = 50
+    memoryBytes = 402653184
+    maxProcesses = 32
+
+    [projectService.roles.reviewer]
+    tools = ["bash"]
+    """
+    selected_skill = f"""---
+    name: plan-style
+    description: Use the explicit planning procedure pika-selected-skill-descriptor-f9c731.
+    ---
+    Use the planning checklist marker {skill_marker}.
+    """
+    unselected_skill = """---
+    name: unselected
+    description: pika-unselected-project-skill-582baa
+    ---
+    This catalog item is not selected by any role.
+    """
     headers = []
 
     def get(url):
@@ -94,6 +138,12 @@
 
     def git(*args):
         return workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "git", "-C", checkout, *args])).strip()
+
+    def write_project_file(path, content):
+        destination = shlex.quote(checkout + "/" + path)
+        parent = shlex.quote(checkout + "/" + path.rsplit("/", 1)[0])
+        script = f"mkdir -p {parent} && printf '%s' {shlex.quote(content)} > {destination}"
+        workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "sh", "-eu", "-c", script]))
 
     def task_terminal(path, *states):
         def reached(_last):
@@ -122,10 +172,13 @@
         workspace.succeed(f"printf '%s\\n' {shlex.quote(baseline_content)} > {checkout}/theme.css")
         workspace.succeed(f"printf '%s\\n' {shlex.quote(memory_marker)} > {checkout}/operator-context.txt")
         workspace.succeed(f"chown pika-workspace {checkout}/theme.css {checkout}/operator-context.txt")
+        write_project_file(profile_path, role_policy)
+        write_project_file(selected_skill_file, selected_skill)
+        write_project_file(".pika-pi/skills/unselected/SKILL.md", unselected_skill)
         git("init", "-q")
         git("config", "user.name", "Workspace Pi Fixture")
         git("config", "user.email", "workspace-pi-fixture@example.test")
-        git("add", "theme.css", "operator-context.txt")
+        git("add", "theme.css", "operator-context.txt", ".pika-pi")
         git("commit", "-qm", "Set up the fixture stylesheet")
         baseline = git("rev-parse", "HEAD")
         workspace.succeed("runuser -u pika-workspace -- test -r /var/lib/pika-fixture-host-canary")
@@ -165,6 +218,43 @@
         post(task_path + "/answer", decision)
         post(task_path + "/answer", decision)
 
+    with subtest("Enforce the committed implementation limits on the worker and its Bash child"):
+        attempt = f"/var/lib/pika-pi-project/task-{request_id}-implementation/implementation"
+        ready = attempt + "/.fixture-attempt-ready"
+        release = attempt + "/.fixture-attempt-release"
+
+        def bash_running(_last):
+            progress = get(api + task_path)
+            assert progress["state"] not in ("succeeded", "failed", "cancelled"), progress
+            return workspace.execute("test -f " + shlex.quote(ready))[0] == 0
+
+        retry(bash_running, timeout_seconds=210)
+        control = workspace.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+        cgroup_root = "/sys/fs/cgroup" + control
+        [attempt_group] = workspace.succeed(shlex.join([
+            "find", cgroup_root, "-mindepth", "1", "-type", "d", "-name", "pika-tool-*",
+        ])).splitlines()
+        assert attempt_group.startswith(cgroup_root + "/"), attempt_group
+        quota, period = map(int, workspace.succeed("cat " + shlex.quote(attempt_group + "/cpu.max")).split())
+        assert quota > 0 and quota * 100 == period * 50, (quota, period)
+        assert workspace.succeed("cat " + shlex.quote(attempt_group + "/memory.max")).strip() == "402653184"
+        assert workspace.succeed("cat " + shlex.quote(attempt_group + "/memory.swap.max")).strip() == "0"
+        assert workspace.succeed("cat " + shlex.quote(attempt_group + "/pids.max")).strip() == "32"
+        processes = workspace.succeed("cat " + shlex.quote(attempt_group + "/cgroup.procs")).split()
+        scoped = {}
+        for pid in processes:
+            status, command = workspace.execute(f"tr '\\000' '\\n' </proc/{pid}/cmdline")
+            if status != 0:
+                continue
+            arguments = command.splitlines()
+            if any(argument.endswith("/project-entry.mjs") for argument in arguments):
+                scoped["pi"] = workspace.succeed(f"cat /proc/{pid}/cgroup").strip()
+            elif arguments and arguments[0].rsplit("/", 1)[-1] == "bash":
+                scoped["bash"] = workspace.succeed(f"cat /proc/{pid}/cgroup").strip()
+        assert scoped == {"pi": "0::" + attempt_group.removeprefix("/sys/fs/cgroup"),
+                          "bash": "0::" + attempt_group.removeprefix("/sys/fs/cgroup")}, scoped
+        workspace.succeed("touch " + shlex.quote(release))
+
     with subtest("Apply the reviewed and verified Pi patch as one trusted service commit"):
         result = task_terminal(task_path, "succeeded", "failed", "cancelled")
         assert result["state"] == "succeeded", result
@@ -183,9 +273,10 @@
                    for review in result["implementationReviews"]), result
         tool_spans = collections.Counter(span["name"] for attempt in result["implementationSpans"]
                                          for span in attempt["toolSpans"] if span["state"] == "succeeded")
-        assert tool_spans == {"read": 4, "edit": 1, "command": 3}, result["implementationSpans"]
+        assert tool_spans == {"read": 5, "edit": 1, "command": 3}, result["implementationSpans"]
         assert "pika-fixture-host-canary" not in json.dumps(result)
-        assert memory_marker not in json.dumps(result)
+        assert memory_marker not in json.dumps(result) and skill_marker not in json.dumps(result)
+        workspace.fail("test -e " + shlex.quote(attempt_group))
         [check] = result["implementationVerification"]["checks"]
         assert check["status"] == "passed" and check["id"] == "stylesheet", check
         artifact = get(api + task_path + "/verification-artifacts/" + check["artifact"]["sha256"])
@@ -227,7 +318,7 @@
         for row in audit["steps"]:
             phases[row["phase"]].append(row)
         assert {phase: [row["step"] for row in rows] for phase, rows in phases.items()} == {
-            "operator-ask": ["read", "read", "complete_project_turn", "end"],
+            "operator-ask": ["read", "read", "read", "complete_project_turn", "end"],
             "operator-resume": ["read", "complete_project_turn", "end"],
             "implementation": ["read", "edit", "bash", "complete_project_turn", "end"],
             "review-correctness": ["bash", "complete_project_turn", "end"],
@@ -238,11 +329,50 @@
         for phase in ("operator-resume", "operator-next-issue"):
             assert {row["restoredReadId"] for row in phases[phase]} == {original_read_id}, audit
         assert len(audit["billing"]) == len(audit["steps"]), audit
+        assert audit["requestsReceived"] == {"provider": len(audit["steps"]), "metering": 2 * len(audit["billing"])}, audit
         assert all(entry["scope"]["localInstance"] == instance for entry in audit["billing"].values()), audit
         requests = collections.defaultdict(set)
         for entry in audit["billing"].values():
             scope = entry["scope"]
             requests[scope["localRequestId"]].add(scope["sessionId"])
         assert {request: len(sessions) for request, sessions in requests.items()} == {request_id: 5, next_request_id: 1}, audit
+
+    def verify_invalid_profile(digit, label):
+        invalid_request_id = "central-" + digit * 32
+        invalid_path = "/v1/tasks/task-" + invalid_request_id
+        revision = git("rev-parse", "HEAD")
+        response = post("/v1/tasks", {
+            "requestId": invalid_request_id, "project": "workspace-pi-fixture", "outcome": label,
+        })
+        assert response["revision"] == revision, response
+        failed = task_terminal(invalid_path, "waiting", "succeeded", "failed", "cancelled")
+        assert failed["state"] == "failed" and failed.get("error"), failed
+        assert not failed.get("implementationSessions"), failed
+        assert git("rev-parse", "HEAD") == revision and git("status", "--porcelain") == ""
+        assert get(fixture + "/fixture/audit") == audit
+
+    with subtest("Reject a committed policy that widens operator tools before calling the model"):
+        git("switch", "-c", "widen-tools", result["commitSha"])
+        write_project_file(profile_path, role_policy.replace('tools = ["read"]', 'tools = ["read", "write"]'))
+        git("add", profile_path)
+        git("commit", "-qm", "Fixture tries to widen operator tools")
+        verify_invalid_profile("4", "Exercise unauthorized operator write access.")
+
+    with subtest("Reject a committed policy that widens the trusted resource ceiling before calling the model"):
+        git("switch", "-c", "widen-resources", result["commitSha"])
+        write_project_file(profile_path, role_policy.replace("cpuPercent = 50", "cpuPercent = 76"))
+        git("add", profile_path)
+        git("commit", "-qm", "Fixture exceeds the trusted CPU limit")
+        verify_invalid_profile("5", "Exercise a CPU limit above the trusted ceiling.")
+
+    with subtest("Reject a tracked symlink as a selected skill before calling the model"):
+        git("switch", "-c", "symlink-skill", result["commitSha"])
+        write_project_file(".pika-pi/skills/alternate/SKILL.md", selected_skill)
+        workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "ln", "-sfn",
+                                      "../alternate/SKILL.md", checkout + "/" + selected_skill_file]))
+        git("add", selected_skill_file, ".pika-pi/skills/alternate/SKILL.md")
+        git("commit", "-qm", "Fixture replaces the selected skill with a symlink")
+        assert git("ls-tree", "HEAD", selected_skill_file).startswith("120000 blob ")
+        verify_invalid_profile("6", "Exercise a selected skill tracked as a symlink.")
   '';
 }

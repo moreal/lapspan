@@ -22,6 +22,11 @@ NEXT_CRITERION = "Confirm the intended print color before changing the styleshee
 NEXT_QUESTION = "Which color should the fixture print rule use?"
 MEMORY_FILE = "operator-context.txt"
 MEMORY = "pika-private-operator-context-31fc2e"
+OPERATOR_INSTRUCTION = "pika-committed-operator-instruction-f9c731"
+SELECTED_SKILL_DESCRIPTION = "pika-selected-skill-descriptor-f9c731"
+SELECTED_SKILL_BODY = "pika-selected-skill-body-f9c731"
+SELECTED_SKILL_PATH = "/pika-project-skills/plan-style/SKILL.md"
+UNSELECTED_SKILL = "pika-unselected-project-skill-582baa"
 QUESTION = "Which color should the fixture stylesheet use?"
 REASON = "The requested outcome depends on the selected color."
 ANSWER = "Use navy for the fixture stylesheet."
@@ -32,10 +37,16 @@ SANDBOX_PROBE = (
     "set -eu; "
     "test ! -r /var/lib/pika-fixture-host-canary; "
     "test ! -r /var/lib/pika-fixture-checkout/theme.css; "
+    "test ! -e /sys/fs/cgroup/cgroup.procs; "
     "test -z \"${CREDENTIALS_DIRECTORY:-}\"; "
     "if (printf '%s\\n' probe >/dev/tcp/127.0.0.1/18787) 2>/dev/null; then exit 1; fi; "
     "if (printf '%s\\n' probe >.git/pika-fixture-probe) 2>/dev/null; then exit 1; fi; "
     f"printf '%s\\n' {ISOLATED}"
+)
+ATTEMPT_GATE = (
+    "touch .fixture-attempt-ready; "
+    "while test ! -f .fixture-attempt-release; do sleep 0.1; done; "
+    "rm .fixture-attempt-ready .fixture-attempt-release"
 )
 
 
@@ -89,6 +100,10 @@ def next_call(payload):
     assert payload["store"] is False
     tools = {tool["name"] for tool in payload["tools"]}
     messages = payload["input"]
+    system = "\n".join([content_text(payload.get("instructions")), *(
+        content_text(message.get("content")) for message in messages if message.get("role") in ("system", "developer")
+    )])
+    assert UNSELECTED_SKILL not in system
     user_index = max(index for index, message in enumerate(messages) if message.get("role") == "user")
     context = content_text(messages[user_index]["content"])
     next_issue = NEXT_OUTCOME in context
@@ -97,10 +112,11 @@ def next_call(payload):
     results = [content_text(message["output"]) for message in messages[user_index + 1:]
                if message.get("type") == "function_call_output"]
     step = len(results)
-    assert {"read", "complete_project_turn"} <= tools
     restored_read = None
     if "You are the project operating agent" in context:
-        assert not {"bash", "write", "edit"} & tools
+        assert tools == {"read", "complete_project_turn"}
+        assert OPERATOR_INSTRUCTION in system and "<available_skills>" in system
+        assert SELECTED_SKILL_DESCRIPTION in system and SELECTED_SKILL_PATH in system
         if next_issue or ANSWER in context:
             restored_read = original_read_id(messages[:user_index])
             phase = "operator-next-issue" if next_issue else "operator-resume"
@@ -124,16 +140,20 @@ def next_call(payload):
                 return phase, ("read", {"path": MEMORY_FILE}), None
             assert MEMORY in results[0]
             if step == 1:
-                return phase, ("read", {"path": "theme.css"}), None
-            assert BASELINE in results[1]
+                return phase, ("read", {"path": SELECTED_SKILL_PATH}), None
+            assert SELECTED_SKILL_BODY in results[1]
             if step == 2:
+                return phase, ("read", {"path": "theme.css"}), None
+            assert BASELINE in results[2]
+            if step == 3:
                 decision = dict(action="ask", summary="The color needs a decision.", scope="",
                                 question=QUESTION, reason=REASON, workflow="")
                 return phase, ("complete_project_turn", decision), None
-            assert step == 3
+            assert step == 4
     elif "Independently review the staged patch" in context:
         assert MEMORY not in json.dumps(messages)
-        assert "bash" in tools and not {"write", "edit"} & tools and ANSWER in context
+        assert SELECTED_SKILL_DESCRIPTION not in system and OPERATOR_INSTRUCTION not in system
+        assert tools == {"bash", "complete_project_turn"} and ANSWER in context
         phase = "review-tests" if "git diff --cached) for tests" in context else "review-correctness"
         if step == 0:
             return phase, ("bash", {"command": SANDBOX_PROBE + "; git diff --cached -- theme.css"}), None
@@ -143,8 +163,9 @@ def next_call(payload):
         assert step == 2
     else:
         assert MEMORY not in json.dumps(messages)
+        assert SELECTED_SKILL_DESCRIPTION not in system and OPERATOR_INSTRUCTION not in system
         assert "Implement the task in this isolated checkout" in context
-        assert {"bash", "edit", "write"} <= tools and context.count(ANSWER) >= 2
+        assert tools == {"read", "edit", "bash", "complete_project_turn"} and context.count(ANSWER) >= 2
         phase = "implementation"
         if step == 0:
             return phase, ("read", {"path": "theme.css"}), None
@@ -152,7 +173,8 @@ def next_call(payload):
         if step == 1:
             return phase, ("edit", {"path": "theme.css", "edits": [{"oldText": BASELINE, "newText": CHANGE}]}), None
         if step == 2:
-            return phase, ("bash", {"command": SANDBOX_PROBE + "; cat theme.css"}), None
+            command = SANDBOX_PROBE + "; " + ATTEMPT_GATE + "; cat theme.css"
+            return phase, ("bash", {"command": command}), None
         assert ISOLATED in results[2] and CHANGE in results[2]
         if step == 3:
             return phase, ("complete_project_turn", {"status": "ready", "summary": "Updated the selected color.", "question": "", "reason": ""}), None
@@ -167,7 +189,8 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path == "/fixture/audit":
             with self.server.audit_lock:
-                body = json.dumps({"steps": self.server.audit, "billing": self.server.billing}).encode()
+                body = json.dumps({"steps": self.server.audit, "billing": self.server.billing,
+                                   "requestsReceived": self.server.requests_received}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -185,6 +208,8 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
         if not route or self.headers.get("Authorization") != f"Bearer {EXECUTOR_TOKEN}":
             self.send_error(401)
             return
+        with self.server.audit_lock:
+            self.server.requests_received["metering"] += 1
         try:
             request_id, event = route.groups()
             body = self.json_body()
@@ -213,6 +238,8 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
         if self.path != "/v1/responses":
             self.send_error(404)
             return
+        with self.server.audit_lock:
+            self.server.requests_received["provider"] += 1
         if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             self.send_error(401)
             return
@@ -243,5 +270,6 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", args.port), ProjectPiProvider) as server:
         server.audit = []
         server.billing = {}
+        server.requests_received = {"provider": 0, "metering": 0}
         server.audit_lock = Lock()
         server.serve_forever()

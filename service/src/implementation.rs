@@ -21,6 +21,7 @@ mod attempt_spans;
 mod model_gateway;
 mod model_settlements;
 mod operator;
+mod project_profiles;
 mod project_runner;
 mod project_sandbox;
 pub(crate) mod remote_review;
@@ -623,10 +624,21 @@ pub fn execute(
     let revision = string(&run, "revision")?;
     let backend = Backend::saved(&run)?;
     let pi_model = matches!(backend, Backend::Pi).then(|| saved_implementation_model(&run)).transpose()?;
-    let project_runner = ProjectRunner::load(backend, &revision, pi_model.as_deref())?;
     let root = root()?;
     if run["projectKey"] != project_key(&root)? {
         return Err("The configured project changed after submission.".into());
+    }
+    let mut project_runner = ProjectRunner::load(backend, &revision, pi_model.as_deref())?;
+    if let ProjectRunner::Pi(pi) = &mut project_runner {
+        let profile_digest = pi.configure(&root, cancellation)?;
+        match run.get("implementationPolicySha256") {
+            None => {
+                run["implementationPolicySha256"] = json!(profile_digest);
+                database.save_run(id, &phase, &run)?;
+            }
+            Some(saved) if saved == &profile_digest => {}
+            Some(_) => return Err("Project Pi role policy changed after this task started.".into()),
+        }
     }
     let work = state.join(format!("{id}-implementation"));
     if work.exists() {

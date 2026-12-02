@@ -1,31 +1,18 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createCgroups } from "../sandbox/cgroup.mjs";
 import { readFrames, exchangeModelFrames } from "./model-pipe.mjs";
 
-async function main() {
-  const [launcher, ...args] = process.argv.slice(2);
-  if (!launcher?.startsWith("/")) throw new Error("Missing project sandbox launcher");
-  const frames = readFrames(process.stdin);
-  const input = (await frames.next()).value;
-  if (!input || !(await frames.next()).done || !input.request || !input.gateway?.model) {
-    throw new Error("Invalid project sandbox request");
-  }
+async function execute([launcher, ...args], input, stopped) {
   const { endpoint, token, model } = input.gateway;
-  if (typeof endpoint !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1\/responses$/.test(endpoint) ||
-      typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
-    throw new Error("Invalid project model route");
-  }
-  const stopped = new AbortController();
+  const signal = stopped.signal;
+  signal.throwIfAborted();
   const child = spawn(launcher, args, { env: {}, stdio: ["pipe", "pipe", "ignore"] });
   const closed = once(child, "close");
   closed.catch(() => stopped.abort());
   child.stdin.on("error", () => stopped.abort());
-  const terminate = () => {
-    stopped.abort();
-    child.kill("SIGTERM");
-  };
-  process.once("SIGTERM", terminate);
-  process.once("SIGINT", terminate);
+  const terminate = () => child.kill("SIGTERM");
+  signal.addEventListener("abort", terminate, { once: true });
   try {
     const { stdout, projectCheckpoint } = await exchangeModelFrames(child, {
       descriptor: model,
@@ -38,14 +25,49 @@ async function main() {
         body: JSON.stringify(body),
         signal,
       }),
-    }, stopped.signal, 256 * 1024, () => {});
+    }, signal, 256 * 1024, () => {});
     child.stdin.end();
     const [code] = await closed;
     if (code !== 0 || !stdout) throw new Error("Project Pi sandbox returned no result");
-    process.stdout.write(JSON.stringify({ result: JSON.parse(stdout), ...(projectCheckpoint && { projectCheckpoint }) }) + "\n");
+    return { result: JSON.parse(stdout), ...(projectCheckpoint && { projectCheckpoint }) };
   } finally {
+    signal.removeEventListener("abort", terminate);
     terminate();
     await closed.catch(() => {});
+  }
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (!argv[0]?.startsWith("/")) throw new Error("Missing project sandbox launcher");
+  const frames = readFrames(process.stdin);
+  const input = (await frames.next()).value;
+  if (!input || !(await frames.next()).done || !input.request || !input.gateway?.model) {
+    throw new Error("Invalid project sandbox request");
+  }
+  const { endpoint, token } = input.gateway;
+  if (typeof endpoint !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1\/responses$/.test(endpoint) ||
+      typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
+    throw new Error("Invalid project model route");
+  }
+  const { resources } = input;
+  if (resources !== undefined && (!resources || typeof resources !== "object" || Array.isArray(resources) ||
+      Object.keys(resources).some((name) => !["cpuPercent", "memoryBytes", "maxProcesses"].includes(name)))) {
+    throw new Error("Invalid project resource limits");
+  }
+  const stopped = new AbortController();
+  const stop = () => stopped.abort();
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  try {
+    const run = (command) => execute(command, input, stopped);
+    const cgroup = resources === undefined ? undefined : await createCgroups(resources);
+    const receipt = cgroup ? await cgroup.run(argv, run, stopped.signal) : await run(argv);
+    stopped.signal.throwIfAborted();
+    process.stdout.write(JSON.stringify(receipt) + "\n");
+  } finally {
+    process.removeListener("SIGTERM", stop);
+    process.removeListener("SIGINT", stop);
   }
 }
 

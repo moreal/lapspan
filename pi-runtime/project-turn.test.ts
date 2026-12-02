@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -188,4 +188,101 @@ test("a bounded operator checkpoint retains the decision when an earlier turn is
     operatorPipe(opening, checkpoints[1], save));
   assert.equal(checkpoints.length, 3);
   assert.notEqual(checkpoints[2].sha256, checkpoints[1].sha256);
+});
+
+test("the Pi operator sees selected project skills and preserves their scope across recovery", async (context) => {
+  const workspace = await mkdtemp(join(tmpdir(), "pika-project-skill-test-"));
+  const previous = process.env.PIKA_PROJECT_WORKSPACE;
+  process.env.PIKA_PROJECT_WORKSPACE = workspace;
+  context.after(async () => {
+    if (previous === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
+    else process.env.PIKA_PROJECT_WORKSPACE = previous;
+    await rm(workspace, { recursive: true, force: true });
+  });
+  const ambient = join(workspace, ".pi", "skills", "ambient-skill");
+  await mkdir(ambient, { recursive: true });
+  await writeFile(join(ambient, "SKILL.md"), "---\nname: ambient-skill\ndescription: Unselected workspace skill\n---\nAMBIENT-BODY");
+  await writeFile(join(workspace, "fixture.txt"), "Fixture worktree contents");
+  const skillPath = "/pika-project-skills/selected_skill/SKILL.md";
+  const instructions = ["Attach the selected test evidence to project decisions."];
+  const profile = { tools: ["read"], instructions, skills: [{ name: "selected_skill",
+    body: "---\nname: selected-fixture\ndescription: Selected project fixture skill\n---\nAPPROVED SKILL BODY" }] };
+  const operator = { ...request, role: "operator", prompt: "First selected operator turn.", profile };
+  const first = { status: "waiting", summary: "Saved prior operator decision." };
+  const snapshots: ReviewSessionSnapshot[] = [];
+  const save = async (value: ReviewSessionSnapshot) => { snapshots.push(value); };
+
+  let step = 0;
+  const opening = modelPipe((raw) => {
+    assert.match(raw, /Attach the selected test evidence/);
+    assert.match(raw, /Selected project fixture skill/);
+    assert.match(raw, new RegExp(skillPath));
+    assert.doesNotMatch(raw, /Unselected workspace skill|AMBIENT-BODY/);
+    assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort(), ["complete_project_turn", "read"]);
+    switch (step++) {
+      case 0:
+        assert.doesNotMatch(raw, /APPROVED SKILL BODY/);
+        return [call(1, "read", { path: skillPath })];
+      case 1:
+        assert.match(raw, /APPROVED SKILL BODY/);
+        return [call(2, "read", { path: "/pika-project-skills/ambient-skill/SKILL.md" })];
+      case 2:
+        assert.match(raw, /The skill is outside the selected project profile/);
+        return [call(3, "read", { path: "fixture.txt" })];
+      case 3:
+        assert.match(raw, /Fixture worktree contents/);
+        return [call(4, "complete_project_turn", first)];
+      default: return [];
+    }
+  });
+  const opened = await runProjectTurn(operator, operatorPipe(opening, null, save));
+  assert.deepEqual(opened.tools.map(({ succeeded }) => succeeded), [true, false, true]);
+  assert.equal(snapshots.length, 1);
+
+  step = 0;
+  const sameProfile = modelPipe((raw) => {
+    assert.match(raw, /First selected operator turn/);
+    assert.match(raw, /APPROVED SKILL BODY/);
+    assert.match(raw, /Saved prior operator decision/);
+    return step++ === 0 ? [call(5, "complete_project_turn", result)] : [];
+  });
+  await runProjectTurn({ ...operator, sessionId: "same-profile-attempt", prompt: "Continue the selected profile." },
+    operatorPipe(sameProfile, snapshots[0], save));
+
+  step = 0;
+  const changed = modelPipe((raw) => {
+    assert.doesNotMatch(raw, /APPROVED SKILL BODY|Selected project fixture skill|Unselected workspace skill|Attach the selected test evidence/);
+    assert.match(raw, /Saved prior operator decision/);
+    assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name), ["complete_project_turn"]);
+    return step++ === 0 ? [call(6, "complete_project_turn", result)] : [];
+  });
+  await runProjectTurn({ ...operator, sessionId: "narrowed-profile-attempt", prompt: "Continue without any tools or skills.",
+    profile: { tools: [], instructions: [], skills: [] } }, operatorPipe(changed, snapshots[1], save));
+  assert.equal(snapshots.length, 3);
+});
+
+test("the Pi project turn rejects unsupported profile grants before calling the model", async (context) => {
+  const previousShell = process.env.PIKA_PROJECT_SHELL;
+  process.env.PIKA_PROJECT_SHELL = "0";
+  context.after(() => {
+    if (previousShell === undefined) delete process.env.PIKA_PROJECT_SHELL;
+    else process.env.PIKA_PROJECT_SHELL = previousShell;
+  });
+  const invalid = [
+    { tools: ["bash"], skills: [], instructions: [] },
+    { tools: ["read", "read"], skills: [], instructions: [] },
+    { tools: ["webfetch"], skills: [], instructions: [] },
+    { tools: [], skills: [{ name: "requires-read", body: "Unreachable skill" }], instructions: [] },
+    { tools: ["read"], skills: [], instructions: ["a".repeat(8193)] },
+    { tools: ["read"], skills: [{ name: "unlisted", body: "---\nname: unlisted\ndescription: Hidden skill\n" +
+      "disable-model-invocation: true\n---\nHidden skill" }], instructions: [] },
+  ];
+  let modelCalls = 0;
+  const pipe = modelPipe(() => { modelCalls++; return []; });
+  for (const profile of invalid) {
+    await assert.rejects(runProjectTurn({ ...request, profile }, pipe), /project turn profile/);
+  }
+  await assert.rejects(runProjectTurn({ ...request, role: "reviewer",
+    profile: { tools: ["write"], skills: [], instructions: [] } }, pipe), /project turn profile/);
+  assert.equal(modelCalls, 0);
 });
