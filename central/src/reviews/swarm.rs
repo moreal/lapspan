@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
+use pika_pi_domain::project_sandbox::SandboxResources;
 use pika_pi_queue::valid_capability;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::PROFILES;
 use crate::{StartupError, check_identifier};
@@ -9,23 +10,77 @@ use crate::{StartupError, check_identifier};
 pub(super) const REVIEW_WORKFLOW: &str = "review";
 const SOURCE_ONLY_CAPABILITY: &str = "review.snapshot-only";
 const ATTEMPT_TIMEOUT_CAPABILITY: &str = "sandbox.attempt-timeout";
+const ATTEMPT_RESOURCES_CAPABILITY: &str = "sandbox.attempt-resources";
 const MAX_CAPABILITIES: usize = 32;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct SlotSandbox {
-    #[serde(deserialize_with = "deserialize_timeout")]
-    timeout_ms: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<SandboxResources>,
 }
 
-fn deserialize_timeout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    let timeout = u32::deserialize(deserializer)?;
-    if !(1..=3_600_000).contains(&timeout) {
-        return Err(serde::de::Error::custom(
-            "timeoutMs must be an integer from 1 to 3600000",
-        ));
+fn resource_limits(resources: SandboxResources) -> [(Option<u64>, u64, &'static str); 3] {
+    [
+        (resources.cpu_percent, 6_400, "limit.cpu"),
+        (resources.memory_bytes, (1 << 53) - 1, "limit.memory"),
+        (resources.max_processes, 65_535, "limit.processes"),
+    ]
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl<'de> Deserialize<'de> for SlotSandbox {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Input {
+            #[serde(default, deserialize_with = "present")]
+            timeout_ms: Option<u32>,
+            #[serde(default, deserialize_with = "present")]
+            resources: Option<SandboxResources>,
+        }
+
+        let Input {
+            timeout_ms,
+            resources,
+        } = Input::deserialize(deserializer)?;
+        if timeout_ms.is_some_and(|timeout| !(1..=3_600_000).contains(&timeout)) {
+            return Err(serde::de::Error::custom(
+                "timeoutMs must be an integer from 1 to 3600000",
+            ));
+        }
+        if let Some(resources) = resources {
+            let limits = resource_limits(resources);
+            if limits.iter().all(|(value, _, _)| value.is_none()) {
+                return Err(serde::de::Error::custom(
+                    "resources must set at least one limit",
+                ));
+            }
+            if limits
+                .into_iter()
+                .any(|(value, max, _)| value.is_some_and(|value| !(1..=max).contains(&value)))
+            {
+                return Err(serde::de::Error::custom(
+                    "sandbox resource limit is out of range",
+                ));
+            }
+        } else if timeout_ms.is_none() {
+            return Err(serde::de::Error::custom(
+                "sandbox must set a timeout or resource limit",
+            ));
+        }
+        Ok(Self {
+            timeout_ms,
+            resources,
+        })
     }
-    Ok(timeout)
 }
 
 fn deserialize_slot_sandboxes<'de, D: serde::Deserializer<'de>>(
@@ -135,10 +190,18 @@ impl Schedule {
     }
 
     pub fn slot_timeout_ms(&self, slot: &str) -> Option<u32> {
+        self.slot_sandbox(slot)
+            .and_then(|sandbox| sandbox.timeout_ms)
+    }
+
+    pub fn slot_resources(&self, slot: &str) -> Option<SandboxResources> {
+        self.slot_sandbox(slot)
+            .and_then(|sandbox| sandbox.resources)
+    }
+
+    fn slot_sandbox(&self, slot: &str) -> Option<&SlotSandbox> {
         match &self.plan_protocol {
-            PlanProtocol::NamedBriefWithSandbox(slots) => {
-                slots.get(slot).map(|sandbox| sandbox.timeout_ms)
-            }
+            PlanProtocol::NamedBriefWithSandbox(slots) => slots.get(slot),
             _ => None,
         }
     }
@@ -183,6 +246,16 @@ impl Schedule {
         }
         if self.slot_timeout_ms(stage).is_some() {
             required.push(ATTEMPT_TIMEOUT_CAPABILITY.into());
+        }
+        if let Some(resources) = self.slot_resources(stage) {
+            let added = resource_limits(resources)
+                .into_iter()
+                .filter_map(|(value, _, capability)| value.map(|_| capability));
+            for capability in std::iter::once(ATTEMPT_RESOURCES_CAPABILITY).chain(added) {
+                if !required.iter().any(|name| name == capability) {
+                    required.push(capability.into());
+                }
+            }
         }
         required
     }
@@ -327,6 +400,7 @@ impl Catalog {
                                 | super::transcript::CAPABILITY
                                 | super::synthesis::CAPABILITY
                                 | ATTEMPT_TIMEOUT_CAPABILITY
+                                | ATTEMPT_RESOURCES_CAPABILITY
                         )
                         || !capabilities.insert(capability)
                 }) {
@@ -543,6 +617,7 @@ aggregation = "review-findings"
         .unwrap();
         let restricted = review.job(&recovered, "tests", "tests", serde_json::json!({}));
         assert_eq!(restricted.input["sandboxTimeoutMs"], 1500);
+        assert!(restricted.input.get("sandboxResources").is_none());
         assert_eq!(
             restricted.required_capabilities,
             [super::ATTEMPT_TIMEOUT_CAPABILITY]
@@ -586,6 +661,86 @@ aggregation = "review-findings"
         let bounded = bounded.schedule("review", "project").unwrap();
         assert!(bounded.fits_capabilities(false));
         assert!(!bounded.fits_capabilities(true));
+    }
+
+    #[test]
+    fn restores_slot_resource_limits_and_routes_only_the_constrained_jobs() {
+        use serde_json::json;
+
+        let config = REVIEW.replace(
+            r#"slot = "tests", agent = "tests""#,
+            r#"slot = "tests", agent = "tests", sandbox = { resources = { cpuPercent = 75, memoryBytes = 1048576, maxProcesses = 20 } }"#,
+        );
+        let catalog =
+            Catalog::parse(&format!("{config}requiredCapabilities = [\"limit.cpu\"]")).unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        let limits = json!({"cpuPercent":75,"memoryBytes":1048576,"maxProcesses":20});
+        let saved = serde_json::to_value(schedule).unwrap();
+        assert_eq!(
+            saved["plan_protocol"],
+            json!({"named_brief_with_sandbox":{"tests":{"resources":limits}}})
+        );
+        let recovered: Schedule = serde_json::from_value(saved).unwrap();
+        let review: Request = serde_json::from_value(json!({
+            "id":"review-resources", "project":"project", "revision":"a".repeat(40),
+            "patch":"patch fixture", "prompt":"Review fixture",
+        }))
+        .unwrap();
+        let job = review.job(&recovered, "tests", "tests", json!({}));
+        assert_eq!(job.input["sandboxResources"], limits);
+        assert!(job.input.get("sandboxTimeoutMs").is_none());
+        assert_eq!(
+            job.required_capabilities,
+            [
+                "limit.cpu",
+                "sandbox.attempt-resources",
+                "limit.memory",
+                "limit.processes"
+            ],
+        );
+        let sibling = review.job(&recovered, "correctness", "correctness", json!({}));
+        assert!(sibling.input.get("sandboxResources").is_none());
+        assert_eq!(sibling.required_capabilities, ["limit.cpu"]);
+
+        let config = config.replace(
+            "resources = { cpuPercent = 75, memoryBytes = 1048576, maxProcesses = 20 }",
+            "timeoutMs = 1500, resources = { maxProcesses = 20 }",
+        );
+        let catalog = Catalog::parse(&config).unwrap();
+        let schedule = catalog.schedule("review", "project").unwrap();
+        let job = review.job(schedule, "tests", "tests", json!({}));
+        assert_eq!(job.input["sandboxTimeoutMs"], 1500);
+        assert_eq!(job.input["sandboxResources"], json!({"maxProcesses":20}));
+        assert_eq!(
+            job.required_capabilities,
+            [
+                "sandbox.attempt-timeout",
+                "sandbox.attempt-resources",
+                "limit.processes"
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_incomplete_and_invalid_saved_slot_resource_restrictions() {
+        use serde_json::json;
+
+        for input in [
+            json!({"timeoutMs":null}),
+            json!({"resources":null}),
+            json!({"resources":{}}),
+            json!({"resources":{"cpuPercent":0}}),
+            json!({"resources":{"cpuPercent":6401}}),
+            json!({"resources":{"memoryBytes":9007199254740992_u64}}),
+            json!({"resources":{"maxProcesses":65536}}),
+            json!({"resources":{"maxProcesses":null,"cpuPercent":50}}),
+            json!({"resources":{"unknown":1}}),
+        ] {
+            assert!(
+                serde_json::from_value::<super::SlotSandbox>(input.clone()).is_err(),
+                "{input}"
+            );
+        }
     }
 
     #[test]

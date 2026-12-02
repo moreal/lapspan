@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { work } from "./daemon.mjs";
-import { attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
+import { attemptResourcesCapability, attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
 
 const runFile = promisify(execFile);
 const defaultExecutable = process.execPath;
@@ -289,6 +289,76 @@ test("a Device applies a negotiated timeout without widening or modifying the co
   }
 });
 
+test("a Device negotiates and narrows each requested resource independently of its timeout", async (context) => {
+  const config = { device: "fixture", capacity: 1, url: new URL("https://fixture.invalid") };
+  const key = { job: "review-correctness", generation: 1, device: config.device, worker: "reviewer" };
+  const base = { cpuPercent: 60, memoryBytes: 67_108_864, maxProcesses: 50 };
+  const profiles = {
+    full: { timeoutMs: 5000, resources: base }, memory: { timeoutMs: 5000, resources: { memoryBytes: base.memoryBytes } },
+    plain: { timeoutMs: 5000 },
+  };
+  let executions;
+  const execute = async ({ resources, timeoutMs }, _input, _signal, _model, confirmCleanup, _source, _checkpoint, override) => {
+    executions++;
+    confirmCleanup();
+    return { state: "succeeded", output: { resources, timeoutMs, override } };
+  };
+  const sandboxes = new Map(Object.entries(profiles).map(([name, profile]) => [name, {
+    profile, execute, capabilities: profileCapabilities(profile, "linux", { attemptTimeout: true, attemptResources: !!profile.resources }),
+  }]));
+  assert.ok(!profileCapabilities(profiles.full, "darwin", { attemptResources: true }).includes(attemptResourcesCapability));
+  const expectedCapabilities = {
+    full: ["sandbox.bubblewrap", "limit.cpu", "limit.memory", "limit.processes", attemptTimeoutCapability, attemptResourcesCapability],
+    memory: ["sandbox.bubblewrap", "limit.memory", attemptTimeoutCapability, attemptResourcesCapability],
+    plain: ["sandbox.bubblewrap", attemptTimeoutCapability],
+  };
+  const allLimits = [attemptResourcesCapability, "limit.cpu", "limit.memory", "limit.processes"];
+  let assignment;
+  let shutdown;
+  let calls;
+  context.mock.method(globalThis, "fetch", (url, init) => {
+    const route = url.pathname.split("/").at(-1);
+    calls.push([route, JSON.parse(init.body)]);
+    if (route === "claim") return Response.json({ key, lease_for_ms: 30_000,
+      job: { id: key.job, project: "pika", ...assignment } });
+    shutdown.abort();
+    return new Response(null, { status: 204 });
+  });
+
+  for (const [profile, required, requested, timeout, expected] of [
+    ["full", [...allLimits, attemptTimeoutCapability], { cpuPercent: 30, memoryBytes: 134_217_728, maxProcesses: 9 }, 250,
+      { resources: base, timeoutMs: 250, override: { cpuPercent: 30, memoryBytes: 67_108_864, maxProcesses: 9 } }],
+    ["full", [], undefined, undefined, { resources: base, timeoutMs: 5000 }],
+    ["memory", [attemptResourcesCapability, "limit.memory"], { memoryBytes: 33_554_432 }, undefined,
+      { resources: profiles.memory.resources, timeoutMs: 5000, override: { memoryBytes: 33_554_432 } }],
+    ["plain", allLimits, { cpuPercent: 30 }, undefined, /unsupported profile capabilities/],
+    ["memory", [attemptResourcesCapability, "limit.cpu"], { cpuPercent: 30 }, undefined, /unsupported profile capabilities/],
+    ["full", [attemptResourcesCapability], { cpuPercent: 30 }, undefined, /without the required controllers/],
+    ["full", ["limit.cpu"], { cpuPercent: 30 }, undefined, /unnegotiated sandbox attempt resources/],
+    ...[undefined, null, [], {}, { cpuPercent: 0 }, { cpuPercent: 6_401 }, { memoryBytes: Number.MAX_SAFE_INTEGER + 1 },
+      { maxProcesses: 65_536 }, { maxProcesses: "25" }, { maxProcesses: null }, { diskBytes: 10 }]
+      .map(value => ["full", allLimits, value, undefined, /invalid sandbox attempt resources/]),
+  ]) {
+    assignment = { profile, required_capabilities: required, input: { sandboxResources: requested, sandboxTimeoutMs: timeout } };
+    shutdown = new AbortController();
+    calls = [];
+    executions = 0;
+    const cleaned = [];
+    const run = work(config, key.worker, sandboxes, "fixture-token", undefined, async (value) => cleaned.push(value),
+      AbortSignal.any([shutdown.signal, AbortSignal.timeout(1000)]));
+    if (expected instanceof RegExp) {
+      await assert.rejects(run, expected);
+      assert.equal(calls.length, 1);
+      assert.equal(executions, 0);
+    } else {
+      await run;
+      assert.deepEqual(calls.slice(1), [["complete", { key, result: { state: "succeeded", output: expected } }]]);
+    }
+    assert.deepEqual(calls[0][1].profile_capabilities, expectedCapabilities);
+    assert.deepEqual(cleaned, [key]);
+  }
+});
+
 test("valid Linux resource profiles are parsed and keep the exact limits", { skip: !nixClosure }, async (context) => {
   const directory = await temporary(context);
   const path = join(directory, "profiles.json");
@@ -348,10 +418,14 @@ test("bounded attempts acknowledge canceled lease cleanup only after scoped term
     let confirmed = false;
     let acknowledged = 0;
     const isolation = {
-      async run(argv, _execute, signal, confirmCleanup) {
+      async run(argv, _execute, signal, confirmCleanup, override) {
         assert.equal(argv[0], env.PIKA_BWRAP);
         assert.ok(argv.includes("--unshare-cgroup"));
-        if (!confirmCleanup) return { status: 0, stderr: "" };
+        if (!confirmCleanup) {
+          assert.equal(override, undefined);
+          return { status: 0, stderr: "" };
+        }
+        assert.deepEqual(override, { maxProcesses: 4 });
         started();
         await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
         if (proved) {
@@ -365,7 +439,7 @@ test("bounded attempts acknowledge canceled lease cleanup only after scoped term
     const outcome = assert.rejects(sandbox(profile, input, lease.signal, undefined, () => {
       assert.ok(confirmed);
       acknowledged++;
-    }), { name: "AbortError" });
+    }, undefined, undefined, { maxProcesses: 4 }), { name: "AbortError" });
     await executing;
     lease.abort();
     await outcome;

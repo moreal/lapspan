@@ -7,12 +7,13 @@ import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import { createCgroups } from "./cgroup.mjs";
 
-test("a delegated Linux cgroup enforces aggregate CPU, memory, and task limits", {
+test("a delegated Linux cgroup enforces narrower per-attempt CPU, memory, and task limits", {
   skip: process.platform !== "linux" || process.env.PIKA_TEST_LINUX_RESOURCES !== "1",
 }, async () => {
   const root = process.env.PIKA_CGROUP_ROOT;
   const before = await readdir(root);
-  const resources = await createCgroups({ cpuPercent: 15, memoryBytes: 32 * 1024 * 1024, maxProcesses: 4 });
+  const resources = await createCgroups({ cpuPercent: 100, memoryBytes: 256 * 1024 * 1024, maxProcesses: 64 });
+  const limits = { cpuPercent: 15, memoryBytes: 32 * 1024 * 1024, maxProcesses: 4 };
   async function python(source, stat) {
     return resources.run(["/usr/bin/python3", "-c", source], async ([launcher, group, ...argv]) => {
       const child = spawn(launcher, [group, ...argv], { stdio: ["ignore", "pipe", "inherit"] });
@@ -20,8 +21,10 @@ test("a delegated Linux cgroup enforces aggregate CPU, memory, and task limits",
       const counters = Object.fromEntries((await readFile(join(group, stat), "utf8")).trim().split("\n")
         .map((line) => line.split(/\s+/)));
       const swap = (await readFile(join(group, "memory.swap.max"), "utf8")).trim();
+      assert.equal((await readFile(join(group, "cpu.max"), "utf8")).trim(), "15000 100000");
+      assert.equal(Number(await readFile(join(group, "pids.max"), "utf8")), 4);
       return { status, signal, stdout, counters, swap };
-    });
+    }, undefined, undefined, limits);
   }
   const cpu = await python("import time\nend = time.monotonic() + 0.65\nwhile time.monotonic() < end: pass\n", "cpu.stat");
   assert.equal(cpu.status, 0);

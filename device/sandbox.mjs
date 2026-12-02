@@ -21,6 +21,7 @@ const capabilityName = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const maxCapabilities = 32;
 const maxTimeoutMs = 3_600_000;
 export const attemptTimeoutCapability = "sandbox.attempt-timeout";
+export const attemptResourcesCapability = "sandbox.attempt-resources";
 
 export function validSandboxTimeout(timeoutMs) {
   return Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= maxTimeoutMs;
@@ -31,7 +32,7 @@ export function validCapabilities(value) {
     value.every(name => typeof name === "string" && name.length <= 64 && capabilityName.test(name));
 }
 
-export function profileCapabilities(profile, platform = process.platform, { attemptTimeout = false } = {}) {
+export function profileCapabilities(profile, platform = process.platform, { attemptTimeout = false, attemptResources = false } = {}) {
   const names = [platform === "linux" ? "sandbox.bubblewrap" : "sandbox.seatbelt"];
   if (profile.modelBroker) names.push("model.broker");
   if (profile.implementationGroupPlan) names.push("implementation.group.plan");
@@ -46,6 +47,9 @@ export function profileCapabilities(profile, platform = process.platform, { atte
   }
   names.push(...profile.capabilities ?? []);
   if (attemptTimeout && names.length < maxCapabilities) names.push(attemptTimeoutCapability);
+  if (attemptResources && platform === "linux" && profile.resources && names.length < maxCapabilities) {
+    names.push(attemptResourcesCapability);
+  }
   return names;
 }
 
@@ -53,17 +57,32 @@ function stringArray(value) {
   return Array.isArray(value) && value.every((item) => typeof item === "string" && !item.includes("\0"));
 }
 
+function validResources(resources) {
+  if (resources === null || typeof resources !== "object" || Array.isArray(resources)) return false;
+  const fields = Object.entries(resources);
+  return fields.length > 0 && fields.every(([key, value]) => Object.hasOwn(resourceMaximums, key) &&
+    Number.isSafeInteger(value) && value >= 1 && value <= resourceMaximums[key]);
+}
+
 function validateResources(resources, name, platform) {
   if (resources === undefined) return;
   if (platform !== "linux") throw new Error(`Device profile resources require Linux cgroup v2: ${name}`);
-  if (resources === null || typeof resources !== "object" || Array.isArray(resources)) {
+  if (!validResources(resources)) {
     throw new Error(`Invalid Device profile resources: ${name}`);
   }
-  const fields = Object.entries(resources);
-  if (!fields.length || fields.some(([key, value]) => !Object.hasOwn(resourceMaximums, key) ||
-    !Number.isSafeInteger(value) || value < 1 || value > resourceMaximums[key])) {
-    throw new Error(`Invalid Device profile resources: ${name}`);
+}
+
+export function attemptResourceLimits(base, requested, required) {
+  if (!required?.includes(attemptResourcesCapability)) {
+    if (requested !== undefined) throw new Error("Central returned unnegotiated sandbox attempt resources");
+    return;
   }
+  if (!validResources(requested)) throw new Error("Central returned invalid sandbox attempt resources");
+  const limits = Object.entries(requested);
+  if (!base || limits.some(([key]) => !Object.hasOwn(base, key) || !required.includes(resourceCapabilities[key]))) {
+    throw new Error("Central returned sandbox attempt resources without the required controllers");
+  }
+  return Object.fromEntries(limits.map(([key, value]) => [key, Math.min(base[key], value)]));
 }
 
 export async function loadProfiles(path, platform = process.platform) {
@@ -181,9 +200,9 @@ export async function createSandbox(state, env = process.env, signal = new Abort
     throw new Error("No Device sandbox is available on this host");
   }
   signal.throwIfAborted();
-  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup, checkpoint) {
+  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup, checkpoint, attemptResources) {
     const execute = (scoped) => runProcess(scoped, timeout, lifetime, probeOnly, model, checkpoint);
-    return resources ? resources.run(argv, execute, lifetime, confirmScopeCleanup) : execute(argv);
+    return resources ? resources.run(argv, execute, lifetime, confirmScopeCleanup, attemptResources) : execute(argv);
   }
   const result = await launch(command(probe), probe.timeoutMs, signal, true);
   signal.throwIfAborted();
@@ -194,8 +213,10 @@ export async function createSandbox(state, env = process.env, signal = new Abort
 
   const scratch = join(state, "attempts");
   await mkdir(scratch, { recursive: true, mode: 0o700 });
-  return async (profile, input, signal, model, confirmCleanup, fetchSource, checkpoint) => {
-    if (profile.resources && !resources) throw new Error("Device profile requires a bounded sandbox");
+  return async (profile, input, signal, model, confirmCleanup, fetchSource, checkpoint, attemptResources) => {
+    if ((profile.resources || attemptResources !== undefined) && !resources) {
+      throw new Error("Device profile requires a bounded sandbox");
+    }
     const timings = {};
     let checkpointRecovery;
     let start = performance.timeOrigin + performance.now();
@@ -236,7 +257,8 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       const argv = command(invocation, { source, digest: input.artifact.sha256 }, snapshot);
       signal.throwIfAborted();
       terminated = false;
-      const result = await launch(argv, profile.timeoutMs, signal, false, model, () => { terminated = true; }, checkpoint);
+      const result = await launch(argv, profile.timeoutMs, signal, false, model, () => { terminated = true; }, checkpoint,
+        attemptResources);
       if (!resources) terminated = result.terminated;
       checkpointRecovery = result.checkpointRecovery;
       signal.throwIfAborted();

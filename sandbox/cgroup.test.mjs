@@ -75,6 +75,34 @@ test("validates delegation and verifies limits before launching each independent
   assert.equal(groups.size, 0);
 });
 
+test("sets per-attempt restrictions while keeping other concurrent attempts at their configured limits", async () => {
+  const { host, groups } = fixture();
+  const runner = await createCgroups({ cpuPercent: 25, memoryBytes: 67_108_864, maxProcesses: 8 }, env, host);
+  const run = override => runner.run(["/bin/true"], async ([, group]) => {
+    await setImmediate();
+    return Object.fromEntries(groups.get(group).limits);
+  }, undefined, undefined, override);
+  const base = { "cpu.max": "25000 100000", "memory.max": "67108864", "memory.swap.max": "0", "pids.max": "8" };
+  const results = await Promise.all([run(), run({ cpuPercent: 10, maxProcesses: 4 }), run({ memoryBytes: 33_554_432 })]);
+  assert.deepEqual(results, [base, { ...base, "cpu.max": "10000 100000", "pids.max": "4" },
+    { ...base, "memory.max": "33554432" }]);
+  assert.equal(groups.size, 0);
+});
+
+test("rejects an override that widens or introduces a controller before touching the cgroup", async () => {
+  const { host, groups, writes } = fixture();
+  const configured = { cpuPercent: 25 };
+  const runner = await createCgroups(configured, env, host);
+  configured.cpuPercent = 50;
+  const execute = () => assert.fail("Unexpected cgroup process");
+  for (const override of [null, [], {}, { cpuPercent: 26 }, { cpuPercent: 0 }, { cpuPercent: "5" },
+    { maxProcesses: 1 }, { memoryBytes: 1024 }, { diskBytes: 10 }]) {
+    await assert.rejects(runner.run(["/bin/true"], execute, undefined, undefined, override), /invalid sandbox cgroup limit override/i);
+  }
+  assert.equal(groups.size, 0);
+  assert.deepEqual(writes, []);
+});
+
 test("fails closed on unsupported host, absent controllers, unsafe roots, and private filesystem errors", async () => {
   const { host, groups } = fixture({ controllers: "cpu pids" });
   await assert.rejects(createCgroups({ memoryBytes: 4096 }, env, host), /memory is not delegated/);

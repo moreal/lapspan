@@ -851,6 +851,9 @@ impl Request {
         if let Some(timeout_ms) = schedule.slot_timeout_ms(stage) {
             input["sandboxTimeoutMs"] = json!(timeout_ms);
         }
+        if let Some(resources) = schedule.slot_resources(stage) {
+            input["sandboxResources"] = json!(resources);
+        }
         Job {
             id: child_id(&self.id, stage),
             project: self.project.clone(),

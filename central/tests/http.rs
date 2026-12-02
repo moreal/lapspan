@@ -5665,7 +5665,7 @@ async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile()
 coordinator = "orchestrator"
 workers = [
   { slot = "api", agent = "correctness" },
-  { slot = "retry", agent = "correctness" },
+  { slot = "retry", agent = "correctness", sandbox = { resources = { cpuPercent = 75, memoryBytes = 268435456, maxProcesses = 32 } } },
   { slot = "coverage", agent = "tests" }
 ]
 concurrency = 1
@@ -5687,6 +5687,10 @@ projects = ["release-project"]
     let claim = "/v1/devices/release-check-device/claim";
     let complete = "/v1/devices/release-check-device/complete";
     let worker = |profile| json!({"worker":profile,"profiles":[profile],"capacity":3});
+    let old_correctness = json!({"worker":"correctness-old","profiles":["correctness"],"capacity":3,
+        "profile_capabilities":{"correctness":["limit.cpu","limit.memory","limit.processes"]}});
+    let upgraded_correctness = json!({"worker":"correctness-upgraded","profiles":["correctness"],"capacity":3,
+        "profile_capabilities":{"correctness":["limit.cpu","limit.memory","limit.processes","sandbox.attempt-resources"]}});
     let artifact = |assignment: &Value| -> Value {
         let content = assignment["job"]["input"]["artifact"]["content_base64"]
             .as_str()
@@ -5816,10 +5820,11 @@ projects = ["release-project"]
         "POST",
         claim,
         &credential,
-        worker("correctness"),
+        old_correctness.clone(),
         StatusCode::OK,
     )
     .await;
+    assert!(first["job"]["input"].get("sandboxResources").is_none());
     assert_eq!(
         artifact(&first)["prompt"],
         "Review the release.\n\nCheck API compatibility.\n\nEvidence to return: Return the api evidence.\nVerification procedure: Check the api evidence against the patch."
@@ -5875,16 +5880,33 @@ projects = ["release-project"]
     )
     .await;
     service.advance_reviews().await.unwrap();
+    call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        old_correctness,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     let second = call(
         &app,
         "POST",
         claim,
         &credential,
-        worker("correctness"),
+        upgraded_correctness,
         StatusCode::OK,
     )
     .await;
     assert_ne!(first["job"]["id"], second["job"]["id"]);
+    assert_eq!(
+        second["job"]["input"]["sandboxResources"],
+        json!({"cpuPercent":75,"memoryBytes":268435456,"maxProcesses":32}),
+    );
+    assert_eq!(
+        second["job"]["required_capabilities"],
+        json!(["limit.cpu", "limit.memory", "limit.processes", "sandbox.attempt-resources"]),
+    );
     assert_eq!(
         artifact(&second)["prompt"],
         "Review the release.\n\nCheck retry behavior.\n\nEvidence to return: Return the retry evidence.\nVerification procedure: Check the retry evidence against the patch."
@@ -5922,6 +5944,7 @@ projects = ["release-project"]
         StatusCode::OK,
     )
     .await;
+    assert!(third["job"]["input"].get("sandboxResources").is_none());
     call(
         &app,
         "POST",

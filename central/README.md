@@ -141,6 +141,15 @@ advertising `sandbox.attempt-timeout`. Upgrade Central and the Devices serving
 these slots before enabling this setting. Finish or cancel affected reviews
 before rolling Central back.
 
+On Linux, `sandbox = { resources = { cpuPercent = 75, memoryBytes = 268435456,
+maxProcesses = 32 } }` narrows the slot's cgroup limits. Set one or more limits
+and optionally include `timeoutMs` in the same `sandbox` table. For each
+dimension, the Device uses the lower of the slot limit and its profile limit.
+Central assigns the slot only to profiles advertising `sandbox.attempt-resources` and the
+capabilities for the dimensions in the request. `limit.cpu`, `limit.memory`,
+and `limit.processes` identify the available dimensions. Finish or cancel
+these reviews before reverting to a Central version that only supports timeouts.
+
 Omit the workflow when submitting to select `review`. When the catalog omits
 `[workflows.review]`, Central uses its built-in two-reviewer definition. Use
 `--workflow=release-check` to select an alternative from the CLI, or choose a

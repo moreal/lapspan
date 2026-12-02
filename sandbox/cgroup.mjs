@@ -49,6 +49,18 @@ function settingsFor({ cpuPercent, memoryBytes, maxProcesses }) {
   return settings;
 }
 
+function narrowedLimits(base, override) {
+  if (override === null || typeof override !== "object" || Array.isArray(override)) {
+    throw new Error("Invalid sandbox cgroup limit override");
+  }
+  const limits = Object.entries(override);
+  if (!limits.length || limits.some(([key, value]) => !Object.hasOwn(base, key) || base[key] === undefined ||
+      !Number.isSafeInteger(value) || value < 1 || value > base[key])) {
+    throw new Error("Invalid sandbox cgroup limit override");
+  }
+  return { ...base, ...Object.fromEntries(limits) };
+}
+
 async function configure(group, settings, host, signal) {
   await host.access(join(group, "cgroup.kill"), constants.W_OK);
   await host.access(join(group, "cgroup.procs"), constants.W_OK);
@@ -102,8 +114,10 @@ async function waitForExecution(execution, signal) {
   }
 }
 
-export async function createCgroups(limits, env = process.env, host = system) {
+export async function createCgroups(baseLimits, env = process.env, host = system) {
   if (host.platform !== "linux") throw new Error("Sandbox resource limits require Linux cgroup v2");
+  const { cpuPercent, memoryBytes, maxProcesses } = baseLimits;
+  const limits = { cpuPercent, memoryBytes, maxProcesses };
   const settings = settingsFor(limits);
   const { PIKA_CGROUP_ROOT: root, PIKA_CGROUP_JOIN: helper } = env;
   try {
@@ -127,16 +141,17 @@ export async function createCgroups(limits, env = process.env, host = system) {
   }
 
   return {
-    async run(argv, execute, signal, confirmCleanup) {
+    async run(argv, execute, signal, confirmCleanup, override) {
       if (!Array.isArray(argv) || !argv.length || !argv.every((arg) => typeof arg === "string" && !arg.includes("\0")) ||
           !isAbsolute(argv[0]) || typeof execute !== "function") throw new Error("Invalid sandbox cgroup invocation");
+      const effective = override === undefined ? settings : settingsFor(narrowedLimits(limits, override));
       let group;
       let execution;
       try {
         signal?.throwIfAborted();
         try {
           group = await host.mkdtemp(join(root, "pika-tool-"));
-          await configure(group, settings, host, signal);
+          await configure(group, effective, host, signal);
         } catch (error) {
           signal?.throwIfAborted();
           throw protectedError(error, "Could not configure sandbox cgroup");
