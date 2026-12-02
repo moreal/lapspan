@@ -1,0 +1,26 @@
+/*!
+The Pika light theme adapts the neutral theme tokens from shadcn-solid (MIT).
+https://github.com/hngngn/shadcn-solid/blob/4c75b892148dc81f81167a43756d4ce0fbfe6eae/apps/docs/src/styles/app.css
+https://github.com/hngngn/shadcn-solid/blob/4c75b892148dc81f81167a43756d4ce0fbfe6eae/LICENSE.md
+
+Copyright © 2023 shadcn
+Copyright © 2023 hngngn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+:root {
+  --shadcn-solid-foreground: oklch(0.145 0 0);
+  --shadcn-solid-card: oklch(1 0 0);
+  --shadcn-solid-primary: oklch(0.205 0 0);
+  --shadcn-solid-primary-foreground: oklch(0.985 0 0);
+  --shadcn-solid-muted: oklch(0.97 0 0);
+  --shadcn-solid-muted-foreground: oklch(0.556 0 0);
+  --shadcn-solid-border: oklch(0.922 0 0);
+  --shadcn-solid-ring: oklch(0.708 0 0);
+  --shadcn-solid-surface: oklch(0.98 0 0);
+  --shadcn-solid-radius: 0.625rem;
+}
