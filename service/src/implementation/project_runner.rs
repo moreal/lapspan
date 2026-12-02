@@ -6,6 +6,7 @@ use super::{
     runner, string,
 };
 use crate::storage::OperatorCheckpoint;
+use pika_pi_domain::project_skills::ProjectSkills;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -150,10 +151,11 @@ impl PiProject {
         root: &Path,
         cancellation: &Cancellation,
         saved: Option<&str>,
+        skills: &ProjectSkills,
     ) -> Outcome<String> {
         let timeout =
             super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
-        let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout)?;
+        let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout, skills)?;
         let roles = ["operator", "implementation", "reviewer"]
             .into_iter()
             .map(|name| profiles.role(name).map(|role| (name, role)))

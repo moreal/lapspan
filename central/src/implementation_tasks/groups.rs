@@ -222,6 +222,7 @@ pub(super) async fn create_children<Q>(
                 constraints: target.constraints,
                 criteria: target.criteria,
                 input_artifacts: Default::default(),
+                skills: Default::default(),
             },
             upstream,
             Some(GroupMembership {

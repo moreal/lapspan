@@ -143,4 +143,5 @@ impl Run {
 }
 
 pub mod artifacts;
+pub mod project_skills;
 pub mod trace_viewer;

@@ -24,6 +24,8 @@ const reviewerAssignmentPattern = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const traceIdPattern = /^(?!0{32}$)[0-9a-f]{32}$/;
 const traceParentPattern = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/;
 const implementationRoles = new Set(["operator", "implementation", "correctness", "tests"]);
+const projectSkillRoles = ["operator", "implementation", "reviewer"];
+const skillNamePattern = /^[a-z0-9_-]{1,64}$/;
 const artifactNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const maxArtifactBytes = 64 * 1024;
 const maxPollResponseBytes = 5 * 1024 * 1024;
@@ -135,7 +137,27 @@ function taskRequest(value, project, artifactFormat = "content") {
     throw new Error("Invalid project task instructions.");
   }
   const artifacts = inputArtifacts(value.inputArtifacts, artifactFormat);
-  return { requestId, project, outcome, constraints, criteria, ...(artifacts.length ? { inputArtifacts: artifacts } : {}) };
+  const skills = projectSkills(value.skills);
+  return { requestId, project, outcome, constraints, criteria,
+    ...(artifacts.length ? { inputArtifacts: artifacts } : {}), ...(skills ? { skills } : {}) };
+}
+
+function projectSkills(value) {
+  if (value === undefined) return;
+  if (!object(value) || Object.keys(value).some(role => !projectSkillRoles.includes(role))) {
+    throw new Error("Invalid project task skill selection.");
+  }
+  const selected = {};
+  for (const role of projectSkillRoles) {
+    if (!Object.hasOwn(value, role)) continue;
+    const names = value[role];
+    if (!Array.isArray(names) || names.length > 16 || new Set(names).size !== names.length ||
+        names.some(name => typeof name !== "string" || !skillNamePattern.test(name))) {
+      throw new Error("Invalid project task skill selection.");
+    }
+    selected[role] = names;
+  }
+  if (Object.keys(selected).length) return selected;
 }
 
 function taskManifest({ inputArtifacts, ...request }) {
@@ -579,6 +601,9 @@ async function syncTask(raw, config, central, local, prefix) {
   const tracing = traceparent === undefined ? undefined : { traceparent };
   const resume = resumeToken === undefined ? undefined : { "x-pika-project-resume-token": resumeToken };
   const request = taskRequest(raw.localRequest, config.project);
+  if (request.skills !== undefined && !config.projectTaskSkills) {
+    throw new Error("Local project service does not support Central task skill selection.");
+  }
   const manifest = taskManifest(request);
   const action = taskAction(raw.action);
   const localId = `task-${request.requestId}`;
@@ -674,9 +699,11 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
     throw new Error("Local project executor identity does not match the configured project.");
   }
   const localInstance = identity.instanceId;
+  const projectTaskSkills = identity.projectTaskSkills === true;
   const local = localClient({ "x-pika-project-instance": localInstance });
   const prefix = `/v1/project-executor/${config.project}`;
-  const { document } = await central(`${prefix}/poll`, {
+  const poll = projectTaskSkills ? `${prefix}/poll?projectTaskSkills=true` : `${prefix}/poll`;
+  const { document } = await central(poll, {
     executorId: config.executorId, localInstance,
   }, [200], maxPollResponseBytes);
   if (!object(document) || !Array.isArray(document.tasks) || document.tasks.length > 100) {
@@ -685,7 +712,7 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
   for (const task of document.tasks) {
     if (signal.aborted) break;
     try {
-      await syncTask(task, { ...config, localInstance, verificationArtifacts: document.verificationArtifacts === true },
+      await syncTask(task, { ...config, localInstance, projectTaskSkills, verificationArtifacts: document.verificationArtifacts === true },
         central, local, prefix);
     } catch (error) {
       if (!signal.aborted) report(error.message);

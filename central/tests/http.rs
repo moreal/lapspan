@@ -11137,3 +11137,183 @@ async fn unweighted_executor_assignment_does_not_reuse_an_inactive_reservation()
         [gated]
     );
 }
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn project_skill_selections_survive_idempotent_admission_and_executor_dispatch() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "skill-selection";
+    let executors = json!({project: {"executorId":"solver","token":GRANT}}).to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&executors)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":project}),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let legacy = json!({"requestId":"skill-legacy","project":project,"outcome":"Keep the existing defaults."});
+    let original = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        legacy.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let mut empty = legacy.clone();
+    empty["skills"] = json!({});
+    let replay = call(&app, "POST", "/v1/tasks", ADMIN, empty, StatusCode::OK).await;
+    assert_eq!(original["id"], replay["id"]);
+    assert!(replay["taskRequest"].get("skills").is_none());
+
+    let mut selected =
+        json!({"requestId":"skill-override","project":project,"outcome":"Use the chosen skills."});
+    let skills = json!({"implementation":["verification","small-patch"],"reviewer":[]});
+    selected["skills"] = skills.clone();
+    let result = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        selected.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert_eq!(result["taskRequest"]["skills"], skills);
+
+    let app = open().await;
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            selected.clone(),
+            StatusCode::OK
+        )
+        .await["id"],
+        result["id"]
+    );
+    let mut changed = selected.clone();
+    changed["skills"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reviewer");
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        changed,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let poll = async |query: &str| {
+        call(
+            &app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll{query}"),
+            GRANT,
+            json!({"executorId":"solver","localInstance":"a".repeat(32)}),
+            StatusCode::OK,
+        )
+        .await
+    };
+    for query in ["", "?projectTaskSkills=false"] {
+        let assignments = poll(query).await;
+        let entries = assignments["tasks"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], original["id"]);
+    }
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    let filtered: (bool, bool) = sqlx::query_as(
+        "SELECT dispatched,execution_slot FROM pika_implementation_tasks WHERE id=$1",
+    )
+    .bind(result["id"].as_str().unwrap())
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    assert_eq!(filtered, (false, false));
+
+    let assignments = poll("?projectTaskSkills=true").await;
+    let tasks = assignments["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    let local = |id: &Value| &tasks.iter().find(|task| &task["id"] == id).unwrap()["localRequest"];
+    assert_eq!(local(&result["id"])["skills"], skills);
+    assert!(local(&original["id"]).get("skills").is_none());
+    let old = poll("").await;
+    let entries = old["tasks"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], original["id"]);
+
+    for invalid in [
+        json!(null),
+        json!({"operator":null}),
+        json!({"tests":[]}),
+        json!({"reviewer":["duplicate","duplicate"]}),
+    ] {
+        let mut malformed = selected.clone();
+        malformed["skills"] = invalid;
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            malformed,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+    }
+    let duplicate = Request::builder()
+        .method("POST")
+        .uri("/v1/tasks")
+        .header("authorization", format!("Bearer {ADMIN}"))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"requestId":"skill-duplicate","project":"skill-selection","outcome":"Invalid duplicate role.","skills":{"operator":[],"operator":[]}}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(duplicate).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let mut review = json!({"requestId":"review-skills","project":project,"outcome":"Review the patch.","skills":{"reviewer":[]}});
+    let review_input = json!({"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"});
+    review["review"] = review_input.clone();
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        review,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let mut standalone = review_input;
+    standalone["id"] = json!("standalone-skills");
+    standalone["project"] = json!(project);
+    standalone["prompt"] = json!("Review the patch.");
+    standalone["skills"] = json!({"reviewer":[]});
+    call(
+        &app,
+        "POST",
+        "/v1/reviews",
+        ADMIN,
+        standalone,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+}

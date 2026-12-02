@@ -1,4 +1,5 @@
 use super::{Cancellation, Outcome, git_process};
+use pika_pi_domain::project_skills::{ProjectSkills, valid_selection, valid_skill_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,6 +279,7 @@ impl ProjectProfiles {
         revision: &str,
         cancellation: &Cancellation,
         max_timeout: Duration,
+        selections: &ProjectSkills,
     ) -> Outcome<Self> {
         let trusted_file = env::var_os("PIKA_PROJECT_PI_PROFILES_FILE").map(PathBuf::from);
         let read_git = |args: &[&str], limit| {
@@ -291,6 +293,7 @@ impl ProjectProfiles {
             max_timeout,
             trusted_file.as_deref(),
             &read_git,
+            selections,
         )
     }
 
@@ -300,6 +303,7 @@ impl ProjectProfiles {
         max_timeout: Duration,
         trusted_file: Option<&Path>,
         read_git: &ReadGit<'_>,
+        selections: &ProjectSkills,
     ) -> Outcome<Self> {
         if !object_id(revision) {
             return Err("Pi profiles require a full pinned Git revision".into());
@@ -343,7 +347,11 @@ impl ProjectProfiles {
             {
                 return Err("A Pi reviewer must be able to inspect the staged patch".into());
             }
-            let legacy_agent = if trusted_role.is_some() || project_role.is_some() {
+            let override_skills = selections.for_role(name);
+            let legacy_agent = if trusted_role.is_some()
+                || project_role.is_some()
+                || override_skills.is_some()
+            {
                 let skills = selected_skills(
                     root,
                     revision,
@@ -352,6 +360,7 @@ impl ProjectProfiles {
                     &project,
                     name,
                     read_git,
+                    override_skills,
                 )?;
                 if !skills.is_empty() && !policy.tools.contains(&Tool::Read) {
                     return Err("A Pi role must have the read tool to select skills".into());
@@ -363,6 +372,7 @@ impl ProjectProfiles {
                 None
             };
             let default_skill = name == "operator"
+                && override_skills.is_none()
                 && policy.tools.contains(&Tool::Read)
                 && [trusted_role, project_role]
                     .into_iter()
@@ -450,7 +460,7 @@ fn parse_config(source: Option<&str>) -> Outcome<Config> {
         return Ok(Config::default());
     };
     let config: Config = toml::from_str(source).map_err(|_| "Invalid trusted Pi profile TOML")?;
-    if config.skills.keys().any(|name| !skill_name(name)) {
+    if config.skills.keys().any(|name| !valid_skill_name(name)) {
         return Err("Invalid trusted Pi skill name".into());
     }
     validate_config(config)
@@ -477,14 +487,12 @@ fn validate_config(config: Config) -> Outcome<Config> {
         return Err("Invalid Pi project role name".into());
     }
     for role in config.roles.values() {
-        if let Some(skills) = &role.skills {
-            let unique: BTreeSet<_> = skills.iter().collect();
-            if skills.len() > 16
-                || unique.len() != skills.len()
-                || skills.iter().any(|name| !skill_name(name))
-            {
-                return Err("Invalid Pi role skill selection".into());
-            }
+        if role
+            .skills
+            .as_ref()
+            .is_some_and(|skills| !valid_selection(skills))
+        {
+            return Err("Invalid Pi role skill selection".into());
         }
         if let Some(toolchains) = &role.toolchains {
             let unique: BTreeSet<_> = toolchains.iter().collect();
@@ -499,15 +507,8 @@ fn validate_config(config: Config) -> Outcome<Config> {
     Ok(config)
 }
 
-fn skill_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
-        })
-}
-
 pub(super) fn toolchain_name(name: &str) -> bool {
-    skill_name(name)
+    valid_skill_name(name)
         && name
             .as_bytes()
             .first()
@@ -541,6 +542,7 @@ fn selected_skills(
     project: &Config,
     role: &str,
     read_git: &ReadGit<'_>,
+    override_skills: Option<&[String]>,
 ) -> Outcome<Vec<Value>> {
     let allowed = trusted
         .roles
@@ -553,11 +555,13 @@ fn selected_skills(
     {
         return Err("An operator role selects an undeclared trusted Pi skill".into());
     }
-    let selected = project
-        .roles
-        .get(role)
-        .and_then(|profile| profile.skills.as_ref())
-        .or(allowed);
+    let selected = override_skills.or_else(|| {
+        project
+            .roles
+            .get(role)
+            .and_then(|profile| profile.skills.as_deref())
+            .or(allowed.map(Vec::as_slice))
+    });
     let mut result = Vec::new();
     let mut bytes = 0;
     for name in selected.into_iter().flatten() {
@@ -566,12 +570,7 @@ fn selected_skills(
             let path = path.to_str().ok_or("Invalid project Pi skill path")?;
             pinned_blob(revision, path, SKILL_BYTES, read_git)?
                 .ok_or("A selected project Pi skill was not found in the pinned revision")?
-        } else {
-            if !allowed.is_some_and(|names| names.contains(name)) {
-                return Err(
-                    "A Pi role selects an undeclared skill or an ungranted trusted skill".into(),
-                );
-            }
+        } else if allowed.is_some_and(|names| names.contains(name)) {
             let path = trusted
                 .skills
                 .get(name)
@@ -584,6 +583,12 @@ fn selected_skills(
                 );
             }
             text_file(&path, SKILL_BYTES)?
+        } else if role == "operator" && name == "operate-project" && override_skills.is_some() {
+            OPERATOR_SKILL.to_owned()
+        } else {
+            return Err(
+                "A Pi role selects an undeclared skill or an ungranted trusted skill".into(),
+            );
         };
         bytes += body.len();
         if bytes > ALL_SKILL_BYTES || body.trim().is_empty() || body.contains('\0') {
@@ -709,6 +714,15 @@ mod tests {
         }
 
         fn load(&self, revision: &str, trusted: bool) -> Outcome<ProjectProfiles> {
+            self.load_with_skills(revision, trusted, &ProjectSkills::default())
+        }
+
+        fn load_with_skills(
+            &self,
+            revision: &str,
+            trusted: bool,
+            selections: &ProjectSkills,
+        ) -> Outcome<ProjectProfiles> {
             let read_git = |args: &[&str], limit| {
                 let out = git_process(&self.root(), args).output()?;
                 if !out.status.success() || out.stdout.len() > limit {
@@ -722,6 +736,7 @@ mod tests {
                 Duration::from_secs(30),
                 trusted.then(|| self.trusted()).as_deref(),
                 &read_git,
+                selections,
             )
         }
     }
@@ -889,6 +904,68 @@ mod tests {
             loaded.role("reviewer").unwrap().agent,
             Some(json!({"tools":["read"],"skills":[],"instructions":[]}))
         );
+    }
+
+    #[test]
+    fn task_selections_replace_role_defaults_without_gaining_trusted_skills() {
+        let repo = Repo::new();
+        fs::create_dir(repo.0.join("trusted-skills")).unwrap();
+        fs::write(
+            repo.0.join("trusted-skills/SKILL.md"),
+            "Trusted reviewer only",
+        )
+        .unwrap();
+        fs::write(
+            repo.trusted(),
+            r#"
+            [skills]
+            proof = "trusted-skills/SKILL.md"
+            [roles.reviewer]
+            skills = ["proof"]
+        "#,
+        )
+        .unwrap();
+        repo.write(
+            PROJECT_FILE,
+            r#"
+            [skills]
+            first = "../skills/first/SKILL.md"
+            second = "../skills/second/SKILL.md"
+            [projectService.roles.implementation]
+            skills = ["first"]
+            [projectService.roles.reviewer]
+            tools = ["read"]
+        "#,
+        );
+        repo.write("skills/first/SKILL.md", "First pinned instructions");
+        repo.write("skills/second/SKILL.md", "Second pinned instructions");
+        let pin = repo.pin();
+        repo.write("skills/second/SKILL.md", "Unused worktree instructions");
+
+        let first = repo.load(&pin, true).unwrap();
+        let skills = |profile: &ProjectProfiles, role| {
+            profile.role(role).unwrap().agent.as_ref().unwrap()["skills"].clone()
+        };
+        assert_eq!(skills(&first, "implementation")[0]["name"], "first");
+        assert_eq!(skills(&first, "operator")[0]["name"], "operate-project");
+
+        let choices =
+            serde_json::from_value(json!({"operator":[],"implementation":["second"]})).unwrap();
+        let second = repo.load_with_skills(&pin, true, &choices).unwrap();
+        assert_eq!(skills(&second, "operator"), json!([]));
+        assert_eq!(
+            skills(&second, "implementation"),
+            json!([{"name":"second","body":"Second pinned instructions"}])
+        );
+        assert_eq!(skills(&second, "reviewer"), skills(&first, "reviewer"));
+
+        let hidden = serde_json::from_value(json!({"implementation":["proof"]})).unwrap();
+        let Err(error) = repo.load_with_skills(&pin, true, &hidden) else {
+            panic!("Implementation gained access to an ungranted trusted reviewer skill");
+        };
+        assert!(error.to_string().contains("ungranted trusted skill"));
+        let missing = serde_json::from_value(json!({"operator":["absent"]})).unwrap();
+        assert!(repo.load_with_skills(&pin, true, &missing).is_err());
     }
 
     #[test]

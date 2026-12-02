@@ -199,7 +199,9 @@ in
     skill_marker = "pika-selected-skill-body-f9c731"
     profile_path = ".pika-pi/config.toml"
     selected_skill_file = ".pika-pi/skills/plan-style/SKILL.md"
-    role_policy = """
+    task_skills = {"operator": ["plan-style"], "reviewer": []} if parallel_review else None
+    operator_default_skills = [] if task_skills else ["plan-style"]
+    role_policy = f"""
     [skills]
     plan-style = "skills/plan-style/SKILL.md"
     unselected = "skills/unselected/SKILL.md"
@@ -207,7 +209,7 @@ in
     [projectService.roles.operator]
     instructions = "pika-committed-operator-instruction-f9c731"
     tools = ["read"]
-    skills = ["plan-style"]
+    skills = {json.dumps(operator_default_skills)}
 
     [projectService.roles.implementation]
     tools = ["read", "edit", "bash", "webfetch"]
@@ -345,11 +347,16 @@ in
     with subtest("Persist and answer the project operator's question across a restart"):
         issue = "choose-screen-color"
         create_issue(issue, "Choose the screen color", outcome, "Use the chosen screen color.")
-        submission = {"requestId": "stock-pi-screen", "project": project, "issueId": issue, "outcome": outcome,
-                      "constraints": ["Keep the stylesheet filename."], "criteria": ["Use one CSS rule in the selected color."]}
+        submission: dict[str, object] = {
+            "requestId": "stock-pi-screen", "project": project, "issueId": issue, "outcome": outcome,
+            "constraints": ["Keep the stylesheet filename."], "criteria": ["Use one CSS rule in the selected color."],
+        }
+        if task_skills:
+            submission["skills"] = task_skills
         accepted = central("/v1/tasks", "POST", submission, trace=traceparent)
         central_path = "/v1/tasks/" + accepted["id"]
         assert accepted["state"] == "queued" and accepted["traceId"] == trace_id, accepted
+        assert accepted["taskRequest"].get("skills") == task_skills, accepted
         assert central("/v1/tasks", "POST", submission)["id"] == accepted["id"]
         assert get(api + "/v1/tasks")["tasks"] == []
         time.sleep(0.3)
@@ -371,6 +378,7 @@ in
         request_id = task_path.removeprefix("/v1/tasks/task-")
         waiting = task_terminal(task_path, "waiting", "succeeded", "failed", "cancelled")
         assert waiting["state"] == "waiting", waiting
+        assert waiting["taskRequest"].get("skills") == task_skills, waiting
         assert central(central_path)["issueId"] == issue and memory_marker not in json.dumps(waiting), waiting
         assert waiting["question"]["question"] == ask_decision["question"], waiting
         assert [turn["decision"] for turn in waiting["operatorTurns"]] == [ask_decision], waiting
@@ -526,11 +534,13 @@ in
         next_outcome = "Decide whether the stylesheet also needs a print rule."
         next_issue = "choose-print-rule"
         create_issue(next_issue, "Choose a print rule", next_outcome, "Preserve the accepted screen rule.")
-        next_request = {
+        next_request: dict[str, object] = {
             "requestId": "stock-pi-print", "project": project, "issueId": next_issue,
             "outcome": next_outcome, "constraints": ["Keep the accepted screen color intact."],
             "criteria": ["Confirm the intended print color before changing the stylesheet."],
         }
+        if task_skills:
+            next_request["skills"] = task_skills
         next_accepted = central("/v1/tasks", "POST", next_request)
         next_central_path = "/v1/tasks/" + next_accepted["id"]
         assert next_accepted["traceId"] != trace_id, next_accepted

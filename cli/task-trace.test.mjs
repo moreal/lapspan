@@ -58,9 +58,11 @@ test("implementation submissions propagate W3C context without including task co
     return { stdout, stderr, status };
   };
 
-  for (const { args, id, path, central } of [
-    { args: ["task", "submit", "example", "-", "new-local"], id: "task-new-local", path: "/v1/tasks", central: false },
-    { args: ["task", "--central", "submit", "example", "-", "new-central"], id: "implementation-new-central", path: "/v1/tasks", central: true },
+  for (const { args, id, path, central, skills } of [
+    { args: ["task", "submit", "example", "-", "new-local", "--skills=operator:"],
+      id: "task-new-local", path: "/v1/tasks", central: false, skills: { operator: [] } },
+    { args: ["task", "--central", "submit", "example", "-", "new-central", "--skills=implementation:private-proof,check"],
+      id: "implementation-new-central", path: "/v1/tasks", central: true, skills: { implementation: ["private-proof", "check"] } },
     { args: ["submit", "issue-id", "-", "new-legacy"], id: "implementation-new-legacy", path: "/api/implementations", central: false },
   ]) {
     const result = await submit(args);
@@ -69,6 +71,7 @@ test("implementation submissions propagate W3C context without including task co
     const request = requests.at(-1);
     assert.equal(request.path, path);
     assert.equal(Boolean(request.authorization), central);
+    assert.deepEqual(request.body.skills, skills);
     assert.match(request.traceparent, /^00-(?!0{32})[a-f0-9]{32}-(?!0{16})[a-f0-9]{16}-01$/);
     assert.equal(Object.hasOwn(request.body, "traceparent"), false);
     assert.equal(Object.hasOwn(request.body, "traceId"), false);
@@ -80,9 +83,19 @@ test("implementation submissions propagate W3C context without including task co
     assert.equal(`00-${span.traceId}-${span.spanId}-01`, request.traceparent);
     assert.equal(submitted.id, id);
     assert.deepEqual(span.attributes, [{ key: "pika.run.id", value: { stringValue: id } }]);
-    assert.doesNotMatch(JSON.stringify(exports), /private implementation instructions/);
+    assert.doesNotMatch(JSON.stringify(exports), /private implementation instructions|private-proof/);
   }
   assert.equal(exports.length, 3);
+  for (const argv of [
+    ["task", "submit", "example", "-", "invalid-skills", "--skills=operator:one,one"],
+    ["task", "submit", "example", "-", "invalid-skills", "--skills=operator:", "--skills=operator:one"],
+    ["task", "--central", "submit", "example", "-", "review-skills", `--revision=${"a".repeat(40)}`, "--skills=reviewer:"],
+  ]) {
+    const invalid = await submit(argv);
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.match(invalid.stderr, /skill/i);
+  }
+  assert.equal(requests.length, 3);
 
   const older = await submit(["submit", "issue-id", "-", "old-service"], { OTEL_SDK_DISABLED: "true" });
   assert.equal(older.status, 0, older.stderr);

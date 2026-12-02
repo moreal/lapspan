@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use pika_pi_domain::artifacts::InputArtifacts;
+use pika_pi_domain::{artifacts::InputArtifacts, project_skills::ProjectSkills};
 use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,6 +79,8 @@ struct TaskRequest {
     review: Option<ReviewInput>,
     #[serde(default)]
     input_artifacts: InputArtifacts,
+    #[serde(default)]
+    skills: ProjectSkills,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +95,11 @@ struct ReviewInput {
 
 impl TaskRequest {
     fn into_review(self, review: ReviewInput) -> Result<Request, ApiError> {
+        if !self.skills.is_empty() {
+            return Err(ApiError::Invalid(
+                "skill selection is only supported for implementation tasks",
+            ));
+        }
         if !self.input_artifacts.is_empty() {
             return Err(ApiError::Invalid(
                 "review inputs use the revision and a patch or source snapshot",
@@ -153,6 +160,7 @@ async fn submit<Q: Queue + Clone>(
                 constraints: input.constraints,
                 criteria: input.criteria,
                 input_artifacts: input.input_artifacts,
+                skills: input.skills,
             },
         )
         .await;

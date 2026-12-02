@@ -22,7 +22,7 @@ const usage = `Usage:
   pika-pi cancel <run-id>
   pika-pi answer <run-id> <question-id> <markdown-path|->
   pika-pi watch <run-id> [after-cursor]
-  pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]...
+  pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]... [--skills=<role>:<name,...>]...
   pika-pi task list [--project=<id>] [--state=<state>]
   pika-pi task status <id>
   pika-pi task verification-artifact <id> <sha256>
@@ -30,7 +30,7 @@ const usage = `Usage:
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
   pika-pi task operator-session <project>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task --central submit <project> <markdown-path|-> <request-id> [--input=<file> ... [--skills=<role>:<name,...>]... | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
@@ -161,6 +161,23 @@ function taskOptions(args, single, repeated = {}) {
   return options;
 }
 
+function taskSkillSelection(specs) {
+  const selection = {};
+  for (const spec of specs) {
+    const [role, names, extra] = spec.split(":");
+    if (!["operator", "implementation", "reviewer"].includes(role) || names === undefined || extra !== undefined) {
+      throw new Error("Expected --skills=<operator|implementation|reviewer>:<name,...>. An empty list clears role defaults.");
+    }
+    const skills = names === "" ? [] : names.split(",");
+    if (Object.hasOwn(selection, role) || skills.length > 16 ||
+        new Set(skills).size !== skills.length || skills.some((name) => !/^[a-z0-9_-]{1,64}$/.test(name))) {
+      throw new Error("Select each role once with at most 16 distinct skill names.");
+    }
+    selection[role] = skills;
+  }
+  return selection;
+}
+
 async function submitWithTrace(kind, id, submit) {
   const { implementationSubmissionTrace, reviewSubmissionTrace } = await import("../pi-runtime/telemetry.ts");
   const createTrace = kind === "review" ? reviewSubmissionTrace : implementationSubmissionTrace;
@@ -280,12 +297,13 @@ async function task(inputs) {
     const single = remote
       ? { issue: "issueId", revision: "revision", patch: "patchPath", workflow: "workflow", checkout: "checkout", "patch-only": "patchOnly" }
       : { issue: "issueId" };
-    const { revision, patchPath, workflow, checkout, patchOnly, inputPaths = [], ...options } = taskOptions(flags, single,
-      { constraint: "constraints", criterion: "criteria", input: "inputPaths" });
+    const { revision, patchPath, workflow, checkout, patchOnly, inputPaths = [], skillSpecs = [], ...options } = taskOptions(flags, single,
+      { constraint: "constraints", criterion: "criteria", input: "inputPaths", skills: "skillSpecs" });
     if ((path === "-" && patchPath === "-") ||
         (!revision && [patchPath, workflow, checkout, patchOnly].some((flag) => flag !== undefined)) ||
         (patchOnly !== undefined && (patchOnly !== "true" || patchPath === undefined || checkout !== undefined))) throw new Error(usage);
     if (revision && inputPaths.length) throw new Error("Input files are supported for implementation tasks.");
+    if (revision && skillSpecs.length) throw new Error("Project skill selection is supported for implementation tasks.");
     const reviewOptions = reviewWorkflowOption(workflow);
     if (revision && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Expected a full Git revision");
     const outcome = await readMarkdown(path);
@@ -299,6 +317,7 @@ async function task(inputs) {
     } else {
       validateImplementationRequestId(requestId);
       if (inputPaths.length) input.inputArtifacts = await readInputArtifacts(inputPaths);
+      if (skillSpecs.length) input.skills = taskSkillSelection(skillSpecs);
       const id = `${remote ? "implementation" : "task"}-${requestId}`;
       await submitWithTrace("implementation", id, (traceparent) => send(tasks, "POST", input, traceparent));
     }

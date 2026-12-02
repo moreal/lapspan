@@ -202,6 +202,27 @@ reduce tools, workspace access, time, and resource limits. It rejects unknown
 roles, unsafe Git paths, and settings that would widen permissions. Each run
 pins a digest of its effective role policy. A policy change requires a new run.
 
+With the Pi implementation backend selected, an individual implementation task
+can choose skills for each project role. For example, submit a task with no
+operator skills and select `change-review` for the implementation worker.
+
+```sh
+pika-pi task submit local instructions.md change-settings \
+  --skills=operator: \
+  --skills=implementation:change-review
+```
+
+The same flags work with `task --central submit` for an implementation task.
+The API request carries `"skills": {"operator": [], "implementation": ["change-review"]}`.
+Omit a role to use its configured defaults. An empty array clears that role's
+selection. Each role can select up to 16 distinct names. The project service
+resolves project skills from the pinned Git revision and allows trusted skills
+only when granted to that role. Selecting skills leaves tool and sandbox grants
+under the existing role policy.
+The `reviewer` selection applies to local project review sessions. A linked
+Central review still uses its Device profiles, and standalone review submissions
+reject project role selections.
+
 External network access defaults to `none`. To grant an implementation role
 access to an HTTPS service, configure these settings in the trusted role file.
 

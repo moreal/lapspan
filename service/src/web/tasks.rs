@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use pika_pi_domain::artifacts::InputArtifacts;
+use pika_pi_domain::{artifacts::InputArtifacts, project_skills::ProjectSkills};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, env, sync::Arc};
@@ -24,7 +24,7 @@ const MAX_INSTRUCTIONS: usize = 16_384;
 const VERIFICATION_ARTIFACT_NOT_FOUND: ResponseError = (404, "Verification artifact not found.");
 const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
 const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "requestId",
     "project",
     "outcome",
@@ -32,6 +32,7 @@ const FIELDS: [&str; 7] = [
     "criteria",
     "issueId",
     "inputArtifacts",
+    "skills",
 ];
 const STATES: [&str; 6] = [
     "queued",
@@ -112,7 +113,7 @@ fn valid_project_id(id: &str) -> bool {
 async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
     json_response(
         200,
-        json!({"project":web.app.project,"instanceId":web.app.instance_id}),
+        json!({"project":web.app.project,"instanceId":web.app.instance_id,"projectTaskSkills":true}),
     )
 }
 
@@ -362,6 +363,7 @@ struct TaskRequest<'a> {
     criteria: Vec<&'a str>,
     issue_id: Option<&'a str>,
     input_artifacts: InputArtifacts,
+    skills: ProjectSkills,
 }
 
 fn instruction(value: &Value) -> Option<&str> {
@@ -428,6 +430,12 @@ impl<'a> TaskRequest<'a> {
                 |_| "Expected valid input artifacts whose SHA-256 hashes match their content.",
             )?
             .unwrap_or_default();
+        let skills = input
+            .get("skills")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| "Expected an object with valid skill names for operator, implementation or reviewer.")?
+            .unwrap_or_default();
         Ok(Self {
             request_id,
             project,
@@ -436,6 +444,7 @@ impl<'a> TaskRequest<'a> {
             criteria,
             issue_id,
             input_artifacts,
+            skills,
         })
     }
 
@@ -449,6 +458,9 @@ impl<'a> TaskRequest<'a> {
         }
         if !self.input_artifacts.is_empty() {
             request["inputArtifacts"] = json!(self.input_artifacts);
+        }
+        if !self.skills.is_empty() {
+            request["skills"] = json!(self.skills);
         }
         request
     }
@@ -980,6 +992,12 @@ pub(super) fn submit(
         Ok(run) => run,
         Err(error) => return error_response(400, &error.to_string()),
     };
+    if !request.skills.is_empty() && run["implementationBackend"] != "pi" {
+        return error_response(
+            400,
+            "Project skill selection requires the Pi implementation backend.",
+        );
+    }
     run["taskRequest"] = document;
     if let Some(hash) = token_hash {
         run[RESUME_TOKEN_HASH] = json!(hash);
@@ -1008,5 +1026,34 @@ fn replay_response(app: &App, run: Value, token: Option<&str>) -> Response {
     match verify_resume_token(&run, token) {
         Ok(()) => run_response(200, run, &app.project),
         Err((status, error)) => error_response(status, error),
+    }
+}
+
+#[cfg(test)]
+mod skill_selection_tests {
+    use super::*;
+
+    #[test]
+    fn task_request_preserves_explicit_empty_selection_for_replay() {
+        let original = json!({"requestId":"example", "project":"fixture", "outcome":"Run"});
+        let default = TaskRequest::parse(&original).unwrap().document();
+        assert!(default.get("skills").is_none());
+        let mut input = original.clone();
+        input["skills"] = json!({});
+        assert_eq!(TaskRequest::parse(&input).unwrap().document(), default);
+        input["skills"] = json!({"operator": [], "implementation": ["proof"]});
+        let request = TaskRequest::parse(&input).unwrap();
+        assert_eq!(request.document()["skills"], input["skills"]);
+        assert_ne!(request.document(), default);
+        for invalid in [
+            json!({"operator": null}),
+            json!({"operator": ["proof", "proof"]}),
+            json!({"reviewer": ["../proof"]}),
+            json!({"unknown": []}),
+            Value::Null,
+        ] {
+            input["skills"] = invalid;
+            assert!(TaskRequest::parse(&input).is_err());
+        }
     }
 }

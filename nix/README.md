@@ -425,6 +425,14 @@ OTLP trace. The streaming model and OTLP receiver run inside the fixture.
 nix build .#checks.aarch64-linux.project-pi-vm
 ```
 
+The parallel variant selects an operator skill on the task, resumes the
+saved selection after restart, and verifies that two named reviewers
+inspect independent read-only copies of the same candidate at the same time.
+
+```sh
+nix build .#checks.aarch64-linux.project-pi-parallel-vm
+```
+
 ## Foreground cgroup limits
 
 Linux `pika-pi` can apply CPU, memory, and task limits to individual tool

@@ -73,7 +73,7 @@ const detail = (phase, state, data = {}) => ({
   ...data,
 });
 
-function fixture(handle, expectedResumeToken) {
+function fixture(handle, expectedResumeToken, localCapabilities = {}) {
   const calls = [];
   const errors = [];
   const fetcher = async (input, init) => {
@@ -106,7 +106,7 @@ function fixture(handle, expectedResumeToken) {
     }
     if (request.path === "/internal/project-executor/identity") {
       assert.equal(request.instance, undefined);
-      return Response.json({ project: config.project, instanceId });
+      return Response.json({ project: config.project, instanceId, ...localCapabilities });
     }
     if (request.path.startsWith(prefix) &&
         (request.path.endsWith("/remote-review") || request.path.startsWith(`${prefix}/${id}/verification-artifacts/`))) {
@@ -721,6 +721,67 @@ test("rejects invalid artifacts before dispatching to the project", async () => 
   assert.equal(bridge.calls.length, 2);
   assert.equal(bridge.errors.length, cases.length);
   assert.ok(bridge.errors.every(error => /input artifact/i.test(error)));
+});
+
+test("forwards independent role skill selections and normalizes the local receipt", async () => {
+  const skills = { reviewer: [], implementation: ["verification", "small-patch"] };
+  let stored;
+  let assigned = { ...localRequest, skills };
+  const bridge = fixture(request => {
+    if (request.path === `${prefix}/poll?projectTaskSkills=true`) {
+      assert.deepEqual(request.body, { executorId: config.executorId, localInstance: instanceId });
+      return { tasks: [{ id, after: 0, localRequest: assigned }] };
+    }
+    if (request.path === privatePath) {
+      return stored ? detail("queued", "queued", { taskRequest: stored }) : 404;
+    }
+    if (request.path === "/v1/tasks") {
+      assert.deepEqual(request.body, assigned);
+      stored = { ...localRequest, skills: { reviewer: [], implementation: skills.implementation } };
+      return 202;
+    }
+    if (request.path === `${taskPath}/events?after=0`) {
+      return { phase: "queued", state: "queued", events: [event(1, "queued", "queued")] };
+    }
+    assert.equal(request.path, `${prefix}/${id}/sync`);
+    assert.deepEqual(request.body.observation, { phase: "queued", state: "queued" });
+    return 204;
+  }, undefined, { projectTaskSkills: true });
+
+  await bridge.run();
+  assert.deepEqual(bridge.errors, []);
+  stored.skills = { implementation: skills.implementation };
+  await bridge.run();
+  assert.deepEqual(bridge.errors, ["Local task identity does not match the Central request."]);
+
+  assigned = { ...localRequest, skills: {} };
+  stored = { ...localRequest };
+  await bridge.run();
+  assert.equal(bridge.errors.length, 1);
+  assert.equal(bridge.calls.at(-1).path, `${prefix}/${id}/sync`);
+});
+
+test("rejects malformed role skill selections before contacting the project task endpoint", async () => {
+  const selections = [null, { operator: null }, { tests: [] }, { reviewer: ["duplicate", "duplicate"] },
+    { implementation: ["uppercase-Proof"] }, { operator: Array.from({ length: 17 }, (_, i) => `skill-${i}`) }];
+  const bridge = fixture(request => {
+    assert.equal(request.path, `${prefix}/poll?projectTaskSkills=true`);
+    return { tasks: selections.map(skills => ({ id, after: 0, localRequest: { ...localRequest, skills } })) };
+  }, undefined, { projectTaskSkills: true });
+  await bridge.run();
+  assert.equal(bridge.calls.length, 2);
+  assert.deepEqual(bridge.errors, selections.map(() => "Invalid project task skill selection."));
+});
+
+test("does not request or dispatch skill overrides when the local identity lacks support", async () => {
+  const bridge = fixture(request => {
+    assert.equal(request.path, `${prefix}/poll`);
+    assert.deepEqual(request.body, { executorId: config.executorId, localInstance: instanceId });
+    return { tasks: [{ id, after: 0, localRequest: { ...localRequest, skills: { reviewer: [] } } }] };
+  }, undefined, { projectTaskSkills: false });
+  await bridge.run();
+  assert.equal(bridge.calls.length, 2);
+  assert.deepEqual(bridge.errors, ["Local project service does not support Central task skill selection."]);
 });
 
 test("dispatches all eight tasks in a poll response expanded by JSON escaping", async () => {

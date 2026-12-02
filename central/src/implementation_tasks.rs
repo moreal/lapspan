@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{post, put},
 };
+use pika_pi_domain::project_skills::ProjectSkills;
 use pika_pi_queue::{ExecutionResources, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -117,6 +118,7 @@ pub(crate) struct ImplementationRequest {
     pub constraints: Vec<String>,
     pub criteria: Vec<String>,
     pub input_artifacts: pika_pi_domain::artifacts::InputArtifacts,
+    pub skills: ProjectSkills,
 }
 
 fn local_identifier(text: &str, limit: usize) -> bool {
@@ -261,6 +263,9 @@ async fn submit_in<Q>(
     if !request.input_artifacts.is_empty() {
         document["inputArtifacts"] = json!(request.input_artifacts.manifest());
     }
+    if !request.skills.is_empty() {
+        document["skills"] = json!(request.skills);
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 317))")
         .bind(&id)
         .execute(&mut **tx)
@@ -336,6 +341,9 @@ async fn submit_in<Q>(
     let mut local = json!({"requestId":local_key,"project":request.project,"outcome":request.outcome,"constraints":constraints,"criteria":criteria});
     if !request.input_artifacts.is_empty() {
         local["inputArtifacts"] = json!(request.input_artifacts);
+    }
+    if let Some(skills) = document.get("skills") {
+        local["skills"] = skills.clone();
     }
     sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent,group_id,group_position) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
         .bind(&id).bind(&request.project).bind(&request.issue_id).bind(&executor.id).bind(DbJson(document)).bind(DbJson(local))
@@ -602,6 +610,13 @@ struct Poll {
     local_instance: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PollCapabilities {
+    #[serde(default)]
+    project_task_skills: bool,
+}
+
 pub(super) async fn bind_instance(
     pool: &PgPool,
     project: &str,
@@ -719,6 +734,7 @@ impl ExecutorReservation {
 async fn poll<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path(project): Path<String>,
+    Query(capabilities): Query<PollCapabilities>,
     headers: HeaderMap,
     Json(input): Json<Poll>,
 ) -> Reply {
@@ -766,6 +782,7 @@ async fn poll<Q: Queue + Clone>(
          LEFT JOIN pika_implementation_remote_reviews link ON link.task_id=task.id
          LEFT JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE project=$1 AND executor_id=$2 AND task.state IN ('queued','running','waiting')
+             AND ($5 OR NOT (local_request ? 'skills'))
              AND (execution_slot OR (dispatched AND (task.state='waiting' OR review.id IS NOT NULL))
                   OR ($3 AND NOT dispatched AND NOT EXISTS (
                       SELECT 1 FROM pika_implementation_task_dependencies dependency
@@ -779,7 +796,8 @@ async fn poll<Q: Queue + Clone>(
                   task.created_at, task.id
          LIMIT 8 FOR UPDATE OF task SKIP LOCKED",
     ).bind(&project).bind(&input.executor_id).bind(remaining > 0)
-        .bind(&remote_reviews::TERMINAL_PHASES[..]).fetch_all(&mut *tx).await?;
+        .bind(&remote_reviews::TERMINAL_PHASES[..]).bind(capabilities.project_task_skills)
+        .fetch_all(&mut *tx).await?;
     let mut tasks = Vec::with_capacity(candidates.len());
     let mut budget = None;
     for DbJson(mut task) in candidates {

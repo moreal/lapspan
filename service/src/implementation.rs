@@ -3,6 +3,7 @@ use super::cancellation::{OutputLimitExceeded, WorkerTimeout};
 use super::storage::{OperatorCheckpoint, Store};
 use super::{Outcome, command, list, string, unix_ms, valid_id};
 use pika_pi_domain::artifacts::InputArtifacts;
+use pika_pi_domain::project_skills::ProjectSkills;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::env;
@@ -622,6 +623,14 @@ pub fn execute(
     let meter = ModelMeter::for_run(database, state, &run)?;
     let revision = string(&run, "revision")?;
     let backend = Backend::saved(&run)?;
+    let skills = run["taskRequest"]
+        .get("skills")
+        .map(|selection| serde_json::from_value::<ProjectSkills>(selection.clone()))
+        .transpose()?
+        .unwrap_or_default();
+    if !matches!(backend, Backend::Pi) && !skills.is_empty() {
+        return Err("Per-task skill selection requires the Pi implementation backend.".into());
+    }
     let pi_model = matches!(backend, Backend::Pi).then(|| saved_implementation_model(&run)).transpose()?;
     let root = root()?;
     if run["projectKey"] != project_key(&root)? {
@@ -632,7 +641,7 @@ pub fn execute(
         let saved = run.get("implementationPolicySha256").map(|value| {
             value.as_str().ok_or("Invalid saved project Pi role policy.")
         }).transpose()?;
-        let profile_digest = pi.configure(&root, cancellation, saved)?;
+        let profile_digest = pi.configure(&root, cancellation, saved, &skills)?;
         if saved.is_none() {
             run["implementationPolicySha256"] = json!(profile_digest);
             database.save_run(id, &phase, &run)?;

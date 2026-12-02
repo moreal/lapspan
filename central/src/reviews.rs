@@ -7,6 +7,7 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use pika_pi_domain::project_skills::ProjectSkills;
 use pika_pi_queue::{Attempt, AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1579,11 +1580,25 @@ fn is_finished(job: &JobSnapshot) -> bool {
     )
 }
 
-pub async fn submit<Q: Queue + Clone>(
+#[derive(Deserialize)]
+pub(super) struct StandaloneRequest {
+    #[serde(flatten)]
+    review: Request,
+    #[serde(default)]
+    skills: ProjectSkills,
+}
+
+pub(super) async fn submit<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     headers: HeaderMap,
-    Json(mut request): Json<Request>,
+    Json(input): Json<StandaloneRequest>,
 ) -> Reply {
+    if !input.skills.is_empty() {
+        return Err(ApiError::Invalid(
+            "skill selection is only supported for implementation tasks",
+        ));
+    }
+    let mut request = input.review;
     request.task = None;
     let created = submit_review(&central, &headers, &mut request).await?;
     Ok((
