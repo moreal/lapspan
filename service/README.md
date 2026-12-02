@@ -222,6 +222,22 @@ origins, requires public DNS addresses, validates TLS, and rejects redirects.
 Direct connections from tools and their child processes stay disabled.
 The macOS project backend supports WebFetch and disables the Bash tool.
 
+On Linux, register extra packages in the NixOS module before assigning them
+to a role.
+
+```nix
+services.pika-pi.project-service.projectPiToolchains = {
+  rust = [ pkgs.cargo pkgs.rustc ];
+  frontend = [ pkgs.nodejs_24 ];
+};
+```
+
+Set `toolchains = ["rust", "frontend"]` under a trusted role that has Bash.
+The pinned project role can set `toolchains = ["rust"]` to select a subset
+or `toolchains = []` to clear it. Each attempt mounts only the extra
+toolchains selected for its role as read-only Nix store paths. The effective
+policy pins their package closures for the life of a run.
+
 Enable `projectPiResourceLimits = true` for per-attempt Linux CPU, memory, and
 process limits. The service keeps its systemd unit-wide limits as well. The
 macOS backend rejects numeric resource limits for project Pi roles.

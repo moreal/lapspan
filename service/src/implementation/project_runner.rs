@@ -9,6 +9,7 @@ use crate::storage::OperatorCheckpoint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{CStr, OsStr};
 use std::fs;
@@ -78,7 +79,7 @@ impl ProjectRunner {
                     broker,
                     linux_runner,
                     paths,
-                    egress_paths: Vec::new(),
+                    role_paths: BTreeMap::new(),
                     revision: revision.to_owned(),
                     profiles: None,
                 }))
@@ -108,7 +109,7 @@ pub(super) struct PiProject {
     broker: PathBuf,
     linux_runner: Option<PathBuf>,
     paths: Vec<PathBuf>,
-    egress_paths: Vec<PathBuf>,
+    role_paths: BTreeMap<&'static str, Vec<PathBuf>>,
     revision: String,
     profiles: Option<ProjectProfiles>,
 }
@@ -150,10 +151,19 @@ impl PiProject {
         let timeout =
             super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
         let profiles = ProjectProfiles::load(root, &self.revision, cancellation, timeout)?;
+        let roles = ["operator", "implementation", "reviewer"]
+            .into_iter()
+            .map(|name| profiles.role(name).map(|role| (name, role)))
+            .collect::<Outcome<Vec<_>>>()?;
+        let selected = roles
+            .iter()
+            .flat_map(|(_, role)| role.toolchains.iter().map(String::as_str))
+            .collect();
+        let bundles = toolchain_paths(selected)?;
         let mut policy = Vec::new();
-        let mut shell_egress = false;
-        for name in ["operator", "implementation", "reviewer"] {
-            let role = profiles.role(name)?;
+        let mut egress_paths = None;
+        let mut role_paths = BTreeMap::new();
+        for (name, role) in roles {
             if role.resources.is_some()
                 && (!cfg!(target_os = "linux")
                     || ["PIKA_CGROUP_ROOT", "PIKA_CGROUP_JOIN"]
@@ -164,22 +174,34 @@ impl PiProject {
             }
             let mut entry = json!({"role":name,"agent":role.agent,"write":role.write,
                 "timeoutMs":role.timeout.as_millis(),"resources":role.resources});
+            let mut paths = self.paths.clone();
             if !role.web_origins.is_empty() {
-                shell_egress |= entry["agent"]["tools"]
+                let shell = entry["agent"]["tools"]
                     .as_array()
                     .is_some_and(|tools| tools.iter().any(|tool| tool == "bash"));
+                if shell {
+                    if egress_paths.is_none() {
+                        egress_paths = Some(closure_paths("PIKA_PROJECT_PI_EGRESS_CLOSURE")?);
+                    }
+                    paths.extend(egress_paths.iter().flatten().cloned());
+                }
                 entry["webOrigins"] = json!(role.web_origins);
             }
+            if !role.toolchains.is_empty() {
+                let toolchains = role
+                    .toolchains
+                    .iter()
+                    .map(|name| (name, &bundles[name.as_str()]))
+                    .collect::<BTreeMap<_, _>>();
+                paths.extend(toolchains.values().flat_map(|paths| paths.iter().cloned()));
+                entry["toolchains"] = json!(toolchains);
+            }
+            let mut included = BTreeSet::new();
+            paths.retain(|path| included.insert(path.clone()));
+            role_paths.insert(name, paths);
             policy.push(entry);
         }
-        self.egress_paths = if shell_egress {
-            closure_paths("PIKA_PROJECT_PI_EGRESS_CLOSURE")?
-                .into_iter()
-                .filter(|path| !self.paths.contains(path))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        self.role_paths = role_paths;
         let fingerprint = super::digest(
             &json!({"version":1,"platform":env::consts::OS,"roles":policy}).to_string(),
         );
@@ -255,27 +277,28 @@ impl PiProject {
         } else {
             Cow::Borrowed(prompt)
         };
+        let prompt = if profile.toolchains.is_empty() {
+            prompt
+        } else {
+            Cow::Owned(format!(
+                "{prompt}\n\nNix toolchains available to this role: {}.",
+                serde_json::to_string(&profile.toolchains)?
+            ))
+        };
         let egress = (!profile.web_origins.is_empty())
             .then(EgressDirectory::new)
             .transpose()?;
         let socket = egress.as_ref().map(|directory| directory.0.join("socket"));
-        let paths = if egress.is_some() && shell {
-            Cow::Owned(
-                self.paths
-                    .iter()
-                    .chain(&self.egress_paths)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            Cow::Borrowed(&self.paths)
-        };
+        let paths = self
+            .role_paths
+            .get(role)
+            .ok_or("Missing project Pi role runtime")?;
         let argv = project_sandbox::argv(
             project_sandbox::Sandbox {
                 workspace: &workspace,
                 scratch: &scratch,
                 executable: &self.runtime,
-                runtime_paths: &paths,
+                runtime_paths: paths,
                 write: profile.write,
                 limited: profile.resources.is_some(),
                 egress: socket.as_deref(),
@@ -387,6 +410,10 @@ impl PiProject {
 fn closure_paths(variable: &str) -> Outcome<Vec<PathBuf>> {
     let closure = env::var_os(variable)
         .ok_or_else(|| format!("Configure {variable} with the trusted runtime closure file."))?;
+    read_closure(Path::new(&closure))
+}
+
+fn read_closure(closure: &Path) -> Outcome<Vec<PathBuf>> {
     let contents = fs::read_to_string(closure)?;
     let paths: Vec<_> = contents
         .lines()
@@ -397,6 +424,51 @@ fn closure_paths(variable: &str) -> Outcome<Vec<PathBuf>> {
         return Err("Invalid project Pi runtime closure.".into());
     }
     Ok(paths)
+}
+
+fn toolchain_paths(names: BTreeSet<&str>) -> Outcome<BTreeMap<&str, Vec<PathBuf>>> {
+    if names.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let catalog = PathBuf::from(
+        env::var_os("PIKA_PROJECT_PI_TOOLCHAINS_FILE")
+            .ok_or("Configure PIKA_PROJECT_PI_TOOLCHAINS_FILE for the selected Pi toolchains.")?,
+    );
+    if !catalog.is_absolute()
+        || catalog.canonicalize()? != catalog
+        || !catalog.starts_with("/nix/store")
+    {
+        return Err("Pi toolchain catalog must be a canonical Nix store file.".into());
+    }
+    let bundles: BTreeMap<String, PathBuf> = serde_json::from_slice(&fs::read(catalog)?)?;
+    if !bundles
+        .keys()
+        .all(|name| super::project_profiles::toolchain_name(name))
+    {
+        return Err("Invalid Pi toolchain catalog name.".into());
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            let closure = bundles
+                .get(name)
+                .ok_or("Selected Pi toolchain is absent from the configured catalog.")?;
+            if !closure.is_absolute()
+                || closure.canonicalize()? != *closure
+                || !closure.starts_with("/nix/store")
+            {
+                return Err("Pi toolchain closure must be a canonical Nix store file.".into());
+            }
+            let paths = read_closure(closure)?;
+            for root in &paths {
+                if !super::verification_sandbox::store_root(root) {
+                    return Err("Expected a Nix store root for a Pi toolchain.".into());
+                }
+                super::verification_sandbox::directory(root)?;
+            }
+            Ok((name, paths))
+        })
+        .collect()
 }
 
 fn executable(variable: &str) -> Outcome<PathBuf> {

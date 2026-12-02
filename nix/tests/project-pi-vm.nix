@@ -21,6 +21,12 @@ in
         maxOutputTokens = 384;
       });
       checkRuntime = pkgs.closureInfo { rootPaths = [ pkgs.gnugrep ]; };
+      allowedTool = pkgs.writeShellScriptBin "pika-fixture-tool-allowed" ''
+        printf '%s\n' pika-fixture-tool-allowed
+      '';
+      otherTool = pkgs.writeShellScriptBin "pika-fixture-tool-other" ''
+        printf '%s\n' pika-fixture-tool-other
+      '';
       webFixtureTLS = pkgs.runCommand "pika-project-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -50,6 +56,7 @@ in
         tools = ["read", "edit", "bash", "webfetch"]
         network = "allowlisted"
         webOrigins = ["https://allowed.pika.test:18443", "https://narrowed.pika.test:18443"]
+        toolchains = ["fixture-allowed", "fixture-other"]
 
         [roles.implementation.resources]
         cpuPercent = 75
@@ -63,6 +70,8 @@ in
       environment.etc = {
         "pika-fixture-check-executable".text = lib.getExe pkgs.gnugrep;
         "pika-fixture-check-runtime".source = "${checkRuntime}/store-paths";
+        "pika-fixture-tool-allowed".text = lib.getExe allowedTool;
+        "pika-fixture-tool-other".text = lib.getExe otherTool;
         "pika-fixture-web-ca.pem".source = "${webFixtureTLS}/cert.pem";
         "resolv.conf".text = "nameserver 127.0.0.1\n";
       };
@@ -94,6 +103,10 @@ in
         checkout = "/var/lib/pika-fixture-checkout";
         implementationBackend = "pi";
         projectPiProfilesFile = toString trustedPiProfiles;
+        projectPiToolchains = {
+          fixture-allowed = [ allowedTool ];
+          fixture-other = [ otherTool ];
+        };
         projectPiResourceLimits = true;
         modelGateway = {
           configFile = toString gatewayConfig;
@@ -111,7 +124,8 @@ in
         serviceConfig.EnvironmentFile = "/run/pika-fixture-checks.env";
       };
       systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
-        "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem";
+        "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem"
+        + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool}";
       systemd.tmpfiles.rules = [
         "f /run/pika-fixture-executor-token 0400 root root - fixture-project-executor-token"
         "f /run/pika-fixture-provider-token 0400 root root - fixture-project-pi-token"
@@ -179,6 +193,7 @@ in
     tools = ["read", "edit", "bash", "webfetch"]
     network = "allowlisted"
     webOrigins = ["https://allowed.pika.test:18443"]
+    toolchains = ["fixture-allowed"]
 
     [projectService.roles.implementation.resources]
     cpuPercent = 50
@@ -256,6 +271,9 @@ in
         git("commit", "-qm", "Set up the fixture stylesheet")
         baseline = git("rev-parse", "HEAD")
         workspace.succeed("runuser -u pika-workspace -- test -r /var/lib/pika-fixture-host-canary")
+        for name in ("pika-fixture-tool-allowed", "pika-fixture-tool-other"):
+            executable = workspace.succeed("cat /etc/" + name).strip()
+            assert workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", executable])).strip() == name
         checker = [{
             "id": "stylesheet",
             "argv": [workspace.succeed("cat /etc/pika-fixture-check-executable").strip(), "-Fx", change, "theme.css"],
@@ -301,7 +319,7 @@ in
         post(task_path + "/answer", decision)
         post(task_path + "/answer", decision)
 
-    with subtest("Enforce the same web policy on the real Pi worker and its Bash child"):
+    with subtest("Enforce network policy and the narrowed toolchain in the real Pi implementation"):
         attempt = f"/var/lib/pika-pi-project/task-{request_id}-implementation/implementation"
         ready = attempt + "/.fixture-attempt-ready"
         release = attempt + "/.fixture-attempt-release"
@@ -465,6 +483,24 @@ in
         git("add", profile_path)
         git("commit", "-qm", "Fixture adds an origin outside the trusted ceiling")
         verify_invalid_profile("7", "Exercise a web origin outside the trusted ceiling.")
+
+    with subtest("Reject a committed policy that adds a toolchain outside the trusted role grant"):
+        git("switch", "-c", "widen-toolchains", result["commitSha"])
+        write_project_file(profile_path, role_policy.replace(
+            'toolchains = ["fixture-allowed"]', 'toolchains = ["fixture-allowed", "fixture-ungranted"]',
+        ))
+        git("add", profile_path)
+        git("commit", "-qm", "Fixture adds a toolchain outside the trusted ceiling")
+        verify_invalid_profile("2", "Exercise a toolchain outside the trusted ceiling.")
+
+    with subtest("Reject a committed toolchain policy without an effective Bash tool"):
+        git("switch", "-c", "toolchains-without-bash", result["commitSha"])
+        write_project_file(profile_path, role_policy.replace(
+            'tools = ["read", "edit", "bash", "webfetch"]', 'tools = ["read", "edit", "webfetch"]',
+        ))
+        git("add", profile_path)
+        git("commit", "-qm", "Fixture selects a toolchain without Bash")
+        verify_invalid_profile("3", "Exercise an active toolchain with Bash removed.")
 
     with subtest("Reject a tracked symlink as a selected skill before calling the model"):
         git("switch", "-c", "symlink-skill", result["commitSha"])

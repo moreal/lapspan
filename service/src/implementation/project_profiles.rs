@@ -13,6 +13,7 @@ const PROJECT_FILE: &str = ".pika-pi/config.toml";
 const CONFIG_BYTES: usize = 64 * 1024;
 const SKILL_BYTES: usize = 16 * 1024;
 const ALL_SKILL_BYTES: usize = 64 * 1024;
+const MAX_TOOLCHAINS: usize = 16;
 const ROLES: [&str; 3] = ["operator", "implementation", "reviewer"];
 type ReadGit<'a> = dyn Fn(&[&str], usize) -> Outcome<String> + 'a;
 
@@ -24,6 +25,7 @@ pub(super) struct RoleProfile {
     pub(super) write: bool,
     pub(super) resources: Option<Value>,
     pub(super) web_origins: Vec<String>,
+    pub(super) toolchains: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -51,6 +53,7 @@ struct ProjectRoles {
 struct RoleConfig {
     tools: Option<Vec<Tool>>,
     skills: Option<Vec<String>>,
+    toolchains: Option<Vec<String>>,
     instructions: Option<String>,
     timeout_ms: Option<u64>,
     workspace: Option<Workspace>,
@@ -123,6 +126,7 @@ struct Policy {
     workspace: Workspace,
     resources: Resources,
     web_origins: BTreeSet<String>,
+    toolchains: BTreeSet<String>,
 }
 
 impl Policy {
@@ -144,7 +148,32 @@ impl Policy {
             workspace,
             resources: Resources::default(),
             web_origins: BTreeSet::new(),
+            toolchains: BTreeSet::new(),
         }
+    }
+
+    fn set_toolchains(&mut self, selected: &[String]) -> Outcome<()> {
+        if !selected.is_empty() && !self.has_toolchain_shell() {
+            return Err("Pi role toolchains require Linux Bash".into());
+        }
+        self.toolchains = selected.iter().cloned().collect();
+        Ok(())
+    }
+
+    fn narrow_toolchains(&mut self, selected: Option<&[String]>) -> Outcome<()> {
+        if let Some(selected) = selected {
+            if selected.iter().any(|name| !self.toolchains.contains(name)) {
+                return Err("A Pi role cannot broaden its allowed toolchains".into());
+            }
+            self.set_toolchains(selected)?;
+        } else if !self.has_toolchain_shell() {
+            self.toolchains.clear();
+        }
+        Ok(())
+    }
+
+    fn has_toolchain_shell(&self) -> bool {
+        cfg!(target_os = "linux") && self.tools.contains(&Tool::Bash)
     }
 
     fn grant_network(&mut self, profile: &RoleConfig) -> Outcome<()> {
@@ -299,10 +328,12 @@ impl ProjectProfiles {
             if let Some(role) = trusted_role {
                 policy.grant_network(role)?;
                 policy.narrow(role)?;
+                policy.set_toolchains(role.toolchains.as_deref().unwrap_or(&[]))?;
             }
             if let Some(role) = project_role {
                 policy.narrow_network(role)?;
                 policy.narrow(role)?;
+                policy.narrow_toolchains(role.toolchains.as_deref())?;
             }
             if name == "reviewer"
                 && !policy.tools.contains(&Tool::Read)
@@ -337,6 +368,7 @@ impl ProjectProfiles {
                     write: policy.workspace == Workspace::Write,
                     resources: policy.resources.value()?,
                     web_origins: policy.web_origins.into_iter().collect(),
+                    toolchains: policy.toolchains.into_iter().collect(),
                 },
             );
         }
@@ -438,6 +470,15 @@ fn validate_config(config: Config) -> Outcome<Config> {
                 return Err("Invalid Pi role skill selection".into());
             }
         }
+        if let Some(toolchains) = &role.toolchains {
+            let unique: BTreeSet<_> = toolchains.iter().collect();
+            if toolchains.len() > MAX_TOOLCHAINS
+                || unique.len() != toolchains.len()
+                || toolchains.iter().any(|name| !toolchain_name(name))
+            {
+                return Err("Invalid Pi role toolchain selection".into());
+            }
+        }
     }
     Ok(config)
 }
@@ -447,6 +488,14 @@ fn skill_name(name: &str) -> bool {
         && name.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
+}
+
+pub(super) fn toolchain_name(name: &str) -> bool {
+    skill_name(name)
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
 }
 
 fn relative_skill_path(path: &str, base: &Path) -> Outcome<PathBuf> {
@@ -990,6 +1039,166 @@ mod tests {
             fs::write(repo.trusted(), format!("[roles.operator]\n{settings}")).unwrap();
             assert!(repo.load(&pin, true).is_err(), "{settings}");
         }
+    }
+
+    #[test]
+    fn toolchain_selection_rejects_invalid_names_duplicates_and_excess() {
+        let oversized = (0..=MAX_TOOLCHAINS)
+            .map(|index| format!("bundle-{index}"))
+            .collect();
+        for selection in [
+            vec![String::new()],
+            vec!["-rust".into()],
+            vec!["A".into()],
+            vec!["a/path".into()],
+            vec!["a".repeat(65)],
+            vec!["rust".into(), "rust".into()],
+            oversized,
+        ] {
+            let list = serde_json::to_string(&selection).unwrap();
+            let project = format!("[projectService.roles.implementation]\ntoolchains = {list}");
+            let trusted = format!("[roles.implementation]\ntoolchains = {list}");
+            for result in [
+                parse_project_config(Some(&project)),
+                parse_config(Some(&trusted)),
+            ] {
+                assert!(
+                    result
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("Invalid Pi role toolchain selection")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toolchains_default_to_no_grants_and_require_the_effective_shell() {
+        let repo = Repo::new();
+        let plain = repo.load(&repo.pin(), false).unwrap();
+        for role in ROLES {
+            assert!(plain.role(role).unwrap().toolchains.is_empty());
+        }
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntoolchains = []",
+        );
+        let pin = repo.pin();
+        assert!(
+            repo.load(&pin, false)
+                .unwrap()
+                .role("implementation")
+                .unwrap()
+                .toolchains
+                .is_empty()
+        );
+        for trusted in [
+            "[roles.operator]\ntoolchains = [\"rust\"]",
+            "[roles.implementation]\ntools = [\"read\"]\ntoolchains = [\"rust\"]",
+        ] {
+            fs::write(repo.trusted(), trusted).unwrap();
+            assert!(
+                repo.load(&pin, true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("require Linux Bash")
+            );
+        }
+        if !cfg!(target_os = "linux") {
+            fs::write(
+                repo.trusted(),
+                "[roles.implementation]\ntoolchains = [\"rust\"]",
+            )
+            .unwrap();
+            assert!(
+                repo.load(&pin, true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("require Linux Bash")
+            );
+        }
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntoolchains = [\"rust\"]",
+        );
+        assert!(
+            repo.load(&repo.pin(), false)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("cannot broaden its allowed toolchains")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_toolchain_selection_follows_pinned_role_and_can_remove_shell() {
+        let repo = Repo::new();
+        fs::write(
+            repo.trusted(),
+            "[roles.implementation]\ntoolchains = [\"rust\",\"node-22\"]",
+        )
+        .unwrap();
+        let inherited = repo.load(&repo.pin(), true).unwrap();
+        assert_eq!(
+            inherited.role("implementation").unwrap().toolchains,
+            ["node-22", "rust"]
+        );
+        assert!(inherited.role("reviewer").unwrap().toolchains.is_empty());
+
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntoolchains = [\"rust\"]",
+        );
+        let pin = repo.pin();
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntoolchains = [\"new\"]",
+        );
+        assert_eq!(
+            repo.load(&pin, true)
+                .unwrap()
+                .role("implementation")
+                .unwrap()
+                .toolchains,
+            ["rust"]
+        );
+        assert!(
+            repo.load(&repo.pin(), true)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("cannot broaden its allowed toolchains")
+        );
+
+        for settings in ["tools = [\"read\"]", "toolchains = []"] {
+            repo.write(
+                PROJECT_FILE,
+                &format!("[projectService.roles.implementation]\n{settings}"),
+            );
+            assert!(
+                repo.load(&repo.pin(), true)
+                    .unwrap()
+                    .role("implementation")
+                    .unwrap()
+                    .toolchains
+                    .is_empty()
+            );
+        }
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\ntools = [\"read\"]\ntoolchains = [\"rust\"]",
+        );
+        assert!(
+            repo.load(&repo.pin(), true)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("require Linux Bash")
+        );
     }
 
     #[test]

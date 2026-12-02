@@ -10,6 +10,11 @@ let
     && lib.all (part: !builtins.elem part [ "" "." ".." ]) (lib.splitString "/" (lib.removePrefix "/" value))
     && separate value "/nix/store"
     && separate value statePath;
+  validToolchainName = name: builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name != null;
+  projectPiToolchainsFile = pkgs.writeText "pika-pi-project-toolchains.json"
+    (builtins.toJSON (lib.mapAttrs
+      (_: packages: "${pkgs.closureInfo { rootPaths = packages; }}/store-paths")
+      cfg.projectPiToolchains));
   writablePath = value: lib.replaceStrings [ "%" ] [ "%%" ] (builtins.toJSON value);
   serviceArgs = [
     "${cfg.package}/bin/pika-pi-service"
@@ -119,6 +124,18 @@ in
       default = null;
       description = "Absolute path to trusted TOML settings and ceilings for project Pi roles.";
     };
+    projectPiToolchains = lib.mkOption {
+      type = lib.types.addCheck (lib.types.attrsOf (lib.types.nonEmptyListOf lib.types.package))
+        (bundles: lib.all validToolchainName (builtins.attrNames bundles));
+      default = {};
+      example = lib.literalExpression "{ python = [ pkgs.python3 ]; }";
+      description = ''
+        Named, nonempty Nix package bundles available to explicitly configured project Pi roles.
+        Names start with a lowercase ASCII letter or digit and contain up to 64 characters
+        from lowercase ASCII letters, digits, hyphens, and underscores.
+        The service receives a Nix store manifest of the bundles' closure paths.
+      '';
+    };
     projectPiResourceLimits = lib.mkEnableOption "delegated cgroup v2 limits for individual Pi project attempts";
     modelGateway = lib.mkOption {
       type = lib.types.nullOr (lib.types.submodule {
@@ -220,6 +237,8 @@ in
         PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
       } // lib.optionalAttrs (cfg.projectPiProfilesFile != null) {
         PIKA_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
+      } // lib.optionalAttrs (cfg.projectPiToolchains != {}) {
+        PIKA_PROJECT_PI_TOOLCHAINS_FILE = toString projectPiToolchainsFile;
       } // lib.optionalAttrs (cfg.modelGateway != null) {
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";

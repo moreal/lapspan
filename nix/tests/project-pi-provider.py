@@ -52,6 +52,7 @@ WEBFETCH_BODY = "pika-stock-webfetch-origin-confirmed"
 BASH_FETCH_BODY = "pika-bash-broker-origin-confirmed"
 NARROWED_BODY = "pika-removed-origin-must-not-be-read"
 SHARED_EGRESS = "project-pi-shared-egress-confirmed"
+TOOLCHAIN_SCOPED = "project-pi-toolchain-scope-confirmed"
 SANDBOX_PROBE = (
     "set -eu; "
     "test ! -r /var/lib/pika-fixture-host-canary; "
@@ -136,7 +137,16 @@ def ask(summary, question, reason):
                 question=question, reason=reason, workflow="")
 
 
-def next_call(payload):
+def executable_name(path):
+    return path.rsplit("/", 1)[1]
+
+
+def hidden_tool(path):
+    name = shlex.quote(executable_name(path))
+    return f"if command -v {name} >/dev/null || test -e {shlex.quote(path)}; then exit 1; fi"
+
+
+def next_call(payload, tools_under_test):
     assert payload["model"] == MODEL and payload["stream"] is True
     assert payload["store"] is False
     tools = {tool["name"] for tool in payload["tools"]}
@@ -202,7 +212,9 @@ def next_call(payload):
         assert all(DELEGATION[field] in context for field in ("scope", "evidence", "verification"))
         phase = "review-tests" if "git diff --cached) for tests" in context else "review-correctness"
         if step == 0:
-            return phase, ("bash", {"command": SANDBOX_PROBE + "; git diff --cached -- theme.css"}), None
+            command = "; ".join((SANDBOX_PROBE, *(hidden_tool(path) for path in tools_under_test),
+                                 "git diff --cached -- theme.css"))
+            return phase, ("bash", {"command": command}), None
         assert ISOLATED in results[0] and f"+{CHANGE}" in results[0]
         if step == 1:
             return phase, ("complete_project_turn", {"approved": True, "reason": "The candidate stylesheet contains the selected navy rule."}), None
@@ -228,9 +240,13 @@ def next_call(payload):
             return phase, ("webfetch", {"url": NARROWED_ORIGIN + "/removed"}), None
         assert "WebFetch requires an approved HTTPS URL" in results[3] and NARROWED_BODY not in results[3]
         if step == 4:
-            command = "; ".join((SANDBOX_PROBE, EGRESS_PROBE, ATTEMPT_GATE, "cat theme.css"))
+            allowed, other = tools_under_test
+            name = shlex.quote(executable_name(allowed))
+            toolchain = (f'test "$({name})" = {name}; ' + hidden_tool(other) +
+                         f"; printf '%s\\n' {TOOLCHAIN_SCOPED}")
+            command = "; ".join((SANDBOX_PROBE, EGRESS_PROBE, toolchain, ATTEMPT_GATE, "cat theme.css"))
             return phase, ("bash", {"command": command}), None
-        assert all(marker in results[4] for marker in (ISOLATED, SHARED_EGRESS, CHANGE))
+        assert all(marker in results[4] for marker in (ISOLATED, SHARED_EGRESS, TOOLCHAIN_SCOPED, CHANGE))
         if step == 5:
             return phase, ("complete_project_turn", {"status": "ready", "summary": "Updated the selected color.", "question": "", "reason": ""}), None
         assert step == 6
@@ -300,7 +316,7 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         try:
-            phase, reply, restored_read = next_call(self.json_body())
+            phase, reply, restored_read = next_call(self.json_body(), self.server.tools_under_test)
         except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:
             failure = extract_tb(error.__traceback__)[-1]
             self.log_error("Fixture request failed in %s at line %d (%s)", failure.name, failure.lineno,
@@ -347,6 +363,7 @@ if __name__ == "__main__":
     parser.add_argument("--tls-address", required=True)
     parser.add_argument("--tls-cert", required=True)
     parser.add_argument("--tls-key", required=True)
+    parser.add_argument("--toolchains", nargs=2, required=True)
     args = parser.parse_args()
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.tls_cert, args.tls_key)
@@ -354,6 +371,7 @@ if __name__ == "__main__":
           ThreadingHTTPServer(("127.0.0.1", args.port), ProjectPiProvider) as server):
         server.audit = []
         server.billing = {}
+        server.tools_under_test = args.toolchains
         server.requests_received = {"provider": 0, "metering": 0}
         server.audit_lock = Lock()
         server.web_requests = web.web_requests = []
