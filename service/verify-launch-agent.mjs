@@ -46,6 +46,8 @@ with open(sys.argv[2], "wb") as destination:
 `;
 
 const closeSubmitterTerminal = fileURLToPath(new URL("./close-submitting-terminal.py", import.meta.url));
+const operatorEvidence = "The baseline color is defined in theme.css.";
+const operatorVerification = "Check that the staged theme.css uses black.";
 
 const fixtureCodex = String.raw`#!/bin/sh
 set -eu
@@ -61,11 +63,16 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-cat >/dev/null
+prompt=$(cat)
 case "$output" in
   */operator.json)
-    printf '%s\n' '{"action":"delegate","summary":"Update stylesheet.","scope":"Edit only theme.css.","question":"","reason":""}' > "$output" ;;
+    printf '%s\n' '${JSON.stringify({
+      action: "delegate", summary: "Update stylesheet.", scope: "Edit only theme.css.",
+      question: "", reason: "", workflow: "", evidence: operatorEvidence, verification: operatorVerification,
+    })}' > "$output" ;;
   *)
+    printf '%s' "$prompt" | grep -Fq '${operatorEvidence}'
+    printf '%s' "$prompt" | grep -Fq '${operatorVerification}'
     if [ "$write" = 1 ]; then
       while [ ! -f "$PIKA_TEST_RELEASE_WORKER" ]; do /bin/sleep 0.1; done
       printf '%s\n' 'body { color: black; }' > theme.css

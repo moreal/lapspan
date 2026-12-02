@@ -33,6 +33,16 @@ UNSELECTED_SKILL = "pika-unselected-project-skill-582baa"
 QUESTION = "Which color should the fixture stylesheet use?"
 REASON = "The requested outcome depends on the selected color."
 ANSWER = "Use navy for the fixture stylesheet."
+DELEGATION = {
+    "action": "delegate",
+    "summary": "The color is selected.",
+    "scope": "Change only the existing screen rule in theme.css.",
+    "evidence": "Return the exact added CSS rule and the theme.css path as evidence.",
+    "verification": "Compare the staged CSS rule with the selected color and report the result.",
+    "question": "",
+    "reason": "",
+    "workflow": "",
+}
 BASELINE = "body { color: green; }"
 CHANGE = "body { color: navy; }"
 ISOLATED = "project-pi-isolation-confirmed"
@@ -121,6 +131,11 @@ def original_read_id(history):
     return result["call_id"]
 
 
+def ask(summary, question, reason):
+    return dict(action="ask", summary=summary, scope="", evidence="", verification="",
+                question=question, reason=reason, workflow="")
+
+
 def next_call(payload):
     assert payload["model"] == MODEL and payload["stream"] is True
     assert payload["store"] is False
@@ -141,22 +156,27 @@ def next_call(payload):
     restored_read = None
     if "You are the project operating agent" in context:
         assert tools == {"read", "complete_project_turn"}
+        schema = next(tool["parameters"] for tool in payload["tools"] if tool["name"] == "complete_project_turn")
+        assert set(schema["properties"]) == set(schema["required"]) == set(DELEGATION)
         assert OPERATOR_INSTRUCTION in system and "<available_skills>" in system
         assert SELECTED_SKILL_DESCRIPTION in system and SELECTED_SKILL_PATH in system
         if next_issue or ANSWER in context:
             restored_read = original_read_id(messages[:user_index])
             phase = "operator-next-issue" if next_issue else "operator-resume"
+            if next_issue:
+                prior = [json.loads(item["arguments"]) for item in messages[:user_index]
+                         if item.get("type") == "function_call" and item["name"] == "complete_project_turn"]
+                assert [decision for decision in prior if decision["action"] == "delegate"] == [DELEGATION]
             if step == 0:
                 return phase, ("read", {"path": "theme.css"}), restored_read
             assert (CHANGE if next_issue else BASELINE) in results[0] and MEMORY not in results[0]
             if step == 1:
                 if next_issue:
-                    decision = dict(action="ask", summary="The print color needs a decision.", scope="",
-                                    question=NEXT_QUESTION, reason="The screen color is settled separately.", workflow="")
+                    decision = ask("The print color needs a decision.", NEXT_QUESTION,
+                                   "The screen color is settled separately.")
                 else:
                     assert QUESTION in context
-                    decision = dict(action="delegate", summary="The color is selected.", scope=ANSWER,
-                                    question="", reason="", workflow="")
+                    decision = DELEGATION
                 return phase, ("complete_project_turn", decision), restored_read
             assert step == 2
         else:
@@ -172,14 +192,14 @@ def next_call(payload):
                 return phase, ("read", {"path": "theme.css"}), None
             assert BASELINE in results[2]
             if step == 3:
-                decision = dict(action="ask", summary="The color needs a decision.", scope="",
-                                question=QUESTION, reason=REASON, workflow="")
+                decision = ask("The color needs a decision.", QUESTION, REASON)
                 return phase, ("complete_project_turn", decision), None
             assert step == 4
     elif "Independently review the staged patch" in context:
         assert MEMORY not in json.dumps(messages)
         assert SELECTED_SKILL_DESCRIPTION not in system and OPERATOR_INSTRUCTION not in system
         assert tools == {"bash", "complete_project_turn"} and ANSWER in context
+        assert all(DELEGATION[field] in context for field in ("scope", "evidence", "verification"))
         phase = "review-tests" if "git diff --cached) for tests" in context else "review-correctness"
         if step == 0:
             return phase, ("bash", {"command": SANDBOX_PROBE + "; git diff --cached -- theme.css"}), None
@@ -191,7 +211,8 @@ def next_call(payload):
         assert MEMORY not in json.dumps(messages)
         assert SELECTED_SKILL_DESCRIPTION not in system and OPERATOR_INSTRUCTION not in system
         assert "Implement the task in this isolated checkout" in context
-        assert tools == {"read", "edit", "bash", "webfetch", "complete_project_turn"} and context.count(ANSWER) >= 2
+        assert tools == {"read", "edit", "bash", "webfetch", "complete_project_turn"} and ANSWER in context
+        assert all(DELEGATION[field] in context for field in ("scope", "evidence", "verification"))
         phase = "implementation"
         if step == 0:
             return phase, ("read", {"path": "theme.css"}), None

@@ -136,10 +136,31 @@ in
     task_path = "/v1/tasks/task-" + request_id
     next_request_id = "central-" + "9" * 32
     next_task_path = "/v1/tasks/task-" + next_request_id
+    operator_session_path = "/v1/projects/workspace-pi-fixture/operator-session"
     baseline_content = "body { color: green; }"
     change = "body { color: navy; }"
     outcome = "Change the fixture stylesheet to the selected color."
     answer = "Use navy for the fixture stylesheet."
+    ask_decision = {
+        "action": "ask",
+        "summary": "The color needs a decision.",
+        "scope": "",
+        "evidence": "",
+        "verification": "",
+        "question": "Which color should the fixture stylesheet use?",
+        "reason": "The requested outcome depends on the selected color.",
+        "workflow": "",
+    }
+    delegate_decision = {
+        "action": "delegate",
+        "summary": "The color is selected.",
+        "scope": "Change only the existing screen rule in theme.css.",
+        "evidence": "Return the exact added CSS rule and the theme.css path as evidence.",
+        "verification": "Compare the staged CSS rule with the selected color and report the result.",
+        "question": "",
+        "reason": "",
+        "workflow": "",
+    }
     memory_marker = "pika-private-operator-context-31fc2e"
     skill_marker = "pika-selected-skill-body-f9c731"
     profile_path = ".pika-pi/config.toml"
@@ -266,12 +287,15 @@ in
         waiting = task_terminal(task_path, "waiting", "succeeded", "failed", "cancelled")
         assert waiting["state"] == "waiting", waiting
         assert waiting["issueId"] == issue and memory_marker not in json.dumps(waiting), waiting
-        assert waiting["question"]["question"] == "Which color should the fixture stylesheet use?", waiting
+        assert waiting["question"]["question"] == ask_decision["question"], waiting
+        assert [turn["decision"] for turn in waiting["operatorTurns"]] == [ask_decision], waiting
         waiting_cursor = get(api + task_path + "/events")["events"][-1]["cursor"]
         assert git("rev-parse", "HEAD") == baseline and git("status", "--porcelain") == ""
         restart_with_backend("codex")
-        assert get(api + task_path)["question"] == waiting["question"]
-        [saved_session] = get(api + task_path)["implementationSessions"]
+        resumed = get(api + task_path)
+        assert resumed["question"] == waiting["question"]
+        assert resumed["operatorTurns"] == waiting["operatorTurns"]
+        [saved_session] = resumed["implementationSessions"]
         assert saved_session["profile"] == "operator" and {"role": "tool", "text": "read: completed"} in saved_session["messages"]
         decision = {"questionId": waiting["question"]["id"], "answer": answer}
         post(task_path + "/answer", decision)
@@ -288,6 +312,8 @@ in
             return workspace.execute("test -f " + shlex.quote(ready))[0] == 0
 
         retry(bash_running, timeout_seconds=210)
+        running = get(api + task_path)
+        assert [turn["decision"] for turn in running["operatorTurns"]] == [ask_decision, delegate_decision], running
         control = workspace.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
         cgroup_root = "/sys/fs/cgroup" + control
         [attempt_group] = workspace.succeed(shlex.join([
@@ -319,6 +345,7 @@ in
         assert result["state"] == "succeeded", result
         assert result["revision"] == baseline and len(result["answers"]) == 1, result
         assert result["implementationBackend"] == "pi", result
+        assert [turn["decision"] for turn in result["operatorTurns"]] == [ask_decision, delegate_decision], result
         assert result["commitSha"] == git("rev-parse", "HEAD"), result
         assert git("rev-parse", "HEAD^") == baseline and git("status", "--porcelain") == ""
         assert git("show", "HEAD:theme.css") == change
@@ -347,6 +374,7 @@ in
 
     with subtest("Restore the same private Pi history for a different issue on the project"):
         restart_with_backend("pi")
+        assert get(api + task_path)["operatorTurns"] == result["operatorTurns"]
         headers = project_headers("c" * 64)
         next_outcome = "Decide whether the stylesheet also needs a print rule."
         next_issue = create_issue("Choose a print rule", next_outcome, "Preserve the accepted screen rule.")
@@ -364,7 +392,10 @@ in
         assert next_waiting["operatorSessionId"] == result["operatorSessionId"], next_waiting
         assert next_waiting["question"]["question"] == "Which color should the fixture print rule use?", next_waiting
         assert git("rev-parse", "HEAD") == result["commitSha"] and git("status", "--porcelain") == ""
-        for path in [next_task_path, next_task_path + "/events", "/v1/projects/workspace-pi-fixture/operator-session"]:
+        operator_session = get(api + operator_session_path)
+        original_decisions = [turn["decision"] for turn in operator_session["turns"] if turn["taskId"] == result["id"]]
+        assert original_decisions == [ask_decision, delegate_decision], operator_session
+        for path in [next_task_path, next_task_path + "/events", operator_session_path]:
             assert memory_marker not in json.dumps(get(api + path)), path
 
         def billed(_last):

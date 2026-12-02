@@ -116,6 +116,8 @@ os.execv(binary, [binary, *provider, *args])
                 "question": "",
                 "reason": "",
                 "workflow": "",
+                "evidence": "input.txt contains the fixture baseline.",
+                "verification": "Verify the staged input.txt change in the isolated checkout.",
             },
         ),
         "implementation": (
@@ -196,6 +198,14 @@ os.execv(binary, [binary, *provider, *args])
                 if role is None:
                     with lock:
                         unexpected.append(("unknown-role", marker[-250:]))
+                    self.send_error(400)
+                    return
+                if role != "operator" and not all(
+                    roles["operator"][2][key] in marker
+                    for key in ("evidence", "verification")
+                ):
+                    with lock:
+                        unexpected.append(("missing operator delegation", role))
                     self.send_error(400)
                     return
                 workdir = checkout_root / roles[role][1]

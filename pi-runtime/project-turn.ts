@@ -175,15 +175,19 @@ function matchesResult(value: unknown, fields: ProjectRequest["fields"]): value 
 }
 
 function historyDecisions(entries: SessionEntry[], fields: ProjectRequest["fields"]) {
+  const withoutEvidence = fields.filter(([name, field]) => field.type !== "string" || (name !== "evidence" && name !== "verification"));
+  const hasLegacyShape = withoutEvidence.length > 0 && fields.length - withoutEvidence.length === 2;
+  const isHistoricalDecision = (value: unknown): value is ProjectResult =>
+    matchesResult(value, fields) || (hasLegacyShape && matchesResult(value, withoutEvidence));
   return entries.flatMap((entry): ProjectResult[] => {
     if (entry.type === "custom_message" && entry.customType === operatorHistory && typeof entry.content === "string" &&
         entry.content.startsWith(historyPrefix)) {
       const decoded: unknown = JSON.parse(entry.content.slice(historyPrefix.length));
-      return Array.isArray(decoded) ? decoded.filter((value) => matchesResult(value, fields)) : [];
+      return Array.isArray(decoded) ? decoded.filter(isHistoricalDecision) : [];
     }
     if (entry.type !== "message" || entry.message.role !== "assistant") return [];
     return entry.message.content.flatMap((block) => block.type === "toolCall" && block.name === finalTool &&
-      matchesResult(block.arguments, fields) ? [block.arguments] : []);
+      isHistoricalDecision(block.arguments) ? [block.arguments] : []);
   });
 }
 
@@ -214,7 +218,7 @@ function boundedOperatorSession(manager: SessionManager, limit: number, fields: 
       display: false, content: "" } satisfies SessionEntry;
     const excerpts: ProjectResult[] = [];
     for (const decision of decisions.reverse()) {
-      const excerpt = Object.fromEntries(fields.map(([name, field]) => {
+      const excerpt = Object.fromEntries(fields.filter(([name]) => Object.hasOwn(decision, name)).map(([name, field]) => {
         const value = decision[name];
         return [name, typeof value === "string" && field.type === "string" ? value.slice(0, excerptChars).toWellFormed() : value];
       }));

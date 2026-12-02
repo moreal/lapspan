@@ -45,6 +45,8 @@ const filenameConstraint = "Keep the original filename";
 const issueDescription = "Keep the checked-out stylesheet valid";
 const issueCriterion = "Use exactly one CSS rule";
 const taskCriterion = "Apply the selected color";
+const operatorEvidence = "The baseline theme.css contains one gray rule.";
+const operatorVerification = "Inspect the staged stylesheet for exactly one rule in the selected color.";
 const privateTranscript = "fixture-private-transcript";
 const verificationOutput = "private fixture verification output";
 const verifyStyle = process.platform === "darwin";
@@ -255,13 +257,18 @@ case "$output" in
         -H "Authorization: Bearer $PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
         -H 'Content-Type: application/json' \
         --data '${JSON.stringify({ model: modelRate.model, input: "metered fixture", stream: true })}' "$gateway/responses"
-      printf '%s\n' '{"action":"ask","summary":"The request was metered.","scope":"","question":"Close the metered verification?","reason":"The fixture reached the provider.","workflow":""}' > "$output"
+      printf '%s\n' '{"action":"ask","summary":"The request was metered.","scope":"","question":"Close the metered verification?","reason":"The fixture reached the provider.","workflow":"","evidence":"","verification":""}' > "$output"
       exit 0
     fi
-    printf '%s\\n' '{"action":"delegate","summary":"The change is scoped.","scope":"Update the fixture stylesheet.","question":"","reason":"","workflow":""}' > "$output"
+    printf '%s\\n' '${JSON.stringify({
+      action: "delegate", summary: "The change is scoped.", scope: "Update the fixture stylesheet.",
+      question: "", reason: "", workflow: "", evidence: operatorEvidence, verification: operatorVerification,
+    })}' > "$output"
     exit 0
     ;;
 esac
+printf '%s' "$prompt" | grep -Fq '${operatorEvidence}'
+printf '%s' "$prompt" | grep -Fq '${operatorVerification}'
 if [ "$mode" = read-only ]; then
   git diff --cached -- theme.css | grep -q 'color: indigo'
   printf '%s\\n' '{"approved":true,"reason":"The staged stylesheet matches the answer."}' > "$output"

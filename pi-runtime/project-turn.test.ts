@@ -191,6 +191,58 @@ test("a bounded operator checkpoint retains the decision when an earlier turn is
   assert.notEqual(checkpoints[2].sha256, checkpoints[1].sha256);
 });
 
+test("operator history retains legacy decisions without inventing evidence after the schema changes", async () => {
+  const textField = { type: "string" };
+  const originalFields = { action: { ...textField, enum: ["delegate", "ask", "swarm"] }, summary: textField,
+    scope: textField, question: textField, reason: textField, workflow: textField };
+  const currentFields = { ...originalFields, evidence: textField, verification: textField };
+  const schema = (properties: object) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+  const legacy = { action: "delegate", summary: "Saved plan from the legacy schema.", scope: "Update the fixture.",
+    question: "", reason: "", workflow: "" };
+  const current = { ...legacy, summary: "Current plan with review instructions.", evidence: "Return the changed file path.",
+    verification: "Check the behavior under the new fixture." };
+  const operator = { ...request, role: "operator", prompt: "Earlier private project instructions.", schema: schema(originalFields) };
+  const snapshots: ReviewSessionSnapshot[] = [];
+  const save = async (snapshot: ReviewSessionSnapshot) => { snapshots.push(snapshot); };
+  let step = 0;
+  await runProjectTurn(operator, operatorPipe(modelPipe(() => step++ === 0 ? [call(1, "complete_project_turn", legacy)] : []), null, save));
+
+  const currentOperator = { ...operator, sessionId: "operator-current-attempt", prompt: "Use the new result schema.",
+    profile: { tools: ["read"], instructions: ["Updated project profile."], skills: [] }, schema: schema(currentFields) };
+  step = 0;
+  const invalid = modelPipe(() => step++ === 0 ? [call(2, "complete_project_turn", legacy)] : []);
+  await assert.rejects(runProjectTurn(currentOperator, operatorPipe(invalid, snapshots[0], save)), /no single final project turn result/);
+  assert.equal(snapshots.length, 1);
+
+  function checkHistory(raw: string, decisions: object[]) {
+    const historyPrefix = "Earlier completed operator decisions, for historical context only:\n";
+    const messages: { content?: string | { text: string }[] }[] = JSON.parse(raw).input;
+    const history = messages.flatMap(({ content }) => typeof content === "string" ? [content] : content?.map(({ text }) => text) ?? [])
+      .find((entry) => entry?.startsWith(historyPrefix));
+    assert.ok(history);
+    assert.deepEqual(JSON.parse(history.slice(historyPrefix.length)), decisions);
+    assert.doesNotMatch(raw, /Earlier private project instructions/);
+  }
+
+  step = 0;
+  const resuming = modelPipe((raw) => {
+    checkHistory(raw, [legacy]);
+    return step++ === 0 ? [call(3, "complete_project_turn", current)] : [];
+  });
+  const resumed = await runProjectTurn(currentOperator, operatorPipe(resuming, snapshots[0], save));
+  assert.deepEqual(resumed.result, current);
+  assert.equal(snapshots.length, 2);
+
+  step = 0;
+  const recompacting = modelPipe((raw) => {
+    checkHistory(raw, [legacy, current]);
+    return step++ === 0 ? [call(4, "complete_project_turn", current)] : [];
+  });
+  await runProjectTurn({ ...currentOperator, sessionId: "operator-current-narrowed", profile: { tools: [], instructions: [], skills: [] } },
+    operatorPipe(recompacting, snapshots[1], save));
+  assert.equal(snapshots.length, 3);
+});
+
 test("the Pi operator sees selected project skills and preserves their scope across recovery", async (context) => {
   const workspace = await mkdtemp(join(tmpdir(), "pika-project-skill-test-"));
   const previous = process.env.PIKA_PROJECT_WORKSPACE;

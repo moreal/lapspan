@@ -61,7 +61,15 @@ export function ProjectOperatorSession(props: { project: string; sessionId: stri
                 </dl>
                 {decision.action === "ask"
                   ? <><h4>{decision.question}</h4><p class="implementation-summary">{decision.reason}</p></>
-                  : <p class="implementation-summary">{decision.scope}</p>}
+                  : <>
+                    <h4>Scope</h4><p class="implementation-summary">{decision.scope}</p>
+                    <Show when={decision.evidence?.trim()}>{(evidence) =>
+                      <><h4>Evidence to return</h4><p class="implementation-summary">{evidence()}</p></>
+                    }</Show>
+                    <Show when={decision.verification?.trim()}>{(verification) =>
+                      <><h4>Verification procedure</h4><p class="implementation-summary">{verification()}</p></>
+                    }</Show>
+                  </>}
                 <Show when={turn.answer}>{(answer) => (
                   <><h4>Answer</h4><p class="implementation-summary">{answer()}</p></>
                 )}</Show>

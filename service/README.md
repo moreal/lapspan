@@ -231,9 +231,11 @@ Codex CLI 0.172.0 or later and `PIKA_IMPLEMENTATION_MODEL=gpt-6.2-sol`. Local-on
 Codex tasks use the configured Codex authentication.
 
 **Run issue** submits implementation work against the baseline. The project
-operator can request clarification before delegating. The implementer edits a
-private checkout and reports its verification. Two independent reviewers inspect
-the same candidate patch in separate read-only checkouts.
+operator can request clarification before delegating. Each new delegation
+records the scope, evidence to report, and verification procedure. The
+implementer edits a private checkout and reports its findings and actual check
+results. Two independent reviewers inspect the same candidate patch and brief
+in separate read-only checkouts. The project's operator history shows the brief.
 After both reviews approve the patch and all configured required checks pass,
 the service creates a local commit on the saved branch and records its SHA.
 A moved baseline, dirty target, rejected review, or failed required check stops

@@ -111,10 +111,12 @@ export interface ImplementationReviewPlan {
   slots: ImplementationReviewSlot[];
 }
 
-type OperatorDecision =
-  | { action: "delegate"; summary: string; scope: string }
-  | { action: "swarm"; summary: string; workflow: string; scope: string }
-  | { action: "ask"; summary: string; question: string; reason: string };
+type OperatorBrief = { scope: string; evidence?: string; verification?: string };
+type OperatorDecision = { summary: string } & (
+  | ({ action: "delegate" } & OperatorBrief)
+  | ({ action: "swarm"; workflow: string } & OperatorBrief)
+  | { action: "ask"; question: string; reason: string }
+);
 
 interface OperatorTurn {
   id: string;
@@ -265,9 +267,16 @@ export function isOperatorSessionId(value: unknown): value is string {
 function isOperatorDecision(value: unknown): value is OperatorDecision {
   if (!isRecord(value) || typeof value.summary !== "string") return false;
   switch (value.action) {
-    case "delegate": return typeof value.scope === "string";
-    case "swarm": return isReviewerAssignmentId(value.workflow) && typeof value.scope === "string";
-    case "ask": return typeof value.question === "string" && typeof value.reason === "string";
+    case "delegate":
+    case "swarm":
+      return (value.action === "delegate" || isReviewerAssignmentId(value.workflow)) &&
+        typeof value.scope === "string" &&
+        (value.evidence === undefined || typeof value.evidence === "string") &&
+        (value.verification === undefined || typeof value.verification === "string");
+    case "ask":
+      return typeof value.question === "string" && typeof value.reason === "string" &&
+        (value.evidence === undefined || value.evidence === "") &&
+        (value.verification === undefined || value.verification === "");
     default: return false;
   }
 }
