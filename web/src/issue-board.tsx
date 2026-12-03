@@ -2,6 +2,7 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, Issue } from "./central-api";
 import { issueLink } from "./central-routes";
+import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { isIssueStatus, issuePriorities, issueStatuses, type IssueFilters, type IssueStatus } from "./issue-triage";
 
 const statuses = Object.keys(issueStatuses).filter(isIssueStatus);
@@ -135,6 +136,7 @@ function BoardColumn(props: {
                 <small class="mono">{issue.id}</small><span class="issue-priority" data-priority={issue.priority}>{issuePriorities[issue.priority]}</span>
               </div>
               <a href={path} draggable={false} onClick={(event) => props.onFollow(event, path)}>{issue.title}</a>
+              <IssueBlockerBadge count={issue.openBlockerCount} />
               <Show when={issue.assigneeName}>{(name) => <bdi class="issue-board-assignee">{name()}</bdi>}</Show>
               <select aria-label={`Change status for ${issue.title}`} class="input" value={issue.status} disabled={Boolean(props.saving)}
                 onChange={(event) => {

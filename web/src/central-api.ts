@@ -57,6 +57,9 @@ export interface Issue extends IssueTriage {
   version: number;
   assigneeName?: string | null;
 }
+interface ProjectIssue extends Issue {
+  openBlockerCount: number;
+}
 export type IssueAssignment = {
   assigneeName: string | null;
   assignedToMe: boolean;
@@ -416,6 +419,9 @@ const isTaskVerification = (value: unknown): value is VerificationReport =>
 const isNatural = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+const isProjectIssue = (value: unknown): value is ProjectIssue =>
+  record(value) && isNatural(value.openBlockerCount) && isIssue(value);
+
 const isTimestamp = (value: unknown): value is number =>
   isNatural(value) && value <= 8_640_000_000_000_000;
 
@@ -690,7 +696,7 @@ export function centralClient(token?: string) {
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
-      list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isIssue),
+      list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isProjectIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     issueRelations: async (source: IssueLocation) =>
       list(decode(await request(relationPath(source)), record).relations, isIssueRelation),

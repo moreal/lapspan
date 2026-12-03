@@ -29,6 +29,8 @@ the project URL keeps the selected filters when opened again.
 Use **Link issue** in an issue's **Overview** to connect related issues or record
 which issue blocks another. Search across projects to find the target. Both issues
 show the relationship and the linked issue's current status.
+The **Dependencies** filter narrows both the issue list and board. Open issues
+show a blocker count while at least one predecessor is still open.
 
 Each issue's **Activity** shows comments, issue edits, and recorded review and
 implementation progress in reverse chronological order. Use **Comments** to
@@ -133,7 +135,7 @@ on the same project's runtime page.
 | `GET /v1/projects?after={id}` | Admin | Lists projects in ID order. The cursor is optional. |
 | `PUT /v1/projects/{project}` | Admin | Registers a project with JSON `name`. Repeating the same registration returns the existing project. |
 | `PUT /v1/projects/{project}/review-snapshots/{sha256}` | Admin | Registers an immutable source manifest from up to 32 MiB of raw JSON. The lowercase SHA-256 is computed over the exact request bytes. Returns 201 for a new snapshot or 200 for an identical replay. |
-| `GET /v1/projects/{project}/issues?after={id}` | Admin | Lists issues in the project in ID order. |
+| `GET /v1/projects/{project}/issues?after={id}` | Operator or admin | Lists issues in ID order with `openBlockerCount`. The optional `blocked` filter applies before pagination. |
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |

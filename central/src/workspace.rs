@@ -113,6 +113,7 @@ struct IssueListQuery {
     q: Option<String>,
     status: Option<IssueStatus>,
     priority: Option<IssuePriority>,
+    blocked: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -366,13 +367,22 @@ async fn list_issues<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object('assigneeName', a.assignee_name)
+        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object(
+            'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers)
          FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
+         CROSS JOIN LATERAL (
+            SELECT count(*) AS open_blockers
+            FROM pika_issue_relations r
+            JOIN pika_issues blocker ON blocker.project_id = r.source_project AND blocker.id = r.source_issue
+            WHERE r.kind = 'blocks' AND r.target_project = i.project_id AND r.target_issue = i.id
+              AND blocker.status NOT IN ('done', 'canceled') AND i.status NOT IN ('done', 'canceled')
+         ) dependencies
          WHERE i.project_id = $1 AND i.id > $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
          AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
              OR strpos(lower(title), lower($5)) > 0 OR strpos(lower(description), lower($5)) > 0)
+         AND ($6::boolean IS NULL OR (dependencies.open_blockers > 0) = $6)
          ORDER BY id LIMIT 100",
     )
     .bind(project)
@@ -380,6 +390,7 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(query.status.map(IssueStatus::as_str))
     .bind(query.priority.map(IssuePriority::as_str))
     .bind(search)
+    .bind(query.blocked)
     .fetch_all(pool)
     .await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())

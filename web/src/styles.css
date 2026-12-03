@@ -839,6 +839,18 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-board-card > a:hover { text-decoration: underline; }
 .issue-board-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem; font-size: .75rem; }
 .issue-board-meta small { color: var(--muted); font-size: inherit; }
+.issue-blocker-badge {
+  display: inline-flex;
+  inline-size: fit-content;
+  padding: .1rem .4rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--waiting-bg);
+  color: var(--waiting-text);
+  font-size: .75rem;
+  font-weight: 600;
+}
+.issue-collection .data-table .issue-blocker-badge { margin-inline-start: .4rem; }
 .issue-board-assignee { color: var(--muted); font-size: .75rem; }
 .issue-board-card select { padding: .25rem; font-size: .875rem; }
 .issue-table-assignee { overflow-wrap: anywhere; }

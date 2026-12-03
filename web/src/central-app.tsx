@@ -10,6 +10,7 @@ import { ModelBudget } from "./central-budget";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
+import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { MyIssues } from "./my-issues";
@@ -308,6 +309,13 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
       <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
+        <label class="field">Dependencies
+          <select class="input" name="blocked" value={view().filters.blocked === undefined ? "" : String(view().filters.blocked)}>
+            <option value="">Any dependencies</option>
+            <option value="true">Blocked</option>
+            <option value="false">No open blockers</option>
+          </select>
+        </label>
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>
           <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
@@ -325,6 +333,7 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
                   onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
                   <span>{issue.title}</span><small>{issue.id}</small>
                 </a>
+                  <IssueBlockerBadge count={issue.openBlockerCount} />
                   <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
                     <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
                   </div>

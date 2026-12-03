@@ -4042,6 +4042,90 @@ async fn workspace_issue_triage_persists_and_filters_before_pagination() {
     .await;
     assert_eq!(filtered.as_array().unwrap().len(), 1);
     assert_eq!(filtered[0]["id"], "z-payment");
+    let blockers = "/v1/projects/triage-dependencies";
+    call(
+        &restarted,
+        "PUT",
+        blockers,
+        ADMIN,
+        json!({"name":"Dependencies"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for id in ["configure", "verify"] {
+        let uri = format!("{blockers}/issues/{id}");
+        call(
+            &restarted,
+            "PUT",
+            &uri,
+            ADMIN,
+            json!({"title":id,"description":"Prepare payments","criteria":"","status":"todo"}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            &restarted,
+            "PUT",
+            &format!("{issue}/relations/blocked_by/triage-dependencies/{id}"),
+            ADMIN,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let blocked_path = format!("{issues}?blocked=true");
+    let blocked = call(
+        &restarted,
+        "GET",
+        &blocked_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blocked.as_array().unwrap().len(), 1);
+    assert_eq!(blocked[0]["id"], "z-payment");
+    assert_eq!(blocked[0]["openBlockerCount"], 2);
+
+    for (id, status, count) in [("configure", "done", 1), ("verify", "canceled", 0)] {
+        call(&restarted, "PATCH", &format!("{blockers}/issues/{id}"), ADMIN,
+            json!({"version":1,"title":id,"description":"Prepare payments","criteria":"","status":status}), StatusCode::OK).await;
+        if count == 0 {
+            assert_eq!(
+                call(
+                    &restarted,
+                    "GET",
+                    &blocked_path,
+                    ADMIN,
+                    Value::Null,
+                    StatusCode::OK
+                )
+                .await,
+                json!([])
+            );
+            let unblocked = call(
+                &restarted,
+                "GET",
+                &format!("{issues}?q=payment&blocked=false"),
+                ADMIN,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(unblocked[0]["openBlockerCount"], 0);
+        } else {
+            let blocked = call(
+                &restarted,
+                "GET",
+                &format!("{blocked_path}&status=in_progress&priority=urgent"),
+                ADMIN,
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+            assert_eq!(blocked[0]["openBlockerCount"], count);
+        }
+    }
     let literal = call(
         &restarted,
         "GET",
