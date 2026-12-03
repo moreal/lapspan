@@ -69,8 +69,11 @@ function WorkspaceApp() {
     }
     return result;
   });
-  const oidcLogin = `/v1/operator/oidc/start?${new URLSearchParams({ next: window.location.pathname })}`;
-  const oidcFailed = new URLSearchParams(window.location.search).get("sign_in") === "failed";
+  const destinationQuery = new URLSearchParams(window.location.search);
+  const oidcFailed = destinationQuery.get("sign_in") === "failed";
+  destinationQuery.delete("sign_in");
+  const next = window.location.pathname + (destinationQuery.size ? `?${destinationQuery}` : "");
+  const oidcLogin = `/v1/operator/oidc/start?${new URLSearchParams({ next })}`;
   return <Show when={client()} fallback={
     <main class="page central-login">
       <header class="page-heading"><h1>Central workspace</h1></header>
