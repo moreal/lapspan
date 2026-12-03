@@ -266,6 +266,7 @@ interface ImplementationClarification {
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
+  dispatched?: boolean;
   groupId?: string | null;
   followUp?: { taskId: string; outcome: string } | null;
   followUps?: Pick<ImplementationTask, "id" | "outcome" | "state">[];
@@ -543,6 +544,7 @@ const isImplementationClarification = (value: unknown): value is ImplementationC
 
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
+  (value.dispatched === undefined || typeof value.dispatched === "boolean") &&
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.followUp == null || record(value.followUp) && typeof value.followUp.taskId === "string" &&
     typeof value.followUp.outcome === "string") &&

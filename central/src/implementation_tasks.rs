@@ -484,6 +484,7 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
         "SELECT observation || jsonb_build_object('id',id,'project',project,'issueId',issue_id,'kind','implementation',
          'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'inputArtifacts',request->'inputArtifacts','state',state,'phase',phase,'traceId',trace_id,
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,'followUp',local_request->'followUp',
+         'dispatched',dispatched,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
          || COALESCE((SELECT jsonb_build_object('groupId',id)

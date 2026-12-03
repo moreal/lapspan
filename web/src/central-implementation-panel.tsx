@@ -56,7 +56,12 @@ export function IssueImplementationPanel(props: {
   let outcomeInput: HTMLTextAreaElement | undefined;
   let disposed = false;
   const executor = createExecutorPresence(props.client, () => props.project, () => props.active);
-  const executorMissing = () => !executor.unavailable() && executor.presence()?.state === "unconfigured";
+  const executorState = () => executor.unavailable() ? undefined : executor.presence()?.state;
+  const executorMissing = () => executorState() === "unconfigured";
+  const executorDisconnected = () => {
+    const state = executorState();
+    return state !== undefined && state !== "online";
+  };
   const runtimeLink = () => executorSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks", () => props.active);
   const detail = createTaskDetail({
@@ -64,6 +69,10 @@ export function IssueImplementationPanel(props: {
     load: (id) => props.client.implementation(id, { project: props.project, issueId: props.issue.id }),
     failureMessage: "Could not load the implementation task.",
   });
+  const waitingToStart = () => {
+    const task = detail.data();
+    return task?.state === "queued" && !cancelling(task);
+  };
 
   const timer = window.setInterval(() => {
     const task = detail.data();
@@ -182,7 +191,23 @@ export function IssueImplementationPanel(props: {
     <Show when={detail.loading() && !detail.data()}><p role="status">Loading implementation task…</p></Show>
     <Show when={detail.data()}>{(current) =>
       <section aria-label="Implementation task details">
-        <p role="status">{status(current(), current().question != null)}</p>
+        <div role="status">
+          <p>{status(current(), current().question != null)}</p>
+          <Show when={waitingToStart()}>
+            <Show when={current().dispatched === true}>
+              <p class="muted">Central assigned the task and is waiting for the project executor to report progress.</p>
+            </Show>
+            <Show when={current().dispatched === false}>
+              <p class="muted">Waiting for the project executor to pick up this task.</p>
+            </Show>
+            <Show when={executorDisconnected()}>
+              <ExecutorStatus presence={executor.presence()} unavailable={false} showLastPoll />
+            </Show>
+          </Show>
+        </div>
+        <Show when={waitingToStart() && executorDisconnected()}>
+          <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
+        </Show>
         <Show when={!active(current())}>
           <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
             onClick={() => startFollowUp(current())}>Start follow-up</button>
