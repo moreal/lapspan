@@ -139,7 +139,7 @@ export function IssueImplementationPanel(props: {
         <div>
           <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} />
           <Show when={executor.presence()?.state !== "online"}>
-            <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
+            <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect project executor</a>
           </Show>
         </div>
         <Show when={followUp()}>{(source) =>

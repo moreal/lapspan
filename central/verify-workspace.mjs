@@ -369,9 +369,11 @@ try {
   const followPath = (path) => click(`document.querySelector('main a[href="${path}"]')`);
   await click("document.querySelector('.brand')");
   await click("document.querySelector('nav a[href=\"/workspace/-/-/devices\"]')");
-  await waitFor(bodyHas("Select a project to connect a Device or a project executor."), "workspace runtime picker");
-  await followPath(runtimePath);
-  await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
+  await waitFor(bodyHas("Connect a project executor to implement issues."), "workspace runtime picker");
+  const setupGroup = 'main [aria-label="Setup for Browser verification"]';
+  for (const route of ["executor", "register"]) {
+    await waitFor(`document.querySelector(${JSON.stringify(setupGroup + ` a[href="${runtimePath}/${route}"]`)}) !== null`, `direct ${route} setup link`);
+  }
   await followPath(runtimePath + "/executor");
   await waitFor(bodyHas("implementationExecutorsFile"), "project executor setup");
   assert.equal(await evaluate("location.pathname"), runtimePath + "/executor");
@@ -392,6 +394,8 @@ try {
   assert.ok(executorModule.includes('checkout = "/var/lib/pika/test \\${checkout}";'));
   assert.ok(executorModule.includes('user = "pika-builder";'));
   await followPath(runtimePath);
+  await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
+  await followPath("/workspace/-/-/devices");
   await followPath(runtimePath + "/register");
   await waitFor(bodyHas("Central admin token"), "Device enrollment form");
   assert.equal(await evaluate("location.pathname"), runtimePath + "/register");
@@ -411,11 +415,15 @@ try {
     assert.deepEqual(inventory.devices[0].workers, []);
     await waitFor(bodyHas("services.pika-pi.device.enrollmentOnly = true"), "enrollment-only instructions");
     const enrollment = await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]').value");
-    await post(`/v1/devices/${project}-device/enroll`, { credential: randomBytes(32).toString("hex") }, enrollment, [204]);
+    const device = `/v1/devices/${project}-device`;
+    const credential = randomBytes(32).toString("hex");
+    await post(device + "/enroll", { credential }, enrollment, [204]);
     await waitFor("document.querySelector('[aria-label=\"Device capacity\"] [data-phase=disconnected]')?.textContent === 'Enrolled · awaiting first worker'", "enrolled Device without workers");
     const enrolled = (await central(`/v1/projects/${project}/devices`, undefined, token)).devices[0];
     assert.equal(enrolled.availableSlots, 0);
     assert.deepEqual(enrolled.workers, []);
+    await post(device + "/claim", { worker: "browser-worker", profiles: ["orchestrator"], capacity: 1 }, credential, [204]);
+    await waitFor(bodyHas("1 worker online"), "first worker poll in registration view");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
   }

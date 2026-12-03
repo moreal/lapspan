@@ -20,13 +20,21 @@ export function RuntimeProjects(props: {
   onFollow: Follow;
 }) {
   return <>
-    <header class="page-heading"><h1 tabindex={-1}>Devices and workers</h1><p>Select a project to connect a Device or a project executor.</p></header>
+    <header class="page-heading">
+      <h1 tabindex={-1}>Devices and workers</h1>
+      <p>Connect a project executor to implement issues. Register a Device to run review workers.</p>
+    </header>
     <section class="card issue-detail" aria-labelledby="runtime-projects">
       <h2 id="runtime-projects">Projects</h2>
       <Show when={props.error}><p role="alert" class="error">{props.error}</p></Show>
       <ul class="runtime-projects">
         <For each={props.projects} fallback={<li>{props.projects ? "No projects yet." : props.error ? "Projects unavailable." : "Loading projects…"}</li>}>
-          {(project) => <li><a href={devicesLink(project.id)} onClick={(event) => props.onFollow(event, devicesLink(project.id))}>{project.name}</a></li>}
+          {(project) => <li>
+            <a href={devicesLink(project.id)} onClick={(event) => props.onFollow(event, devicesLink(project.id))}>{project.name}</a>
+            <div class="runtime-actions" role="group" aria-label={`Setup for ${project.name}`}>
+              <RuntimeSetupLinks project={project.id} onFollow={props.onFollow} />
+            </div>
+          </li>}
         </For>
       </ul>
       <div class="runtime-actions">
@@ -36,6 +44,15 @@ export function RuntimeProjects(props: {
         </Show>
       </div>
     </section>
+  </>;
+}
+
+function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
+  const register = () => deviceSetupLink(props.project);
+  const executor = () => executorSetupLink(props.project);
+  return <>
+    <a class="review-action" href={executor()} onClick={(event) => props.onFollow(event, executor())}>Connect project executor</a>
+    <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register Device</a>
   </>;
 }
 
@@ -81,8 +98,6 @@ export function DeviceInventory(props: {
 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   const inventory = () => devicesLink(props.project);
-  const register = () => deviceSetupLink(props.project);
-  const setupExecutor = () => executorSetupLink(props.project);
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
@@ -90,8 +105,7 @@ export function DeviceInventory(props: {
       <p>{props.project}</p>
       <Show when={props.setup} fallback={
         <div class="runtime-actions">
-          <a class="review-action" href={register()} onClick={(event) => props.onFollow(event, register())}>Register Device</a>
-          <a href={setupExecutor()} onClick={(event) => props.onFollow(event, setupExecutor())}>Connect project executor</a>
+          <RuntimeSetupLinks project={props.project} onFollow={props.onFollow} />
         </div>
       }>
         <a href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>Back to Devices and workers</a>
@@ -108,6 +122,7 @@ export function DeviceInventory(props: {
     </Show>
     <section class="card issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
+      <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
       <Show when={props.setup === "executor"}>
         <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} />
