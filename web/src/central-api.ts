@@ -672,7 +672,7 @@ export function centralClient(token?: string) {
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
-    searchWorkspace: async (term: string, signal: AbortSignal, kind?: "issue") => {
+    searchWorkspace: async (term: string, signal: AbortSignal, kind?: WorkspaceSearchHit["kind"]) => {
       const params = new URLSearchParams({ q: term });
       if (kind) params.set("kind", kind);
       const response = decode(await request(`/v1/workspace/search?${params}`, "GET", undefined, signal), record);

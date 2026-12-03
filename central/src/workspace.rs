@@ -126,6 +126,7 @@ struct WorkspaceSearchQuery {
 #[serde(rename_all = "snake_case")]
 enum SearchKind {
     Issue,
+    Project,
 }
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
@@ -207,10 +208,13 @@ async fn search_workspace<Q>(
                            ELSE 6 END,
                       i.updated_at,i.project_id,i.id
                FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
-               WHERE lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
-                 OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0
+               WHERE NOT $3 AND (lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
+                 OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)
              ) SELECT hit FROM hits ORDER BY rank,recent DESC,project,id LIMIT 26",
-        ).bind(term).bind(query.kind.is_some()).fetch_all(central.reviews.pool()).await?,
+        ).bind(term)
+        .bind(matches!(query.kind, Some(SearchKind::Issue)))
+        .bind(matches!(query.kind, Some(SearchKind::Project)))
+        .fetch_all(central.reviews.pool()).await?,
     };
     let has_more = results.len() > 25;
     results.truncate(25);

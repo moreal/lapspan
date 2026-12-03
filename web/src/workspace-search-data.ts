@@ -6,7 +6,8 @@ type SearchState = { kind: "idle" | "loading" }
   | { kind: "error"; message: string }
   | ({ kind: "ready" } & Awaited<ReturnType<CentralClient["searchWorkspace"]>>);
 
-export function createWorkspaceSearch(load: CentralClient["searchWorkspace"], query: () => string, kind?: "issue") {
+export function createWorkspaceSearch(load: CentralClient["searchWorkspace"], query: () => string,
+  kind?: Parameters<CentralClient["searchWorkspace"]>[2]) {
   const [attempt, setAttempt] = createSignal(0);
   const [state, setState] = createSignal<SearchState>({ kind: "idle" });
 

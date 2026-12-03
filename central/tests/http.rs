@@ -4239,6 +4239,23 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
             .iter()
             .all(|hit| hit["kind"] == "issue")
     );
+    let only_projects = call(
+        &app,
+        "GET",
+        &format!("{search}?q=parser&kind=project"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let mut project_ids: Vec<_> = only_projects["results"]
+        .as_array().unwrap().iter().map(|hit| {
+            assert_eq!(hit["kind"], "project");
+            hit["id"].as_str().unwrap()
+        }).collect();
+    project_ids.sort_unstable();
+    assert_eq!(project_ids, ["search-north", "search-south"]);
+    assert_eq!(only_projects["hasMore"], false);
     let literal = call(
         &app,
         "GET",

@@ -15,8 +15,9 @@ import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { MyIssues } from "./my-issues";
+import { IssueProjectPicker } from "./issue-project-picker";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -149,13 +150,22 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const firstProjects = () => setProjectPage("");
   const nextProjects = () => setProjectPage(projects()?.data?.at(-1)?.id ?? "");
 
-  function navigate(path: string) {
-    window.history.pushState(null, "", path);
+  function navigate(path: string, replace = false) {
+    const destination = workspaceRoute(new URL(path, window.location.origin).pathname);
+    if (replace || destination.newIssue && route().newIssue) {
+      window.history.replaceState(destination.newIssue ? window.history.state : null, "", path);
+    } else {
+      window.history.pushState(destination.newIssue ? { issueCreationStartedHere: true } : null, "", path);
+    }
     const next = readWorkspaceRoute();
     setRoute(next);
     if (!next.review && !next.implementation) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
   }
-  const onLocationChange = () => setRoute(readWorkspaceRoute());
+  const onLocationChange = () => {
+    const wasCreating = route().newIssue;
+    setRoute(readWorkspaceRoute());
+    if (wasCreating && !route().newIssue) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
+  };
   window.addEventListener("popstate", onLocationChange);
   window.addEventListener("hashchange", onLocationChange);
   onCleanup(() => {
@@ -169,6 +179,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     navigate(path);
   }
 
+  function cancelIssueCreation() {
+    if (window.history.state?.issueCreationStartedHere === true) window.history.back();
+    else navigate(route().project ? projectLink(route().project) : workspaceRoot, true);
+  }
+
   return <div class="console-shell">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <aside class="console-sidebar">
@@ -178,6 +193,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <WorkspaceSearch client={props.client} navigate={navigate} />
       <nav class="workspace-nav" aria-label="Workspace">
         <div class="nav-group">
+          <a class="workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
+            onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</a>
           <a href={attentionLink} aria-current={route().work ? "page" : undefined}
             onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
           <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
@@ -197,7 +214,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </div>
         <div class="nav-group"><span class="nav-label">Projects</span>
           <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
-            aria-current={route().project === project.id && !route().devices && !route().issue ? "page" : undefined}
+            aria-current={route().project === project.id && !route().devices && !route().issue && !route().newIssue ? "page" : undefined}
             onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
           <Show when={projects()?.data?.length === 100}>
             <button type="button" onClick={nextProjects}>Next projects</button>
@@ -213,6 +230,16 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
+        <Match when={route().newIssue}>
+          <header class="page-heading issue-create-heading">
+            <h1 tabindex={-1}>New issue</h1>
+            <button class="review-action" type="button" onClick={cancelIssueCreation}>Cancel</button>
+          </header>
+          <Show when={route().project} keyed fallback={
+            <IssueProjectPicker client={props.client} projects={projects()?.data} onFollow={follow} onPick={navigate} />
+          }>{(project) => <CreateIssue client={props.client} project={project}
+            onCreated={(id) => navigate(issueLink(project, id), true)} />}</Show>
+        </Match>
         <Match when={route().notifications}>
           <Show when={route().notifications} keyed>{(mode) =>
             <WorkspaceNotifications mode={mode} client={props.client} actor={profile()?.data}
@@ -259,8 +286,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().project && !route().issue}>
           <Show when={route().board ? boardLink(route().project) : projectLink(route().project)} keyed>{(_path) =>
-            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)}
-              onNavigate={navigate} onFollow={follow} />
+            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)} onFollow={follow} />
           }</Show>
         </Match>
         <Match when={route().issue}>
@@ -274,13 +300,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   </div>;
 }
 
-function ProjectView(props: { client: CentralClient; project: string; board: boolean; onNavigate: (path: string) => void; onFollow: (event: MouseEvent, path: string) => void }) {
+function ProjectView(props: { client: CentralClient; project: string; board: boolean; onFollow: (event: MouseEvent, path: string) => void }) {
   const initial = new URLSearchParams(window.location.search);
   const [view, setView] = createSignal({ filters: issueFilters(initial), after: initial.get("after") || undefined });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
   const [issues, { refetch }] = createResource(() => props.board ? false : view(), (query) => capture(() => props.client.issues(props.project, query)));
-  const generatedId = crypto.randomUUID();
-  const save = action();
   const routePath = () => props.board ? boardLink(props.project) : projectLink(props.project);
   const tabs = () => issueQuery(view().filters);
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
@@ -295,22 +319,17 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
     <header class="page-heading"><h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1></header>
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
-      <h2 id="issue-list">Issues</h2>
+      <div class="issue-create-heading">
+        <h2 id="issue-list">Issues</h2>
+        <a class="review-action" href={newIssueLink(props.project)}
+          onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</a>
+      </div>
       <nav class="issue-view-tabs" aria-label="Issue view">
         <a aria-current={!props.board ? "page" : undefined} href={projectLink(props.project) + tabs()}
           onClick={(event) => props.onFollow(event, projectLink(props.project) + tabs())}>List</a>
         <a aria-current={props.board ? "page" : undefined} href={boardLink(props.project) + tabs()}
           onClick={(event) => props.onFollow(event, boardLink(props.project) + tabs())}>Board</a>
       </nav>
-      <details>
-        <summary>New issue</summary>
-        <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
-          void save.run(async () => {
-            const issue = await props.client.saveIssue(props.project, field(form, "id") || generatedId, issueFields(form));
-            props.onNavigate(issueLink(props.project, issue.id));
-          });
-        }} />
-      </details>
       <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
@@ -364,6 +383,31 @@ function issueFields(form: FormData): Omit<Issue, "id" | "version"> {
   const triage = issueFilters(form);
   return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria"),
     status: triage.status ?? "backlog", priority: triage.priority ?? "none" };
+}
+
+function CreateIssue(props: { client: CentralClient; project: string; onCreated: (id: string) => void }) {
+  const [project, { refetch }] = createResource(() => capture(() => props.client.project(props.project)));
+  const id = crypto.randomUUID();
+  const save = action();
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+
+  return <section class="card issue-detail issue-create-panel" aria-label="Issue details">
+    <Show when={project.loading}><p class="muted" role="status">Loading project…</p></Show>
+    <Show when={project()?.error}>{(message) => <div class="issue-list-actions">
+      <p class="error" role="alert">{message()}</p><button type="button" onClick={() => void refetch()}>Retry</button>
+    </div>}</Show>
+    <Show when={project()?.data}>{(selected) => <>
+      <p class="issue-create-project">Project <strong>{selected().name}</strong></p>
+      <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
+        if (save.busy()) return;
+        void save.run(async () => {
+          const issue = await props.client.saveIssue(props.project, field(form, "id") || id, issueFields(form));
+          if (!disposed) props.onCreated(issue.id);
+        });
+      }} />
+    </>}</Show>
+  </section>;
 }
 
 function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"] }) {

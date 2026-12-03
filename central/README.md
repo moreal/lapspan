@@ -66,6 +66,10 @@ Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
 across the workspace. Use an issue ID or `project/issue` to find a specific
 record. Arrow keys move between results and Enter opens the selected record.
 
+Use **New issue** from the workspace sidebar. When you're working in a
+project, its creation form opens directly. From workspace views such as
+**My issues**, choose a project by name or ID first.
+
 **Work inbox** shows issue-linked implementation and review tasks across
 projects. **Needs an answer** lists tasks with an unanswered operator question.
 Use **All tasks** to filter by project or status and reopen a saved task.

@@ -758,8 +758,11 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-activity-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 .issue-collection { display: grid; gap: .9rem; }
-.central-workspace .issue-collection > details > summary { margin-block: 0; }
-.issue-collection > details[open] > form { margin-block-start: 1rem; }
+.issue-create-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.issue-create-panel { max-inline-size: 46rem; }
+.issue-create-project { overflow-wrap: anywhere; }
+.issue-create-project strong { margin-inline-start: .35rem; }
+.workspace-nav .workspace-create-issue { background: var(--accent-soft); color: var(--accent); }
 .issue-filters, .issue-triage-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
