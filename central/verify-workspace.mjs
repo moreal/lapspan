@@ -445,6 +445,12 @@ try {
   await waitFor(`${activity}?.children.length === 1 && ${activity}?.firstElementChild.dataset.activityKind === 'comment'`, "comments-only Activity");
   await click(activityFilter("All activity"));
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "all Activity restored");
+  const reviewSetup = "document.querySelector('section[aria-labelledby=central-review-title] details > summary')";
+  await click(reviewSetup);
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320 && document.querySelector('[name=patch]').getBoundingClientRect().right <= 320", "320px issue Activity and patch upload");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await click(reviewSetup);
   await click("document.querySelector('section[aria-labelledby=description] summary')");
   await fill("form[aria-label='Edit issue'] [name=criteria]", "Keep the draft after a retry.");
   await fill("form[aria-label='Edit issue'] [name=status]", "in_progress");
