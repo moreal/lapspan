@@ -119,6 +119,13 @@ try {
     input.dispatchEvent(new Event("change", {bubbles:true}));
   })()`);
   const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
+  const issueSection = (label) => `[...document.querySelectorAll('nav[aria-label="Issue sections"] a')].find(
+    (link) => link.textContent === ${JSON.stringify(label)})`;
+  async function openIssueSection(label) {
+    await waitFor(`Boolean(${issueSection(label)})`, `${label} navigation`);
+    await click(issueSection(label));
+    await waitFor(`(${issueSection(label)})?.getAttribute('aria-current') === 'page'`, `active ${label} section`);
+  }
   async function signIn() {
     await waitFor("document.querySelector('input[type=password]') !== null", "operator form");
     await fill("input[type=password]", token);
@@ -229,7 +236,7 @@ try {
     assert.notEqual(resumed.key.job, first.key.job);
     const nextInput = await ask(resumed, "Is there any host exception?");
     assert.ok(JSON.stringify(nextInput).includes(answer));
-    await send("Page.navigate", { url: origin + "/workspace/" + questionProject + "/" + issue });
+    await send("Page.navigate", { url: origin + "/workspace/" + questionProject + "/" + issue + "/review" });
     await signIn();
     await selectReview(title);
     await waitFor(bodyHas("Is there any host exception?"), "next persisted question");
@@ -311,6 +318,7 @@ try {
     await send("Network.enable");
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
     await signIn();
+    await openIssueSection("Implementation");
     const selectTask = `[...document.querySelectorAll('[aria-labelledby="implementation-tasks-title"] li a')]
       .find((link) => link.firstElementChild?.textContent === ${JSON.stringify(artifactOutcome)})`;
     await waitFor(`Boolean(${selectTask})`, "implementation task");
@@ -456,6 +464,15 @@ try {
   await waitFor("!document.querySelector('.workspace-search-dialog').open && document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes populated search and restores focus");
   const activity = "document.querySelector('.issue-activity-list')";
   const activityFilter = (label) => `[...document.querySelectorAll('.issue-activity-heading button')].find((button) => button.textContent === ${JSON.stringify(label)})`;
+  assert.equal(await evaluate(`Boolean(${activity})`), false);
+  await openIssueSection("Implementation");
+  await waitFor("document.querySelector('#implementation-tasks-title') !== null", "implementation screen");
+  assert.equal(await evaluate("location.pathname.endsWith('/implementation')"), true);
+  assert.equal(await evaluate("document.querySelector('#description')"), null);
+  await evaluate("history.back()");
+  await waitFor("document.querySelector('#description') !== null", "browser Back to issue overview");
+  await evaluate("location.hash = 'discussion'");
+  await waitFor("location.pathname.endsWith('/activity') && location.hash === ''", "old activity link redirects to section");
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "issue creation in Activity");
   await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
@@ -466,11 +483,12 @@ try {
   await click(activityFilter("All activity"));
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "all Activity restored");
   const reviewSetup = "document.querySelector('section[aria-labelledby=central-review-title] details > summary')";
+  await openIssueSection("Reviews");
   await click(reviewSetup);
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
-  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320 && document.querySelector('[name=patch]').getBoundingClientRect().right <= 320", "320px issue Activity and patch upload");
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320 && document.querySelector('[name=patch]').getBoundingClientRect().right <= 320", "320px issue navigation and patch upload");
   await send("Emulation.clearDeviceMetricsOverride");
-  await click(reviewSetup);
+  await openIssueSection("Overview");
   await click("document.querySelector('section[aria-labelledby=description] summary')");
   await fill("form[aria-label='Edit issue'] [name=criteria]", "Keep the draft after a retry.");
   await fill("form[aria-label='Edit issue'] [name=status]", "in_progress");
@@ -478,6 +496,7 @@ try {
   await submit("form[aria-label='Edit issue']");
   await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
   await waitFor("document.querySelector('.issue-properties').innerText.includes('Urgent')", "saved triage properties");
+  await openIssueSection("Activity");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=edited]')?.innerText.includes('Status changed from Backlog to In progress')`, "issue edit in Activity without reload");
   assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=edited] .issue-activity-author').textContent`), "Operator token");
 
@@ -546,6 +565,7 @@ try {
   await click("document.querySelector('.issue-view-tabs a:not([aria-current])')");
   await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "returned to the issue list");
   await click("document.querySelector('.issue-row-link[href$=\"/file-stays-open\"]')");
+  await openIssueSection("Reviews");
 
   await writeFile(patch, "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1,2 @@\n old\n+new\n");
   const criteria = ["The new setting is present.", "The new setting retains the former spelling.", "A save test passes."];
@@ -595,8 +615,12 @@ try {
   await waitFor(bodyHas("Cancel review"), "submitted review");
   const { tasks } = await central(`/v1/tasks?${query}`, undefined, token);
   assert.deepEqual(tasks.map(({ id }) => id), [accepted[0].id]);
+  assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open/review/${accepted[0].id}`);
   const reviewActivity = `${activity}?.querySelector('[data-activity-kind=review] a')`;
+  await openIssueSection("Activity");
   await waitFor(`${reviewActivity}?.getAttribute('href')?.endsWith(${JSON.stringify("/review/" + accepted[0].id)})`, "review Activity links to its detail");
+  await click(reviewActivity);
+  await waitFor(bodyHas("Cancel review"), "activity link reopens selected review");
   if (admin) {
     await recordUsage("review", accepted[0].id, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
     await waitFor("document.querySelector('[aria-label=\"Review model usage\"]') !== null", "review usage section");
@@ -653,6 +677,7 @@ try {
   } else {
     await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
     await waitFor(bodyHas("Cancelled"), "cancelled review");
+    await openIssueSection("Activity");
     await waitFor(`${activity}?.querySelector('[data-activity-kind=review]')?.innerText.includes('Review · Cancelled')`, "review cancellation updates Activity without reload");
   }
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);

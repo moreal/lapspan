@@ -13,10 +13,13 @@ export const allNotificationsLink = `${notificationsLink}/all`;
 export const workLink = `${workspaceRoot}/-/-/work`;
 export const attentionLink = `${workLink}/attention`;
 export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURIComponent(id)}`;
+export type IssueSection = "overview" | "activity" | "implementation" | "review";
+export const issueSectionLink = (project: string, issue: string, section: IssueSection) =>
+  section === "overview" ? issueLink(project, issue) : `${issueLink(project, issue)}/${section}`;
 export const implementationLink = (project: string, issue: string, id: string) =>
-  `${issueLink(project, issue)}/implementation/${encodeURIComponent(id)}`;
+  `${issueSectionLink(project, issue, "implementation")}/${encodeURIComponent(id)}`;
 export const reviewLink = (project: string, issue: string, id: string) =>
-  `${issueLink(project, issue)}/review/${encodeURIComponent(id)}`;
+  `${issueSectionLink(project, issue, "review")}/${encodeURIComponent(id)}`;
 
 interface WorkspaceRoute {
   project: string;
@@ -29,6 +32,7 @@ interface WorkspaceRoute {
   work?: "all" | "attention";
   taskGroups?: true;
   taskGroup?: string;
+  issueSection?: IssueSection;
   implementation?: string;
   review?: string;
 }
@@ -60,11 +64,13 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     if (project === "-" && issue === "-" && section === "task-groups" && (parts.length === 5 || parts.length === 6 && id)) {
       return { project: "", issue: "", devices: false, taskGroups: true, taskGroup: id };
     }
-    if (project && issue && section === "implementation" && parts.length === 6 && id) {
-      return { project, issue, devices: false, implementation: id };
-    }
-    if (project && issue && section === "review" && parts.length === 6 && id) {
-      return { project, issue, devices: false, review: id };
+    if (project && issue) {
+      if (parts.length === 5 && (section === "activity" || section === "implementation" || section === "review")) {
+        return { project, issue, devices: false, issueSection: section };
+      }
+      if (parts.length === 6 && id && (section === "implementation" || section === "review")) {
+        return { project, issue, devices: false, issueSection: section, [section]: id };
+      }
     }
     return { project, issue, devices: false };
   } catch {

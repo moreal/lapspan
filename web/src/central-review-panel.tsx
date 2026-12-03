@@ -1,5 +1,5 @@
 import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
-import { isImplementationReviewId, type CentralClient, type ReviewTaskInput } from "./central-api";
+import type { CentralClient, ReviewTaskInput } from "./central-api";
 import { errorMessage } from "./api";
 import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./issue-reviews";
 import { ModelBudget } from "./central-budget";
@@ -13,11 +13,6 @@ import { devicesLink, deviceSetupLink, reviewLink } from "./central-routes";
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
 
-function reviewFromFragment() {
-  const id = window.location.hash.slice(1);
-  return isImplementationReviewId(id) ? id : undefined;
-}
-
 export function IssueReviewPanel(props: {
   client: CentralClient;
   project: string;
@@ -26,8 +21,7 @@ export function IssueReviewPanel(props: {
   onNavigate: (path: string) => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  const [linkedReview, setLinkedReview] = createSignal(reviewFromFragment());
-  const selected = () => props.reviewId ?? linkedReview();
+  const selected = () => props.reviewId;
   const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
   const [sourceOnly, setSourceOnly] = createSignal(false);
@@ -54,21 +48,12 @@ export function IssueReviewPanel(props: {
     failureMessage: "Could not load the review.",
   });
 
-  function followFragment() {
-    setLinkedReview(reviewFromFragment());
-  }
-  window.addEventListener("hashchange", followFragment);
-  onCleanup(() => window.removeEventListener("hashchange", followFragment));
   createEffect(() => {
-    if (selected()) {
-      const section = linkedReview() ?? "central-selected-review";
-      queueMicrotask(() => document.getElementById(section)?.focus());
-    }
+    if (selected()) queueMicrotask(() => document.getElementById("central-selected-review")?.focus());
   });
 
   function chooseReview(id: string) {
     if (props.reviewId === id) return;
-    setLinkedReview(undefined);
     props.onNavigate(reviewLink(props.project, props.issue, id));
   }
 
@@ -126,7 +111,7 @@ export function IssueReviewPanel(props: {
         {history.loadingOlder() ? "Loading…" : "Load older reviews"}
       </button>
     </Show>
-    <section id={linkedReview() ?? "central-selected-review"} tabIndex={selected() ? -1 : undefined} aria-label={selected() ? "Selected review" : undefined}>
+    <section id="central-selected-review" tabIndex={selected() ? -1 : undefined} aria-label={selected() ? "Selected review" : undefined}>
       <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
       <Show when={review.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={review.data()}>{(current) => <>

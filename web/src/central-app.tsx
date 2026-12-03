@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
-import { centralClient, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
+import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -12,7 +12,7 @@ import { IssueBoard } from "./issue-board";
 import { IssueActivity } from "./issue-activity";
 import { MyIssues } from "./my-issues";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, issueLink, myIssuesLink, notificationsLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, issueLink, issueSectionLink, myIssuesLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -106,8 +106,19 @@ function WorkspaceApp() {
   </TraceViewerProvider>}</Show>;
 }
 
+function readWorkspaceRoute() {
+  const route = workspaceRoute(window.location.pathname);
+  if (!route.project || !route.issue || route.issueSection) return route;
+  const fragment = window.location.hash.slice(1);
+  const legacyPath = isImplementationReviewId(fragment) ? reviewLink(route.project, route.issue, fragment)
+    : fragment === "discussion" ? issueSectionLink(route.project, route.issue, "activity") : undefined;
+  if (!legacyPath) return route;
+  window.history.replaceState(window.history.state, "", legacyPath);
+  return workspaceRoute(legacyPath);
+}
+
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
-  const [route, setRoute] = createSignal(workspaceRoute(window.location.pathname));
+  const [route, setRoute] = createSignal(readWorkspaceRoute());
   const [projectPage, setProjectPage] = createSignal("");
   const [profile] = createResource(() => capture(props.client.profile));
   const personalAccount = () => profile()?.data?.kind === "account";
@@ -131,12 +142,17 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
 
   function navigate(path: string) {
     window.history.pushState(null, "", path);
-    setRoute(workspaceRoute(window.location.pathname));
-    queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
+    const next = readWorkspaceRoute();
+    setRoute(next);
+    if (!next.review && !next.implementation) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
   }
-  const onBack = () => setRoute(workspaceRoute(window.location.pathname));
-  window.addEventListener("popstate", onBack);
-  onCleanup(() => window.removeEventListener("popstate", onBack));
+  const onLocationChange = () => setRoute(readWorkspaceRoute());
+  window.addEventListener("popstate", onLocationChange);
+  window.addEventListener("hashchange", onLocationChange);
+  onCleanup(() => {
+    window.removeEventListener("popstate", onLocationChange);
+    window.removeEventListener("hashchange", onLocationChange);
+  });
 
   function follow(event: MouseEvent, path: string) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -239,7 +255,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
-            <IssueView client={props.client} project={route().project} id={route().issue} taskId={route().implementation}
+            <IssueView client={props.client} project={route().project} id={route().issue} section={route().issueSection ?? "overview"} taskId={route().implementation}
               reviewId={route().review} onFollow={follow} onNavigate={navigate} />
           }</Show>
         </Match>
@@ -371,7 +387,14 @@ function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onS
   </form>;
 }
 
-function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+const issueSections = [
+  { id: "overview", label: "Overview" },
+  { id: "activity", label: "Activity" },
+  { id: "implementation", label: "Implementation" },
+  { id: "review", label: "Reviews" },
+] satisfies { id: IssueSection; label: string }[];
+
+function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const save = action();
   const assignmentSave = action();
@@ -424,7 +447,14 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </Show>
       <Show when={followSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-      <section class="card issue-detail" aria-labelledby="description">
+      <nav class="issue-view-tabs" aria-label="Issue sections">
+        <For each={issueSections}>{(section) => {
+          const path = () => issueSectionLink(props.project, props.id, section.id);
+          return <a href={path()} aria-current={props.section === section.id ? "page" : undefined}
+            onClick={(event) => props.onFollow(event, path())}>{section.label}</a>;
+        }}</For>
+      </nav>
+      <Show when={props.section === "overview"}><section class="card issue-detail" aria-labelledby="description">
         <h2 id="description">Description</h2>
         <p class="central-copy">{current().description}</p>
         <Show when={current().criteria}><h3>Completion criteria</h3><p class="central-copy">{current().criteria}</p></Show>
@@ -436,12 +466,19 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
             });
           }} />
         </details>
-      </section>
-      <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version}
-        assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
-      <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
-      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId}
-        onNavigate={props.onNavigate} onFollow={props.onFollow} />
+      </section></Show>
+      <Show when={props.section === "activity"}>
+        <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version}
+          assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
+      </Show>
+      <Show when={props.section === "implementation"}>
+        <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId}
+          onFollow={props.onFollow} onNavigate={props.onNavigate} />
+      </Show>
+      <Show when={props.section === "review"}>
+        <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId}
+          onNavigate={props.onNavigate} onFollow={props.onFollow} />
+      </Show>
     </>}</Show>
   </>;
 }
