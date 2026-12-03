@@ -13,6 +13,8 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{ApiError, Central, Reply, check_identifier};
 
+mod issue_activity;
+
 #[derive(Deserialize)]
 struct Project {
     name: String,
@@ -142,6 +144,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/issues/{issue}/comments",
             get(list_comments::<Q>).post(post_comment::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/activity",
+            get(issue_activity::list::<Q>),
         )
 }
 

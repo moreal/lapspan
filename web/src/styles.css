@@ -718,15 +718,14 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   margin-block: 1rem;
 }
 
-.central-discussion {
-  padding: 0;
-  list-style: none;
-}
-
-.central-discussion li {
-  border-block-end: 1px solid var(--line);
-  padding-block: .7rem;
-}
+.issue-activity-heading, .issue-activity-entry { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem .75rem; }
+.issue-activity > form { gap: .55rem; }
+.issue-activity > form > button { justify-self: start; }
+.issue-activity-list { list-style: none; margin: 0; padding: 0 .35rem 0 0; max-block-size: 22rem; overflow: auto; }
+.issue-activity-list > li { display: grid; gap: .35rem; border-block-start: 1px solid var(--line); padding-block: .7rem; overflow-wrap: anywhere; }
+.issue-activity-entry { font-size: .875rem; font-weight: 600; }
+.issue-activity-entry time { color: var(--muted); font-size: .75rem; font-weight: 400; }
+.issue-activity-task { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 .issue-collection { display: grid; gap: .9rem; }
 .central-workspace .issue-collection > details > summary { margin-block: 0; }
@@ -749,7 +748,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-row-mobile-triage { display: none; }
 .issue-collection [data-priority="none"] { white-space: nowrap; }
 .issue-view-tabs { display: flex; flex-wrap: wrap; gap: .4rem; }
-.issue-view-tabs a {
+.issue-view-tabs a, .issue-view-tabs button {
   display: inline-flex;
   min-block-size: var(--control-size);
   align-items: center;
@@ -759,8 +758,9 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   font-size: .875rem;
   text-decoration: none;
 }
-.issue-view-tabs a:hover { background: var(--surface-hover); color: var(--text); }
-.issue-view-tabs a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.issue-view-tabs button { border: 0; background: transparent; cursor: pointer; }
+.issue-view-tabs :is(a, button):hover { background: var(--surface-hover); color: var(--text); }
+.issue-view-tabs :is([aria-current="page"], [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
 .issue-board {
   display: grid;
   grid-auto-flow: column;
@@ -822,11 +822,6 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-status[data-status="done"]::before { background: currentColor; }
 .issue-status[data-status="canceled"], .issue-priority[data-priority="none"] { color: var(--muted); }
 .issue-priority[data-priority="urgent"] { color: var(--on-danger); background: var(--danger-bg); border-radius: .3rem; padding: .15rem .35rem; }
-
-.central-discussion time {
-  font-size: .8rem;
-  color: var(--muted);
-}
 
 .central-copy {
   overflow-wrap: anywhere;

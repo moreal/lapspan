@@ -3843,6 +3843,146 @@ async fn central_issues_preserve_criteria_discussion_and_project_scope() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap();
+    let app = service.router();
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let project = "/v1/projects/activity";
+    let issue = format!("{project}/issues/main-issue");
+    let sibling = format!("{project}/issues/sibling");
+    let activity = format!("{issue}/activity");
+    call(
+        &app,
+        "PUT",
+        project,
+        ADMIN,
+        json!({"name":"Activity"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let draft = json!({"title":"Follow the work","description":"Initial context","criteria":""});
+    for path in [&issue, &sibling] {
+        call(&app, "PUT", path, ADMIN, draft.clone(), StatusCode::CREATED).await;
+    }
+    let edit = json!({"version":1,"title":"Follow the work","description":"New context","criteria":"",
+                      "status":"in_progress","priority":"high"});
+    call(&app, "PATCH", &issue, ADMIN, edit.clone(), StatusCode::OK).await;
+    call(
+        &app,
+        "PATCH",
+        &issue,
+        ADMIN,
+        edit.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let mut unchanged = edit;
+    unchanged["version"] = json!(2);
+    call(&app, "PATCH", &issue, ADMIN, unchanged, StatusCode::OK).await;
+    call(
+        &app,
+        "POST",
+        &format!("{issue}/comments"),
+        ADMIN,
+        json!({"id":"note","body":"Keep the initial scope."}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &format!("{sibling}/comments"),
+        ADMIN,
+        json!({"id":"elsewhere","body":"Sibling discussion"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(&app, "POST", "/v1/tasks", ADMIN, json!({
+        "requestId":"activity-review","project":"activity","issueId":"main-issue","outcome":"Check the scope",
+        "review":{"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"}
+    }), StatusCode::ACCEPTED).await;
+    sqlx::query(
+        "INSERT INTO pika_implementation_tasks(id, project, issue_id, executor_id, request, local_request, trace_id)
+         VALUES ('impl-activity','activity','main-issue','fixture','{\"outcome\":\"Build the activity view\"}','{}',repeat('a',32))",
+    ).execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_implementation_task_events(task_id,event)
+         VALUES ('impl-activity','{\"phase\":\"delegated\",\"state\":\"running\",\"error\":\"internal details\"}')",
+    ).execute(&db).await.unwrap();
+    let page = call(&app, "GET", &activity, ADMIN, Value::Null, StatusCode::OK).await;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|item| item["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["implementation", "review", "comment", "edited", "created"]
+    );
+    assert_eq!(events[0]["taskId"], "impl-activity");
+    assert!(events[0].get("error").is_none());
+    assert_eq!(events[1]["taskId"], "task-activity-review");
+    assert_eq!(
+        events[3]["changes"],
+        json!({"status":{"from":"backlog","to":"in_progress"},
+        "priority":{"from":"none","to":"high"},"description":true})
+    );
+
+    sqlx::query(
+        "INSERT INTO pika_issue_comments(project_id,issue_id,id,body,created_at)
+         SELECT 'activity','main-issue','more-'||n,'Additional comment '||n, clock_timestamp()
+         FROM generate_series(1, 33) n",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let first = call(
+        &app,
+        "GET",
+        &format!("{activity}?kind=comment"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(first["events"].as_array().unwrap().len(), 30);
+    let next = first["nextCursor"].as_str().unwrap();
+    let rest = call(
+        &app,
+        "GET",
+        &format!("{activity}?kind=comment&before={next}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(rest["events"].as_array().unwrap().len(), 4);
+    assert!(rest["nextCursor"].is_null());
+    assert_eq!(rest["events"][3]["body"], "Keep the initial scope.");
+    call(
+        &app,
+        "GET",
+        &format!("{sibling}/activity?before={next}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        &activity,
+        DEVICE,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn workspace_issue_triage_persists_and_filters_before_pagination() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

@@ -9,6 +9,7 @@ import { ModelBudget } from "./central-budget";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
+import { IssueActivity } from "./issue-activity";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, issueLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
@@ -358,50 +359,11 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           }} />
         </details>
       </section>
-      <Discussion client={props.client} project={props.project} issue={props.id} />
+      <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version} onFollow={props.onFollow} />
       <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
       <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId} onNavigate={props.onNavigate} />
     </>}</Show>
   </>;
-}
-
-function Discussion(props: { client: CentralClient; project: string; issue: string }) {
-  const [after, setAfter] = createSignal(0);
-  const [body, setBody] = createSignal("");
-  let commentId = crypto.randomUUID();
-  const [comments, { refetch }] = createResource(after, (cursor) => capture(() => props.client.comments(props.project, props.issue, cursor)));
-  const save = action();
-  return <section class="card issue-detail central-reviews" aria-labelledby="discussion">
-    <h2 id="discussion">Discussion</h2>
-    <Show when={comments()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-    <ol class="central-discussion">
-      <For each={comments()?.data} fallback={<Show when={!comments.loading && !comments()?.error}><li>No comments.</li></Show>}>{(comment) =>
-        <li><p class="central-copy">{comment.body}</p><time datetime={comment.created_at}>{new Date(comment.created_at).toLocaleString()}</time></li>
-      }</For>
-    </ol>
-    <Show when={comments()?.data?.length === 100}>
-      <button type="button" onClick={() => setAfter(comments()?.data?.at(-1)?.cursor ?? 0)}>Next comments</button>
-    </Show>
-    <Show when={after()}><button type="button" onClick={() => setAfter(0)}>First page</button></Show>
-    <form onSubmit={(event) => {
-      event.preventDefault();
-      void save.run(async () => {
-        await props.client.comment(props.project, props.issue, commentId, body().trim());
-        setBody("");
-        commentId = crypto.randomUUID();
-        void refetch();
-      });
-    }}>
-      <TextField class="field" required disabled={save.busy()} value={body()} onChange={(value) => {
-        setBody(value);
-        commentId = crypto.randomUUID();
-      }}>
-        <TextField.Label>Comment</TextField.Label><TextField.TextArea class="input" rows={2} maxlength={16384} />
-      </TextField>
-      <Show when={save.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-      <button class="review-action" type="submit" disabled={save.busy() || !body().trim()}>Post comment</button>
-    </form>
-  </section>;
 }
 
 const root = document.getElementById("app");

@@ -1,0 +1,110 @@
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    response::IntoResponse,
+};
+use pika_pi_queue::Queue;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::types::Json as DbJson;
+
+use super::require_issue;
+use crate::{ApiError, Central, Reply, check_identifier};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ActivityFilter {
+    Comment,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ActivityQuery {
+    kind: Option<ActivityFilter>,
+    before: Option<String>,
+}
+
+fn decode_cursor(value: &str) -> Result<(&str, i64), ApiError> {
+    let error = || ApiError::Invalid("invalid issue activity cursor");
+    let (kind, sequence) = value.split_once(':').ok_or_else(error)?;
+    if !matches!(
+        kind,
+        "created" | "edited" | "comment" | "review" | "implementation"
+    ) {
+        return Err(error());
+    }
+    let sequence = sequence
+        .parse::<i64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or_else(error)?;
+    Ok((kind, sequence))
+}
+
+pub(super) async fn list<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    Query(query): Query<ActivityQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    let anchor = query.before.as_deref().map(decode_cursor).transpose()?;
+    let pool = central.reviews.pool();
+    require_issue(pool, &project, &issue).await?;
+    let (found, DbJson(mut events)) = sqlx::query_as::<_, (bool, DbJson<Vec<Value>>)>(
+        "WITH activity AS NOT MATERIALIZED (
+            SELECT created_at, 'created' AS kind, 1::bigint AS sequence, '{}'::jsonb AS payload
+            FROM pika_issues WHERE project_id=$1 AND id=$2 AND NOT $3
+            UNION ALL
+            SELECT created_at, 'edited', version, jsonb_build_object('changes', changes)
+            FROM pika_issue_edits WHERE project_id=$1 AND issue_id=$2 AND NOT $3
+            UNION ALL
+            SELECT created_at, 'comment', cursor, jsonb_build_object('body', body)
+            FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2
+            UNION ALL
+            SELECT event.created_at, 'review', event.cursor, jsonb_build_object(
+                'taskId', workflow.id, 'phase', event.phase,
+                'outcome', COALESCE(workflow.request->'task'->>'outcome', workflow.request->>'prompt'))
+            FROM pika_review_workflows workflow
+            JOIN pika_review_task_events event ON event.workflow_id=workflow.id
+            WHERE workflow.request->>'project'=$1 AND workflow.request->>'issueId'=$2 AND NOT $3
+            UNION ALL
+            SELECT event.created_at, 'implementation', event.cursor, jsonb_build_object(
+                'taskId', task.id, 'phase', event.event->>'phase', 'state', event.event->>'state',
+                'action', event.event->>'kind', 'outcome', task.request->>'outcome')
+            FROM pika_implementation_tasks task
+            JOIN pika_implementation_task_events event ON event.task_id=task.id
+            WHERE task.project=$1 AND task.issue_id=$2 AND NOT $3
+        ), anchor AS (
+            SELECT created_at, kind, sequence FROM activity WHERE kind=$4 AND sequence=$5
+        ), page AS (
+            SELECT * FROM activity
+            WHERE $4::text IS NULL OR (created_at,kind,sequence) < (SELECT * FROM anchor)
+            ORDER BY created_at DESC, kind DESC, sequence DESC LIMIT 31
+        )
+        SELECT $4::text IS NULL OR EXISTS (SELECT 1 FROM anchor), COALESCE((
+            SELECT jsonb_agg(payload || jsonb_build_object('id', kind||':'||sequence, 'kind', kind,
+                'at', created_at) ORDER BY created_at DESC, kind DESC, sequence DESC) FROM page
+        ), '[]'::jsonb)",
+    )
+    .bind(project)
+    .bind(issue)
+    .bind(query.kind.is_some())
+    .bind(anchor.map(|(kind, _)| kind))
+    .bind(anchor.map(|(_, sequence)| sequence))
+    .fetch_one(pool)
+    .await?;
+    if !found {
+        return Err(ApiError::NotFound);
+    }
+    let next = if events.len() > 30 {
+        events.pop();
+        events.last().map(|event| event["id"].clone())
+    } else {
+        None
+    };
+    Ok(Json(json!({"events": events, "nextCursor": next})).into_response())
+}

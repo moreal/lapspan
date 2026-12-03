@@ -39,7 +39,22 @@ export interface Issue extends IssueTriage {
   version: number;
 }
 export interface IssuePage extends Issue { reviews: ReviewSummary[] }
-export interface Comment { id: string; body: string; cursor: number; created_at: string }
+type Change<T> = { from: T; to: T };
+type IssueChanges = {
+  status?: Change<Issue["status"]>;
+  priority?: Change<Issue["priority"]>;
+  title?: true;
+  description?: true;
+  criteria?: true;
+};
+export type IssueActivityEvent = { id: string; at: string } & (
+  | { kind: "created" }
+  | { kind: "edited"; changes: IssueChanges }
+  | { kind: "comment"; body: string }
+  | { kind: "review"; phase: string; taskId: string; outcome: string }
+  | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
+);
+export type IssueActivityQuery = { kind?: "comment"; before?: string };
 interface TaskSubmission {
   requestId: string;
   project: string;
@@ -246,9 +261,30 @@ const isIssue = (value: unknown): value is Issue =>
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
 
-const isComment = (value: unknown): value is Comment =>
-  record(value) && typeof value.id === "string" && typeof value.body === "string" &&
-  typeof value.cursor === "number" && Number.isSafeInteger(value.cursor) && typeof value.created_at === "string";
+function isChange<T>(value: unknown, check: (value: unknown) => value is T): value is Change<T> {
+  return record(value) && check(value.from) && check(value.to);
+}
+
+function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
+  if (!record(value) || typeof value.id !== "string" || typeof value.at !== "string" ||
+      !Number.isFinite(Date.parse(value.at))) return false;
+  switch (value.kind) {
+    case "created": return true;
+    case "edited": {
+      const changes = value.changes;
+      return record(changes) && (changes.status === undefined || isChange(changes.status, isIssueStatus)) &&
+        (changes.priority === undefined || isChange(changes.priority, isIssuePriority)) &&
+        [changes.title, changes.description, changes.criteria].every((change) => change === undefined || change === true);
+    }
+    case "comment": return typeof value.body === "string";
+    case "review":
+    case "implementation":
+      return typeof value.taskId === "string" && typeof value.outcome === "string" && typeof value.phase === "string" &&
+        (value.kind === "review" || taskStates.some((state) => state === value.state) &&
+          (value.action === null || typeof value.action === "string"));
+    default: return false;
+  }
+}
 
 const isIssuePage = (value: unknown): value is IssuePage =>
   record(value) && Array.isArray(value.reviews) && value.reviews.every(summary) && isIssue(value);
@@ -551,8 +587,17 @@ export function centralClient(token?: string) {
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     saveIssue: async (project: string, id: string, issue: Omit<Issue, "id" | "version">, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),
-    comments: async (project: string, id: string, cursor?: number) =>
-      list(await request(`${issuePath(project, id)}/comments${after(cursor)}`), isComment),
+    issueActivity: async (project: string, id: string, query: IssueActivityQuery) => {
+      const parameters = new URLSearchParams();
+      if (query.kind) parameters.set("kind", query.kind);
+      if (query.before) parameters.set("before", query.before);
+      const path = `${issuePath(project, id)}/activity`;
+      const result = decode(await request(parameters.size ? `${path}?${parameters}` : path), record);
+      if (result.nextCursor !== null && typeof result.nextCursor !== "string") {
+        throw new Error("Central returned an unexpected activity cursor.");
+      }
+      return { events: list(result.events, isIssueActivityEvent), nextCursor: result.nextCursor };
+    },
     comment: (project: string, id: string, commentId: string, body: string) =>
       request(`${issuePath(project, id)}/comments`, "POST", { id: commentId, body }),
     review: async (id: string, scope: { project: string; issueId: string }): Promise<ReviewDetail> => {

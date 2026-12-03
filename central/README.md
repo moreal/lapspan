@@ -26,6 +26,12 @@ states. Existing issues start
 in Backlog with no priority. Search and filters apply before pagination, and
 the project URL keeps the selected filters when opened again.
 
+Each issue's **Activity** shows comments, issue edits, and recorded review and
+implementation progress in reverse chronological order. Use **Comments** to
+read or post in the discussion. Task entries link to their own detail pages.
+Older task and comment records remain visible. Field changes are recorded
+starting with the Activity migration.
+
 Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
 across the workspace. Use an issue ID or `project/issue` to find a specific
 record. Arrow keys move between results and Enter opens the selected record.

@@ -435,9 +435,16 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor("!document.querySelector('.workspace-search-dialog').open && document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes populated search and restores focus");
+  const activity = "document.querySelector('.issue-activity-list')";
+  const activityFilter = (label) => `[...document.querySelectorAll('.issue-activity-heading button')].find((button) => button.textContent === ${JSON.stringify(label)})`;
+  await waitFor(`${activity}?.innerText.includes('Issue created')`, "issue creation in Activity");
   await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
-  await waitFor(bodyHas("Verify the draft stays editable."), "discussion entry");
+  await waitFor(`${activity}?.querySelector('[data-activity-kind=comment]')?.innerText.includes('Verify the draft stays editable.')`, "comment in Activity");
+  await click(activityFilter("Comments"));
+  await waitFor(`${activity}?.children.length === 1 && ${activity}?.firstElementChild.dataset.activityKind === 'comment'`, "comments-only Activity");
+  await click(activityFilter("All activity"));
+  await waitFor(`${activity}?.innerText.includes('Issue created')`, "all Activity restored");
   await click("document.querySelector('section[aria-labelledby=description] summary')");
   await fill("form[aria-label='Edit issue'] [name=criteria]", "Keep the draft after a retry.");
   await fill("form[aria-label='Edit issue'] [name=status]", "in_progress");
@@ -445,6 +452,7 @@ try {
   await submit("form[aria-label='Edit issue']");
   await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
   await waitFor("document.querySelector('.issue-properties').innerText.includes('Urgent')", "saved triage properties");
+  await waitFor(`${activity}?.querySelector('[data-activity-kind=edited]')?.innerText.includes('Status changed from Backlog to In progress')`, "issue edit in Activity without reload");
 
   await click("document.querySelector('.back-link')");
   const issueTable = "document.querySelector('table[aria-label], .issue-collection table')";
@@ -560,6 +568,8 @@ try {
   await waitFor(bodyHas("Cancel review"), "submitted review");
   const { tasks } = await central(`/v1/tasks?${query}`, undefined, token);
   assert.deepEqual(tasks.map(({ id }) => id), [accepted[0].id]);
+  const reviewActivity = `${activity}?.querySelector('[data-activity-kind=review] a')`;
+  await waitFor(`${reviewActivity}?.getAttribute('href')?.endsWith(${JSON.stringify("/review/" + accepted[0].id)})`, "review Activity links to its detail");
   if (admin) {
     await recordUsage("review", accepted[0].id, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
     await waitFor("document.querySelector('[aria-label=\"Review model usage\"]') !== null", "review usage section");
@@ -616,6 +626,7 @@ try {
   } else {
     await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
     await waitFor(bodyHas("Cancelled"), "cancelled review");
+    await waitFor(`${activity}?.querySelector('[data-activity-kind=review]')?.innerText.includes('Review · Cancelled')`, "review cancellation updates Activity without reload");
   }
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
@@ -623,7 +634,7 @@ try {
   const reopened = await fetch(origin + `/workspace/${project}/file-stays-open`);
   assert.equal(reopened.status, 200);
   assert.match(await reopened.text(), /<title>Central workspace/);
-  console.log("PASS: browser sign-in, project and issue forms, discussion, review upload, lost acknowledgement retry, and " +
+  console.log("PASS: browser sign-in, project and issue forms, Activity, review upload, lost acknowledgement retry, and " +
     (reviewCriteriaFixture ? "review completion" : "cancellation") +
     (admin ? ", project budget and run usage" : ""));
 } finally {

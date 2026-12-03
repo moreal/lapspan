@@ -1,0 +1,146 @@
+import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { TextField } from "@kobalte/core/text-field";
+import { errorMessage } from "./api";
+import type { CentralClient, IssueActivityEvent, IssueActivityQuery } from "./central-api";
+import { implementationLink, reviewLink } from "./central-routes";
+import { issuePriorities, issueStatuses } from "./issue-triage";
+import { labels as reviewPhases } from "./issue-reviews";
+
+type ActivityResult = {
+  query: IssueActivityQuery;
+  page?: Awaited<ReturnType<CentralClient["issueActivity"]>>;
+  error: string;
+};
+
+function editSummary(changes: Extract<IssueActivityEvent, { kind: "edited" }>["changes"]) {
+  return [
+    changes.status && `Status changed from ${issueStatuses[changes.status.from]} to ${issueStatuses[changes.status.to]}`,
+    changes.priority && `Priority changed from ${issuePriorities[changes.priority.from]} to ${issuePriorities[changes.priority.to]}`,
+    changes.title && "Title updated",
+    changes.description && "Description updated",
+    changes.criteria && "Completion criteria updated",
+  ].filter(Boolean).join(" · ");
+}
+
+function activityLabel(event: IssueActivityEvent): string {
+  switch (event.kind) {
+    case "created": return "Issue created";
+    case "edited": return editSummary(event.changes);
+    case "comment": return "Comment";
+    case "review": return `Review · ${reviewPhases[event.phase] ?? event.phase}`;
+    case "implementation": {
+      const status = event.action === "answer_accepted" ? "Answer submitted"
+        : event.action === "cancellation_requested" ? "Cancellation requested"
+        : event.action === "implementation_attempt" ? "Attempt started"
+        : ({ queued: "Queued", running: "Running", waiting: "Waiting", succeeded: "Succeeded",
+            failed: "Failed", cancelled: "Cancelled" } satisfies Record<typeof event.state, string>)[event.state];
+      return `Implementation · ${status}`;
+    }
+  }
+}
+
+export function IssueActivity(props: {
+  client: CentralClient;
+  project: string;
+  issue: string;
+  issueVersion: number;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
+  const [query, setQuery] = createSignal<IssueActivityQuery>({});
+  const [body, setBody] = createSignal("");
+  const [posting, setPosting] = createSignal(false);
+  const [postError, setPostError] = createSignal("");
+  let commentId = crypto.randomUUID();
+  let heading: HTMLHeadingElement | undefined;
+  const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number }>(
+    () => ({ query: query(), version: props.issueVersion }),
+    async ({ query }, { value }) => {
+      try {
+        const page = await props.client.issueActivity(props.project, props.issue, query);
+        const previous = new Map(value?.page?.events.map((event) => [event.id, event]));
+        return { query, page: { ...page, events: page.events.map((event) => previous.get(event.id) ?? event) }, error: "" };
+      } catch (cause) {
+        return { query, page: value?.query === query ? value.page : undefined, error: errorMessage(cause, "Could not load activity.") };
+      }
+    });
+  const current = () => activity()?.query === query() ? activity() : undefined;
+  const refreshRecent = () => {
+    if (!document.hidden && !activity.loading && !query().before) void refetch();
+  };
+  const timer = window.setInterval(refreshRecent, 5_000);
+  document.addEventListener("visibilitychange", refreshRecent);
+  onCleanup(() => {
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", refreshRecent);
+  });
+
+  async function postComment(event: SubmitEvent) {
+    event.preventDefault();
+    if (!body().trim() || posting()) return;
+    setPosting(true);
+    setPostError("");
+    try {
+      await props.client.comment(props.project, props.issue, commentId, body().trim());
+      setBody("");
+      commentId = crypto.randomUUID();
+      if (query().before) setQuery({ kind: query().kind });
+      else void refetch();
+    } catch (cause) {
+      setPostError(errorMessage(cause, "Could not post your comment."));
+    } finally {
+      setPosting(false);
+    }
+  }
+
+  function changePage(before?: string) {
+    setQuery({ kind: query().kind, before });
+    heading?.focus();
+  }
+
+  return <section class="card issue-detail issue-activity" aria-labelledby="discussion">
+    <div class="issue-activity-heading">
+      <h2 id="discussion" ref={heading} tabindex={-1}>Activity</h2>
+      <div class="issue-view-tabs" role="group" aria-label="Filter activity">
+        <button type="button" aria-pressed={!query().kind} onClick={() => setQuery({})}>All activity</button>
+        <button type="button" aria-pressed={query().kind === "comment"} onClick={() => setQuery({ kind: "comment" })}>Comments</button>
+      </div>
+    </div>
+    <form aria-label="Post comment" onSubmit={postComment}>
+      <TextField class="field" required disabled={posting()} value={body()} onChange={(value) => {
+        setBody(value);
+        commentId = crypto.randomUUID();
+      }}>
+        <TextField.Label>Comment</TextField.Label><TextField.TextArea class="input" rows={2} maxlength={16384} />
+      </TextField>
+      <Show when={postError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+      <button class="review-action" type="submit" disabled={posting() || !body().trim()}>{posting() ? "Posting…" : "Post comment"}</button>
+    </form>
+    <Show when={current()?.error}>{(message) =>
+      <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+    }</Show>
+    <Show when={!current() && activity.loading}><p class="muted" role="status">Loading activity…</p></Show>
+    <Show when={current()?.page}>{(page) => <>
+      <ol class="issue-activity-list" aria-label="Issue activity" tabindex={0}>
+        <For each={page().events} fallback={<li class="muted">{query().kind ? "No comments yet." : "No activity yet."}</li>}>{(event) => {
+          const path = event.kind === "review" ? reviewLink(props.project, props.issue, event.taskId)
+            : event.kind === "implementation" ? implementationLink(props.project, props.issue, event.taskId) : undefined;
+          return <li data-activity-kind={event.kind}>
+            <div class="issue-activity-entry">
+              <span>{activityLabel(event)}</span>
+              <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
+            </div>
+            {event.kind === "comment" && <p class="central-copy">{event.body}</p>}
+            {path && "outcome" in event &&
+              <a class="issue-activity-task" href={path} onClick={(event) => props.onFollow(event, path)}>{event.outcome}</a>}
+          </li>;
+        }}</For>
+      </ol>
+      <div class="issue-list-actions">
+        <Show when={query().before}><button type="button" onClick={() => changePage()}>Recent activity</button></Show>
+        <Show when={page().nextCursor}>{(cursor) =>
+          <button type="button" disabled={activity.loading} onClick={() => changePage(cursor())}>Older activity</button>
+        }</Show>
+      </div>
+    </>}</Show>
+  </section>;
+}
