@@ -11,6 +11,7 @@ import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
 import { IssueActivity } from "./issue-activity";
+import { IssueRelations } from "./issue-relations";
 import { MyIssues } from "./my-issues";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
@@ -470,7 +471,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         }}</For>
       </nav>
       <Show when={visited.overview}>
-        <div hidden={!active("overview")}>
+        <div class="issue-overview" hidden={!active("overview")}>
           <section class="card issue-detail" aria-labelledby="description">
             <h2 id="description">Description</h2>
             <p class="central-copy">{current().description}</p>
@@ -484,6 +485,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
               }} />
             </details>
           </section>
+          <IssueRelations active={active("overview")} client={props.client}
+            source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
         </div>
       </Show>
       <Show when={visited.activity}>

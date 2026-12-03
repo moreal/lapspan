@@ -13,6 +13,13 @@ export interface Project { id: string; name: string }
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
   | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] };
+export type IssueRelationKind = "related" | "blocks" | "blocked_by";
+export interface IssueLocation { project: string; issue: string }
+export interface IssueRelation extends IssueLocation {
+  kind: IssueRelationKind;
+  title: string;
+  status: IssueTriage["status"];
+}
 export type ProjectExecutorPresence =
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
   | { state: "online" | "stale"; lastPollAtMs: number };
@@ -303,6 +310,11 @@ const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   (value.kind === "project" || value.kind === "issue" && typeof value.projectId === "string" &&
     typeof value.projectName === "string" && isIssueStatus(value.status));
+
+const isIssueRelation = (value: unknown): value is IssueRelation =>
+  record(value) && (value.kind === "related" || value.kind === "blocks" || value.kind === "blocked_by") &&
+  isReviewIdentifier(value.project) && isReviewIdentifier(value.issue) &&
+  typeof value.title === "string" && isIssueStatus(value.status);
 
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
@@ -605,6 +617,7 @@ export function centralClient(token?: string) {
   const projectPath = (project: string) => `/v1/projects/${encodeURIComponent(project)}`;
   const adminDevicePath = (device: string) => `/v1/admin/devices/${encodeURIComponent(device)}`;
   const issuePath = (project: string, issue: string) => `${projectPath(project)}/issues/${encodeURIComponent(issue)}`;
+  const relationPath = (source: IssueLocation) => `${issuePath(source.project, source.issue)}/relations`;
   const taskPath = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
   const taskGroupsPath = "/v1/task-groups";
   const taskGroupPath = (id: string) => `${taskGroupsPath}/${encodeURIComponent(id)}`;
@@ -637,8 +650,10 @@ export function centralClient(token?: string) {
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
-    searchWorkspace: async (term: string, signal: AbortSignal) => {
-      const response = decode(await request(`/v1/workspace/search?${new URLSearchParams({ q: term })}`, "GET", undefined, signal), record);
+    searchWorkspace: async (term: string, signal: AbortSignal, kind?: "issue") => {
+      const params = new URLSearchParams({ q: term });
+      if (kind) params.set("kind", kind);
+      const response = decode(await request(`/v1/workspace/search?${params}`, "GET", undefined, signal), record);
       if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
       return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };
     },
@@ -677,6 +692,10 @@ export function centralClient(token?: string) {
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
       list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    issueRelations: async (source: IssueLocation) =>
+      list(decode(await request(relationPath(source)), record).relations, isIssueRelation),
+    updateIssueRelation: (options: { source: IssueLocation; target: IssueLocation; kind: IssueRelationKind; method: "PUT" | "DELETE" }) =>
+      request(`${relationPath(options.source)}/${options.kind}/${encodeURIComponent(options.target.project)}/${encodeURIComponent(options.target.issue)}`, options.method),
     assignIssue: async (project: string, id: string, assign: boolean) =>
       decode(await request(`${issuePath(project, id)}/assignee`, assign ? "PUT" : "DELETE"), isIssueAssignment),
     followIssue: async (project: string, id: string, follow: boolean) => {

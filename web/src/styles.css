@@ -791,6 +791,13 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-view-tabs button { border: 0; background: transparent; cursor: pointer; }
 .issue-view-tabs :is(a, button):hover { background: var(--surface-hover); color: var(--text); }
 .issue-view-tabs :is([aria-current="page"], [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.issue-overview:not([hidden]) { display: grid; gap: .85rem; }
+.issue-relations-list { display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+.issue-relations-list li { display: flex; flex-wrap: wrap; gap: .4rem .65rem; align-items: center; padding-block: .35rem; }
+.issue-relations-list li > a, .issue-relations-list li > button:only-child { min-width: 0; display: grid; gap: .15rem; text-align: start; overflow-wrap: anywhere; }
+.issue-relations-list li > a { flex: 1 1 12rem; text-decoration: none; }
+.issue-relations-list small { color: var(--muted); }
+.issue-relation-picker { display: grid; gap: .6rem; }
 .issue-board {
   display: grid;
   grid-auto-flow: column;

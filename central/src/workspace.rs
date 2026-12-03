@@ -15,6 +15,7 @@ use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 mod issue_activity;
 mod issue_assignment;
+mod issue_relations;
 mod notifications;
 
 #[derive(Deserialize)]
@@ -117,10 +118,18 @@ struct IssueListQuery {
 #[derive(Deserialize)]
 struct WorkspaceSearchQuery {
     q: String,
+    kind: Option<SearchKind>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchKind {
+    Issue,
 }
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
+        .merge(issue_relations::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
@@ -187,7 +196,7 @@ async fn search_workspace<Q>(
                       CASE WHEN lower(p.id)=term.value THEN 1 WHEN lower(p.name)=term.value THEN 3 ELSE 4 END AS rank,
                       p.created_at AS recent,p.id AS project,p.id
                FROM pika_projects p CROSS JOIN term
-               WHERE strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0
+               WHERE NOT $2 AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
                                          'projectName',p.name,'status',i.status),
@@ -200,7 +209,7 @@ async fn search_workspace<Q>(
                WHERE lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
                  OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0
              ) SELECT hit FROM hits ORDER BY rank,recent DESC,project,id LIMIT 26",
-        ).bind(term).fetch_all(central.reviews.pool()).await?,
+        ).bind(term).bind(query.kind.is_some()).fetch_all(central.reviews.pool()).await?,
     };
     let has_more = results.len() > 25;
     results.truncate(25);

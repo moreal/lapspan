@@ -877,6 +877,7 @@ enum ApiError {
     NotFound,
     Conflict,
     DeviceGrantChanged,
+    IssueDependencyCycle,
     CheckpointCapacity,
     BudgetExceeded(i64),
     Storage,
@@ -917,6 +918,10 @@ impl IntoResponse for ApiError {
             ),
             Self::NotFound => (StatusCode::NOT_FOUND, "record not found"),
             Self::Conflict => (StatusCode::CONFLICT, "request conflicts with stored state"),
+            Self::IssueDependencyCycle => (
+                StatusCode::CONFLICT,
+                "This link would create a circular issue dependency.",
+            ),
             Self::DeviceGrantChanged => (
                 StatusCode::PRECONDITION_FAILED,
                 "Device grant changed. Refresh Devices and try again.",

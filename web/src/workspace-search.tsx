@@ -1,12 +1,8 @@
-import { createEffect, createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { errorMessage } from "./api";
+import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { CentralClient, WorkspaceSearchHit } from "./central-api";
 import { issueLink, projectLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
-
-type SearchState = { kind: "idle" | "loading" }
-  | { kind: "error"; message: string }
-  | ({ kind: "ready" } & Awaited<ReturnType<CentralClient["searchWorkspace"]>>);
+import { createWorkspaceSearch } from "./workspace-search-data";
 
 function destination(hit: WorkspaceSearchHit) {
   return hit.kind === "project" ? projectLink(hit.id) : issueLink(hit.projectId, hit.id);
@@ -15,8 +11,7 @@ function destination(hit: WorkspaceSearchHit) {
 export function WorkspaceSearch(props: { client: CentralClient; navigate: (path: string) => void }) {
   const [term, setTerm] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const [attempt, setAttempt] = createSignal(0);
-  const [state, setState] = createSignal<SearchState>({ kind: "idle" });
+  const { state, found, error, retry } = createWorkspaceSearch(props.client.searchWorkspace, () => open() ? term() : "");
   let dialog!: HTMLDialogElement;
   let input!: HTMLInputElement;
   let trigger!: HTMLButtonElement;
@@ -39,23 +34,6 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
   onMount(() => window.addEventListener("keydown", keyboard));
   onCleanup(() => window.removeEventListener("keydown", keyboard));
 
-  createEffect(() => {
-    attempt();
-    const query = open() ? term().trim() : "";
-    if (!query) { setState({ kind: "idle" }); return; }
-    const controller = new AbortController();
-    setState({ kind: "loading" });
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await props.client.searchWorkspace(query, controller.signal);
-        if (!controller.signal.aborted) setState({ kind: "ready", ...result });
-      } catch (cause) {
-        if (!controller.signal.aborted) setState({ kind: "error", message: errorMessage(cause, "Search is unavailable.") });
-      }
-    }, 200);
-    onCleanup(() => { window.clearTimeout(timer); controller.abort(); });
-  });
-
   function select(path: string) {
     dialog.close();
     props.navigate(path);
@@ -77,9 +55,6 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
     const next = index + (event.key === "ArrowDown" ? 1 : -1);
     (next >= 0 && next < links.length ? links[next] : input)?.focus();
   }
-
-  const found = () => { const current = state(); return current.kind === "ready" ? current : undefined; };
-  const error = () => { const current = state(); return current.kind === "error" ? current.message : undefined; };
 
   return <>
     <button type="button" class="workspace-search-trigger" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"
@@ -105,7 +80,7 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
       </form>
       <Show when={state().kind === "loading"}><p class="muted" role="status">Searching…</p></Show>
       <Show when={error()}>{(message) => <div class="workspace-search-error">
-        <p role="alert" class="error">{message()}</p><button type="button" onClick={() => setAttempt((current) => current + 1)}>Retry</button>
+        <p role="alert" class="error">{message()}</p><button type="button" onClick={retry}>Retry</button>
       </div>}</Show>
       <Show when={found()}>{(page) => <>
         <p class="muted" role="status">{page().hasMore ? `First ${page().results.length} results. Refine your search to narrow them down.` :

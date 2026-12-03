@@ -4139,6 +4139,22 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     .await;
     assert_eq!(scoped["hasMore"], false);
     assert_eq!(scoped["results"][0]["projectId"], "search-north");
+    let only_issues = call(
+        &app,
+        "GET",
+        &format!("{search}?q=parser&kind=issue"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        only_issues["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["kind"] == "issue")
+    );
     let literal = call(
         &app,
         "GET",
@@ -4159,6 +4175,160 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     )
     .await;
     assert_eq!(blank, json!({"results":[],"hasMore":false}));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    for project in ["relations-a", "relations-b"] {
+        let path = format!("/v1/projects/{project}");
+        call(
+            &app,
+            "PUT",
+            &path,
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+        for issue in ["first", "second"] {
+            call(
+                &app,
+                "PUT",
+                &format!("{path}/issues/{issue}"),
+                ADMIN,
+                json!({"title":issue,"description":"Linked work","criteria":"","status":"todo"}),
+                StatusCode::CREATED,
+            )
+            .await;
+        }
+    }
+    let a = "/v1/projects/relations-a/issues/first/relations";
+    let b = "/v1/projects/relations-b/issues/first/relations";
+    let c = "/v1/projects/relations-a/issues/second/relations";
+    let d = "/v1/projects/relations-b/issues/second/relations";
+
+    call(&app, "GET", a, OTHER, Value::Null, StatusCode::UNAUTHORIZED).await;
+    let related = format!("{a}/related/relations-b/first");
+    let reciprocal = format!("{b}/related/relations-a/first");
+    call(
+        &app,
+        "PUT",
+        &related,
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    for link in [&related, &reciprocal] {
+        call(
+            &app,
+            "PUT",
+            link,
+            ADMIN,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    assert_eq!(
+        call(&app, "GET", b, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"relations":[{"kind":"related","project":"relations-a","issue":"first","title":"first","status":"todo"}]})
+    );
+
+    call(
+        &app,
+        "PUT",
+        &format!("{b}/blocked_by/relations-a/first"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{b}/blocks/relations-a/second"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{c}/blocks/relations-a/first"),
+        ADMIN,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{c}/related/relations-a/second"),
+        ADMIN,
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{c}/related/relations-b/missing"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+
+    let put = |uri: String| {
+        app.clone().oneshot(
+            Request::put(uri)
+                .header("authorization", format!("Bearer {ADMIN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let (forward, reverse) = tokio::join!(
+        put(format!("{c}/blocks/relations-b/second")),
+        put(format!("{d}/blocks/relations-a/second"))
+    );
+    let mut outcomes = [forward.unwrap().status(), reverse.unwrap().status()];
+    outcomes.sort_unstable();
+    assert_eq!(outcomes, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+
+    call(
+        &app,
+        "DELETE",
+        &reciprocal,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", a, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"relations":[{"kind":"blocks","project":"relations-b","issue":"first","title":"first","status":"todo"}]})
+    );
+    call(
+        &app,
+        "DELETE",
+        &format!("{b}/blocked_by/relations-a/first"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", a, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"relations":[]})
+    );
 }
 
 #[tokio::test]

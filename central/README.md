@@ -26,6 +26,10 @@ states. Existing issues start
 in Backlog with no priority. Search and filters apply before pagination, and
 the project URL keeps the selected filters when opened again.
 
+Use **Link issue** in an issue's **Overview** to connect related issues or record
+which issue blocks another. Search across projects to find the target. Both issues
+show the relationship and the linked issue's current status.
+
 Each issue's **Activity** shows comments, issue edits, and recorded review and
 implementation progress in reverse chronological order. Use **Comments** to
 read or post in the discussion. Task entries link to their own detail pages.
@@ -133,6 +137,9 @@ on the same project's runtime page.
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |
+| `GET /v1/projects/{project}/issues/{issue}/relations` | Operator or admin | Returns linked issues with relationship kind, project, issue, title, and status. |
+| `PUT /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Adds a `related`, `blocks`, or `blocked_by` relationship. Returns 204 for success and 409 for a circular dependency. |
+| `DELETE /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Removes the relationship from both issues. Returns 204. |
 | `GET /v1/projects/{project}/issues/{issue}/comments?after={cursor}` | Admin | Returns discussion entries in cursor order. |
 | `POST /v1/projects/{project}/issues/{issue}/comments` | Admin | JSON `id` and `body`. Replaying the same entry returns it without duplicating it. |
 | `GET /v1/projects/{project}/devices` | Operator or admin | Lists Devices granted to the project, worker presence, profile capabilities, and slot availability. |
