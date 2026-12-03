@@ -307,6 +307,44 @@ try {
     const reopened = await fetch(origin + groupPath);
     assert.equal(reopened.status, 200);
     assert.match(await reopened.text(), /<title>Central workspace/);
+    const projectPath = `/v1/projects/${encodeURIComponent(taskGroupProjects[0])}`;
+    const implementationPath = `/workspace/${encodeURIComponent(taskGroupProjects[0])}/${issue}/implementation`;
+    await send("Page.navigate", { url: origin + implementationPath });
+    await signIn();
+    const implementationForm = "form[aria-label='Submit implementation']";
+    const editableInstructions = `document.querySelector(${JSON.stringify(implementationForm + " details summary")})`;
+    await waitFor(`Boolean(${editableInstructions})`, "task instruction fields");
+    await click(editableInstructions);
+    await fill(implementationForm + " [name=outcome]", "Change the project settings");
+    await fill(implementationForm + " [name=constraints]", "- Keep the **existing format**.");
+    await fill(implementationForm + " [name=criteria]", "Confirm settings **reload**.");
+    await waitFor(`!document.querySelector(${JSON.stringify(implementationForm + " button[type=submit]")})?.disabled`, "available implementation submission");
+    await submit(implementationForm);
+    await waitFor(`location.pathname.startsWith(${JSON.stringify(implementationPath + "/")})`, "individual task detail");
+    const implementationTask = await evaluate("location.pathname.split('/').at(-1)");
+    const executionInstructions = {
+      constraints: ["- Keep the **existing format**.", outcome],
+      criteria: ["Confirm settings **reload**.", "Check the result."],
+    };
+    assert.deepEqual((await central(`/v1/tasks/${implementationTask}`, undefined, token)).executionInstructions, executionInstructions);
+    const issuePath = `${projectPath}/issues/${issue}`;
+    const { version } = await central(issuePath, undefined, token);
+    const edited = await fetch(origin + issuePath, {
+      method: "PATCH",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Settings work", description: "Updated issue description", criteria: "Updated criteria.", version }),
+    });
+    assert.equal(edited.status, 200);
+    await send("Page.reload");
+    await signIn();
+    const savedInstructions = "[...document.querySelectorAll('details > summary')].find((summary) => summary.textContent === 'Execution instructions')";
+    await waitFor(`Boolean(${savedInstructions})`, "saved execution instructions");
+    await click(savedInstructions);
+    const visibleInstructions = await evaluate(`(${savedInstructions}).parentElement.innerText`);
+    assert.match(visibleInstructions, /Keep the existing format\.[\s\S]*Coordinate the settings update[\s\S]*Confirm settings reload\.[\s\S]*Check the result\./);
+    assert.doesNotMatch(visibleInstructions, /Updated criteria/);
+    assert.deepEqual((await central(`/v1/tasks/${implementationTask}`, undefined, token)).executionInstructions, executionInstructions);
+    console.log("PASS: implementation submission and historical execution instructions");
     console.log("PASS: task group creation with leading-dot IDs, project timelines, child navigation, cancellation, and mobile layout");
     await send("Page.navigate", { url: origin + "/workspace" });
   }

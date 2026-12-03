@@ -483,6 +483,8 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
     Ok(sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT observation || jsonb_build_object('id',id,'project',project,'issueId',issue_id,'kind','implementation',
          'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'inputArtifacts',request->'inputArtifacts','state',state,'phase',phase,'traceId',trace_id,
+         'executionInstructions',jsonb_build_object('constraints',COALESCE(local_request->'constraints','[]'::jsonb),
+         'criteria',COALESCE(local_request->'criteria','[]'::jsonb)),
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,'followUp',local_request->'followUp',
          'dispatched',dispatched,
          'answerPending',COALESCE(action->>'kind'='answer',false),

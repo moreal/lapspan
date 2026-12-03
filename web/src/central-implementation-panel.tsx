@@ -10,6 +10,7 @@ import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
+import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
@@ -119,6 +120,8 @@ export function IssueImplementationPanel(props: {
         const value = data.get("outcome");
         if (typeof value !== "string" || !value.trim()) return;
         const outcome = value.trim();
+        const constraints = String(data.get("constraints") ?? "").trim();
+        const criteria = String(data.get("criteria") ?? "").trim();
         const { project, issue } = props;
         const issueId = issue.id;
         const source = followUp();
@@ -126,7 +129,12 @@ export function IssueImplementationPanel(props: {
         void apply(async () => {
           const inputArtifacts = await readInputArtifacts(files);
           const inputs = inputArtifacts.length ? { inputArtifacts } : {};
-          const submission = { project, issueId, outcome, ...inputs, ...(source && { followUpTaskId: source.id }) };
+          const submission = {
+            project, issueId, outcome, ...inputs,
+            ...(constraints && { constraints: [constraints] }),
+            ...(criteria && { criteria: [criteria] }),
+            ...(source && { followUpTaskId: source.id }),
+          };
           const request = await beginTaskRequest({ kind: "implementation", ...submission });
           const accepted = await props.client.submitImplementation({ requestId: request.requestId, ...submission });
           request.acknowledge();
@@ -156,6 +164,16 @@ export function IssueImplementationPanel(props: {
           <textarea ref={outcomeInput} name="outcome" class="input" value={followUp() ? "" : props.issue.description}
             placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={16_384} />
         </label>
+        <details>
+          <summary>Task instructions</summary>
+          <p class="field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
+          <label class="field">Additional constraints
+            <textarea name="constraints" class="input" rows={3} maxlength={16_384} />
+          </label>
+          <label class="field">Additional completion criteria
+            <textarea name="criteria" class="input" rows={3} maxlength={16_384} />
+          </label>
+        </details>
         <label class="field">
           Input files
           <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
@@ -231,6 +249,21 @@ export function IssueImplementationPanel(props: {
             const id = current().id;
             void apply(() => props.client.answerImplementation(id, questionId, answer));
           }} />
+        <Show when={current().executionInstructions}>{(instructions) =>
+          <Show when={instructions().constraints.length || instructions().criteria.length}>
+            <details>
+              <summary>Execution instructions</summary>
+              <Show when={instructions().constraints.length}>
+                <h3>Constraints</h3>
+                <For each={instructions().constraints}>{(source) => <Markdown source={source} />}</For>
+              </Show>
+              <Show when={instructions().criteria.length}>
+                <h3>Completion criteria</h3>
+                <For each={instructions().criteria}>{(source) => <Markdown source={source} />}</For>
+              </Show>
+            </details>
+          </Show>
+        }</Show>
         <Show when={!cancelling(current()) && current().budgetHold}>{(hold) =>
           <p>{budgetHoldMessage(hold())}</p>
         }</Show>

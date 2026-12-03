@@ -411,6 +411,9 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.equal(accepted.state, "queued");
   assert.equal(accepted.kind, "implementation");
   assert.deepEqual(accepted.taskRequest, input);
+  assert.deepEqual(accepted.executionInstructions, {
+    constraints: [filenameConstraint, issueDescription], criteria: [taskCriterion, issueCriterion],
+  });
   assert.equal(accepted.issueRequirements.criteria, issueCriterion);
   assert.deepEqual(await centralRequest("/v1/tasks", post(input, 200)), accepted);
   await centralRequest("/v1/tasks", post({ ...input, outcome: "Different work" }, 409));

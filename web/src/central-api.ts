@@ -149,7 +149,9 @@ interface ReviewTaskRequest extends TaskSubmission {
   review: ReviewTaskInput;
   criteria?: string[];
 }
-interface ImplementationTaskRequest extends TaskSubmission {
+export interface ImplementationTaskRequest extends TaskSubmission {
+  constraints?: string[];
+  criteria?: string[];
   inputArtifacts?: InputArtifact[];
   followUpTaskId?: string;
 }
@@ -286,10 +288,16 @@ interface ImplementationClarification {
   answer: string | null;
 }
 
+interface ExecutionInstructions {
+  constraints: string[];
+  criteria: string[];
+}
+
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
   dispatched?: boolean;
+  executionInstructions?: ExecutionInstructions;
   groupId?: string | null;
   followUp?: { taskId: string; outcome: string } | null;
   followUps?: Pick<ImplementationTask, "id" | "outcome" | "state">[];
@@ -594,9 +602,16 @@ const isImplementationClarification = (value: unknown): value is ImplementationC
   (typeof value.question === "string" && typeof value.reason === "string" ||
     value.question === null && value.reason === null && typeof value.answer === "string");
 
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+const isExecutionInstructions = (value: unknown): value is ExecutionInstructions =>
+  record(value) && isStringList(value.constraints) && isStringList(value.criteria);
+
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.dispatched === undefined || typeof value.dispatched === "boolean") &&
+  (value.executionInstructions === undefined || isExecutionInstructions(value.executionInstructions)) &&
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.followUp == null || record(value.followUp) && typeof value.followUp.taskId === "string" &&
     typeof value.followUp.outcome === "string") &&

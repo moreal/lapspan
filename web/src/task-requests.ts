@@ -1,8 +1,8 @@
-import { sha256Hex, type InputArtifact } from "./input-artifacts";
-import type { ReviewTaskInput, TaskGroupTargetRequest } from "./central-api";
+import { sha256Hex } from "./input-artifacts";
+import type { ImplementationTaskRequest, ReviewTaskInput, TaskGroupTargetRequest } from "./central-api";
 
 type TaskIdentity = { project: string; issueId: string; outcome: string } & (
-  { kind: "implementation"; inputArtifacts?: InputArtifact[]; followUpTaskId?: string } |
+  ({ kind: "implementation" } & Omit<ImplementationTaskRequest, "requestId">) |
   ({ kind: "review"; criteria?: string[] } & ReviewTaskInput)
 ) |
   { kind: "local-review"; issueId: string; outcome: string; sourceOnly: boolean; criteria: string[] } |
@@ -34,6 +34,9 @@ function requestFields(task: TaskIdentity) {
   }
   if (task.kind === "implementation" && task.followUpTaskId) {
     fields.push([["followUpTaskId", task.followUpTaskId]]);
+  }
+  if (task.kind === "implementation" && (task.constraints?.length || task.criteria?.length)) {
+    fields.push([["constraints", ...(task.constraints ?? [])], ["criteria", ...(task.criteria ?? [])]]);
   }
   return fields;
 }
