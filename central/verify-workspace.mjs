@@ -329,6 +329,12 @@ try {
     assert.deepEqual(artifactRequests, ["GET"]);
     assert.equal(createHash("sha256").update(downloaded).digest("hex"), artifactDigest);
     console.log("PASS: operator clicked the verification artifact download in Chrome and the file matched its SHA-256");
+    await click("document.querySelector('#start-implementation-follow-up')");
+    await waitFor("document.activeElement.matches('form[aria-label=\"Submit follow-up\"] [name=outcome]')", "follow-up composer focus");
+    assert.equal(await evaluate("document.activeElement.value"), "");
+    await waitFor(`document.querySelector('.implementation-follow-up-context')?.innerText.includes(${JSON.stringify(artifactOutcome.split("\n")[0])})`, "previous implementation shown on the composer");
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Cancel follow-up')");
+    await waitFor("document.activeElement.id === 'start-implementation-follow-up'", "focus restored after closing the follow-up composer");
     await send("Page.navigate", { url: origin + "/workspace" });
   }
   await signIn();

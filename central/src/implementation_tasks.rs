@@ -7,7 +7,14 @@ use axum::{
     response::IntoResponse,
     routing::{post, put},
 };
-use pika_pi_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
+use pika_pi_domain::{
+    implementation_follow_up::{
+        Clarification, FinalState, ImplementationFollowUp, MAX_ANSWER_BYTES, MAX_ANSWERS,
+        MAX_OUTCOME_BYTES, valid_commit,
+    },
+    project_sandbox::ProjectSandbox,
+    project_skills::ProjectSkills,
+};
 use pika_pi_queue::{ExecutionResources, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -150,6 +157,7 @@ pub(crate) struct ImplementationRequest {
     pub request_id: String,
     pub project: String,
     pub issue_id: Option<String>,
+    pub follow_up_task_id: Option<String>,
     pub outcome: String,
     pub constraints: Vec<String>,
     pub criteria: Vec<String>,
@@ -274,6 +282,67 @@ struct GroupMembership<'a> {
     trace_id: &'a str,
 }
 
+fn limited_text(value: &str, maximum: usize) -> String {
+    let value = value.trim();
+    value[..value.floor_char_boundary(maximum)].to_owned()
+}
+
+async fn follow_up_context(
+    tx: &mut Transaction<'_, Postgres>,
+    project: &str,
+    issue: Option<&str>,
+    task: &str,
+) -> Result<ImplementationFollowUp, ApiError> {
+    let issue = issue.ok_or(ApiError::Invalid("a follow-up requires an issue"))?;
+    let (outcome, state, commit): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT request->>'outcome', state, observation->>'commitSha'
+         FROM pika_implementation_tasks WHERE id=$1 AND project=$2 AND issue_id=$3",
+    )
+    .bind(task)
+    .bind(project)
+    .bind(issue)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let state = match state.as_str() {
+        "succeeded" => FinalState::Succeeded,
+        "failed" => FinalState::Failed,
+        "cancelled" => FinalState::Cancelled,
+        _ => {
+            return Err(ApiError::Invalid(
+                "the previous implementation must be finished",
+            ));
+        }
+    };
+    let mut clarifications = sqlx::query_as::<_, (String, String)>(
+        "SELECT q.question, a.answer FROM pika_implementation_task_questions q
+         JOIN pika_implementation_task_answers a USING (task_id, question_id)
+         WHERE q.task_id=$1 ORDER BY q.position DESC LIMIT $2",
+    )
+    .bind(task)
+    .bind(MAX_ANSWERS as i64)
+    .fetch_all(&mut **tx)
+    .await?;
+    clarifications.reverse();
+    let context = ImplementationFollowUp {
+        task_id: task.to_owned(),
+        state,
+        outcome: limited_text(&outcome, MAX_OUTCOME_BYTES),
+        commit_sha: commit.filter(|value| valid_commit(value)),
+        clarifications: clarifications
+            .into_iter()
+            .map(|(question, answer)| Clarification {
+                question: limited_text(&question, MAX_ANSWER_BYTES),
+                answer: limited_text(&answer, MAX_ANSWER_BYTES),
+            })
+            .collect(),
+    };
+    if !context.valid() {
+        return Err(ApiError::Storage);
+    }
+    Ok(context)
+}
+
 async fn submit_in<Q>(
     central: &Central<Q>,
     access: WorkspaceAccess,
@@ -297,6 +366,10 @@ async fn submit_in<Q>(
     let id = format!("{ID_PREFIX}{}", request.request_id);
     let mut document = json!({"requestId":request.request_id,"project":request.project,"issueId":request.issue_id,
         "outcome":request.outcome,"constraints":request.constraints,"criteria":request.criteria});
+    if let Some(task) = &request.follow_up_task_id {
+        check_identifier(task)?;
+        document["followUpTaskId"] = json!(task);
+    }
     if !request.input_artifacts.is_empty() {
         document["inputArtifacts"] = json!(request.input_artifacts.manifest());
     }
@@ -379,6 +452,11 @@ async fn submit_in<Q>(
         .or_else(|| group.as_ref().map(|group| group.trace_id))
         .unwrap_or(&trace_seed);
     let mut local = json!({"requestId":local_key,"project":request.project,"outcome":request.outcome,"constraints":constraints,"criteria":criteria});
+    if let Some(task) = &request.follow_up_task_id {
+        local["followUp"] = json!(
+            follow_up_context(tx, &request.project, request.issue_id.as_deref(), task).await?
+        );
+    }
     if !request.input_artifacts.is_empty() {
         local["inputArtifacts"] = json!(request.input_artifacts);
     }
@@ -387,10 +465,11 @@ async fn submit_in<Q>(
             local[field] = value.clone();
         }
     }
-    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent,group_id,group_position) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+    sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent,group_id,group_position,follow_up_task_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
         .bind(&id).bind(&request.project).bind(&request.issue_id).bind(&executor.id).bind(DbJson(document)).bind(DbJson(local))
         .bind(issue.map(DbJson)).bind(trace_id).bind(upstream.map(TraceParent::header))
         .bind(group.as_ref().map(|group| group.id)).bind(group.as_ref().map(|group| group.position))
+        .bind(&request.follow_up_task_id)
         .execute(&mut **tx).await?;
     append_event(tx, &id, json!({"phase":"queued","state":"queued"})).await?;
     Ok((id, StatusCode::ACCEPTED))
@@ -404,7 +483,7 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
     Ok(sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT observation || jsonb_build_object('id',id,'project',project,'issueId',issue_id,'kind','implementation',
          'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'inputArtifacts',request->'inputArtifacts','state',state,'phase',phase,'traceId',trace_id,
-         'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,
+         'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,'followUp',local_request->'followUp',
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
          || COALESCE((SELECT jsonb_build_object('groupId',id)
@@ -412,6 +491,14 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          || COALESCE((SELECT jsonb_build_object('remoteReview',jsonb_build_object('id', review.id, 'phase', review.phase))
          FROM pika_implementation_remote_reviews link JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE link.task_id=pika_implementation_tasks.id),'{}'::jsonb)
+         || jsonb_build_object('followUps',COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('id',child.id,'outcome',child.request->>'outcome','state',child.state)
+             ORDER BY child.created_at DESC, child.id DESC)
+          FROM (SELECT id,request,state,created_at FROM pika_implementation_tasks
+                WHERE follow_up_task_id=$1 AND project=pika_implementation_tasks.project
+                  AND issue_id=pika_implementation_tasks.issue_id
+                ORDER BY created_at DESC,id DESC LIMIT 12) child
+         ),'[]'::jsonb))
          || jsonb_build_object('clarifications', (
           SELECT COALESCE(jsonb_agg(jsonb_build_object('id',question_id,'question',question,
           'reason',reason,'answer',answer) ORDER BY position NULLS FIRST, old_cursor, question_id), '[]'::jsonb)
@@ -672,6 +759,8 @@ struct PollCapabilities {
     project_task_skills: bool,
     #[serde(default)]
     project_task_sandbox: bool,
+    #[serde(default)]
+    project_task_follow_up: bool,
 }
 
 pub(super) async fn bind_instance(
@@ -841,6 +930,7 @@ async fn poll<Q: Queue + Clone>(
          WHERE project=$1 AND executor_id=$2 AND task.state IN ('queued','running','waiting')
              AND ($5 OR NOT (local_request ? 'skills'))
              AND ($6 OR NOT (local_request ? 'sandbox'))
+             AND ($7 OR NOT (local_request ? 'followUp'))
              AND (execution_slot OR (dispatched AND (task.state='waiting' OR review.id IS NOT NULL))
                   OR ($3 AND NOT dispatched AND NOT EXISTS (
                       SELECT 1 FROM pika_implementation_task_dependencies dependency
@@ -856,6 +946,7 @@ async fn poll<Q: Queue + Clone>(
     ).bind(&project).bind(&input.executor_id).bind(remaining > 0)
         .bind(&remote_reviews::TERMINAL_PHASES[..]).bind(capabilities.project_task_skills)
         .bind(capabilities.project_task_sandbox)
+        .bind(capabilities.project_task_follow_up)
         .fetch_all(&mut *tx).await?;
     let mut tasks = Vec::with_capacity(candidates.len());
     let mut budget = None;

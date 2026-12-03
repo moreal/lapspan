@@ -2,7 +2,7 @@ import { sha256Hex, type InputArtifact } from "./input-artifacts";
 import type { ReviewTaskInput, TaskGroupTargetRequest } from "./central-api";
 
 type TaskIdentity = { project: string; issueId: string; outcome: string } & (
-  { kind: "implementation"; inputArtifacts?: InputArtifact[] } |
+  { kind: "implementation"; inputArtifacts?: InputArtifact[]; followUpTaskId?: string } |
   ({ kind: "review"; criteria?: string[] } & ReviewTaskInput)
 ) |
   { kind: "local-review"; issueId: string; outcome: string; sourceOnly: boolean; criteria: string[] } |
@@ -31,6 +31,9 @@ function requestFields(task: TaskIdentity) {
     if (task.sourceSnapshotSha256 !== undefined) fields.push([["sourceSnapshotSha256", task.sourceSnapshotSha256]]);
   } else if (task.kind === "implementation" && task.inputArtifacts?.length) {
     fields.push(task.kind, task.inputArtifacts.map(({ kind, name, sha256 }) => [kind, name, sha256]));
+  }
+  if (task.kind === "implementation" && task.followUpTaskId) {
+    fields.push([["followUpTaskId", task.followUpTaskId]]);
   }
   return fields;
 }

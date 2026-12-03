@@ -74,6 +74,7 @@ struct TaskRequest {
     project: String,
     outcome: String,
     issue_id: Option<String>,
+    follow_up_task_id: Option<String>,
     #[serde(default)]
     constraints: Vec<String>,
     #[serde(default)]
@@ -99,6 +100,11 @@ struct ReviewInput {
 
 impl TaskRequest {
     fn into_review(self, review: ReviewInput) -> Result<Request, ApiError> {
+        if self.follow_up_task_id.is_some() {
+            return Err(ApiError::Invalid(
+                "followUpTaskId requires an implementation task",
+            ));
+        }
         if !self.skills.is_empty() {
             return Err(ApiError::Invalid(
                 "skill selection is only supported for implementation tasks",
@@ -165,6 +171,7 @@ async fn submit<Q: Queue + Clone>(
                 request_id: input.request_id,
                 project: input.project,
                 issue_id: input.issue_id,
+                follow_up_task_id: input.follow_up_task_id,
                 outcome: input.outcome,
                 constraints: input.constraints,
                 criteria: input.criteria,

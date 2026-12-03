@@ -15,7 +15,8 @@ use axum::{
     routing::{get, post},
 };
 use pika_pi_domain::{
-    artifacts::InputArtifacts, project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
+    artifacts::InputArtifacts, implementation_follow_up::ImplementationFollowUp,
+    project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ const MAX_INSTRUCTIONS: usize = 16_384;
 const VERIFICATION_ARTIFACT_NOT_FOUND: ResponseError = (404, "Verification artifact not found.");
 const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
 const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "requestId",
     "project",
     "outcome",
@@ -35,6 +36,7 @@ const FIELDS: [&str; 7] = [
     "criteria",
     "issueId",
     "inputArtifacts",
+    "followUp",
 ];
 const STATES: [&str; 6] = [
     "queued",
@@ -134,7 +136,7 @@ async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
     json_response(
         200,
         json!({"project":web.app.project,"instanceId":web.app.instance_id,
-            "projectTaskSkills":true,"projectTaskSandbox":true}),
+            "projectTaskSkills":true,"projectTaskSandbox":true,"projectTaskFollowUp":true}),
     )
 }
 
@@ -395,6 +397,7 @@ struct TaskRequest<'a> {
     criteria: Vec<&'a str>,
     issue_id: Option<&'a str>,
     input_artifacts: InputArtifacts,
+    follow_up: Option<ImplementationFollowUp>,
     skills: &'a ProjectSkills,
     sandbox: &'a ProjectSandbox,
 }
@@ -464,6 +467,14 @@ impl<'a> TaskRequest<'a> {
                 |_| "Expected valid input artifacts whose SHA-256 hashes match their content.",
             )?
             .unwrap_or_default();
+        let follow_up: Option<ImplementationFollowUp> = input
+            .get("followUp")
+            .map(|value| serde_json::from_value(value.clone()))
+            .transpose()
+            .map_err(|_| "Expected valid previous implementation context.")?;
+        if follow_up.as_ref().is_some_and(|context| !context.valid()) {
+            return Err("Previous implementation context does not meet its limits.");
+        }
         Ok(Self {
             request_id,
             project,
@@ -472,6 +483,7 @@ impl<'a> TaskRequest<'a> {
             criteria,
             issue_id,
             input_artifacts,
+            follow_up,
             skills: &request.skills,
             sandbox: &request.sandbox,
         })
@@ -487,6 +499,9 @@ impl<'a> TaskRequest<'a> {
         }
         if !self.input_artifacts.is_empty() {
             request["inputArtifacts"] = json!(self.input_artifacts);
+        }
+        if let Some(context) = &self.follow_up {
+            request["followUp"] = json!(context);
         }
         if !self.skills.is_empty() {
             request["skills"] = json!(self.skills);

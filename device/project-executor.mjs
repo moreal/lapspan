@@ -144,9 +144,13 @@ function taskRequest(value, project, artifactFormat = "content") {
   const artifacts = inputArtifacts(value.inputArtifacts, artifactFormat);
   const skills = projectSkills(value.skills);
   const sandbox = projectSandbox(value.sandbox);
+  const followUp = value.followUp;
+  if (followUp !== undefined && !object(followUp)) {
+    throw new Error("Invalid previous implementation context.");
+  }
   return { requestId, project, outcome, constraints, criteria,
     ...(artifacts.length ? { inputArtifacts: artifacts } : {}), ...(skills ? { skills } : {}),
-    ...(sandbox ? { sandbox } : {}) };
+    ...(sandbox ? { sandbox } : {}), ...(followUp ? { followUp } : {}) };
 }
 
 function projectSkills(value) {
@@ -675,6 +679,9 @@ async function syncTask(raw, config, central, local, prefix) {
   if (request.sandbox !== undefined && !config.projectTaskSandbox) {
     throw new Error("Local project service does not support Central task sandbox policies.");
   }
+  if (request.followUp !== undefined && !config.projectTaskFollowUp) {
+    throw new Error("Local project service does not support implementation follow-ups.");
+  }
   const manifest = taskManifest(request);
   const action = taskAction(raw.action);
   const localId = `task-${request.requestId}`;
@@ -772,11 +779,13 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
   const localInstance = identity.instanceId;
   const projectTaskSkills = identity.projectTaskSkills === true;
   const projectTaskSandbox = identity.projectTaskSandbox === true;
+  const projectTaskFollowUp = identity.projectTaskFollowUp === true;
   const local = localClient({ "x-pika-project-instance": localInstance });
   const prefix = `/v1/project-executor/${config.project}`;
   const capabilities = new URLSearchParams();
   if (projectTaskSkills) capabilities.set("projectTaskSkills", "true");
   if (projectTaskSandbox) capabilities.set("projectTaskSandbox", "true");
+  if (projectTaskFollowUp) capabilities.set("projectTaskFollowUp", "true");
   const poll = capabilities.size ? `${prefix}/poll?${capabilities}` : `${prefix}/poll`;
   const { document } = await central(poll, {
     executorId: config.executorId, localInstance,
@@ -785,7 +794,7 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
     throw new Error("Invalid Central project task poll response.");
   }
   const syncConfig = {
-    ...config, localInstance, projectTaskSkills, projectTaskSandbox,
+    ...config, localInstance, projectTaskSkills, projectTaskSandbox, projectTaskFollowUp,
     verificationArtifacts: document.verificationArtifacts === true,
   };
   for (const task of document.tasks) {

@@ -297,6 +297,7 @@ pub(super) async fn create_children<Q>(
                 request_id,
                 project: target.project,
                 issue_id: target.issue_id,
+                follow_up_task_id: None,
                 outcome: target.outcome.unwrap_or_else(|| request.outcome.clone()),
                 constraints: target.constraints,
                 criteria: target.criteria,

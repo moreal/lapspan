@@ -30,7 +30,7 @@ const usage = `Usage:
   pika-pi task answer <id> <question-id> <markdown-path|->
   pika-pi task cancel <id>
   pika-pi task operator-session <project>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [[--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>] | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  pika-pi task --central submit <project> <markdown-path|-> <request-id> [[--follow-up-of=<task-id>] [--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>] | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
   pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
   pika-pi task --central verification-artifact <id> <sha256>
   pika-pi task --central <status|watch|answer|cancel> ...
@@ -309,6 +309,7 @@ async function task(inputs) {
     const [project, path, requestId, ...flags] = args;
     const single = { issue: "issueId", sandbox: "sandboxJson", ...(remote && {
       revision: "revision", patch: "patchPath", workflow: "workflow", checkout: "checkout", "patch-only": "patchOnly",
+      "follow-up-of": "followUpTaskId",
     }) };
     const { revision, patchPath, workflow, checkout, patchOnly, sandboxJson, inputPaths = [], skillSpecs = [], ...options } = taskOptions(flags, single,
       { constraint: "constraints", criterion: "criteria", input: "inputPaths", skills: "skillSpecs" });
@@ -318,6 +319,9 @@ async function task(inputs) {
     if (revision && inputPaths.length) throw new Error("Input files are supported for implementation tasks.");
     if (revision && skillSpecs.length) throw new Error("Project skill selection is supported for implementation tasks.");
     if (revision && sandboxJson !== undefined) throw new Error("Project sandbox overrides are supported for implementation tasks.");
+    if (options.followUpTaskId !== undefined && (revision || !options.issueId || !/^implementation-[A-Za-z0-9-]{1,64}$/.test(options.followUpTaskId))) {
+      throw new Error("A follow-up requires an issue and a previous Central implementation task ID.");
+    }
     const sandbox = sandboxJson === undefined ? undefined : sandboxOption(sandboxJson);
     const reviewOptions = reviewWorkflowOption(workflow);
     if (revision && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) throw new Error("Expected a full Git revision");

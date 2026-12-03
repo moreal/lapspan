@@ -106,6 +106,7 @@ interface ReviewTaskRequest extends TaskSubmission {
 }
 interface ImplementationTaskRequest extends TaskSubmission {
   inputArtifacts?: InputArtifact[];
+  followUpTaskId?: string;
 }
 export interface TaskPage<T> { tasks: T[]; nextCursor: string | null }
 
@@ -244,6 +245,8 @@ export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
   groupId?: string | null;
+  followUp?: { taskId: string; outcome: string } | null;
+  followUps?: Pick<ImplementationTask, "id" | "outcome" | "state">[];
   question?: TaskQuestion | null;
   clarifications?: ImplementationClarification[];
   answerPending?: boolean | null;
@@ -495,6 +498,11 @@ const isImplementationClarification = (value: unknown): value is ImplementationC
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.groupId == null || typeof value.groupId === "string") &&
+  (value.followUp == null || record(value.followUp) && typeof value.followUp.taskId === "string" &&
+    typeof value.followUp.outcome === "string") &&
+  (value.followUps === undefined || Array.isArray(value.followUps) && value.followUps.every((child) =>
+    record(child) && typeof child.id === "string" && typeof child.outcome === "string" &&
+    taskStates.some((state) => state === child.state))) &&
   (value.question == null || isTaskQuestion(value.question)) &&
   (value.clarifications === undefined || Array.isArray(value.clarifications) && value.clarifications.every(isImplementationClarification)) &&
   (value.answerPending == null || typeof value.answerPending === "boolean") &&

@@ -49,6 +49,10 @@ export function IssueImplementationPanel(props: {
   const taskLink = (id: string) => implementationLink(props.project, props.issue.id, id);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [followUpSource, setFollowUpSource] = createSignal<ImplementationTask>();
+  const followUp = () => followUpSource()?.id === selected() ? followUpSource() : undefined;
+  let composer: HTMLDetailsElement | undefined;
+  let outcomeInput: HTMLTextAreaElement | undefined;
   const executor = createExecutorPresence(props.client, () => props.project);
   const executorMissing = () => !executor.unavailable() && executor.presence()?.state === "unconfigured";
   const runtimeLink = () => executorSetupLink(props.project);
@@ -81,12 +85,19 @@ export function IssueImplementationPanel(props: {
     }
   }
 
+  function startFollowUp(task: ImplementationTask) {
+    setFollowUpSource(task);
+    setError("");
+    if (composer) composer.open = true;
+    queueMicrotask(() => outcomeInput?.focus());
+  }
+
   return <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title">
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-    <details open={!selected()}>
-      <summary>New implementation</summary>
-      <form aria-label="Submit implementation" onSubmit={(event) => {
+    <details ref={composer} open={!selected() || Boolean(followUp())}>
+      <summary>{followUp() ? "New follow-up" : "New implementation"}</summary>
+      <form aria-label={followUp() ? "Submit follow-up" : "Submit implementation"} onSubmit={(event) => {
         event.preventDefault();
         if (executorMissing()) return;
         const form = new FormData(event.currentTarget);
@@ -95,13 +106,16 @@ export function IssueImplementationPanel(props: {
         const outcome = value.trim();
         const { project, issue } = props;
         const issueId = issue.id;
+        const source = followUp();
         const files = form.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
         void apply(async () => {
           const inputArtifacts = await readInputArtifacts(files);
           const inputs = inputArtifacts.length ? { inputArtifacts } : {};
-          const request = await beginTaskRequest({ kind: "implementation", project, issueId, outcome, ...inputs });
-          const accepted = await props.client.submitImplementation({ requestId: request.requestId, project, issueId, outcome, ...inputs });
+          const submission = { project, issueId, outcome, ...inputs, ...(source && { followUpTaskId: source.id }) };
+          const request = await beginTaskRequest({ kind: "implementation", ...submission });
+          const accepted = await props.client.submitImplementation({ requestId: request.requestId, ...submission });
           request.acknowledge();
+          setFollowUpSource(undefined);
           props.onNavigate(taskLink(accepted.id));
           return accepted;
         });
@@ -112,13 +126,28 @@ export function IssueImplementationPanel(props: {
             <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
           </Show>
         </div>
-        <label class="field">Desired outcome<textarea name="outcome" class="input" value={props.issue.description} required rows={3} maxlength={16_384} /></label>
+        <Show when={followUp()}>{(source) =>
+          <div class="implementation-follow-up-context">
+            <strong>Previous implementation</strong>
+            <p>{source().outcome}</p>
+            <button class="review-action" type="button" onClick={() => {
+              setFollowUpSource(undefined);
+              queueMicrotask(() => document.getElementById("start-implementation-follow-up")?.focus());
+            }}>Cancel follow-up</button>
+          </div>
+        }</Show>
+        <label class="field">Desired outcome
+          <textarea ref={outcomeInput} name="outcome" class="input" value={followUp() ? "" : props.issue.description}
+            placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={16_384} />
+        </label>
         <label class="field">
           Input files
           <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
         </label>
         <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
-        <button class="review-action" type="submit" disabled={busy() || executorMissing()}>Submit implementation</button>
+        <button class="review-action" type="submit" disabled={busy() || executorMissing()}>
+          {followUp() ? "Submit follow-up" : "Submit implementation"}
+        </button>
       </form>
     </details>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -147,6 +176,24 @@ export function IssueImplementationPanel(props: {
     <Show when={detail.data()}>{(current) =>
       <section aria-label="Implementation task details">
         <p role="status">{status(current(), current().question != null)}</p>
+        <Show when={!active(current())}>
+          <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
+            onClick={() => startFollowUp(current())}>Start follow-up</button>
+        </Show>
+        <Show when={current().followUp}>{(source) =>
+          <p class="implementation-follow-up-original">Follows up on <a href={taskLink(source().taskId)}
+            onClick={(event) => props.onFollow(event, taskLink(source().taskId))}>{source().outcome}</a></p>
+        }</Show>
+        <Show when={current().followUps?.length}>
+          <h3>Follow-up tasks</h3>
+          <ul class="central-review-list">
+            <For each={current().followUps}>{(child) =>
+              <li><a class="implementation-task-link" href={taskLink(child.id)} onClick={(event) => props.onFollow(event, taskLink(child.id))}>
+                <span>{child.outcome}</span><span>{labels[child.state]}</span>
+              </a></li>
+            }</For>
+          </ul>
+        </Show>
         <ImplementationConversation task={current()} canAnswer={!cancelling(current()) && current().state === "waiting"}
           busy={busy()} onAnswer={(questionId, answer) => {
             const id = current().id;

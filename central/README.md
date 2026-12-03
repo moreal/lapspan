@@ -328,6 +328,17 @@ the project operator's questions and answers. The task link can be reopened
 after work resumes or finishes. The local implementation service retains the
 full operator session for `pika-pi task operator-session PROJECT`.
 
+Choose **Start follow-up** on a finished implementation to submit a new task
+for the same issue. The CLI accepts
+`--follow-up-of=implementation-request-123` alongside `--issue=issue-7`.
+Central retains the previous outcome, result commit when present, and up to
+six answered clarifications as historical context. The project service starts
+from its current checkout. The new request defines the intended work.
+
+Upgrade the Central service, project service, and project executor to use
+follow-ups. Central queues these requests until the executor advertises support
+for the reference context. Both tasks link to each other in the workspace.
+
 The issue composer and **Devices and workers** show project executor status.
 `GET /v1/projects/{project}/executor` returns the status and last authenticated
 poll time to a workspace operator or admin. A successful poll marks the
