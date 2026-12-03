@@ -406,6 +406,12 @@ Import `inputs.pika-pi.nixosModules.project-executor`. The module reads the toke
 through a systemd credential. Central and the local service can run on separate
 machines.
 
+To generate a standalone NixOS module, open the project's **Devices and
+workers** page and select **Connect project executor**. Enter the executor ID,
+checkout path, and checkout owner. The download includes the local project
+service and its connector with the project and Central origin filled in.
+Follow the on-screen steps to provide model settings and runtime credentials.
+
 For the homelab inventory, copy [the project executor role](examples/homelab/pika-pi-project-executor.nix)
 to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to
 the checkout host and set its `pikaPiExecutor` fields. Set `centralUrl`,

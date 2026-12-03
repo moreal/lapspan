@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
+import { downloadNixModule, nixString } from "./nixos-download";
 
 const idPattern = "(?!(?:\\.|\\.\\.)$)[A-Za-z0-9_.\\-]{1,128}";
 const profileId = new RegExp(`^${idPattern}$`);
@@ -13,8 +14,8 @@ function downloadDeviceModule(grant: RegisteredDevice) {
   const module = `{
   services.pika-pi.device = {
     enable = true;
-    centralUrl = ${JSON.stringify(window.location.origin)};
-    deviceId = ${JSON.stringify(grant.id)};
+    centralUrl = ${nixString(window.location.origin)};
+    deviceId = ${nixString(grant.id)};
     capacity = ${grant.capacity};
     enrollmentTokenFile = "/run/secrets/pika-pi-enrollment-token";
 ${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.stringify(profile)).join(" ")} ];
@@ -23,12 +24,7 @@ ${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.s
 ` : ""}  };
 }
 `;
-  const url = URL.createObjectURL(new Blob([module], { type: "text/plain" }));
-  const download = document.createElement("a");
-  download.href = url;
-  download.download = `pika-pi-device-${grant.id}.nix`;
-  download.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  downloadNixModule(`pika-pi-device-${grant.id}.nix`, module);
 }
 
 export function DeviceRegistration(props: {

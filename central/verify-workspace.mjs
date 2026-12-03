@@ -364,7 +364,7 @@ try {
   await fill("[name=id]", project);
   await fill("[name=name]", "Browser verification");
   await submit("section[aria-label='Register a project'] form");
-  await waitFor(bodyHas("New issue"), "project detail");
+  await waitFor(`location.pathname === ${JSON.stringify("/workspace/" + project)}`, "registered project");
   const runtimePath = `/workspace/${project}/-/devices`;
   const followPath = (path) => click(`document.querySelector('main a[href="${path}"]')`);
   await click("document.querySelector('.brand')");
@@ -375,6 +375,22 @@ try {
   await followPath(runtimePath + "/executor");
   await waitFor(bodyHas("implementationExecutorsFile"), "project executor setup");
   assert.equal(await evaluate("location.pathname"), runtimePath + "/executor");
+  const executorForm = 'form[aria-label="NixOS executor configuration"]';
+  await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
+  await fill(executorForm + ' [name="executorId"]', "browser-builder");
+  await fill(executorForm + ' [name="checkout"]', '/var/lib/pika/test ${checkout}');
+  await fill(executorForm + ' [name="user"]', "pika-builder");
+  await submit(executorForm);
+  const moduleFile = join(directory, `pika-pi-executor-${project}.nix`);
+  const executorModule = await until(async () => {
+    try { return await readFile(moduleFile, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }, "executor NixOS module download");
+  assert.ok(executorModule.includes(`project = "${project}";`));
+  assert.ok(executorModule.includes(`centralUrl = "${new URL(origin).origin}";`));
+  assert.ok(executorModule.includes('executorId = "browser-builder";'));
+  assert.ok(executorModule.includes('checkout = "/var/lib/pika/test \\${checkout}";'));
+  assert.ok(executorModule.includes('user = "pika-builder";'));
   await followPath(runtimePath);
   await followPath(runtimePath + "/register");
   await waitFor(bodyHas("Central admin token"), "Device enrollment form");
@@ -423,7 +439,7 @@ try {
     assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
     await send("Emulation.clearDeviceMetricsOverride");
   }
-  await click("document.querySelector('section[aria-labelledby=issue-list] summary')");
+  await followPath(`/workspace/${project}/-/new-issue`);
   await fill("[name=id]", "file-stays-open");
   await fill("[name=title]", "Keep the form open");
   await fill("[name=description]", "A save may fail.");

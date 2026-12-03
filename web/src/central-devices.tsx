@@ -6,6 +6,7 @@ import { deviceSetupLink, devicesLink, executorSetupLink, runtimeLink } from "./
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceRegistration } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
+import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 
 type Follow = (event: MouseEvent, path: string) => void;
@@ -109,12 +110,7 @@ export function DeviceInventory(props: {
       <h2 id="executor-heading">Project executor</h2>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
       <Show when={props.setup === "executor"}>
-        <ol class="runtime-steps">
-          <li>Choose the NixOS host with a writable checkout for <code>{props.project}</code>. Import the project service and project executor modules, or use the homelab role at <code>nix/examples/homelab/pika-pi-project-executor.nix</code>.</li>
-          <li>Generate a unique executor token with <code>openssl rand -hex 32</code>. Add the project ID, executor ID, and token to Central’s <code>services.pika-pi.central.implementationExecutorsFile</code>. Save the same token as <code>executor_token</code> in the checkout host’s SOPS file.</li>
-          <li>Set the role’s <code>centralUrl</code> to <code>{window.location.origin}</code>, <code>project</code> to <code>{props.project}</code>, and <code>executorId</code> to the same ID used in Central. Set the checkout, service user, model configuration, and <code>model_token</code> on the checkout host.</li>
-          <li>Deploy Central and the checkout host. Check <code>systemctl status pika-pi-project-service pika-pi-project-executor</code> on the checkout host. The connection status above updates when Central receives a poll.</li>
-        </ol>
+        <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} />
       </Show>
     </section>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}
