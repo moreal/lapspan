@@ -8,7 +8,7 @@ use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction, types::Json};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 use subtle::ConstantTimeEq;
 
 use crate::{ApiError, Central, Reply, check_identifier, workspace};
@@ -239,6 +239,34 @@ async fn record_token(
 
 const MIN_WORKER_STALENESS_MS: i64 = 3_000;
 
+fn worker_staleness_ms(ttl: Duration) -> i64 {
+    (ttl.as_millis() as i64).max(MIN_WORKER_STALENESS_MS)
+}
+
+impl Registry {
+    pub async fn online_worker_profiles(
+        &self,
+        project: &str,
+        ttl: Duration,
+    ) -> Result<Vec<BTreeMap<String, Vec<String>>>, ApiError> {
+        let profiles = sqlx::query_scalar::<_, Json<BTreeMap<String, Vec<String>>>>(
+            "SELECT w.profile_capabilities FROM pika_device_workers w
+             JOIN pika_device_registry d ON d.id = w.device
+             WHERE $1 = ANY(d.projects) AND d.revoked_at IS NULL
+               AND d.credential_digest IS NOT NULL
+               AND w.last_seen_at > statement_timestamp() - $2 * interval '1 millisecond'",
+        )
+        .bind(project)
+        .bind(worker_staleness_ms(ttl))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(profiles
+            .into_iter()
+            .map(|Json(profiles)| profiles)
+            .collect())
+    }
+}
+
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum WorkerStatus {
@@ -265,7 +293,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
     central.workspace_access(&headers)?;
     check_identifier(&project)?;
     workspace::require_project(central.reviews.pool(), &project).await?;
-    let stale_after_ms = (central.ttl.as_millis() as i64).max(MIN_WORKER_STALENESS_MS);
+    let stale_after_ms = worker_staleness_ms(central.ttl);
     let devices = sqlx::query_as::<_, (String, i32, bool, bool, Json<Vec<WorkerPresence>>)>(
         "SELECT d.id,d.capacity,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',w.worker,

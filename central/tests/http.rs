@@ -6098,6 +6098,28 @@ projects = ["release-project"]
         .await;
     }
     let catalog = |project: &str| format!("/v1/projects/{project}/review-workflows");
+    let coverage = "/v1/projects/release-project/review-workflows/release-check/coverage";
+    call(
+        &app,
+        "GET",
+        coverage,
+        "invalid-token",
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        "/v1/projects/unrelated-project/review-workflows/release-check/coverage",
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let disconnected = call(&app, "GET", coverage, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(disconnected["onlineWorkers"], 0);
+    assert_eq!(disconnected["missing"].as_array().unwrap().len(), 5);
     assert_eq!(
         call(
             &app,
@@ -6209,6 +6231,32 @@ projects = ["release-project"]
     assert_eq!(
         artifact(&first)["prompt"],
         "Review the release.\n\nCheck API compatibility.\n\nEvidence to return: Return the api evidence.\nVerification procedure: Check the api evidence against the patch."
+    );
+    let partial = call(&app, "GET", coverage, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        partial,
+        json!({
+            "onlineWorkers": 2,
+            "supportedMode": true,
+            "missing": [
+                {"stage":"retry","profile":"correctness","capabilities":["sandbox.attempt-resources","limit.cpu","limit.memory","limit.processes"]},
+                {"stage":"coverage","profile":"tests","capabilities":[]}
+            ]
+        })
+    );
+    let source_only = call(
+        &app,
+        "GET",
+        &format!("{coverage}?sourceOnly=true"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(source_only["missing"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        source_only["missing"][0]["capabilities"],
+        json!(["review.snapshot-only"])
     );
     call(
         &app,

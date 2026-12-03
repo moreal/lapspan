@@ -6,6 +6,7 @@ import { ModelBudget } from "./central-budget";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
+import { ReviewWorkerCoverage } from "./review-worker-coverage";
 import { beginTaskRequest } from "./task-requests";
 import { deviceSetupLink, reviewLink } from "./central-routes";
 
@@ -30,6 +31,8 @@ export function IssueReviewPanel(props: {
   const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
   const [sourceOnly, setSourceOnly] = createSignal(false);
+  const [composerOpen, setComposerOpen] = createSignal(false);
+  const [workflowChoice, setWorkflowChoice] = createSignal<string>();
   const registerDevice = () => deviceSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews");
   const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
@@ -40,6 +43,11 @@ export function IssueReviewPanel(props: {
       return { error: errorMessage(cause, "Could not load review workflows.") };
     }
   });
+  const selectedWorkflow = () => {
+    const names = workflows()?.names;
+    const choice = workflowChoice();
+    return choice && names?.includes(choice) ? choice : names?.[0];
+  };
   const review = createTaskDetail({
     selection: selected,
     load: (id) => props.client.review(id, { project: props.project, issueId: props.issue }),
@@ -130,7 +138,7 @@ export function IssueReviewPanel(props: {
           view={{ kind: "review", id: current().id, phase: current().phase }} />
       </>}</Show>
     </section>
-    <details>
+    <details onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
       <summary>New review</summary>
       <form aria-label="Submit review" onSubmit={(event) => {
         event.preventDefault();
@@ -175,17 +183,17 @@ export function IssueReviewPanel(props: {
           chooseReview(accepted.id);
           form.reset();
           setSourceOnly(false);
+          setWorkflowChoice(undefined);
           void history.refetch();
         });
       }}>
-        <p class="field-description">
-          Reviews run on Device workers. <a href={registerDevice()}
-            onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
-        </p>
         <label class="field">Workflow<select name="workflow" class="input"
-          disabled={workflows.loading || !workflows()?.names?.length} required>
+          disabled={workflows.loading || !workflows()?.names?.length} required
+          onChange={(event) => setWorkflowChoice(event.currentTarget.value)}>
           <For each={workflows()?.names} fallback={<option value="">No workflow selected</option>}>{(workflow) =>
-            <option value={workflow}>{workflow === defaultWorkflow ? `${workflow} (default)` : workflow}</option>
+            <option value={workflow} selected={workflow === selectedWorkflow()}>
+              {workflow === defaultWorkflow ? `${workflow} (default)` : workflow}
+            </option>
           }</For>
         </select></label>
         <Show when={workflows.loading}><p role="status">Loading review workflows…</p></Show>
@@ -199,6 +207,12 @@ export function IssueReviewPanel(props: {
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
         <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
           onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
+        <Show when={composerOpen() && selectedWorkflow()} fallback={
+          <a href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
+        }>{(workflow) =>
+          <ReviewWorkerCoverage client={props.client} project={props.project} workflow={workflow()}
+            sourceOnly={sourceOnly()} onFollow={props.onFollow} />
+        }</Show>
         <div hidden={sourceOnly()}>
           <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
             disabled={busy() || sourceOnly()} required={!sourceOnly()} /></label>

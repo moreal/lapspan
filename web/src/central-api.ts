@@ -16,6 +16,16 @@ export type WorkspaceSearchHit =
 export type ProjectExecutorPresence =
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
   | { state: "online" | "stale"; lastPollAtMs: number };
+interface ReviewStageRequirement {
+  stage: string;
+  profile: string;
+  capabilities: string[];
+}
+interface ReviewWorkflowCoverage {
+  onlineWorkers: number;
+  missing: ReviewStageRequirement[];
+  supportedMode: boolean;
+}
 interface DeviceWorker {
   id: string;
   status: "online" | "stale";
@@ -396,6 +406,14 @@ const isNatural = (value: unknown): value is number =>
 const isTimestamp = (value: unknown): value is number =>
   isNatural(value) && value <= 8_640_000_000_000_000;
 
+const isReviewStageRequirement = (value: unknown): value is ReviewStageRequirement =>
+  record(value) && typeof value.stage === "string" && typeof value.profile === "string" &&
+  Array.isArray(value.capabilities) && value.capabilities.every((capability) => typeof capability === "string");
+
+const isReviewWorkflowCoverage = (value: unknown): value is ReviewWorkflowCoverage =>
+  record(value) && isNatural(value.onlineWorkers) && typeof value.supportedMode === "boolean" &&
+  Array.isArray(value.missing) && value.missing.every(isReviewStageRequirement);
+
 const isDeviceWorker = (value: unknown): value is DeviceWorker =>
   record(value) && typeof value.id === "string" && (value.status === "online" || value.status === "stale") &&
   typeof value.active === "boolean" && isTimestamp(value.lastSeenAtMs) && record(value.profileCapabilities) &&
@@ -713,6 +731,11 @@ export function centralClient(token?: string) {
     },
     reviewWorkflows: async (project: string) =>
       list(decode(await request(`${projectPath(project)}/review-workflows`), record).workflows, isReviewIdentifier),
+    reviewWorkflowCoverage: async (selection: { project: string; workflow: string; sourceOnly: boolean }, signal: AbortSignal) =>
+      decode(await request(
+        `${projectPath(selection.project)}/review-workflows/${encodeURIComponent(selection.workflow)}/coverage?sourceOnly=${selection.sourceOnly}`,
+        "GET", undefined, signal,
+      ), isReviewWorkflowCoverage),
     reviews: (project: string, issue: string, cursor?: string) => taskPage("review", project, issue, summary, cursor),
     submitReview: async (submission: ReviewTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), detail),

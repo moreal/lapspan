@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1687,6 +1687,72 @@ pub(super) async fn workflows<Q: Queue + Clone>(
     crate::workspace::require_project(central.reviews.pool(), &project).await?;
     let workflows: Vec<_> = central.reviews.swarm.names(&project).collect();
     Ok(Json(json!({"workflows":workflows})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct WorkflowCoverageQuery {
+    #[serde(default)]
+    source_only: bool,
+}
+
+#[derive(Serialize)]
+struct UncoveredStage<'a> {
+    stage: &'a str,
+    profile: &'a str,
+    capabilities: Vec<String>,
+}
+
+pub(super) async fn workflow_coverage<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, workflow)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<WorkflowCoverageQuery>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    check_identifier(&workflow)?;
+    crate::workspace::require_project(central.reviews.pool(), &project).await?;
+    let schedule = central
+        .reviews
+        .swarm
+        .schedule(&workflow, &project)
+        .ok_or(ApiError::NotFound)?;
+    let workers = central
+        .registry
+        .online_worker_profiles(&project, central.ttl)
+        .await?;
+    let missing: Vec<_> = schedule
+        .stages()
+        .filter_map(|stage| {
+            let profile = match stage {
+                "plan" | "synthesis" => "orchestrator",
+                slot => schedule.agent(slot),
+            };
+            let capabilities = schedule.job_capabilities(stage, profile, query.source_only);
+            let covered = workers.iter().any(|worker| {
+                worker.get(profile).is_some_and(|advertised| {
+                    capabilities
+                        .iter()
+                        .all(|required| advertised.contains(required))
+                })
+            });
+            (!covered).then_some(UncoveredStage {
+                stage,
+                profile,
+                capabilities,
+            })
+        })
+        .collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "onlineWorkers": workers.len(),
+            "missing": missing,
+            "supportedMode": schedule.fits_capabilities(query.source_only),
+        })),
+    )
+        .into_response())
 }
 
 fn public_review_attempts(job: &JobSnapshot, verdict: Option<&ReportVerdict>) -> Vec<Attempt> {

@@ -218,6 +218,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 "/v1/projects/{project}/review-workflows",
                 get(reviews::workflows::<Q>),
             )
+            .route(
+                "/v1/projects/{project}/review-workflows/{workflow}/coverage",
+                get(reviews::workflow_coverage::<Q>),
+            )
             .route("/v1/reviews/{id}/cancel", post(reviews::cancel::<Q>))
             .route(
                 "/v1/admin/devices/{device}",
