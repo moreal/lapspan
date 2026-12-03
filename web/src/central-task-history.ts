@@ -10,11 +10,11 @@ function mergeTasks<T extends { id: string }>(recent: T[], older: T[]) {
   return [...byId.values()];
 }
 
-export function createTaskHistory<T extends { id: string }>(load: (cursor?: string) => Promise<TaskPage<T>>, name: string) {
+export function createTaskHistory<T extends { id: string }>(load: (cursor?: string) => Promise<TaskPage<T>>, name: string, active: () => boolean) {
   const [older, setOlder] = createSignal<TaskPage<T>>();
   const [loadingOlder, setLoadingOlder] = createSignal(false);
   const [olderError, setOlderError] = createSignal("");
-  const [history, { refetch }] = createResource(async () => {
+  const [history, { refetch }] = createResource(active, async () => {
     try { return { page: await load() }; }
     catch (cause) { return { error: errorMessage(cause, `Could not load ${name}.`) }; }
   });
@@ -25,7 +25,7 @@ export function createTaskHistory<T extends { id: string }>(load: (cursor?: stri
   const nextCursor = () => (older() ?? recent())?.nextCursor;
 
   function refreshVisible() {
-    if (!document.hidden && !history.loading) void refetch();
+    if (active() && !document.hidden && !history.loading) void refetch();
   }
   const timer = window.setInterval(refreshVisible, 5000);
   document.addEventListener("visibilitychange", refreshVisible);

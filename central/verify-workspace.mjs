@@ -203,6 +203,10 @@ try {
     const otherQuestion = "Does this other request allow redirects?";
     await ask(other, otherQuestion);
     await fill(form + " [name=answer]", "Draft for the original review");
+    await openIssueSection("Overview");
+    await openIssueSection("Reviews");
+    await waitFor(bodyHas(question), "selected question restored");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).value`), "Draft for the original review");
     await selectReview(otherTitle);
     await waitFor(bodyHas(otherQuestion), "other review question");
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).value`), "");
@@ -468,13 +472,20 @@ try {
   await openIssueSection("Implementation");
   await waitFor("document.querySelector('#implementation-tasks-title') !== null", "implementation screen");
   assert.equal(await evaluate("location.pathname.endsWith('/implementation')"), true);
-  assert.equal(await evaluate("document.querySelector('#description')"), null);
+  assert.equal(await evaluate("Boolean(document.querySelector('#description').closest('[hidden]'))"), true);
+  const implementationOutcome = "form[aria-label='Submit implementation'] [name=outcome]";
+  await fill(implementationOutcome, "Keep this implementation draft.");
   await evaluate("history.back()");
-  await waitFor("document.querySelector('#description') !== null", "browser Back to issue overview");
+  await waitFor("!document.querySelector('#description')?.closest('[hidden]')", "browser Back to issue overview");
   await evaluate("location.hash = 'discussion'");
   await waitFor("location.pathname.endsWith('/activity') && location.hash === ''", "old activity link redirects to section");
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "issue creation in Activity");
-  await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
+  const commentField = "section[aria-labelledby=discussion] textarea";
+  await fill(commentField, "Verify the draft stays editable.");
+  await openIssueSection("Implementation");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(implementationOutcome)}).value`), "Keep this implementation draft.");
+  await openIssueSection("Activity");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(commentField)}).value`), "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=comment]')?.innerText.includes('Verify the draft stays editable.')`, "comment in Activity");
   assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=comment] .issue-activity-author').textContent`), "Operator token");
@@ -571,7 +582,7 @@ try {
   const criteria = ["The new setting is present.", "The new setting retains the former spelling.", "A save test passes."];
   const revision = "a".repeat(40);
   const reviewForm = "form[aria-label='Submit review']";
-  async function submitReview() {
+  async function submitReview({ switchSections = false } = {}) {
     await waitFor("document.querySelector('section[aria-labelledby=central-review-title] summary') !== null", "review form");
     await click("document.querySelector('section[aria-labelledby=central-review-title] summary')");
     await fill("[name=revision]", revision);
@@ -581,6 +592,13 @@ try {
     const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: "[name=patch]" });
     assert.ok(nodeId);
     await send("DOM.setFileInputFiles", { nodeId, files: [patch] });
+    if (switchSections) {
+      await openIssueSection("Overview");
+      assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(reviewForm)}).closest('[hidden]'))`), true);
+      await openIssueSection("Reviews");
+      assert.equal(await evaluate("document.querySelector('[name=patch]').files[0].name"), "changes.patch");
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(reviewForm + " [name=prompt]")}).value`), "Review the proposed save behavior.");
+    }
     await submit(reviewForm);
   }
   await evaluate(`(() => {
@@ -593,7 +611,7 @@ try {
       return response;
     };
   })()`);
-  await submitReview();
+  await submitReview({ switchSections: true });
   await waitFor(bodyHas("Review acknowledgement lost"), "lost review acknowledgement");
   const query = new URLSearchParams({ project, issue: "file-stays-open" });
   const accepted = (await central(`/v1/tasks?${query}`, undefined, token)).tasks;
@@ -619,6 +637,9 @@ try {
   const reviewActivity = `${activity}?.querySelector('[data-activity-kind=review] a')`;
   await openIssueSection("Activity");
   await waitFor(`${reviewActivity}?.getAttribute('href')?.endsWith(${JSON.stringify("/review/" + accepted[0].id)})`, "review Activity links to its detail");
+  await openIssueSection("Reviews");
+  assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open/review/${accepted[0].id}`);
+  await openIssueSection("Activity");
   await click(reviewActivity);
   await waitFor(bodyHas("Cancel review"), "activity link reopens selected review");
   if (admin) {

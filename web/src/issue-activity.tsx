@@ -41,6 +41,7 @@ function activityLabel(event: IssueActivityEvent): string {
 }
 
 export function IssueActivity(props: {
+  active: boolean;
   client: CentralClient;
   project: string;
   issue: string;
@@ -55,7 +56,7 @@ export function IssueActivity(props: {
   let commentId = crypto.randomUUID();
   let heading: HTMLHeadingElement | undefined;
   const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number; assignee: string | null }>(
-    () => ({ query: query(), version: props.issueVersion, assignee: props.assigneeName }),
+    () => props.active && ({ query: query(), version: props.issueVersion, assignee: props.assigneeName }),
     async ({ query }, { value }) => {
       try {
         const page = await props.client.issueActivity(props.project, props.issue, query);
@@ -67,7 +68,7 @@ export function IssueActivity(props: {
     });
   const current = () => activity()?.query === query() ? activity() : undefined;
   const refreshRecent = () => {
-    if (!document.hidden && !activity.loading && !query().before) void refetch();
+    if (props.active && !document.hidden && !activity.loading && !query().before) void refetch();
   };
   const timer = window.setInterval(refreshRecent, 5_000);
   document.addEventListener("visibilitychange", refreshRecent);

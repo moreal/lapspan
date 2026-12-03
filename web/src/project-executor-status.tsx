@@ -10,8 +10,8 @@ const messages: Record<ProjectExecutorPresence["state"], { label: string; detail
 
 type PresenceResult = { project: string; presence?: ProjectExecutorPresence; unavailable: boolean };
 
-export function createExecutorPresence(client: CentralClient, project: () => string) {
-  const [result, { refetch }] = createResource<PresenceResult, string>(project, async (id, { value }) => {
+export function createExecutorPresence(client: CentralClient, project: () => string, active = () => true) {
+  const [result, { refetch }] = createResource<PresenceResult, string>(() => active() && project(), async (id, { value }) => {
     try {
       return { project: id, presence: await client.executorPresence(id), unavailable: false };
     } catch {
@@ -19,7 +19,7 @@ export function createExecutorPresence(client: CentralClient, project: () => str
     }
   });
   const timer = window.setInterval(() => {
-    if (!document.hidden && !result.loading) void refetch();
+    if (active() && !document.hidden && !result.loading) void refetch();
   }, 5_000);
   onCleanup(() => window.clearInterval(timer));
   return { presence: () => result()?.presence, unavailable: () => result()?.unavailable ?? false };

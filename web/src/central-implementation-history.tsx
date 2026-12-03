@@ -141,6 +141,7 @@ function eventContent(event: ProgressEvent, executionAttempts: () => readonly Im
 
 export function ImplementationProgress<T extends ProgressEvent>(props: {
   loadPage: (cursor?: number) => Promise<{ events: T[]; finished: boolean }>;
+  active?: boolean;
   subject?: (event: T) => string;
   attempts?: readonly ImplementationAttempt[];
 }) {
@@ -170,7 +171,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
 
   void load();
   const timer = window.setInterval(() => {
-    if (!document.hidden && !more()) void load();
+    if (props.active !== false && !document.hidden && !more()) void load();
   }, 2500);
   onCleanup(() => {
     disposed = true;

@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
+import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
 import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
@@ -12,7 +13,7 @@ import { IssueBoard } from "./issue-board";
 import { IssueActivity } from "./issue-activity";
 import { MyIssues } from "./my-issues";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, issueLink, issueSectionLink, myIssuesLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -53,6 +54,7 @@ function action() {
 }
 
 function WorkspaceApp() {
+  readWorkspaceRoute();
   const [client, setClient] = createSignal<CentralClient>();
   const [token, setToken] = createSignal("");
   const login = action();
@@ -108,12 +110,13 @@ function WorkspaceApp() {
 
 function readWorkspaceRoute() {
   const route = workspaceRoute(window.location.pathname);
-  if (!route.project || !route.issue || route.issueSection) return route;
+  if (!route.project || !route.issue) return route;
   const fragment = window.location.hash.slice(1);
-  const legacyPath = isImplementationReviewId(fragment) ? reviewLink(route.project, route.issue, fragment)
-    : fragment === "discussion" ? issueSectionLink(route.project, route.issue, "activity") : undefined;
+  const legacyPath = route.issueSection !== "review" && isImplementationReviewId(fragment)
+    ? reviewLink(route.project, route.issue, fragment)
+    : !route.issueSection && fragment === "discussion" ? issueSectionLink(route.project, route.issue, "activity") : undefined;
   if (!legacyPath) return route;
-  window.history.replaceState(window.history.state, "", legacyPath);
+  window.history.replaceState(window.history.state, "", legacyPath + window.location.search);
   return workspaceRoute(legacyPath);
 }
 
@@ -396,6 +399,18 @@ const issueSections = [
 
 function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
+  const active = (section: IssueSection) => props.section === section;
+  const [visited, markVisited] = createStore<Partial<Record<IssueSection, boolean>>>({ [props.section]: true });
+  createEffect(() => markVisited(props.section, true));
+  const implementation = createMemo<string | undefined>((previous) => active("implementation") ? props.taskId : previous);
+  const review = createMemo<string | undefined>((previous) => active("review") ? props.reviewId : previous);
+  function sectionLink(section: IssueSection) {
+    const taskId = section === "implementation" ? implementation() : undefined;
+    const reviewId = section === "review" ? review() : undefined;
+    if (taskId) return implementationLink(props.project, props.id, taskId);
+    if (reviewId) return reviewLink(props.project, props.id, reviewId);
+    return issueSectionLink(props.project, props.id, section);
+  }
   const save = action();
   const assignmentSave = action();
   const followSave = action();
@@ -449,35 +464,45 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <nav class="issue-view-tabs" aria-label="Issue sections">
         <For each={issueSections}>{(section) => {
-          const path = () => issueSectionLink(props.project, props.id, section.id);
-          return <a href={path()} aria-current={props.section === section.id ? "page" : undefined}
+          const path = () => sectionLink(section.id);
+          return <a href={path()} aria-current={active(section.id) ? "page" : undefined}
             onClick={(event) => props.onFollow(event, path())}>{section.label}</a>;
         }}</For>
       </nav>
-      <Show when={props.section === "overview"}><section class="card issue-detail" aria-labelledby="description">
-        <h2 id="description">Description</h2>
-        <p class="central-copy">{current().description}</p>
-        <Show when={current().criteria}><h3>Completion criteria</h3><p class="central-copy">{current().criteria}</p></Show>
-        <details><summary>Edit issue</summary>
-          <IssueFields initial={current()} busy={save.busy()} error={save.error()} onSave={(form) => {
-            void save.run(async () => {
-              await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);
-              refresh();
-            });
-          }} />
-        </details>
-      </section></Show>
-      <Show when={props.section === "activity"}>
-        <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version}
-          assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
+      <Show when={visited.overview}>
+        <div hidden={!active("overview")}>
+          <section class="card issue-detail" aria-labelledby="description">
+            <h2 id="description">Description</h2>
+            <p class="central-copy">{current().description}</p>
+            <Show when={current().criteria}><h3>Completion criteria</h3><p class="central-copy">{current().criteria}</p></Show>
+            <details><summary>Edit issue</summary>
+              <IssueFields initial={current()} busy={save.busy()} error={save.error()} onSave={(form) => {
+                void save.run(async () => {
+                  await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);
+                  refresh();
+                });
+              }} />
+            </details>
+          </section>
+        </div>
       </Show>
-      <Show when={props.section === "implementation"}>
-        <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId}
-          onFollow={props.onFollow} onNavigate={props.onNavigate} />
+      <Show when={visited.activity}>
+        <div hidden={!active("activity")}>
+          <IssueActivity active={active("activity")} client={props.client} project={props.project} issue={props.id}
+            issueVersion={current().version} assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
+        </div>
       </Show>
-      <Show when={props.section === "review"}>
-        <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId}
-          onNavigate={props.onNavigate} onFollow={props.onFollow} />
+      <Show when={visited.implementation}>
+        <div hidden={!active("implementation")}>
+          <IssueImplementationPanel active={active("implementation")} client={props.client} project={props.project}
+            issue={current()} taskId={implementation()} onFollow={props.onFollow} onNavigate={props.onNavigate} />
+        </div>
+      </Show>
+      <Show when={visited.review}>
+        <div hidden={!active("review")}>
+          <IssueReviewPanel active={active("review")} client={props.client} project={props.project} issue={props.id}
+            reviewId={review()} onNavigate={props.onNavigate} onFollow={props.onFollow} />
+        </div>
       </Show>
     </>}</Show>
   </>;

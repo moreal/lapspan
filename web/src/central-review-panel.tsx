@@ -14,6 +14,7 @@ const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
 
 export function IssueReviewPanel(props: {
+  active: boolean;
   client: CentralClient;
   project: string;
   issue: string;
@@ -28,7 +29,8 @@ export function IssueReviewPanel(props: {
   const [composerOpen, setComposerOpen] = createSignal(false);
   const [workflowChoice, setWorkflowChoice] = createSignal<string>();
   const registerDevice = () => deviceSetupLink(props.project);
-  const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews");
+  let disposed = false;
+  const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews", () => props.active);
   const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
     try {
       const names = await props.client.reviewWorkflows(project);
@@ -49,7 +51,9 @@ export function IssueReviewPanel(props: {
   });
 
   createEffect(() => {
-    if (selected()) queueMicrotask(() => document.getElementById("central-selected-review")?.focus());
+    if (props.active && selected()) queueMicrotask(() => {
+      if (!disposed && props.active) document.getElementById("central-selected-review")?.focus();
+    });
   });
 
   function chooseReview(id: string) {
@@ -58,10 +62,13 @@ export function IssueReviewPanel(props: {
   }
 
   const timer = window.setInterval(() => {
-    if (!document.hidden && !busy() && !review.loading() &&
+    if (props.active && !document.hidden && !busy() && !review.loading() &&
         (review.unavailable() || refreshesReview(review.data()))) void review.refetch();
   }, 2500);
-  onCleanup(() => window.clearInterval(timer));
+  onCleanup(() => {
+    disposed = true;
+    window.clearInterval(timer);
+  });
 
   function actionError(action: ReviewAction) {
     const failure = error();
@@ -172,7 +179,7 @@ export function IssueReviewPanel(props: {
           const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input, ...acceptance });
           const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input, ...acceptance });
           task.acknowledge();
-          chooseReview(accepted.id);
+          if (!disposed && props.active) chooseReview(accepted.id);
           form.reset();
           setSourceOnly(false);
           setWorkflowChoice(undefined);
@@ -199,7 +206,7 @@ export function IssueReviewPanel(props: {
         <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
         <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
           onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
-        <Show when={composerOpen() && selectedWorkflow()} fallback={
+        <Show when={props.active && composerOpen() && selectedWorkflow()} fallback={
           <a href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
         }>{(workflow) =>
           <ReviewWorkerCoverage client={props.client} project={props.project} workflow={workflow()}

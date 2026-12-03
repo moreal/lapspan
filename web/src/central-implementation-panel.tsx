@@ -3,7 +3,7 @@ import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
-import { executorSetupLink, implementationLink, taskGroupLink } from "./central-routes";
+import { executorSetupLink, implementationLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
@@ -38,6 +38,7 @@ function status(task: ImplementationTask, hasQuestion = false) {
 }
 
 export function IssueImplementationPanel(props: {
+  active: boolean;
   client: CentralClient;
   project: string;
   issue: Issue;
@@ -53,10 +54,11 @@ export function IssueImplementationPanel(props: {
   const followUp = () => followUpSource()?.id === selected() ? followUpSource() : undefined;
   let composer: HTMLDetailsElement | undefined;
   let outcomeInput: HTMLTextAreaElement | undefined;
-  const executor = createExecutorPresence(props.client, () => props.project);
+  let disposed = false;
+  const executor = createExecutorPresence(props.client, () => props.project, () => props.active);
   const executorMissing = () => !executor.unavailable() && executor.presence()?.state === "unconfigured";
   const runtimeLink = () => executorSetupLink(props.project);
-  const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
+  const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks", () => props.active);
   const detail = createTaskDetail({
     selection: selected,
     load: (id) => props.client.implementation(id, { project: props.project, issueId: props.issue.id }),
@@ -65,10 +67,13 @@ export function IssueImplementationPanel(props: {
 
   const timer = window.setInterval(() => {
     const task = detail.data();
-    if (!document.hidden && !busy() && !detail.loading() &&
+    if (props.active && !document.hidden && !busy() && !detail.loading() &&
         (detail.unavailable() || task && (active(task) || task.remoteReview && isReviewActive(task.remoteReview.phase)))) void detail.refetch();
   }, 2500);
-  onCleanup(() => window.clearInterval(timer));
+  onCleanup(() => {
+    disposed = true;
+    window.clearInterval(timer);
+  });
 
   async function apply(change: () => Promise<ImplementationDetail>) {
     if (busy()) return;
@@ -100,14 +105,15 @@ export function IssueImplementationPanel(props: {
       <form aria-label={followUp() ? "Submit follow-up" : "Submit implementation"} onSubmit={(event) => {
         event.preventDefault();
         if (executorMissing()) return;
-        const form = new FormData(event.currentTarget);
-        const value = form.get("outcome");
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        const value = data.get("outcome");
         if (typeof value !== "string" || !value.trim()) return;
         const outcome = value.trim();
         const { project, issue } = props;
         const issueId = issue.id;
         const source = followUp();
-        const files = form.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
+        const files = data.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
         void apply(async () => {
           const inputArtifacts = await readInputArtifacts(files);
           const inputs = inputArtifacts.length ? { inputArtifacts } : {};
@@ -115,8 +121,9 @@ export function IssueImplementationPanel(props: {
           const request = await beginTaskRequest({ kind: "implementation", ...submission });
           const accepted = await props.client.submitImplementation({ requestId: request.requestId, ...submission });
           request.acknowledge();
+          form.reset();
           setFollowUpSource(undefined);
-          props.onNavigate(taskLink(accepted.id));
+          if (!disposed && props.active) props.onNavigate(taskLink(accepted.id));
           return accepted;
         });
       }}>
@@ -212,14 +219,17 @@ export function IssueImplementationPanel(props: {
           <Show when={current().commitSha}>{(commit) => <div><dt>Commit</dt><dd><code>{commit()}</code></dd></div>}</Show>
           <Show when={current().traceId}>{(trace) => <div><dt>Trace ID</dt><dd><TraceReference id={trace()} /></dd></div>}</Show>
           <Show when={current().operatorSessionId}>{(sessionId) => <div><dt>Project operator session</dt><dd><code>{sessionId()}</code></dd></div>}</Show>
-          <Show when={current().remoteReview}>{(review) => <div>
-            <dt>Remote review</dt>
-            <dd><a href={`#${review().id}`}>Open remote review</a> · {reviewLabels[review().phase]}</dd>
-          </div>}</Show>
+          <Show when={current().remoteReview}>{(review) => {
+            const link = () => reviewLink(props.project, props.issue.id, review().id);
+            return <div>
+              <dt>Remote review</dt>
+              <dd><a href={link()} onClick={(event) => props.onFollow(event, link())}>Open remote review</a> · {reviewLabels[review().phase]}</dd>
+            </div>;
+          }}</Show>
         </dl>
         <Show when={current().id} keyed>{(taskId) =>
           <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)}
-            attempts={current().implementationSpans ?? []} />
+            active={props.active} attempts={current().implementationSpans ?? []} />
         }</Show>
         <ImplementationAttempts task={current()} />
         <Show when={current().inputArtifacts?.length}>
