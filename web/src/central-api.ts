@@ -10,6 +10,9 @@ import type { LoadReviewConversation } from "./review-conversation";
 import { isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
+export type ProjectExecutorPresence =
+  | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
+  | { state: "online" | "stale"; lastPollAtMs: number };
 interface DeviceWorker {
   id: string;
   status: "online" | "stale";
@@ -472,6 +475,13 @@ export function centralClient(token?: string) {
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
+    executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
+      const value = decode(await request(`${projectPath(project)}/executor`), record);
+      const { state, lastPollAtMs } = value;
+      if ((state === "unconfigured" || state === "awaiting_connection") && lastPollAtMs === null) return { state, lastPollAtMs };
+      if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs };
+      throw new Error("Central returned an unexpected executor status.");
+    },
     devices: async (project: string, signal: AbortSignal) => {
       const page = decode(await request(`${projectPath(project)}/devices`, "GET", undefined, signal), record);
       return list(page.devices, isDevice);

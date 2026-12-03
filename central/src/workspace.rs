@@ -122,6 +122,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}/devices",
             get(super::registry::project_devices::<Q>),
         )
+        .route(
+            "/v1/projects/{project}/executor",
+            get(super::implementation_tasks::project_executor_presence::<Q>),
+        )
         .route("/v1/projects/{project}/issues", get(list_issues::<Q>))
         .route(
             "/v1/projects/{project}/issues/{issue}",

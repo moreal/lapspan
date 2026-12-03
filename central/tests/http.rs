@@ -7496,6 +7496,111 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn project_executor_presence_uses_only_the_bound_authenticated_poller() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = json!({"executor-project":{"executorId":"fixture","token":GRANT}}).to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    for project in ["executor-project", "no-executor"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let path = "/v1/projects/executor-project/executor";
+    let status = |state| json!({"state":state,"lastPollAtMs":null});
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/projects/no-executor/executor",
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        status("unconfigured")
+    );
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
+        status("awaiting_connection")
+    );
+    call(
+        &app,
+        "GET",
+        path,
+        GRANT,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let poll_path = "/v1/project-executor/executor-project/poll";
+    let poll_request = json!({"executorId":"fixture","localInstance":"a".repeat(32)});
+    call(
+        &app,
+        "POST",
+        poll_path,
+        OTHER,
+        poll_request.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
+        status("awaiting_connection")
+    );
+    let polled = call(
+        &app,
+        "POST",
+        poll_path,
+        GRANT,
+        poll_request.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(polled["tasks"], json!([]));
+    let online = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(online["state"], "online");
+    assert!(online["lastPollAtMs"].as_i64().is_some());
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp()-interval '3 minutes' WHERE project='executor-project'")
+        .execute(&pool).await.unwrap();
+    call(
+        &app,
+        "POST",
+        poll_path,
+        GRANT,
+        json!({"executorId":"fixture","localInstance":"b".repeat(32)}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    drop(app);
+    let app = open().await;
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await["state"],
+        "stale"
+    );
+    call(&app, "POST", poll_path, GRANT, poll_request, StatusCode::OK).await;
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await["state"],
+        "online"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn implementation_concurrency_is_shared_across_projects_and_survives_restart() {
     struct Executor {
         project: &'static str,

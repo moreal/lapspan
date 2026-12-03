@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{post, put},
 };
@@ -29,6 +29,42 @@ pub(crate) mod verification_artifacts;
 
 pub(crate) const ID_PREFIX: &str = "implementation-";
 const MAX_INSTRUCTIONS: usize = 16_384;
+
+pub(super) async fn project_executor_presence<Q>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    let pool = central.reviews.pool();
+    crate::workspace::require_project(pool, &project).await?;
+    let (state, last_poll) = match central.implementation_executors.0.get(&project) {
+        None => ("unconfigured", None),
+        Some(executor) => {
+            let poll = sqlx::query_as::<_, (i64, bool)>(
+                "SELECT (extract(epoch FROM last_poll_at)*1000)::bigint,
+                        last_poll_at > clock_timestamp()-interval '120 seconds'
+                 FROM pika_implementation_executor_bindings
+                 WHERE project=$1 AND executor_id=$2 AND last_poll_at IS NOT NULL",
+            )
+            .bind(&project)
+            .bind(&executor.id)
+            .fetch_optional(pool)
+            .await?;
+            match poll {
+                None => ("awaiting_connection", None),
+                Some((time, true)) => ("online", Some(time)),
+                Some((time, false)) => ("stale", Some(time)),
+            }
+        }
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"state":state,"lastPollAtMs":last_poll})),
+    )
+        .into_response())
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct Executors(BTreeMap<String, Executor>);
@@ -875,6 +911,16 @@ async fn poll<Q: Queue + Clone>(
         trace::attach_assignment(&mut task)?;
         tasks.push(task);
     }
+    sqlx::query(
+        "UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp()
+         WHERE project=$1 AND executor_id=$2 AND instance_id=$3
+           AND (last_poll_at IS NULL OR last_poll_at < clock_timestamp()-interval '5 seconds')",
+    )
+    .bind(&project)
+    .bind(&input.executor_id)
+    .bind(&input.local_instance)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     reply(
         StatusCode::OK,

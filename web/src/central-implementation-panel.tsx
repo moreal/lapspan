@@ -3,13 +3,14 @@ import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
-import { implementationLink, taskGroupLink } from "./central-routes";
+import { devicesLink, implementationLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
+import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
@@ -48,6 +49,9 @@ export function IssueImplementationPanel(props: {
   const taskLink = (id: string) => implementationLink(props.project, props.issue.id, id);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
+  const executor = createExecutorPresence(props.client, () => props.project);
+  const executorMissing = () => !executor.unavailable() && executor.presence()?.state === "unconfigured";
+  const runtimeLink = () => devicesLink(props.project);
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
   const detail = createTaskDetail({
     selection: selected,
@@ -84,6 +88,7 @@ export function IssueImplementationPanel(props: {
       <summary>New implementation</summary>
       <form aria-label="Submit implementation" onSubmit={(event) => {
         event.preventDefault();
+        if (executorMissing()) return;
         const form = new FormData(event.currentTarget);
         const value = form.get("outcome");
         if (typeof value !== "string" || !value.trim()) return;
@@ -101,13 +106,19 @@ export function IssueImplementationPanel(props: {
           return accepted;
         });
       }}>
+        <div>
+          <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} />
+          <Show when={executor.presence()?.state !== "online"}>
+            <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
+          </Show>
+        </div>
         <label class="field">Desired outcome<textarea name="outcome" class="input" value={props.issue.description} required rows={3} maxlength={16_384} /></label>
         <label class="field">
           Input files
           <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
         </label>
         <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
-        <button class="review-action" type="submit" disabled={busy()}>Submit implementation</button>
+        <button class="review-action" type="submit" disabled={busy() || executorMissing()}>Submit implementation</button>
       </form>
     </details>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>

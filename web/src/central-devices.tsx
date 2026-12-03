@@ -4,8 +4,10 @@ import { errorMessage } from "./api";
 import type { CentralClient, Device } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceRegistration } from "./device-registration";
+import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 
 export function DeviceInventory(props: { project: string; client: CentralClient }) {
+  const executor = createExecutorPresence(props.client, () => props.project);
   const [snapshot, setSnapshot] = createStore<{ devices: Device[] }>({ devices: [] });
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -39,6 +41,13 @@ export function DeviceInventory(props: { project: string; client: CentralClient 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   return <>
     <header class="page-heading"><h1 tabindex={-1}>Devices and workers</h1><p>{props.project}</p></header>
+    <section class="card issue-detail" aria-labelledby="executor-heading">
+      <h2 id="executor-heading">Project executor</h2>
+      <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
+      <Show when={executor.presence()?.state === "unconfigured"}>
+        <p class="muted">Configure the project executor credential in Central, then start the project service and executor on the host with the checkout.</p>
+      </Show>
+    </section>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}
       {loaded() && " Showing the last successful update."}
     </p>}</Show>

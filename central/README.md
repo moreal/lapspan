@@ -291,6 +291,12 @@ the project operator's questions and answers. The task link can be reopened
 after work resumes or finishes. The local implementation service retains the
 full operator session for `pika-pi task operator-session PROJECT`.
 
+The issue composer and **Devices and workers** show project executor status.
+`GET /v1/projects/{project}/executor` returns the status and last authenticated
+poll time to a workspace operator or admin. A successful poll marks the
+executor connected for two minutes. Configured executors can receive queued
+work when they connect or resume polling. [NixOS project executor setup](../nix/README.md#project-executor)
+
 Set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on Central to a private JSON file that
 maps project IDs to `{ "executorId": "machine-id", "token": "64 hexadecimal characters" }`.
 Use a different token for each project. The executor makes outbound requests to

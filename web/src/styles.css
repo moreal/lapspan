@@ -605,6 +605,10 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .implementation-messages strong { display: block; margin-block-end: .25rem; font-size: .8rem; }
 .implementation-messages p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .implementation-messages p + p { margin-block-start: .3rem; }
+.executor-status { margin-block: .5rem; }
+.executor-status-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .65rem; }
+.executor-status-line strong { padding: .18rem .45rem; border-radius: var(--radius-control); font-size: .8rem; background: var(--surface-subtle); }
+.executor-status-line strong[data-executor-state="online"] { background: var(--success-bg); color: var(--success-text); }
 
 .central-review-stages {
   display: grid;

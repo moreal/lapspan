@@ -406,6 +406,18 @@ Import `inputs.pika-pi.nixosModules.project-executor`. The module reads the toke
 through a systemd credential. Central and the local service can run on separate
 machines.
 
+For the homelab inventory, copy [the project executor role](examples/homelab/pika-pi-project-executor.nix)
+to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to
+the checkout host and set its `pikaPiExecutor` fields. Set `centralUrl`,
+`executorId`, `project`, `checkout`, and `user`. The `model` object must contain
+`upstreamUrl`, `provider`, `model`, `version`, `contextWindow`, and
+`maxOutputTokens`. The checkout must exist and be writable by `user`.
+
+Store `executor_token` and `model_token` in that host's SOPS file
+`secrets/hosts/<host>/pika-pi.yaml`. Add the matching executor ID and token to
+Central's executor map. Check the connection under **Project executor** on
+the project's **Devices and workers** page.
+
 ### Submit from macOS to a Linux project worker
 
 For background Pi work that needs Bash or cgroup limits, put the checkout,
