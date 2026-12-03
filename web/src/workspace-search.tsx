@@ -23,6 +23,7 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
 
   function show() {
     if (dialog.open) return;
+    setTerm("");
     dialog.showModal();
     setOpen(true);
     input.focus();
@@ -60,8 +61,13 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
     props.navigate(path);
   }
 
-  function moveFocus(event: KeyboardEvent) {
+  function dialogKeyboard(event: KeyboardEvent) {
     if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dialog.close();
+      return;
+    }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const links = Array.from(dialog.querySelectorAll<HTMLAnchorElement>(".workspace-search-results a"));
     if (!links.length) return;
@@ -78,7 +84,7 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
   return <>
     <button type="button" class="workspace-search-trigger" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"
       ref={trigger} onClick={show}>Search workspace<kbd aria-hidden="true">{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd></button>
-    <dialog class="workspace-search-dialog" aria-labelledby="workspace-search-title" ref={dialog} onKeyDown={moveFocus}
+    <dialog class="workspace-search-dialog" aria-labelledby="workspace-search-title" ref={dialog} onKeyDown={dialogKeyboard}
       onClose={() => {
         if (dialog.open) return;
         setOpen(false);

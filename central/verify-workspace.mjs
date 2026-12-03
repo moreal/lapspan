@@ -430,9 +430,11 @@ try {
   await evaluate("history.back()");
   await waitFor(bodyHas("Keep the user's edits."), "browser Back after search");
   await evaluate("document.querySelector('.workspace-search-trigger').focus(); document.querySelector('.workspace-search-trigger').click()");
+  await waitFor("document.querySelector('.workspace-search-dialog').open", "reopened workspace search");
+  await fill(searchInput, "pending search");
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await waitFor("document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes search and restores focus");
+  await waitFor("!document.querySelector('.workspace-search-dialog').open && document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes populated search and restores focus");
   await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(bodyHas("Verify the draft stays editable."), "discussion entry");
