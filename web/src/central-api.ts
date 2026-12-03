@@ -86,6 +86,8 @@ export type WorkspaceActor =
   | { kind: "administrator_token" }
   | { kind: "operator_token" };
 
+type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean };
+
 export function workspaceActorLabel(actor: WorkspaceActor) {
   switch (actor.kind) {
     case "account": return actor.name;
@@ -347,6 +349,10 @@ function isChange<T>(value: unknown, check: (value: unknown) => value is T): val
 const isWorkspaceActor = (value: unknown): value is WorkspaceActor =>
   record(value) && (value.kind === "administrator_token" || value.kind === "operator_token" ||
     value.kind === "account" && typeof value.name === "string" && value.name.length > 0);
+
+const isWorkspaceProfile = (value: unknown): value is WorkspaceProfile =>
+  record(value) && (value.canManageDeviceGrants === undefined || typeof value.canManageDeviceGrants === "boolean") &&
+  isWorkspaceActor(value);
 
 function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
   if (!record(value) || typeof value.id !== "string" || typeof value.at !== "string" ||
@@ -654,7 +660,7 @@ export function centralClient(token?: string) {
 
   return {
     login: () => request("/v1/operator/session"),
-    profile: async () => decode(await request("/v1/operator/profile"), isWorkspaceActor),
+    profile: async () => decode(await request("/v1/operator/profile"), isWorkspaceProfile),
     signInMethods: async () => {
       const value = decode(await request("/v1/operator/sign-in"), record);
       if (typeof value.oidc !== "boolean" || typeof value.token !== "boolean") {

@@ -297,6 +297,14 @@ impl<Q> Central<Q> {
         }
     }
 
+    fn require_device_grant_manager(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        if self.workspace_principal(headers)?.can_manage_device_grants() {
+            Ok(())
+        } else {
+            Err(ApiError::Unauthorized)
+        }
+    }
+
     fn workspace_access(&self, headers: &HeaderMap) -> Result<WorkspaceAccess, ApiError> {
         self.workspace_principal(headers)
             .map(|principal| match principal {
@@ -385,6 +393,14 @@ enum WorkspacePrincipal {
 }
 
 impl WorkspacePrincipal {
+    fn can_manage_device_grants(&self) -> bool {
+        match self {
+            Self::AdministratorToken => true,
+            Self::OperatorToken => false,
+            Self::Account(identity) => identity.can_manage_device_grants,
+        }
+    }
+
     fn activity_actor(&self) -> serde_json::Value {
         let mut actor = self.public_profile();
         if let Self::Account(identity) = self {
@@ -467,7 +483,7 @@ async fn provision<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(mut request): Json<Register>,
 ) -> Reply {
-    central.admin(&headers)?;
+    central.require_device_grant_manager(&headers)?;
     check_identifier(&device)?;
     check_names(&request.grant.projects)?;
     check_names(&request.grant.profiles)?;
@@ -500,7 +516,8 @@ async fn revoke<Q: Queue + Clone>(
     Path(device): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    revoke_device(&central, &headers, &device, None).await
+    central.admin(&headers)?;
+    revoke_device(&central, &device, None).await
 }
 
 async fn revoke_grant<Q: Queue + Clone>(
@@ -508,16 +525,15 @@ async fn revoke_grant<Q: Queue + Clone>(
     Path((device, version)): Path<(String, i32)>,
     headers: HeaderMap,
 ) -> Reply {
-    revoke_device(&central, &headers, &device, Some(version)).await
+    central.require_device_grant_manager(&headers)?;
+    revoke_device(&central, &device, Some(version)).await
 }
 
 async fn revoke_device<Q: Queue + Clone>(
     central: &Central<Q>,
-    headers: &HeaderMap,
     device: &str,
     expected_grant_version: Option<i32>,
 ) -> Reply {
-    central.admin(headers)?;
     check_identifier(device)?;
     if let Some(revocation) = central
         .registry

@@ -1,9 +1,10 @@
 import { createSignal, createUniqueId, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
-import { centralClient, type Device } from "./central-api";
+import { centralClient, type CentralClient, type Device } from "./central-api";
 
 export function DeviceRevocation(props: {
   device: Device;
+  grantManager?: Pick<CentralClient, "revokeDevice">;
   onRevoked: (id: string) => void;
   onGrantChanged: () => void;
 }) {
@@ -14,7 +15,6 @@ export function DeviceRevocation(props: {
   const [changed, setChanged] = createSignal(false);
   const controller = new AbortController();
   let dialog!: HTMLDialogElement;
-  let token!: HTMLInputElement;
   const grantChanged = () => changed() || props.device.grantVersion !== selectedVersion() || props.device.status === "revoked";
 
   onCleanup(() => controller.abort());
@@ -24,15 +24,16 @@ export function DeviceRevocation(props: {
     setChanged(false);
     setError("");
     dialog.showModal();
-    token.focus();
   }
 
   const revoke: JSX.EventHandler<HTMLFormElement, SubmitEvent> = async (event) => {
     event.preventDefault();
     const grantVersion = selectedVersion();
     if (busy() || grantChanged() || grantVersion === undefined) return;
-    const admin = centralClient(token.value.trim());
-    token.value = "";
+    const token = event.currentTarget.querySelector<HTMLInputElement>("[name=adminToken]");
+    const admin = props.grantManager ?? (token ? centralClient(token.value.trim()) : undefined);
+    if (!admin) return;
+    if (token) token.value = "";
     const device = { id: props.device.id, grantVersion };
     setError("");
     setBusy(true);
@@ -61,14 +62,16 @@ export function DeviceRevocation(props: {
     </Show>
     <dialog class="device-revoke-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-impact`} ref={dialog}
       onCancel={(event) => { if (busy()) event.preventDefault(); }}
-      onClose={() => { token.value = ""; }}>
+      onClose={() => dialog.querySelector("form")?.reset()}>
       <h3 id={`${id}-title`} class="wrap-path">Revoke {props.device.id}</h3>
       <p id={`${id}-impact`}>This disables enrollment and disconnects the Device from every project it serves. Active jobs return to the queue if retries remain.</p>
       <Show when={props.device.activeSlots > 0}>
         <p role="status">{props.device.activeSlots} active {props.device.activeSlots === 1 ? "job" : "jobs"} on this Device.</p>
       </Show>
       <form onSubmit={revoke} autocomplete="off">
-        <label class="field">Central admin token<input class="input" type="password" required ref={token} disabled={busy() || grantChanged()} /></label>
+        <Show when={!props.grantManager}>
+          <label class="field">Central admin token<input class="input" name="adminToken" type="password" required disabled={busy() || grantChanged()} /></label>
+        </Show>
         <Show when={grantChanged()}><p class="error" role="alert">The Device grant changed. Close this dialog to see its current status.</p></Show>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <div class="runtime-actions">

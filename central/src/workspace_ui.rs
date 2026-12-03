@@ -219,9 +219,13 @@ async fn session<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: H
 
 async fn profile<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
     let principal = central.workspace_principal(&headers)?;
+    let mut profile = principal.public_profile();
+    if principal.can_manage_device_grants() {
+        profile["canManageDeviceGrants"] = true.into();
+    }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        axum::Json(principal.public_profile()),
+        axum::Json(profile),
     )
         .into_response())
 }

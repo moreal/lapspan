@@ -41,6 +41,7 @@ export function RuntimeProjects(props: {
 export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
+  canManageDeviceGrants: boolean;
   setup?: "register" | "executor";
   onFollow: Follow;
 }) {
@@ -98,6 +99,7 @@ export function DeviceInventory(props: {
     <Show when={props.setup === "register"}>
       <section class="card issue-detail" aria-label="Device registration">
         <DeviceRegistration project={props.project}
+          grantManager={props.canManageDeviceGrants ? props.client : undefined}
           device={(id) => snapshot.devices.find((device) => device.id === id)}
           inventoryUnavailable={Boolean(error())}
           onRegistered={() => { void refresh(); }} />
@@ -129,6 +131,7 @@ export function DeviceInventory(props: {
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
             <td class="numeric">{device.capacity}</td>
             <td><DeviceRevocation device={device}
+              grantManager={props.canManageDeviceGrants ? props.client : undefined}
               onGrantChanged={() => { void refresh(); }}
               onRevoked={(id) => {
                 setRevoked(id);

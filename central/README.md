@@ -96,6 +96,12 @@ Browser sessions expire after eight hours or on Central restart. Central
 checks group membership on each sign-in and clears the local session on
 sign-out.
 
+Set `deviceManagementGroup` in the same JSON file to let signed-in members
+register Devices and revoke specific Device grant versions across the workspace.
+Use a separate group from `operatorGroup` and give device managers membership
+in both groups. The Device screens use these members' same-origin sessions.
+The admin bearer token continues to work for automation.
+
 The browser accepts a Git revision and a UTF-8 patch for review. Use an
 operator credential with Chrome and a temporary Central database to run
 `node central/verify-workspace.mjs <origin> <operator-token-file>`.

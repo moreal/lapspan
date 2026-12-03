@@ -42,6 +42,7 @@ struct Settings {
     origin: String,
     client_id: String,
     operator_group: String,
+    device_management_group: Option<String>,
 }
 
 #[derive(Clone)]
@@ -52,6 +53,7 @@ pub struct WorkspaceAuth {
     client_id: ClientId,
     client_secret: ClientSecret,
     operator_group: String,
+    device_management_group: Option<String>,
     http: reqwest::Client,
     state: Arc<Mutex<Sessions>>,
 }
@@ -70,6 +72,7 @@ struct ActiveSession {
 pub(super) struct OperatorIdentity {
     pub key: String,
     pub name: String,
+    pub can_manage_device_grants: bool,
 }
 
 struct Pending {
@@ -101,6 +104,11 @@ impl WorkspaceAuth {
                     .into(),
             );
         }
+        if settings.device_management_group.as_deref().is_some_and(|group| {
+            group.is_empty() || group.trim() != group || group == settings.operator_group.trim()
+        }) {
+            return Err("OIDC device management requires a distinct, nonempty group".into());
+        }
         let redirect = RedirectUrl::from_url(origin.join(CALLBACK)?);
         Ok(Self {
             issuer: IssuerUrl::from_url(issuer),
@@ -109,6 +117,7 @@ impl WorkspaceAuth {
             client_id: ClientId::new(settings.client_id),
             client_secret: ClientSecret::new(secret.trim().to_owned()),
             operator_group: settings.operator_group,
+            device_management_group: settings.device_management_group,
             http: reqwest::Client::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
@@ -203,12 +212,8 @@ impl WorkspaceAuth {
             .request_async(&self.http)
             .await
             .map_err(|_| ApiError::Unauthorized)?;
-        if !user
-            .additional_claims()
-            .groups
-            .iter()
-            .any(|group| group == &self.operator_group)
-        {
+        let groups = &user.additional_claims().groups;
+        if !groups.contains(&self.operator_group) {
             return Err(ApiError::Unauthorized);
         }
         let name = user
@@ -227,6 +232,10 @@ impl WorkspaceAuth {
         let operator = OperatorIdentity {
             key: hex::encode(key.finalize()),
             name,
+            can_manage_device_grants: self
+                .device_management_group
+                .as_ref()
+                .is_some_and(|group| groups.contains(group)),
         };
         Ok((pending.destination, self.new_session(operator)?))
     }
@@ -424,7 +433,12 @@ mod tests {
                 .route("/userinfo", get(|headers: HeaderMap| async move {
                     let token = headers[header::AUTHORIZATION].to_str().unwrap();
                     let subject = if token == "Bearer wrong-subject" { "mallory" } else { "alice" };
-                    let groups = if token == "Bearer no-group" { vec!["Visitors"] } else { vec!["Pika Pi Operators"] };
+                    let groups = match token {
+                        "Bearer no-group" => vec!["Visitors"],
+                        "Bearer manager-without-operator" => vec!["Pika Pi Device Managers"],
+                        "Bearer allowed-manager" => vec!["Pika Pi Operators", "Pika Pi Device Managers"],
+                        _ => vec!["Pika Pi Operators"],
+                    };
                     let mut user = json!({"sub":subject,"groups":groups,"preferred_username":"alice"});
                     if token != "Bearer allowed-username" {
                         user["name"] = json!("  Alice Example  ");
@@ -435,7 +449,7 @@ mod tests {
         let mut auth = WorkspaceAuth::configure(
             &json!({
                 "issuer": "https://login.example", "origin": ORIGIN, "clientId": "pika",
-                "operatorGroup": "Pika Pi Operators"
+                "operatorGroup": "Pika Pi Operators", "deviceManagementGroup": "Pika Pi Device Managers"
             })
             .to_string(),
             SECRET,
@@ -448,7 +462,9 @@ mod tests {
         for case in [
             "allowed",
             "allowed-username",
+            "allowed-manager",
             "no-group",
+            "manager-without-operator",
             "wrong-subject",
             "bad-signature",
             "wrong-nonce",
@@ -494,12 +510,13 @@ mod tests {
                 value.split(';').next().unwrap().parse().unwrap(),
             );
             let actor = auth.operator(&headers).unwrap();
-            let expected = if case == "allowed" {
-                "Alice Example"
-            } else {
+            let expected = if case == "allowed-username" {
                 "alice"
+            } else {
+                "Alice Example"
             };
             assert_eq!(actor.name, expected);
+            assert_eq!(actor.can_manage_device_grants, case == "allowed-manager");
             if let Some(key) = &account_key {
                 assert_eq!(&actor.key, key);
             } else {
@@ -556,12 +573,14 @@ mod tests {
             .new_session(OperatorIdentity {
                 name: "Alice Example".into(),
                 key: "alice-key".into(),
+                can_manage_device_grants: false,
             })
             .unwrap();
         let bob = auth
             .new_session(OperatorIdentity {
                 name: "Bob Example".into(),
                 key: "bob-key".into(),
+                can_manage_device_grants: false,
             })
             .unwrap();
         let issue = "/v1/projects/identity/issues/shared";
@@ -605,6 +624,61 @@ mod tests {
             json!({"name":"Identity"}),
         )
         .await;
+        let manager = auth
+            .new_session(OperatorIdentity {
+                name: "Device Manager".into(),
+                key: "device-manager-key".into(),
+                can_manage_device_grants: true,
+            })
+            .unwrap();
+        let (_, profile) = request("GET", "/v1/operator/profile", &manager, json!(null)).await;
+        assert_eq!(
+            profile,
+            json!({"kind":"account","name":"Device Manager","canManageDeviceGrants":true})
+        );
+        let device = "/v1/admin/devices/identity-device";
+        let grant = json!({
+            "enrollment_token":"c".repeat(64), "projects":["identity"],
+            "profiles":["correctness"], "capacity":1
+        });
+        let cookie_value = |cookie: &HeaderValue| {
+            cookie.to_str().unwrap().split(';').next().unwrap().to_owned()
+        };
+        for (session, origin) in [(&alice, ORIGIN), (&manager, "https://another.example")] {
+            let attempt = Request::builder()
+                .method("PUT")
+                .uri(device)
+                .header(header::COOKIE, cookie_value(session))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, origin)
+                .body(Body::from(grant.to_string()))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(attempt).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        assert_eq!(request("PUT", device, &manager, grant).await.0, StatusCode::CREATED);
+        let inventory_path = "/v1/projects/identity/devices";
+        let (_, inventory) = request("GET", inventory_path, &alice, json!(null)).await;
+        let version = inventory["devices"][0]["grantVersion"].as_i64().unwrap();
+        let unversioned = Request::builder()
+            .method("DELETE")
+            .uri(device)
+            .header(header::COOKIE, cookie_value(&manager))
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(unversioned).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request("DELETE", &format!("{device}/grants/{version}"), &manager, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (_, inventory) = request("GET", inventory_path, &alice, json!(null)).await;
+        assert_eq!(inventory["devices"][0]["status"], "revoked");
         let (_, created) = request(
             "PUT",
             issue,

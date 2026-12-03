@@ -234,7 +234,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <Show when={route().project} keyed fallback={
             <RuntimeProjects projects={projects()?.data} error={projects()?.error} paged={Boolean(projectPage())}
               onFirst={firstProjects} onNext={nextProjects} onFollow={follow} />
-          }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup} onFollow={follow} />}</Show>
+          }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
+            canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true} onFollow={follow} />}</Show>
         </Match>
         <Match when={!route().project}>
           <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>

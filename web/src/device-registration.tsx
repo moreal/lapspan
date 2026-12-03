@@ -1,6 +1,6 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage } from "./api";
-import { centralClient, type Device } from "./central-api";
+import { centralClient, type CentralClient, type Device } from "./central-api";
 
 const idPattern = "(?!(?:\\.|\\.\\.)$)[A-Za-z0-9_.\\-]{1,128}";
 const profileId = new RegExp(`^${idPattern}$`);
@@ -33,6 +33,7 @@ ${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.s
 
 export function DeviceRegistration(props: {
   project: string;
+  grantManager?: Pick<CentralClient, "registerDevice">;
   device: (id: string) => Device | undefined;
   inventoryUnavailable: boolean;
   onRegistered: () => void;
@@ -57,9 +58,9 @@ export function DeviceRegistration(props: {
       return;
     }
     const adminToken = form.querySelector<HTMLInputElement>("[name=adminToken]");
-    if (!adminToken) return;
-    const admin = centralClient(adminToken.value.trim());
-    adminToken.value = "";
+    const admin = props.grantManager ?? (adminToken ? centralClient(adminToken.value.trim()) : undefined);
+    if (!admin) return;
+    if (adminToken) adminToken.value = "";
     if (pending?.id !== id) {
       pending = { id, token: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
     }
@@ -95,10 +96,12 @@ export function DeviceRegistration(props: {
           <span class="field-description">Use the profiles installed on the Device, separated by commas.</span>
         </label>
         <label class="field">Concurrent slots<input class="input" name="capacity" type="number" required min={1} max={256} value={1} /></label>
-        <label class="field">Central admin token
-          <input class="input" name="adminToken" required type="password" />
-          <span class="field-description">Use the deployment administrator’s API token to authorize enrollment.</span>
-        </label>
+        <Show when={!props.grantManager}>
+          <label class="field">Central admin token
+            <input class="input" name="adminToken" required type="password" />
+            <span class="field-description">Use the deployment administrator’s API token to authorize enrollment.</span>
+          </label>
+        </Show>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <div><button class="review-action" type="submit" disabled={busy()}>{busy() ? "Registering…" : "Register Device"}</button></div>
       </form>
