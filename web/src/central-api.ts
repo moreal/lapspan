@@ -7,6 +7,7 @@ import { isBudgetHold, type BudgetHold } from "./budget";
 import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
+import { isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
 interface DeviceWorker {
@@ -24,7 +25,7 @@ export interface Device {
   availableSlots: number;
   workers: DeviceWorker[];
 }
-export interface Issue {
+export interface Issue extends IssueTriage {
   id: string;
   title: string;
   description: string;
@@ -202,6 +203,7 @@ const isProject = (value: unknown): value is Project =>
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
+  isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
 
 const isComment = (value: unknown): value is Comment =>
@@ -466,7 +468,8 @@ export function centralClient(token?: string) {
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
-    issues: async (project: string, cursor?: string) => list(await request(`${projectPath(project)}/issues${after(cursor)}`), isIssue),
+    issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
+      list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     saveIssue: async (project: string, id: string, issue: Omit<Issue, "id" | "version">, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),

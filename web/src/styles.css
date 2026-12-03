@@ -663,15 +663,41 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   margin-block: 1rem;
 }
 
-.central-issue-list, .central-discussion {
+.central-discussion {
   padding: 0;
   list-style: none;
 }
 
-.central-issue-list li, .central-discussion li {
+.central-discussion li {
   border-block-end: 1px solid var(--line);
   padding-block: .7rem;
 }
+
+.issue-collection { display: grid; gap: .9rem; }
+.central-workspace .issue-collection > details > summary { margin-block: 0; }
+.issue-collection > details[open] > form { margin-block-start: 1rem; }
+.issue-filters, .issue-triage-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  align-items: end;
+  gap: .65rem;
+}
+.issue-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.issue-list-actions:empty { display: none; }
+.issue-row-link { display: block; overflow-wrap: anywhere; }
+.issue-row-link small { display: block; color: var(--muted); font: .75rem var(--mono); font-weight: 400; }
+.issue-properties { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; margin: 0; }
+.issue-properties > div { display: flex; align-items: center; gap: .5rem; }
+.issue-properties dt { color: var(--muted); }
+.issue-properties dd { margin: 0; }
+.issue-status { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
+.issue-status::before { content: ""; border: 1.5px solid currentColor; border-radius: 50%; inline-size: .6rem; block-size: .6rem; }
+.issue-status[data-status="in_progress"] { color: var(--active-text); }
+.issue-status[data-status="in_progress"]::before { background: linear-gradient(90deg, currentColor 50%, transparent 50%); }
+.issue-status[data-status="done"] { color: var(--success-text); }
+.issue-status[data-status="done"]::before { background: currentColor; }
+.issue-status[data-status="canceled"], .issue-priority[data-priority="none"] { color: var(--muted); }
+.issue-priority[data-priority="urgent"] { color: var(--on-danger); background: var(--danger-bg); border-radius: .3rem; padding: .15rem .35rem; }
 
 .central-discussion time {
   font-size: .8rem;

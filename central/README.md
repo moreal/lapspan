@@ -19,6 +19,11 @@ their existing credentials. In token mode, the browser keeps the operator token
 in memory until sign-out or reload. Configure either an operator token or OpenID
 Connect to enable the workspace.
 
+Each project has a searchable issue list. Issue status and priority are
+independent of implementation and review task states. Existing issues start
+in Backlog with no priority. Search and filters apply before pagination, and
+the project URL keeps the selected filters when opened again.
+
 ### Authentik sign-in
 
 Create a confidential OpenID Connect application and register the exact

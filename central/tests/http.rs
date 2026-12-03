@@ -3843,6 +3843,98 @@ async fn central_issues_preserve_criteria_discussion_and_project_scope() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn workspace_issue_triage_persists_and_filters_before_pagination() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let project = "/v1/projects/triage";
+    let issues = format!("{project}/issues");
+    let issue = format!("{issues}/z-payment");
+    call(
+        &app,
+        "PUT",
+        project,
+        ADMIN,
+        json!({"name":"Triage"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let mut draft =
+        json!({"title":"Payment provider", "description":"Handle a 100% refund", "criteria":""});
+    let created = call(
+        &app,
+        "PUT",
+        &issue,
+        ADMIN,
+        draft.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["status"], "backlog");
+    assert_eq!(created["priority"], "none");
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_issues (project_id, id, title, description, criteria)
+        SELECT 'triage', 'a-' || i, 'Unrelated issue', 'Another refund', '' FROM generate_series(0, 120) i")
+        .execute(&pool).await.unwrap();
+    draft["version"] = json!(1);
+    draft["status"] = json!("in_progress");
+    draft["priority"] = json!("urgent");
+    let updated = call(&app, "PATCH", &issue, ADMIN, draft.clone(), StatusCode::OK).await;
+    assert_eq!(updated["status"], "in_progress");
+    assert_eq!(updated["priority"], "urgent");
+    call(&app, "PATCH", &issue, ADMIN, draft, StatusCode::CONFLICT).await;
+    call(&app, "PATCH", &issue, ADMIN,
+        json!({"version":2,"title":"Payment provider","description":"Handle a 100% refund","criteria":""}), StatusCode::OK).await;
+    let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let filtered = call(
+        &restarted,
+        "GET",
+        &format!("{issues}?q=REFUND&status=in_progress&priority=urgent"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["id"], "z-payment");
+    let literal = call(
+        &restarted,
+        "GET",
+        &format!("{issues}?q=100%25"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(literal.as_array().unwrap().len(), 1);
+    let after = call(
+        &restarted,
+        "GET",
+        &format!("{issues}?q=refund&after=z-payment"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after, json!([]));
+    call(
+        &restarted,
+        "GET",
+        &format!("{issues}?status=unknown"),
+        ADMIN,
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let assets = env::temp_dir().join(format!("pika-operator-web-{}", std::process::id()));

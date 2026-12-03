@@ -23,6 +23,54 @@ struct Issue {
     title: String,
     description: String,
     criteria: String,
+    status: Option<IssueStatus>,
+    priority: Option<IssuePriority>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IssueStatus {
+    #[default]
+    Backlog,
+    Todo,
+    InProgress,
+    Done,
+    Canceled,
+}
+
+impl IssueStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Backlog => "backlog",
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+            Self::Canceled => "canceled",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum IssuePriority {
+    #[default]
+    None,
+    Low,
+    Normal,
+    High,
+    Urgent,
+}
+
+impl IssuePriority {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
 }
 
 impl Issue {
@@ -52,6 +100,14 @@ struct Comment {
 #[derive(Deserialize, Default)]
 struct Position<T> {
     after: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct IssueListQuery {
+    after: Option<String>,
+    q: Option<String>,
+    status: Option<IssueStatus>,
+    priority: Option<IssuePriority>,
 }
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
@@ -214,17 +270,37 @@ async fn put_project<Q: Queue + Clone>(
 async fn list_issues<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path(project): Path<String>,
-    Query(position): Query<Position<String>>,
+    Query(query): Query<IssueListQuery>,
     headers: HeaderMap,
 ) -> Reply {
     central.workspace_access(&headers)?;
     check_identifier(&project)?;
-    let after = pagination(position.after)?;
+    let after = pagination(query.after)?;
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|term| !term.is_empty());
+    if search.is_some_and(|term| term.chars().count() > 200 || term.contains('\0')) {
+        return Err(ApiError::Invalid("invalid issue search term"));
+    }
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id > $2 ORDER BY id LIMIT 100",
-    ).bind(project).bind(after).fetch_all(pool).await?;
+        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id > $2
+         AND ($3::text IS NULL OR status = $3)
+         AND ($4::text IS NULL OR priority = $4)
+         AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
+             OR strpos(lower(title), lower($5)) > 0 OR strpos(lower(description), lower($5)) > 0)
+         ORDER BY id LIMIT 100",
+    )
+    .bind(project)
+    .bind(after)
+    .bind(query.status.map(IssueStatus::as_str))
+    .bind(query.priority.map(IssuePriority::as_str))
+    .bind(search)
+    .fetch_all(pool)
+    .await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
 }
 
@@ -267,14 +343,16 @@ async fn put_issue<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria)
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)",
+        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)",
     )
     .bind(&project)
     .bind(&issue)
     .bind(&body.title)
     .bind(&body.description)
     .bind(&body.criteria)
+    .bind(body.status.unwrap_or_default().as_str())
+    .bind(body.priority.unwrap_or_default().as_str())
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {
@@ -284,6 +362,12 @@ async fn put_issue<Q: Queue + Clone>(
     if row["title"] != body.title
         || row["description"] != body.description
         || row["criteria"] != body.criteria
+        || body
+            .status
+            .is_some_and(|status| row["status"] != status.as_str())
+        || body
+            .priority
+            .is_some_and(|priority| row["priority"] != priority.as_str())
     {
         return Err(ApiError::Conflict);
     }
@@ -303,6 +387,7 @@ async fn edit_issue<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "UPDATE pika_issues AS i SET title = $4, description = $5, criteria = $6,
+         status = COALESCE($7, status), priority = COALESCE($8, priority),
          version = version + 1, updated_at = clock_timestamp()
          WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)",
     )
@@ -312,6 +397,8 @@ async fn edit_issue<Q: Queue + Clone>(
     .bind(&body.issue.title)
     .bind(&body.issue.description)
     .bind(&body.issue.criteria)
+    .bind(body.issue.status.map(IssueStatus::as_str))
+    .bind(body.issue.priority.map(IssuePriority::as_str))
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {

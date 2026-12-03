@@ -7,6 +7,8 @@ import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
 import { DeviceInventory } from "./central-devices";
+import { DataTable } from "./data-table";
+import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { devicesLink, issueLink, projectLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
@@ -193,50 +195,104 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
 }
 
 function ProjectView(props: { client: CentralClient; project: string; onNavigate: (path: string) => void; onFollow: (event: MouseEvent, path: string) => void }) {
-  const [page, setPage] = createSignal("");
-  const [issues] = createResource(page, (cursor) => capture(async () => ({
-    name: (await props.client.project(props.project)).name,
-    items: await props.client.issues(props.project, cursor || undefined),
-  })));
+  const initial = new URLSearchParams(window.location.search);
+  const [view, setView] = createSignal({ filters: issueFilters(initial), after: initial.get("after") || undefined });
+  const [project] = createResource(() => capture(() => props.client.project(props.project)));
+  const [issues, { refetch }] = createResource(view, (query) => capture(() => props.client.issues(props.project, query)));
+  const generatedId = crypto.randomUUID();
   const save = action();
+  const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
+    window.history.replaceState(window.history.state, "", `${projectLink(props.project)}${issueQuery(filters, after)}`);
+    setView({ filters, after });
+  };
+  const resetFilters = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
+    event.currentTarget.form?.reset();
+    updateView({});
+  };
   return <>
-    <header class="page-heading"><h1 tabindex={-1}>{issues()?.data?.name ?? props.project}</h1></header>
-    <section class="card issue-detail" aria-labelledby="issue-list">
+    <header class="page-heading"><h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1></header>
+    <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+    <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
       <h2 id="issue-list">Issues</h2>
-      <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-      <ul class="central-issue-list">
-        <For each={issues()?.data?.items} fallback={<Show when={!issues.loading && !issues()?.error}><li>No issues.</li></Show>}>{(issue) =>
-          <li><a href={issueLink(props.project, issue.id)} onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>{issue.title}</a></li>
-        }</For>
-      </ul>
-      <Show when={issues()?.data?.items.length === 100}>
-        <button type="button" onClick={() => setPage(issues()?.data?.items.at(-1)?.id ?? "")}>Next issues</button>
-      </Show>
-      <Show when={page()}><button type="button" onClick={() => setPage("")}>First page</button></Show>
       <details>
         <summary>New issue</summary>
         <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
           void save.run(async () => {
-            const issue = await props.client.saveIssue(props.project, field(form, "id"), issueFields(form));
+            const issue = await props.client.saveIssue(props.project, field(form, "id") || generatedId, issueFields(form));
             props.onNavigate(issueLink(props.project, issue.id));
           });
         }} />
       </details>
+      <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
+        <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
+        <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
+        <div class="issue-list-actions">
+          <button class="review-action" type="submit">Apply filters</button>
+          <button type="button" onClick={resetFilters}>Clear</button>
+        </div>
+      </form>
+      <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+      <div aria-busy={issues.loading}>
+        <DataTable label="Project issues" columns={["Issue", "Status", "Priority"]}>
+          <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={3}>
+            <span role="status">{issues.loading ? "Loading issues…" : issues()?.error ? "Issues unavailable." : issueQuery(view().filters) ? "No matching issues." : "No issues yet."}</span>
+          </td></tr>}>{(issue) =>
+            <tr>
+              <th scope="row"><a class="issue-row-link" href={issueLink(props.project, issue.id)}
+                onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
+                {issue.title}<small>{issue.id}</small>
+              </a></th>
+              <td><IssueStatusLabel issue={issue} /></td>
+              <td><IssuePriorityLabel issue={issue} /></td>
+            </tr>
+          }</For>
+        </DataTable>
+      </div>
+      <div class="issue-list-actions">
+        <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
+        <Show when={!issues.loading && issues()?.data?.length === 100 && issues()?.data?.at(-1)?.id}>{(cursor) =>
+          <button type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</button>
+        }</Show>
+      </div>
     </section>
     <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} />
   </>;
 }
 
-function issueFields(form: FormData) {
-  return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria") };
+function issueFields(form: FormData): Omit<Issue, "id" | "version"> {
+  const triage = issueFilters(form);
+  return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria"),
+    status: triage.status ?? "backlog", priority: triage.priority ?? "none" };
+}
+
+function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"] }) {
+  return <>
+    <label class="field">Status<select class="input" name="status" value={props.status ?? (props.filters ? "" : "backlog")}>
+      <Show when={props.filters}><option value="">All statuses</option></Show>
+      <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+    </select></label>
+    <label class="field">Priority<select class="input" name="priority" value={props.priority ?? (props.filters ? "" : "none")}>
+      <Show when={props.filters}><option value="">All priorities</option></Show>
+      <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+    </select></label>
+  </>;
+}
+
+function IssueStatusLabel(props: { issue: Issue }) {
+  return <span class="issue-status" data-status={props.issue.status}>{issueStatuses[props.issue.status]}</span>;
+}
+
+function IssuePriorityLabel(props: { issue: Issue }) {
+  return <span class="issue-priority" data-priority={props.issue.priority}>{issuePriorities[props.issue.priority]}</span>;
 }
 
 function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onSave: (data: FormData) => void }) {
   return <form aria-label={props.initial ? "Edit issue" : "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
-    <Show when={!props.initial}><label class="field">Issue ID<input class="input" name="id" required pattern={idPattern} /></label></Show>
+    <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
     <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
     <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
     <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
+    <div class="issue-triage-fields"><TriageFields status={props.initial?.status} priority={props.initial?.priority} /></div>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
     <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : "Create issue"}</button>
   </form>;
@@ -253,6 +309,10 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
     </header>
     <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
     <Show when={issue()?.data}>{(current) => <>
+      <dl class="issue-properties">
+        <div><dt>Status</dt><dd><IssueStatusLabel issue={current()} /></dd></div>
+        <div><dt>Priority</dt><dd><IssuePriorityLabel issue={current()} /></dd></div>
+      </dl>
       <section class="card issue-detail" aria-labelledby="description">
         <h2 id="description">Description</h2>
         <p class="central-copy">{current().description}</p>
