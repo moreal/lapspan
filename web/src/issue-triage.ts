@@ -14,14 +14,25 @@ export const issuePriorities = {
   urgent: "Urgent",
 };
 
+export const issueDueFilters = {
+  overdue: "Overdue",
+  today: "Due today",
+  upcoming: "Upcoming",
+  none: "No due date",
+};
+
 export type IssueStatus = keyof typeof issueStatuses;
 export type IssuePriority = keyof typeof issuePriorities;
+export type IssueDueFilter = keyof typeof issueDueFilters;
 
 export const isIssueStatus = (value: unknown): value is IssueStatus =>
   typeof value === "string" && Object.hasOwn(issueStatuses, value);
 
 export const isIssuePriority = (value: unknown): value is IssuePriority =>
   typeof value === "string" && Object.hasOwn(issuePriorities, value);
+
+export const isIssueDueFilter = (value: unknown): value is IssueDueFilter =>
+  typeof value === "string" && Object.hasOwn(issueDueFilters, value);
 
 export interface IssueTriage {
   status: IssueStatus;
@@ -32,6 +43,7 @@ export interface IssueFilters extends Partial<IssueTriage> {
   q?: string;
   blocked?: boolean;
   label?: string;
+  due?: IssueDueFilter;
 }
 
 export function issueBlockedFilter(value: FormDataEntryValue | null) {
@@ -44,12 +56,14 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
   const q = params.get("q");
   const blocked = params.get("blocked");
   const label = params.get("label");
+  const due = params.get("due");
   return {
     status: isIssueStatus(status) ? status : undefined,
     priority: isIssuePriority(priority) ? priority : undefined,
     q: typeof q === "string" ? q.trim() || undefined : undefined,
     blocked: issueBlockedFilter(blocked),
     label: typeof label === "string" ? label || undefined : undefined,
+    due: isIssueDueFilter(due) ? due : undefined,
   };
 }
 
@@ -60,6 +74,7 @@ export function issueQuery(filters: IssueFilters, after?: string) {
   if (filters.priority) query.set("priority", filters.priority);
   if (filters.blocked !== undefined) query.set("blocked", String(filters.blocked));
   if (filters.label) query.set("label", filters.label);
+  if (filters.due) query.set("due", filters.due);
   if (after) query.set("after", after);
   return query.size ? `?${query}` : "";
 }

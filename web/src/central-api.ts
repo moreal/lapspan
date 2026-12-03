@@ -7,7 +7,8 @@ import { isBudgetHold, type BudgetHold } from "./budget";
 import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
-import { isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
+import { calendarToday, isCalendarDate } from "./issue-due-date";
+import { isIssueDueFilter, isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
 export type WorkspaceSearchHit =
@@ -58,7 +59,9 @@ export interface Issue extends IssueTriage {
   assigneeName?: string | null;
   labels?: IssueLabel[];
   parent_issue_id?: string | null;
+  due_date?: string | null;
 }
+export type IssueInput = Pick<Issue, "title" | "description" | "criteria" | "status" | "priority"> & { dueDate?: string | null };
 type HierarchyIssue = Pick<Issue, "id" | "title" | "status">;
 export interface IssueHierarchy {
   parent: HierarchyIssue | null;
@@ -117,6 +120,7 @@ type Change<T> = { from: T; to: T };
 type IssueChanges = {
   status?: Change<Issue["status"]>;
   priority?: Change<Issue["priority"]>;
+  dueDate?: Change<string | null>;
   title?: true;
   description?: true;
   criteria?: true;
@@ -349,10 +353,10 @@ const isIssueLabel = (value: unknown): value is IssueLabel =>
 const isSavedIssueView = (value: unknown): value is SavedIssueView => {
   if (!record(value) || !isReviewIdentifier(value.id) || typeof value.name !== "string" ||
       (value.mode !== "list" && value.mode !== "board") || !record(value.filters)) return false;
-  const { q, status, priority, blocked, label } = value.filters;
+  const { q, status, priority, blocked, label, due } = value.filters;
   return (q === undefined || typeof q === "string") && (status === undefined || isIssueStatus(status)) &&
     (priority === undefined || isIssuePriority(priority)) && (blocked === undefined || typeof blocked === "boolean") &&
-    (label === undefined || isReviewIdentifier(label));
+    (label === undefined || isReviewIdentifier(label)) && (due === undefined || isIssueDueFilter(due));
 };
 
 const isIssue = (value: unknown): value is Issue =>
@@ -360,6 +364,7 @@ const isIssue = (value: unknown): value is Issue =>
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
   (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
+  (value.due_date == null || isCalendarDate(value.due_date)) &&
   (value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(isIssueLabel))) &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
@@ -394,6 +399,7 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
       const changes = value.changes;
       return record(changes) && (changes.status === undefined || isChange(changes.status, isIssueStatus)) &&
         (changes.priority === undefined || isChange(changes.priority, isIssuePriority)) &&
+        (changes.dueDate === undefined || isChange(changes.dueDate, (date): date is string | null => date === null || isCalendarDate(date))) &&
         [changes.title, changes.description, changes.criteria].every((change) => change === undefined || change === true);
     }
     case "comment": return typeof value.body === "string";
@@ -751,8 +757,11 @@ export function centralClient(token?: string) {
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
-    issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
-      list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isProjectIssue),
+    issues: async (project: string, options?: { filters: IssueFilters; after?: string }) => {
+      const query = new URLSearchParams(options ? issueQuery(options.filters, options.after) : "");
+      if (options?.filters.due && options.filters.due !== "none") query.set("on", calendarToday());
+      return list(await request(`${projectPath(project)}/issues${query.size ? `?${query}` : ""}`), isProjectIssue);
+    },
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     issueHierarchy: async (project: string, id: string, after?: string) => {
       const query = after ? `?${new URLSearchParams({ after })}` : "";
@@ -760,7 +769,7 @@ export function centralClient(token?: string) {
     },
     updateSubIssue: (project: string, parent: string, child: string, attach: boolean) =>
       request(`${issuePath(project, parent)}/sub-issues/${encodeURIComponent(child)}`, attach ? "PUT" : "DELETE"),
-    createSubIssue: async (project: string, id: string, parentIssueId: string, issue: Omit<Issue, "id" | "version">) =>
+    createSubIssue: async (project: string, id: string, parentIssueId: string, issue: IssueInput) =>
       decode(await request(issuePath(project, id), "PUT", { ...issue, parentIssueId }), isIssue),
     savedIssueViews: async (project: string) =>
       list(await request(`${projectPath(project)}/saved-views`), isSavedIssueView),
@@ -813,7 +822,7 @@ export function centralClient(token?: string) {
       }
       return { issues: list(page.issues, isAssignedIssue), nextCursor: page.nextCursor };
     },
-    saveIssue: async (project: string, id: string, issue: Omit<Issue, "id" | "version">, version?: number) =>
+    saveIssue: async (project: string, id: string, issue: IssueInput, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),
     updateIssueTriage: async (project: string, selection: Pick<Issue, "id" | "version">[], changes: Partial<IssueTriage>) => {
       const response = decode(await request(`${projectPath(project)}/issues`, "PATCH", { issues: selection, ...changes }), record);

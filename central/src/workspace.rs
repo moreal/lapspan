@@ -13,6 +13,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
+mod due_dates;
 mod issue_activity;
 mod issue_assignment;
 mod issue_labels;
@@ -42,6 +43,8 @@ struct NewIssue {
     issue: Issue,
     #[serde(rename = "parentIssueId")]
     parent_issue_id: Option<String>,
+    #[serde(rename = "dueDate")]
+    due_date: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -106,6 +109,8 @@ struct IssueEdit {
     version: i64,
     #[serde(flatten)]
     issue: Issue,
+    #[serde(default, rename = "dueDate")]
+    due_date: due_dates::Change,
 }
 
 #[derive(Deserialize)]
@@ -127,6 +132,8 @@ struct IssueListQuery {
     priority: Option<IssuePriority>,
     blocked: Option<bool>,
     label: Option<String>,
+    due: Option<due_dates::DueFilter>,
+    on: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -392,12 +399,14 @@ async fn list_issues<Q: Queue + Clone>(
     }
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
+    due_dates::validate(pool, query.on.as_deref()).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object(
             'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
+         CROSS JOIN (SELECT COALESCE($9::text::date, (statement_timestamp() AT TIME ZONE 'UTC')::date) AS today) calendar
          WHERE i.project_id = $1 AND i.id > $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
@@ -406,6 +415,12 @@ async fn list_issues<Q: Queue + Clone>(
          AND ($6::boolean IS NULL OR (dependencies.open_blockers > 0) = $6)
          AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM pika_issue_labels link
               WHERE (link.project_id, link.issue_id, link.label_id) = (i.project_id, i.id, $7)))
+         AND ($8::text IS NULL OR ($8 = 'none' AND i.due_date IS NULL)
+              OR (i.status NOT IN ('done','canceled') AND CASE $8
+                  WHEN 'overdue' THEN i.due_date < calendar.today
+                  WHEN 'today' THEN i.due_date = calendar.today
+                  WHEN 'upcoming' THEN i.due_date > calendar.today
+                  ELSE false END))
          ORDER BY id LIMIT 100",
     )
     .bind(project)
@@ -415,6 +430,8 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(search)
     .bind(query.blocked)
     .bind(query.label)
+    .bind(query.due.as_ref().map(due_dates::DueFilter::as_str))
+    .bind(query.on)
     .fetch_all(pool)
     .await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
@@ -467,6 +484,7 @@ async fn put_issue<Q: Queue + Clone>(
     body.validate()?;
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
+    due_dates::validate(pool, new.due_date.as_deref()).await?;
     if let Some(parent) = &new.parent_issue_id {
         check_identifier(parent)?;
         if parent == &issue {
@@ -475,8 +493,8 @@ async fn put_issue<Q: Queue + Clone>(
         require_issue(pool, &project, parent).await?;
     }
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
+        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id, due_date)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
     )
     .bind(&project)
     .bind(&issue)
@@ -487,6 +505,7 @@ async fn put_issue<Q: Queue + Clone>(
     .bind(body.priority.unwrap_or_default().as_str())
     .bind(DbJson(principal.activity_actor()))
     .bind(&new.parent_issue_id)
+    .bind(&new.due_date)
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {
@@ -499,6 +518,7 @@ async fn put_issue<Q: Queue + Clone>(
         || new
             .parent_issue_id
             .is_some_and(|parent| row["parent_issue_id"] != parent)
+        || new.due_date.is_some_and(|date| row["due_date"] != date)
         || body
             .status
             .is_some_and(|status| row["status"] != status.as_str())
@@ -522,6 +542,11 @@ async fn edit_issue<Q: Queue + Clone>(
     check_identifier(&issue)?;
     body.issue.validate()?;
     let pool = central.reviews.pool();
+    let (change_date, due_date) = match body.due_date {
+        due_dates::Change::Keep => (false, None),
+        due_dates::Change::Set(date) => (true, date),
+    };
+    due_dates::validate(pool, due_date.as_deref()).await?;
     let mut tx = pool.begin().await?;
     if body.issue.status.is_some() {
         issue_relations::lock_dependency_changes(&mut tx).await?;
@@ -533,6 +558,7 @@ async fn edit_issue<Q: Queue + Clone>(
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "UPDATE pika_issues AS i SET title = $4, description = $5, criteria = $6,
          status = COALESCE($7, status), priority = COALESCE($8, priority),
+         due_date = CASE WHEN $9 THEN $10::text::date ELSE due_date END,
          version = version + 1, updated_at = clock_timestamp()
          WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)-'created_by'",
     )
@@ -544,6 +570,8 @@ async fn edit_issue<Q: Queue + Clone>(
     .bind(&body.issue.criteria)
     .bind(body.issue.status.map(IssueStatus::as_str))
     .bind(body.issue.priority.map(IssuePriority::as_str))
+    .bind(change_date)
+    .bind(due_date)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;

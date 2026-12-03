@@ -4280,6 +4280,105 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_due_dates_filter_before_pagination_and_record_changes() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_projects(id,name) VALUES ('calendar','Calendar')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria)
+         SELECT 'calendar', 'issue-' || lpad(n::text,3,'0'), 'Issue','Description',''
+         FROM generate_series(1,101) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria,status,due_date)
+         VALUES ('calendar','z-closed','Closed','Description','','done','2028-02-28'),
+                ('calendar','z-today','Today','Description','','todo','2028-03-01'),
+                ('calendar','z-future','Future','Description','','todo','2028-03-02')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let issue = "/v1/projects/calendar/issues/z-due";
+    let missing = Value::Null;
+    let fields = json!({"title":"Due","description":"Description","criteria":""});
+    let mut new = fields.clone();
+    new["dueDate"] = json!("2026-02-29");
+    call(
+        &app,
+        "PUT",
+        issue,
+        ADMIN,
+        new.clone(),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    new["dueDate"] = json!("2028-02-29");
+    assert_eq!(
+        call(&app, "PUT", issue, ADMIN, new, StatusCode::CREATED).await["due_date"],
+        "2028-02-29"
+    );
+    for (filter, expected) in [
+        ("overdue", "z-due"),
+        ("today", "z-today"),
+        ("upcoming", "z-future"),
+    ] {
+        let list = format!("/v1/projects/calendar/issues?due={filter}&on=2028-03-01");
+        let page = call(&app, "GET", &list, ADMIN, missing.clone(), StatusCode::OK).await;
+        assert_eq!(page.as_array().unwrap().len(), 1);
+        assert_eq!(page[0]["id"], expected);
+    }
+    let mut edit = fields.clone();
+    edit["version"] = json!(1);
+    edit["title"] = json!("Title changed without due date");
+    assert_eq!(
+        call(&app, "PATCH", issue, ADMIN, edit.clone(), StatusCode::OK).await["due_date"],
+        "2028-02-29"
+    );
+    edit["version"] = json!(2);
+    edit["dueDate"] = Value::Null;
+    assert!(
+        call(&app, "PATCH", issue, ADMIN, edit.clone(), StatusCode::OK).await["due_date"].is_null()
+    );
+    edit["version"] = json!(3);
+    edit["dueDate"] = json!("2028-03-02");
+    call(&app, "PATCH", issue, ADMIN, edit, StatusCode::OK).await;
+    let activity = call(
+        &app,
+        "GET",
+        &format!("{issue}/activity"),
+        ADMIN,
+        missing,
+        StatusCode::OK,
+    )
+    .await;
+    let dates: Vec<_> = activity["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["changes"].get("dueDate").cloned())
+        .collect();
+    assert_eq!(
+        dates,
+        vec![
+            json!({"from":null,"to":"2028-03-02"}),
+            json!({"from":"2028-02-29","to":null})
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn sub_issues_are_atomic_project_scoped_and_cycle_free() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

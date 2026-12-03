@@ -915,6 +915,8 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-status[data-status="done"] { color: var(--success-text); }
 .issue-status[data-status="done"]::before { background: currentColor; }
 .issue-status[data-status="canceled"], .issue-priority[data-priority="none"] { color: var(--muted); }
+.issue-due { font-size: .78rem; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.issue-due[data-overdue] { width: fit-content; color: var(--on-danger); background: var(--danger-bg); border-radius: .3rem; padding: .1rem .3rem; }
 .issue-priority[data-priority="urgent"] { color: var(--on-danger); background: var(--danger-bg); border-radius: .3rem; padding: .15rem .35rem; }
 
 .central-copy {

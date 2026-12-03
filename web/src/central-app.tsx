@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, For, Match, onC
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
-import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
+import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -11,6 +11,7 @@ import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { IssueBoard } from "./issue-board";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueHierarchyPanel } from "./issue-hierarchy";
+import { IssueDueDate } from "./issue-due-date";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
@@ -19,7 +20,7 @@ import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
-import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
+import { issueDueFilters, issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
@@ -378,6 +379,10 @@ function ProjectView(props: {
           </Show>
           <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
         </select></label>
+        <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
+          <option value="">Any due date</option>
+          <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+        </select></label>
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>
           <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
@@ -408,10 +413,10 @@ function ProjectView(props: {
   </>;
 }
 
-function issueFields(form: FormData): Omit<Issue, "id" | "version"> {
+function issueFields(form: FormData): IssueInput {
   const triage = issueFilters(form);
   return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria"),
-    status: triage.status ?? "backlog", priority: triage.priority ?? "none" };
+    status: triage.status ?? "backlog", priority: triage.priority ?? "none", dueDate: field(form, "dueDate") || null };
 }
 
 function CreateIssue(props: { client: CentralClient; project: string; parentIssue?: string; onCreated: (id: string) => void }) {
@@ -468,7 +473,10 @@ function IssueFields(props: { initial?: Issue; submitLabel?: string; busy: boole
     <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
     <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
     <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
-    <div class="issue-triage-fields"><TriageFields status={props.initial?.status} priority={props.initial?.priority} /></div>
+    <div class="issue-triage-fields">
+      <TriageFields status={props.initial?.status} priority={props.initial?.priority} />
+      <label class="field">Due date<input class="input" type="date" name="dueDate" value={props.initial?.due_date ?? ""} max="9999-12-31" /></label>
+    </div>
     <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
     <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : props.submitLabel ?? "Create issue"}</button>
@@ -530,6 +538,9 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd><IssueStatusLabel issue={current()} /></dd></div>
         <div><dt>Priority</dt><dd><IssuePriorityLabel issue={current()} /></dd></div>
+        <div><dt>Due date</dt><dd><Show when={current().due_date} fallback={<span class="muted">No due date</span>}>
+          <IssueDueDate issue={current()} />
+        </Show></dd></div>
         <div><dt>Assignee</dt><dd class="issue-assignee">
           <bdi>{current().assignment.assigneeName ?? "Unassigned"}</bdi>
           <Show when={current().assignment.canAssign && (!current().assignment.assigneeName || current().assignment.assignedToMe)}>

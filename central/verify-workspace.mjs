@@ -447,6 +447,7 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   }
   await followPath(`/workspace/${project}/-/new-issue`);
+  await waitFor("Boolean(document.querySelector('form[aria-label=\"Create issue\"] [name=id]'))", "issue creation form");
   await fill("[name=id]", "file-stays-open");
   await fill("[name=title]", "Keep the form open");
   const markdownIssue = [
@@ -473,8 +474,10 @@ try {
   ].join("\n");
   await fill("[name=description]", markdownIssue);
   await fill("[name=criteria]", "Keep the user's edits.");
+  await fill('form[aria-label="Create issue"] [name=dueDate]', "2020-02-29");
   await submit("form[aria-label='Create issue']");
   await waitFor(bodyHas("Keep the user's edits."), "issue details");
+  assert.equal(await evaluate("document.querySelector('.issue-properties .issue-due')?.dateTime"), "2020-02-29");
   const renderedMarkdown = 'section[aria-labelledby="description"] .markdown-copy';
   const markdownElement = (selector) => `document.querySelector(${JSON.stringify(renderedMarkdown)}).querySelector(${JSON.stringify(selector)})`;
   assert.equal(await evaluate(`${markdownElement("h3")}?.textContent`), "Recovery plan");
@@ -674,11 +677,13 @@ try {
   await fill("form[aria-label='Edit issue'] [name=criteria]", "Keep the draft after a retry.");
   await fill("form[aria-label='Edit issue'] [name=status]", "in_progress");
   await fill("form[aria-label='Edit issue'] [name=priority]", "urgent");
+  await fill("form[aria-label='Edit issue'] [name=dueDate]", "2021-03-01");
   await submit("form[aria-label='Edit issue']");
   await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
   await waitFor("document.querySelector('.issue-properties').innerText.includes('Urgent')", "saved triage properties");
   await openIssueSection("Activity");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=edited]')?.innerText.includes('Status changed from Backlog to In progress')`, "issue edit in Activity without reload");
+  await waitFor(`${activity}?.querySelector('[data-activity-kind=edited]')?.innerText.includes('Due date changed from')`, "due date change in activity");
   assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=edited] .issue-activity-author').textContent`), "Operator token");
 
   await click("document.querySelector('.back-link')");
@@ -691,8 +696,10 @@ try {
   await fill(`${filters} [name=q]`, "save may fail");
   await fill(`${filters} [name=status]`, "in_progress");
   await fill(`${filters} [name=priority]`, "urgent");
+  await fill(`${filters} [name=due]`, "overdue");
   await submit(filters);
   await waitFor(`${issueTable}?.innerText.includes('Urgent')`, "filtered issue rows");
+  assert.equal(await evaluate(`${issueTable}.querySelector('.issue-due[data-overdue]')?.dateTime`), "2021-03-01");
   assert.equal(await evaluate("new URLSearchParams(location.search).get('status')"), "in_progress");
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
   assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
@@ -704,12 +711,14 @@ try {
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(`${filters} [name=priority]`)}).value`), "urgent");
   const boardIssue = `/v1/projects/${project}/issues/board-fixture`;
   const boardTitle = "Verify board movement";
-  const boardDraft = { title: boardTitle, description: "Verify that status changes preserve concurrent edits.", criteria: "Confirm both move controls.", status: "todo", priority: "normal" };
+  const boardDraft = { title: boardTitle, description: "Verify that status changes preserve concurrent edits.", criteria: "Confirm both move controls.", status: "todo", priority: "normal", dueDate: "2030-08-09" };
   const original = await central(boardIssue, boardDraft, token);
   await click("document.querySelector('.issue-view-tabs a[href*=\"/-/board\"]')");
   await waitFor("document.querySelector('[data-board-status=in_progress]')?.innerText.includes('Keep the form open')", "board shares list filters");
   assert.equal(await evaluate("document.querySelectorAll('.issue-board-column').length"), 1);
   assert.equal(await evaluate("new URLSearchParams(location.search).get('priority')"), "urgent");
+  assert.equal(await evaluate("new URLSearchParams(location.search).get('due')"), "overdue");
+  assert.equal(await evaluate("document.querySelector('.issue-board-card .issue-due')?.dateTime"), "2021-03-01");
   await click("document.querySelector('.issue-clear-filters')");
   const boardCard = (status) => `document.querySelector('[data-board-status=${status}] a[href$="/board-fixture"]')`;
   await waitFor(`Boolean(${boardCard("todo")})`, "unfiltered board card");
@@ -742,6 +751,7 @@ try {
   const boardSaved = await central(boardIssue, undefined, token);
   assert.equal(boardSaved.status, "done");
   assert.equal(boardSaved.title, freshTitle);
+  assert.equal(boardSaved.due_date, "2030-08-09");
   assert.equal(boardSaved.criteria, boardDraft.criteria);
   await click("document.querySelector('.issue-view-tabs a:not([aria-current])')");
   await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "returned to the issue list");

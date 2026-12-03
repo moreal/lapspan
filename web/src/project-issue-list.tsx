@@ -5,6 +5,7 @@ import { issueLink } from "./central-routes";
 import { DataTable } from "./data-table";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueLabelBadges } from "./issue-labels";
+import { IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 
 export function IssueStatusLabel(props: { issue: Issue }) {
@@ -137,6 +138,7 @@ export function ProjectIssueList(props: {
                   </a>
                   <IssueBlockerBadge count={issue.openBlockerCount} />
                   <IssueLabelBadges labels={issue.labels} />
+                  <IssueDueDate issue={issue} />
                   <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
                     <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
                   </div>

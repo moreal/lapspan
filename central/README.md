@@ -155,20 +155,20 @@ on the same project's runtime page.
 | `GET /v1/projects?after={id}` | Admin | Lists projects in ID order. The cursor is optional. |
 | `PUT /v1/projects/{project}` | Admin | Registers a project with JSON `name`. Repeating the same registration returns the existing project. |
 | `PUT /v1/projects/{project}/review-snapshots/{sha256}` | Admin | Registers an immutable source manifest from up to 32 MiB of raw JSON. The lowercase SHA-256 is computed over the exact request bytes. Returns 201 for a new snapshot or 200 for an identical replay. |
-| `GET /v1/projects/{project}/issues?after={id}` | Operator or admin | Lists issues in ID order with `openBlockerCount` and assigned `labels`. The optional `blocked` and `label` filters apply before pagination. |
+| `GET /v1/projects/{project}/issues?after={id}` | Operator or admin | Lists issues in ID order. The optional `blocked`, `label`, and `due` filters apply before pagination. Set `due` to `overdue`, `today`, `upcoming`, or `none`. The first three compare open issues against `on` (a date in YYYY-MM-DD format) or the current UTC date when omitted. |
 | `GET /v1/projects/{project}/labels` | Operator or admin | Lists the project's reusable labels in name order. |
 | `POST /v1/projects/{project}/labels` | Operator or admin | Creates a label with JSON `name`. Returns 201 with its ID, or 200 with the existing label when the same name is submitted again, ignoring case. |
 | `PUT /v1/projects/{project}/issues/{issue}/labels/{label}` | Operator or admin | Adds a project label to the issue. Repeated requests return 204. |
 | `DELETE /v1/projects/{project}/issues/{issue}/labels/{label}` | Operator or admin | Removes the label from the issue and keeps it available to the project. Returns 204. |
 | `GET /v1/projects/{project}/saved-views` | Authentik account | Lists that account's saved views for the project. |
-| `POST /v1/projects/{project}/saved-views` | Authentik account | Saves JSON `name`, `mode` (`list` or `board`), and `filters` with optional `q`, `status`, `priority`, `blocked`, and `label`. Returns 201 for a new view, 200 for an identical replay, or 409 if that name already has different settings. |
+| `POST /v1/projects/{project}/saved-views` | Authentik account | Saves JSON `name`, `mode` (`list` or `board`), and `filters` with optional `q`, `status`, `priority`, `blocked`, `label`, and `due`. Returns 201 for a new view, 200 for an identical replay, or 409 if that name already has different settings. |
 | `DELETE /v1/projects/{project}/saved-views/{view}` | Authentik account | Removes the view from that account. Returns 204 for a deleted or absent view. |
-| `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
+| `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description`, `criteria`, and optional `dueDate` in YYYY-MM-DD format. |
 | `GET /v1/projects/{project}/issues/{issue}/sub-issues?after={id}` | Operator or admin | Returns the parent, a page of children, and the total and completed child counts. |
 | `PUT /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Links an existing issue in the same project to the parent. Returns 204, or 409 if the issue already has another parent or the link would create a cycle. To create a linked issue atomically, include `parentIssueId` in the issue creation request. |
 | `DELETE /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Removes the link from that parent and preserves the child issue. Returns 204. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
-| `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |
+| `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates issue fields when the supplied `version` still matches. Pass `dueDate` as a date to set it or `null` to clear it. Omitting the field preserves the current date. Returns 409 on a concurrent edit. |
 | `GET /v1/projects/{project}/issues/{issue}/activity` | Operator or admin | Returns recent activity with an optional `before` cursor. Use `kind=comment` or `kind=relation` to filter the timeline. |
 | `GET /v1/projects/{project}/issues/{issue}/relations` | Operator or admin | Returns linked issues with relationship kind, project, issue, title, and status. |
 | `PUT /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Adds a `related`, `blocks`, or `blocked_by` relationship. Returns 204 for success and 409 for a circular dependency. |

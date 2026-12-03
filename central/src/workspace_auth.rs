@@ -625,13 +625,13 @@ mod tests {
         )
         .await;
         let views = "/v1/projects/identity/saved-views";
-        let input = json!({"name":" Needs triage ","mode":"board","filters":{"q":"  docs ","status":"todo","blocked":false}});
+        let input = json!({"name":" Needs triage ","mode":"board","filters":{"q":"  docs ","status":"todo","blocked":false,"due":"overdue"}});
         let (status, saved) = request("POST", views, &alice, input.clone()).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(saved["name"], "Needs triage");
         assert_eq!(
             saved["filters"],
-            json!({"q":"docs","status":"todo","blocked":false})
+            json!({"q":"docs","status":"todo","blocked":false,"due":"overdue"})
         );
         assert_eq!(
             request("POST", views, &alice, input).await,

@@ -2,6 +2,7 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { Markdown } from "./markdown";
+import { dueDateText } from "./issue-due-date";
 import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
 import { implementationLink, issueLink, reviewLink } from "./central-routes";
 import { issueRelationLabels } from "./issue-relations";
@@ -18,6 +19,11 @@ function editSummary(changes: Extract<IssueActivityEvent, { kind: "edited" }>["c
   return [
     changes.status && `Status changed from ${issueStatuses[changes.status.from]} to ${issueStatuses[changes.status.to]}`,
     changes.priority && `Priority changed from ${issuePriorities[changes.priority.from]} to ${issuePriorities[changes.priority.to]}`,
+    changes.dueDate && (changes.dueDate.to
+      ? changes.dueDate.from
+        ? `Due date changed from ${dueDateText(changes.dueDate.from)} to ${dueDateText(changes.dueDate.to)}`
+        : `Due date set to ${dueDateText(changes.dueDate.to)}`
+      : "Due date removed"),
     changes.title && "Title updated",
     changes.description && "Description updated",
     changes.criteria && "Completion criteria updated",
