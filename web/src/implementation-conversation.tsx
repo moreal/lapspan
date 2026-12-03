@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import type { ImplementationDetail } from "./central-api";
+import { Markdown } from "./markdown";
 import { TaskAnswerForm } from "./task-answer-form";
 
 export function ImplementationConversation(props: {
@@ -20,13 +21,13 @@ export function ImplementationConversation(props: {
     <h3 id="implementation-conversation-title" tabIndex={-1}
       ref={(heading) => queueMicrotask(() => heading.focus())}>Conversation</h3>
     <ol class="implementation-messages">
-      <li class="implementation-user-message"><strong>Task request</strong><p>{props.task.outcome}</p></li>
+      <li class="implementation-user-message"><strong>Task request</strong><Markdown source={props.task.outcome} /></li>
       <For each={turns()}>{(turn) => <>
-        <Show when={turn.question !== null}>
-          <li><strong>Project operator</strong><p>{turn.question}</p><p class="muted">{turn.reason}</p></li>
+        <Show when={turn.question !== null ? turn.question : undefined}>{(question) =>
+          <li><strong>Project operator</strong><Markdown source={question()} /><p class="muted">{turn.reason}</p></li>}
         </Show>
-        <Show when={turn.answer !== null}>
-          <li class="implementation-user-message"><strong>{turn.question === null ? "Earlier answer" : "Answer"}</strong><p>{turn.answer}</p></li>
+        <Show when={turn.answer !== null ? turn.answer : undefined}>{(answer) =>
+          <li class="implementation-user-message"><strong>{turn.question === null ? "Earlier answer" : "Answer"}</strong><Markdown source={answer()} /></li>}
         </Show>
       </>}</For>
     </ol>

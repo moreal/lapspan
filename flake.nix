@@ -240,7 +240,7 @@
             yarnOfflineCache = yarn.fetchYarnBerryDeps {
               yarnLock = ./web/yarn.lock;
               missingHashes = ./web/missing-hashes.json;
-              hash = "sha256-+eTWE4V9yES72QdL8apgq4WqSEnUT1cWjzp5E9cLUV8=";
+              hash = "sha256-kh3JWpkEr6V0nq9ftO5Y1M3UpJGFYHXBFeF26Kv1Ftk=";
             };
             missingHashes = ./web/missing-hashes.json;
             nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yarn-berry_4 yarn.yarnBerryConfigHook ];

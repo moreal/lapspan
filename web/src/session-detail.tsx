@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { Run, Session, Span, ToolEvent } from "./api";
 import { CodeBlock } from "./code-block";
+import { Markdown } from "./markdown";
 
 import { entityLink, runLink, sessionLink } from "./routes";
 import { TraceReference } from "./trace-reference";
@@ -136,7 +137,11 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
             <ol class="session-messages">
               <For each={visibleEntries()}>{(id) => <li>
                 <Show when={messageEntry(entries().get(id))}>{(message) =>
-                  <><strong class="phase">{message().role}</strong><p>{message().text}</p></>}
+                  <><strong class="phase">{message().role}</strong>
+                    <Show when={message().role !== "tool"} fallback={<p>{message().text}</p>}>
+                      <Markdown source={message().text} />
+                    </Show>
+                  </>}
                 </Show>
                 <Show when={toolEntry(entries().get(id))}>{(event) =>
                   <ToolCall event={event()} child={child(event())} expanded={event().id === props.toolId} focusLinkedCall={focusLinkedCall}

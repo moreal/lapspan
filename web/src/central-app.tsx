@@ -13,6 +13,7 @@ import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
+import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { IssueProjectPicker } from "./issue-project-picker";
@@ -518,8 +519,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         <div class="issue-overview" hidden={!active("overview")}>
           <section class="card issue-detail" aria-labelledby="description">
             <h2 id="description">Description</h2>
-            <p class="central-copy">{current().description}</p>
-            <Show when={current().criteria}><h3>Completion criteria</h3><p class="central-copy">{current().criteria}</p></Show>
+            <Markdown source={current().description} />
+            <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
             <details><summary>Edit issue</summary>
               <IssueFields initial={current()} busy={save.busy()} error={save.error()} onSave={(form) => {
                 void save.run(async () => {

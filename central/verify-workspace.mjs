@@ -449,10 +449,46 @@ try {
   await followPath(`/workspace/${project}/-/new-issue`);
   await fill("[name=id]", "file-stays-open");
   await fill("[name=title]", "Keep the form open");
-  await fill("[name=description]", "A save may fail.");
+  const markdownIssue = [
+    "# Recovery plan",
+    "",
+    "A save may fail.",
+    "",
+    "1. Keep the **draft**.",
+    "2. Retry the save.",
+    "",
+    "[Project workspace](/workspace)",
+    "[Unsafe protocol](javascript:void(0))",
+    "![Image alternative](/markdown-fixture-image.png)",
+    "",
+    '<b id="markdown-fixture-html">Literal HTML</b>',
+    "",
+    "| Case | Result |",
+    "| --- | --- |",
+    "| Save | Retry |",
+    "",
+    "```text",
+    "validation-output-".repeat(32),
+    "```",
+  ].join("\n");
+  await fill("[name=description]", markdownIssue);
   await fill("[name=criteria]", "Keep the user's edits.");
   await submit("form[aria-label='Create issue']");
   await waitFor(bodyHas("Keep the user's edits."), "issue details");
+  const renderedMarkdown = 'section[aria-labelledby="description"] .markdown-copy';
+  const markdownElement = (selector) => `document.querySelector(${JSON.stringify(renderedMarkdown)}).querySelector(${JSON.stringify(selector)})`;
+  assert.equal(await evaluate(`${markdownElement("h3")}?.textContent`), "Recovery plan");
+  assert.equal(await evaluate(`${markdownElement("ol li strong")}?.textContent`), "draft");
+  assert.equal(await evaluate(`${markdownElement("table td")}?.textContent`), "Save");
+  assert.equal(await evaluate(`${markdownElement("pre")}?.tabIndex`), 0);
+  assert.equal(await evaluate(`${markdownElement('a[href="/workspace"]')}?.textContent`), "Project workspace");
+  assert.equal(await evaluate(`Boolean(${markdownElement('a[href^="javascript:"], img, #markdown-fixture-html')})`), false);
+  assert.ok(await evaluate(bodyHas('<b id="markdown-fixture-html">Literal HTML</b>')));
+  assert.ok(await evaluate(bodyHas("Image alternative")));
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= 320"), true);
+  assert.equal(await evaluate(`${markdownElement("pre")}.scrollWidth > ${markdownElement("pre")}.clientWidth`), true);
+  await send("Emulation.clearDeviceMetricsOverride");
   assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open`);
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Backlog[\s\S]*No priority/);
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Assignee\s+Unassigned/);
@@ -825,5 +861,5 @@ try {
     browser.kill("SIGTERM");
     await exited;
   }
-  await rm(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true, maxRetries: 4 });
 }

@@ -1,5 +1,6 @@
 import { createResource, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
+import { Markdown } from "./markdown";
 
 export interface ReviewConversation {
   sessionId: string;
@@ -53,7 +54,7 @@ export function ReviewConversationPanel(props: {
       <Show when={conversation().transcript.truncated}><p class="muted">This conversation reached its recording limit.</p></Show>
       <ol class="session-messages">
         <For each={conversation().transcript.messages}>{(message) =>
-          <li><strong>{message.role === "user" ? "User" : "Reviewer"}</strong><p>{message.text}</p></li>
+          <li><strong>{message.role === "user" ? "User" : "Reviewer"}</strong><Markdown source={message.text} /></li>
         }</For>
       </ol>
     </>}</Show>

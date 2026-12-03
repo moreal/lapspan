@@ -1,6 +1,7 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
+import { Markdown } from "./markdown";
 import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
 import { implementationLink, issueLink, reviewLink } from "./central-routes";
 import { issueRelationLabels } from "./issue-relations";
@@ -142,7 +143,7 @@ export function IssueActivity(props: {
               </div>
               <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
             </div>
-            {event.kind === "comment" && <p class="central-copy">{event.body}</p>}
+            {event.kind === "comment" && <Markdown source={event.body} />}
             {link &&
               <a class="issue-activity-task" href={link.path} onClick={(event) => props.onFollow(event, link.path)}>{link.title}</a>}
           </li>;
