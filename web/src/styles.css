@@ -525,11 +525,14 @@ button:disabled { cursor: wait; opacity: .65; }
 
 .session-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, .44fr); align-items: start; gap: .9rem; }
 .conversation-card .session-messages { margin-top: .65rem; }
+.session-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; width: fit-content; }
+.session-filter select { width: auto; max-width: 100%; }
 .session-meta .session-detail, .tool-detail { display: grid; gap: .8rem; }
 .trace-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem .8rem; font-size: 12px; }
 .trace-fields dt { color: var(--muted); }
 .trace-fields dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
 .tool-card summary { display: flex; justify-content: space-between; gap: .5rem; align-items: center; cursor: pointer; min-height: var(--control-size); }
+.tool-card > summary { scroll-margin-block-start: 1rem; }
 .tool-card summary::after { content: "＋"; color: var(--muted); }
 .tool-card[open] summary::after { content: "−"; }
 .tool-name { font-family: var(--mono); font-weight: 650; margin-right: auto; }
