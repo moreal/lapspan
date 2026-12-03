@@ -13,6 +13,15 @@ use sqlx::{PgConnection, types::Json as DbJson};
 use super::require_issue;
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
+pub(super) async fn lock_dependency_changes(db: &mut PgConnection) -> Result<(), ApiError> {
+    const DEPENDENCY_GRAPH_LOCK: i64 = 52_473_820_176_610_839;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(DEPENDENCY_GRAPH_LOCK)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .route(
@@ -169,11 +178,7 @@ async fn add<Q: Queue>(
 
     let mut tx = pool.begin().await?;
     if edge.kind == "blocks" {
-        const DEPENDENCY_GRAPH_LOCK: i64 = 52_473_820_176_610_839;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(DEPENDENCY_GRAPH_LOCK)
-            .execute(&mut *tx)
-            .await?;
+        lock_dependency_changes(&mut tx).await?;
         let cycle = sqlx::query_scalar::<_, bool>(
             "WITH RECURSIVE reachable(project, issue) AS (
                 SELECT $1::text, $2::text
@@ -226,6 +231,9 @@ async fn remove<Q: Queue>(
     let (source_project, source_issue) = edge.source;
     let (target_project, target_issue) = edge.target;
     let mut tx = pool.begin().await?;
+    if edge.kind == "blocks" {
+        lock_dependency_changes(&mut tx).await?;
+    }
     let removed = sqlx::query(
         "DELETE FROM pika_issue_relations
          WHERE kind = $1 AND source_project = $2 AND source_issue = $3 AND target_project = $4 AND target_issue = $5",

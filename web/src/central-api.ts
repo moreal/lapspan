@@ -78,7 +78,7 @@ export type WorkspaceNotification = {
   createdAt: string;
   read: boolean;
 } & (
-  | { kind: "comment" | "edited"; taskId: null; state: null }
+  | { kind: "comment" | "edited" | "unblocked"; taskId: null; state: null }
   | { kind: "review" | "implementation"; taskId: string; state: string }
 );
 export type WorkspaceActor =
@@ -383,7 +383,7 @@ const isWorkspaceNotification = (value: unknown): value is WorkspaceNotification
   typeof value.projectName === "string" && typeof value.issueId === "string" &&
   typeof value.issueTitle === "string" && (value.actorName === null || typeof value.actorName === "string") &&
   typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt)) && typeof value.read === "boolean" &&
-  ((value.kind === "comment" || value.kind === "edited") && value.taskId === null && value.state === null ||
+  ((value.kind === "comment" || value.kind === "edited" || value.kind === "unblocked") && value.taskId === null && value.state === null ||
    (value.kind === "review" || value.kind === "implementation") && typeof value.taskId === "string" && typeof value.state === "string");
 
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
@@ -718,7 +718,7 @@ export function centralClient(token?: string) {
       return value.following;
     },
     notifications: async (query: { unread: boolean; after?: string }) => {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ include_unblocked: "true" });
       if (query.unread) params.set("unread", "true");
       if (query.after) params.set("after", query.after);
       const page = decode(await request(`/v1/workspace/notifications?${params}`), record);
@@ -728,7 +728,7 @@ export function centralClient(token?: string) {
       return { notifications: list(page.notifications, isWorkspaceNotification), nextCursor: page.nextCursor };
     },
     unreadNotifications: async () => {
-      const value = decode(await request("/v1/workspace/notifications/unread-count"), record);
+      const value = decode(await request("/v1/workspace/notifications/unread-count?include_unblocked=true"), record);
       if (typeof value.unread !== "number" || !Number.isSafeInteger(value.unread) || value.unread < 0) {
         throw new Error("Central returned an unexpected unread count.");
       }

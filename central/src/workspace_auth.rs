@@ -959,6 +959,107 @@ mod tests {
             call("GET", &unread_count, bob, json!(null), StatusCode::OK).await,
             json!({"unread":0})
         );
+        let full_inbox = format!("{inbox}?include_unblocked=true");
+        let full_count = format!("{unread_count}?include_unblocked=true");
+        let dependent = "/v1/projects/other/issues/shared";
+        let follow_dependent = format!("{dependent}/follow");
+        for account in [alice, bob] {
+            call(
+                "PUT",
+                &follow_dependent,
+                account,
+                json!(null),
+                StatusCode::OK,
+            )
+            .await;
+        }
+        let first = "/v1/projects/identity/issues/predecessor-a";
+        let second = "/v1/projects/identity/issues/predecessor-b";
+        let draft = || json!({"title":"Predecessor","description":"Prepare dependent work","criteria":"","status":"todo"});
+        for path in [first, second] {
+            call("PUT", path, bob, draft(), StatusCode::CREATED).await;
+            call(
+                "PUT",
+                &format!("{path}/relations/blocks/other/shared"),
+                bob,
+                json!(null),
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        }
+        let edit = |version, status| {
+            let mut body = draft();
+            body["version"] = json!(version);
+            body["status"] = json!(status);
+            body
+        };
+        call("PATCH", first, bob, edit(1, "done"), StatusCode::OK).await;
+        assert_eq!(
+            call("GET", &full_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":4})
+        );
+        call("PATCH", first, bob, edit(2, "todo"), StatusCode::OK).await;
+        tokio::join!(
+            call("PATCH", first, bob, edit(3, "done"), StatusCode::OK),
+            call("PATCH", second, bob, edit(1, "canceled"), StatusCode::OK),
+        );
+        let page = call("GET", &full_inbox, alice, json!(null), StatusCode::OK).await;
+        let updates = page["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "unblocked")
+            .collect::<Vec<_>>();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["projectId"], "other");
+        assert_eq!(updates[0]["issueId"], "shared");
+        assert_eq!(updates[0]["actorName"], "Bob Example");
+        assert!(updates[0]["taskId"].is_null());
+        assert_eq!(
+            call("GET", &full_count, bob, json!(null), StatusCode::OK).await,
+            json!({"unread":0})
+        );
+        call(
+            "DELETE",
+            &follow_dependent,
+            alice,
+            json!(null),
+            StatusCode::OK,
+        )
+        .await;
+        call(
+            "DELETE",
+            &format!("{first}/relations/blocks/other/shared"),
+            bob,
+            json!(null),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(
+            call("GET", &full_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":5})
+        );
+        call("PATCH", second, bob, edit(2, "todo"), StatusCode::OK).await;
+        let link = format!("{second}/relations/blocks/other/shared");
+        for _ in 0..2 {
+            call("DELETE", &link, bob, json!(null), StatusCode::NO_CONTENT).await;
+        }
+        assert_eq!(
+            call("GET", &full_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":6})
+        );
+        assert_eq!(
+            call("GET", &unread_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":4})
+        );
+        let legacy = call("GET", inbox, alice, json!(null), StatusCode::OK).await;
+        assert!(
+            legacy["notifications"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["kind"] != "unblocked")
+        );
     }
 
     #[test]

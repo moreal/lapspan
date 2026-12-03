@@ -486,6 +486,9 @@ async fn edit_issue<Q: Queue + Clone>(
     body.issue.validate()?;
     let pool = central.reviews.pool();
     let mut tx = pool.begin().await?;
+    if body.issue.status.is_some() {
+        issue_relations::lock_dependency_changes(&mut tx).await?;
+    }
     sqlx::query("SELECT set_config('pika.issue_actor', $1::jsonb::text, true)")
         .bind(DbJson(principal.activity_actor()))
         .execute(&mut *tx)

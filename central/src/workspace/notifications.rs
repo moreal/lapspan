@@ -79,6 +79,14 @@ pub(super) struct NotificationsQuery {
     after: Option<String>,
     #[serde(default)]
     unread: bool,
+    #[serde(default)]
+    include_unblocked: bool,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UnreadCountQuery {
+    #[serde(default)]
+    include_unblocked: bool,
 }
 
 fn notification_id(raw: &str) -> Result<i64, ApiError> {
@@ -106,11 +114,13 @@ pub(super) async fn list<Q: Queue + Clone>(
          JOIN pika_issues i ON (i.project_id, i.id)=(n.project_id, n.issue_id)
          WHERE n.account_key=$1 AND (NOT $2 OR n.read_at IS NULL)
            AND ($3::bigint IS NULL OR n.id<$3)
+           AND ($4 OR n.kind<>'unblocked')
          ORDER BY n.id DESC LIMIT 51",
     )
     .bind(&account.key)
     .bind(query.unread)
     .bind(after)
+    .bind(query.include_unblocked)
     .fetch_all(central.reviews.pool())
     .await?;
     let next = if page.len() > 50 {
@@ -131,15 +141,18 @@ pub(super) async fn list<Q: Queue + Clone>(
 
 pub(super) async fn unread_count<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
+    Query(query): Query<UnreadCountQuery>,
     headers: HeaderMap,
 ) -> Reply {
     let WorkspacePrincipal::Account(account) = central.workspace_principal(&headers)? else {
         return Err(ApiError::Unauthorized);
     };
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pika_workspace_notifications WHERE account_key=$1 AND read_at IS NULL",
+        "SELECT count(*) FROM pika_workspace_notifications
+         WHERE account_key=$1 AND read_at IS NULL AND ($2 OR kind<>'unblocked')",
     )
     .bind(&account.key)
+    .bind(query.include_unblocked)
     .fetch_one(central.reviews.pool())
     .await?;
     Ok((

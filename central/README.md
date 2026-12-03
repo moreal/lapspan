@@ -52,7 +52,9 @@ collects open assignments across projects. Select **Include done and canceled
 issues** to see closed assignments as well.
 
 Use **Follow issue** to receive personal notifications for new comments,
-edits, and review or implementation state changes on that issue. In
+edits, and review or implementation state changes on that issue. Followers
+and the assignee also receive a notification when the last open blocker
+is resolved or its dependency is removed. In
 **Notifications**, open a notification or use **Mark read** to clear it from
 the unread list. **All notifications** includes items already read.
 Following starts with new events. Signing in with Authentik enables the
