@@ -292,6 +292,7 @@ struct TaskFilters {
     state: Option<TaskState>,
     kind: Option<TaskKind>,
     after: Option<String>,
+    limit: Option<u8>,
     #[serde(default)]
     issue_linked: bool,
     #[serde(default)]
@@ -305,6 +306,10 @@ async fn list<Q: Queue + Clone>(
 ) -> Reply {
     let access = central.workspace_access(&headers)?;
     let restricted = access == WorkspaceAccess::Operator || filters.issue_linked;
+    let limit = usize::from(filters.limit.unwrap_or(50));
+    if !(1..=50).contains(&limit) {
+        return Err(ApiError::Invalid("task limit must be between 1 and 50"));
+    }
     if let Some(project) = &filters.project {
         check_identifier(project)?;
     }
@@ -363,7 +368,7 @@ async fn list<Q: Queue + Clone>(
             SELECT * FROM visible WHERE ($6::text IS NULL OR state = $6 OR (kind = 'review' AND phase = ANY($4)))
               AND (NOT $9 OR needs_answer)
               AND ($5::text IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
-            ORDER BY created_at DESC, id DESC LIMIT 51
+            ORDER BY created_at DESC, id DESC LIMIT $10
          )
          SELECT $5::text IS NULL OR EXISTS (SELECT 1 FROM anchor), COALESCE((
              SELECT jsonb_agg(jsonb_build_object(
@@ -381,13 +386,13 @@ async fn list<Q: Queue + Clone>(
     ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)
         .bind(filters.state.map(TaskState::as_str))
         .bind(filters.kind != Some(TaskKind::Implementation)).bind(filters.kind != Some(TaskKind::Review))
-        .bind(filters.needs_answer)
+        .bind(filters.needs_answer).bind(limit as i64 + 1)
         .fetch_one(central.reviews.pool()).await?;
     if !anchor_visible {
         return Err(ApiError::NotFound);
     }
-    let next = if tasks.len() > 50 {
-        tasks.truncate(50);
+    let next = if tasks.len() > limit {
+        tasks.truncate(limit);
         tasks.last().map(|task| &task["id"]).cloned()
     } else {
         None

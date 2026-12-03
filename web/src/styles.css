@@ -822,6 +822,12 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-view-tabs :is(a, button):hover { background: var(--surface-hover); color: var(--text); }
 .issue-view-tabs :is([aria-current="page"], [aria-pressed="true"]) { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
 .issue-overview:not([hidden]) { display: grid; gap: .85rem; }
+.issue-recent-work .work-inbox-entry strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .issue-labels { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; padding: 0; list-style: none; }
 .issue-label { display: inline-flex; gap: .45rem; align-items: center; max-width: 100%; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-hover); font-size: .75rem; overflow-wrap: anywhere; }
 .issue-labels li { min-width: 0; }

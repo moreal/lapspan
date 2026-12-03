@@ -1,22 +1,8 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
-import { taskStates, type CentralClient, type TaskPage, type TaskState, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
-import { attentionLink, implementationLink, reviewLink, workLink } from "./central-routes";
-
-const labels: Record<TaskState, string> = {
-  queued: "Queued", running: "Running", waiting: "Waiting", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
-};
-
-function taskLink(task: WorkspaceTask) {
-  return task.kind === "review" ? reviewLink(task.project, task.issueId, task.id) : implementationLink(task.project, task.issueId, task.id);
-}
-
-function taskStatus(task: WorkspaceTask) {
-  if (task.needsAnswer) return "Answer needed";
-  if (task.cancelRequested && (task.state === "queued" || task.state === "running" || task.state === "waiting")) return "Cancelling";
-  if (task.kind === "review" && task.phase === "partial") return "Partial results";
-  return labels[task.state];
-}
+import { taskStates, type CentralClient, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
+import { attentionLink, workLink } from "./central-routes";
+import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 
 function queryFromUrl(): WorkspaceTaskQuery {
   const params = new URLSearchParams(location.search);
@@ -84,7 +70,7 @@ export function WorkInbox(props: {
         <Show when={!attention()}>
           <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
             <option value="">All states</option>
-            <For each={taskStates}>{(state) => <option value={state}>{labels[state]}</option>}</For>
+            <For each={taskStates}>{(state) => <option value={state}>{workspaceTaskStates[state]}</option>}</For>
           </select></label>
         </Show>
         <div><button class="review-action" type="submit">Apply filters</button></div>
@@ -93,19 +79,7 @@ export function WorkInbox(props: {
       <Show when={!current()?.page && result.loading}><p role="status" class="muted">Loading work…</p></Show>
       <Show when={current()?.page}>{(page) => <>
         <Show when={page().tasks.length > 0} fallback={<p class="muted">{attention() ? "No tasks need an answer." : "No tasks match these filters."}</p>}>
-          <ul class="work-inbox-list">
-            <For each={page().tasks}>{(task) => <li>
-              <a class="work-inbox-entry" href={taskLink(task)} onClick={(event) => props.onFollow(event, taskLink(task))}>
-                <span><strong>{task.outcome}</strong><small>{task.projectName} / {task.issueTitle}</small></span>
-                <span class="work-inbox-meta">
-                  <span>{task.kind === "implementation" ? "Implementation" : "Review"}</span>
-                  <span class="status-label" data-phase={task.needsAnswer ? "waiting" : task.state}>
-                    {taskStatus(task)}
-                  </span>
-                </span>
-              </a>
-            </li>}</For>
-          </ul>
+          <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow} />
         </Show>
         <div class="issue-list-actions">
           <Show when={query().after}><button type="button" onClick={() => change({ ...query(), after: undefined })}>First page</button></Show>

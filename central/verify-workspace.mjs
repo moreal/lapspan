@@ -204,6 +204,10 @@ try {
     await ask(other, otherQuestion);
     await fill(form + " [name=answer]", "Draft for the original review");
     await openIssueSection("Overview");
+    const recentReview = `document.querySelector('.issue-recent-work a[href$="/review/${review.id}"]')`;
+    await waitFor(`(${recentReview})?.querySelector('.status-label').textContent === 'Answer needed'`, "review waiting for an answer on the issue overview");
+    await click(recentReview);
+    await waitFor(`location.pathname.endsWith(${JSON.stringify(`/review/${review.id}`)})`, "opened the waiting review from recent work");
     await openIssueSection("Reviews");
     await waitFor(bodyHas(question), "selected question restored");
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).value`), "Draft for the original review");
@@ -344,6 +348,27 @@ try {
     assert.match(visibleInstructions, /Keep the existing format\.[\s\S]*Coordinate the settings update[\s\S]*Confirm settings reload\.[\s\S]*Check the result\./);
     assert.doesNotMatch(visibleInstructions, /Updated criteria/);
     assert.deepEqual((await central(`/v1/tasks/${implementationTask}`, undefined, token)).executionInstructions, executionInstructions);
+    await openIssueSection("Overview");
+    const recentWork = ".issue-recent-work .work-inbox-entry";
+    await waitFor(`document.querySelectorAll('${recentWork}').length === 2`, "issue-scoped work with implementation and cancelled group child");
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('${recentWork} .status-label')].map(({textContent}) => textContent)`), ["Queued", "Cancelled"]);
+    const query = `/v1/tasks?issue_linked=true&project=${encodeURIComponent(taskGroupProjects[0])}&issue=${encodeURIComponent(issue)}&limit=`;
+    const first = await central(query + "1", undefined, token);
+    assert.equal(first.tasks.length, 1);
+    assert.equal(first.nextCursor, implementationTask);
+    const older = await central(query + `1&after=${encodeURIComponent(first.nextCursor)}`, undefined, token);
+    assert.equal(older.tasks.length, 1);
+    assert.equal(older.tasks[0].state, "cancelled");
+    assert.equal(older.nextCursor, null);
+    assert.equal((await fetch(origin + query + "0", { headers: { authorization: "Bearer " + token } })).status, 400);
+    const existingLink = `document.querySelector('${recentWork}[href$="/${implementationTask}"]')`;
+    await evaluate(`(${existingLink}).focus()`);
+    const background = await post("/v1/tasks", {
+      requestId: "recent-work-" + randomBytes(6).toString("hex"),
+      project: taskGroupProjects[0], issueId: issue, outcome: "Task submitted by a second client",
+    }, token, [202]);
+    await waitFor(`document.querySelector('${recentWork}[href$="/${background.id}"]') !== null`, "background task appears without refreshing the issue");
+    assert.equal(await evaluate(`document.activeElement === ${existingLink}`), true);
     console.log("PASS: implementation submission and historical execution instructions");
     console.log("PASS: task group creation with leading-dot IDs, project timelines, child navigation, cancellation, and mobile layout");
     await send("Page.navigate", { url: origin + "/workspace" });
@@ -926,6 +951,8 @@ try {
     await waitFor(bodyHas("Cancelled"), "cancelled review");
     await openIssueSection("Activity");
     await waitFor(`${activity}?.querySelector('[data-activity-kind=review]')?.innerText.includes('Review · Cancelled')`, "review cancellation updates Activity without reload");
+    await openIssueSection("Overview");
+    await waitFor("document.querySelector('.issue-recent-work .status-label[data-phase=cancelled]') !== null", "cancelled review on the issue overview");
   }
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");

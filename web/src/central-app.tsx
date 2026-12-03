@@ -13,6 +13,7 @@ import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueHierarchyPanel } from "./issue-hierarchy";
 import { IssueDueDate } from "./issue-due-date";
 import { IssueActivity } from "./issue-activity";
+import { IssueRecentWork } from "./issue-recent-work";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
 import { Markdown } from "./markdown";
@@ -580,6 +581,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
               }} />
             </details>
           </section>
+          <IssueRecentWork active={active("overview")} client={props.client} project={props.project} issue={props.id}
+            onFollow={props.onFollow} />
           <IssueHierarchyPanel active={active("overview")} client={props.client}
             source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
           <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}

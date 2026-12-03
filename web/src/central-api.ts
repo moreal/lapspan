@@ -177,8 +177,10 @@ export interface WorkspaceTask {
 
 export interface WorkspaceTaskQuery {
   project?: string;
+  issue?: string;
   state?: TaskState;
   after?: string;
+  limit?: number;
 }
 
 export interface ImplementationTask {
@@ -744,8 +746,10 @@ export function centralClient(token?: string) {
       const params = new URLSearchParams({ issue_linked: "true" });
       if (needsAnswer) params.set("needs_answer", "true");
       if (query.project) params.set("project", query.project);
+      if (query.issue) params.set("issue", query.issue);
       if (query.state) params.set("state", query.state);
       if (query.after) params.set("after", query.after);
+      if (query.limit !== undefined) params.set("limit", String(query.limit));
       const page = decode(await request(`/v1/tasks?${params}`), record);
       if (page.nextCursor !== null && (typeof page.nextCursor !== "string" || !page.nextCursor)) {
         throw new Error("Central returned an unexpected task cursor.");
