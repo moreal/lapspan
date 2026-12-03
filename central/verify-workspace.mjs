@@ -171,15 +171,20 @@ try {
     }
     const first = await until(claim, "initial planner");
     await ask(first, question);
-    await send("Page.navigate", { url: origin + "/workspace/" + questionProject + "/" + issue });
+    const attentionPath = "/workspace/-/-/work/attention";
+    await send("Page.navigate", { url: origin + attentionPath });
     await signIn();
+    const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
+      link.querySelector('strong')?.textContent === ${JSON.stringify(outcome)})`;
+    await waitFor(`Boolean(${inboxEntry(title)})`, "review question in the work inbox");
+    await click(inboxEntry(title));
+    await waitFor(`location.pathname.endsWith(${JSON.stringify(`/review/${review.id}`)})`, "shareable review route");
     async function selectReview(outcome) {
       const button = `[...document.querySelectorAll('.central-review-list button')].find((button) =>
         button.firstElementChild?.textContent === ${JSON.stringify(outcome)})`;
       await waitFor(`Boolean(${button})`, "review entry");
       await click(button);
     }
-    await selectReview(title);
     await waitFor(bodyHas("Waiting for input"), "review status");
     await waitFor(bodyHas(question), "durable question");
     await waitFor(bodyHas(reason), "question reason");
@@ -208,6 +213,18 @@ try {
     await click("[...document.querySelectorAll('summary')].find((item) => item.textContent === 'Answered questions (1)')");
     await waitFor(bodyHas(answer), "saved answer in history");
     assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
+    await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
+    await waitFor(`Boolean(${inboxEntry(otherTitle)}) && !(${inboxEntry(title)})`, "answered review left the work inbox");
+    await click("document.querySelector('a[href=\"/workspace/-/-/work\"]')");
+    await waitFor(`Boolean(${inboxEntry(title)}) && Boolean(${inboxEntry(otherTitle)})`, "all tasks retains the answered review");
+    const workFilters = "form[aria-label='Filter work']";
+    await fill(workFilters + " [name=project]", questionProject);
+    await fill(workFilters + " [name=state]", "waiting");
+    await submit(workFilters);
+    await waitFor(`Boolean(${inboxEntry(otherTitle)}) && !(${inboxEntry(title)})`, "project and task state filter");
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+    await waitFor("document.documentElement.clientWidth === 320 && document.querySelector('.work-inbox').getBoundingClientRect().right <= 320 && document.documentElement.scrollWidth <= 320", "320px work inbox");
+    await send("Emulation.clearDeviceMetricsOverride");
     const resumed = await until(claim, "resumed planner");
     assert.notEqual(resumed.key.job, first.key.job);
     const nextInput = await ask(resumed, "Is there any host exception?");
@@ -320,6 +337,40 @@ try {
   await fill("[name=name]", "Browser verification");
   await submit("section[aria-label='Register a project'] form");
   await waitFor(bodyHas("New issue"), "project detail");
+  const runtimePath = `/workspace/${project}/-/devices`;
+  const followPath = (path) => click(`document.querySelector('main a[href="${path}"]')`);
+  await click("document.querySelector('.brand')");
+  await click("document.querySelector('nav a[href=\"/workspace/-/-/devices\"]')");
+  await waitFor(bodyHas("Select a project to connect a Device or a project executor."), "workspace runtime picker");
+  await followPath(runtimePath);
+  await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
+  await followPath(runtimePath + "/executor");
+  await waitFor(bodyHas("implementationExecutorsFile"), "project executor setup");
+  assert.equal(await evaluate("location.pathname"), runtimePath + "/executor");
+  await followPath(runtimePath);
+  await followPath(runtimePath + "/register");
+  await waitFor(bodyHas("Central admin token"), "Device enrollment form");
+  assert.equal(await evaluate("location.pathname"), runtimePath + "/register");
+  if (admin) {
+    const form = "section[aria-label='Device registration'] form";
+    await fill("[name=deviceId]", project + "-device");
+    if (admin !== token) {
+      await fill("[name=adminToken]", token);
+      await submit(form);
+      await waitFor("document.querySelector('[role=alert]')?.textContent.toLowerCase().includes('invalid credentials')", "invalid Device registration credentials");
+    }
+    await fill("[name=adminToken]", admin);
+    await submit(form);
+    await waitFor(bodyHas("Waiting for the Device to enroll"), "pending Device registration");
+    const inventory = await central(`/v1/projects/${project}/devices`, undefined, token);
+    assert.equal(inventory.devices[0].status, "pending");
+    assert.deepEqual(inventory.devices[0].workers, []);
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
+    assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
+  }
+  await followPath(`/workspace/-/-/devices`);
+  await click(`document.querySelector('nav a[href="/workspace/${project}"]')`);
+  await waitFor(bodyHas("New issue"), "back to project");
   if (admin) {
     await waitFor(bodyHas("No limit"), "uncapped budget");
     await central("/v1/admin/model-rates", {

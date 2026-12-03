@@ -59,8 +59,29 @@ interface ImplementationTaskRequest extends TaskSubmission {
 }
 export interface TaskPage<T> { tasks: T[]; nextCursor: string | null }
 
-const taskStates = ["queued", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
+export const taskStates = ["queued", "running", "waiting", "succeeded", "failed", "cancelled"] as const;
 export type TaskState = (typeof taskStates)[number];
+
+export interface WorkspaceTask {
+  id: string;
+  kind: "implementation" | "review";
+  project: string;
+  projectName: string;
+  issueId: string;
+  issueTitle: string;
+  outcome: string;
+  state: TaskState;
+  phase: string;
+  needsAnswer: boolean;
+  cancelRequested: boolean;
+  createdAtMs: number;
+}
+
+export interface WorkspaceTaskQuery {
+  project?: string;
+  state?: TaskState;
+  after?: string;
+}
 
 export interface ImplementationTask {
   kind: "implementation";
@@ -237,6 +258,13 @@ const isImplementationTask = (value: unknown): value is ImplementationTask =>
   typeof value.phase === "string" && taskStates.some((state) => state === value.state) &&
   typeof value.outcome === "string" && (value.cancelRequested == null || typeof value.cancelRequested === "boolean") &&
   (value.budgetHold == null || (value.state === "waiting" && value.question == null && isBudgetHold(value.budgetHold)));
+
+const isWorkspaceTask = (value: unknown): value is WorkspaceTask =>
+  record(value) && (value.kind === "implementation" || value.kind === "review") &&
+  typeof value.id === "string" && typeof value.project === "string" && typeof value.projectName === "string" &&
+  typeof value.issueId === "string" && typeof value.issueTitle === "string" && typeof value.outcome === "string" && typeof value.phase === "string" &&
+  taskStates.some((state) => state === value.state) && typeof value.needsAnswer === "boolean" &&
+  typeof value.cancelRequested === "boolean" && isTimestamp(value.createdAtMs);
 
 const isTaskGroupTarget = (value: unknown): value is TaskGroupTarget =>
   record(value) && (typeof value.id === "string" || value.id === null) && typeof value.project === "string" &&
@@ -487,6 +515,18 @@ export function centralClient(token?: string) {
       const response = decode(await request(`/v1/workspace/search?${new URLSearchParams({ q: term })}`, "GET", undefined, signal), record);
       if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
       return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };
+    },
+    workspaceTasks: async (query: WorkspaceTaskQuery, needsAnswer: boolean): Promise<TaskPage<WorkspaceTask>> => {
+      const params = new URLSearchParams({ issue_linked: "true" });
+      if (needsAnswer) params.set("needs_answer", "true");
+      if (query.project) params.set("project", query.project);
+      if (query.state) params.set("state", query.state);
+      if (query.after) params.set("after", query.after);
+      const page = decode(await request(`/v1/tasks?${params}`), record);
+      if (page.nextCursor !== null && (typeof page.nextCursor !== "string" || !page.nextCursor)) {
+        throw new Error("Central returned an unexpected task cursor.");
+      }
+      return { tasks: list(page.tasks, isWorkspaceTask), nextCursor: page.nextCursor };
     },
     executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
       const value = decode(await request(`${projectPath(project)}/executor`), record);

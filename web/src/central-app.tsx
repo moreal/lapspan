@@ -6,13 +6,14 @@ import { errorMessage } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
-import { DeviceInventory } from "./central-devices";
+import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { devicesLink, issueLink, projectLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { attentionLink, devicesLink, issueLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
+import { WorkInbox } from "./work-inbox";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -107,6 +108,9 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
+  const runtime = () => route().project ? devicesLink(route().project) : runtimeLink;
+  const firstProjects = () => setProjectPage("");
+  const nextProjects = () => setProjectPage(projects()?.data?.at(-1)?.id ?? "");
 
   function navigate(path: string) {
     window.history.pushState(null, "", path);
@@ -132,33 +136,41 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <WorkspaceSearch client={props.client} navigate={navigate} />
       <nav class="workspace-nav" aria-label="Workspace">
         <div class="nav-group">
+          <a href={attentionLink} aria-current={route().work ? "page" : undefined}
+            onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
           <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
             onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
+          <a href={runtime()} aria-current={route().devices ? "page" : undefined}
+            onClick={(event) => follow(event, runtime())}>Devices and workers</a>
         </div>
         <div class="nav-group"><span class="nav-label">Projects</span>
           <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
             aria-current={route().project === project.id && !route().devices && !route().issue ? "page" : undefined}
             onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
           <Show when={projects()?.data?.length === 100}>
-            <button type="button" onClick={() => setProjectPage(projects()?.data?.at(-1)?.id ?? "")}>Next projects</button>
+            <button type="button" onClick={nextProjects}>Next projects</button>
           </Show>
-          <Show when={projectPage()}><button type="button" onClick={() => setProjectPage("")}>First page</button></Show>
+          <Show when={projectPage()}><button type="button" onClick={firstProjects}>First page</button></Show>
         </div>
-        <Show when={route().project}>{(project) => <div class="nav-group">
-          <span class="nav-label">Runtime</span>
-          <a href={devicesLink(project())} aria-current={route().devices ? "page" : undefined}
-            onClick={(event) => follow(event, devicesLink(project()))}>Devices and workers</a>
-        </div>}</Show>
       </nav>
       <button type="button" onClick={props.onSignOut}>Sign out</button>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
+        <Match when={route().work}>
+          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} client={props.client} onFollow={follow} />}</Show>
+        </Match>
         <Match when={route().taskGroups}>
           <Show when={route().taskGroup} keyed fallback={
             <TaskGroupList client={props.client} projects={projects()?.data} onFollow={follow} onOpen={navigate} />
           }>{(id) => <TaskGroupView client={props.client} id={id} onFollow={follow} />}</Show>
+        </Match>
+        <Match when={route().devices}>
+          <Show when={route().project} keyed fallback={
+            <RuntimeProjects projects={projects()?.data} error={projects()?.error} paged={Boolean(projectPage())}
+              onFirst={firstProjects} onNext={nextProjects} onFollow={follow} />
+          }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup} onFollow={follow} />}</Show>
         </Match>
         <Match when={!route().project}>
           <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>
@@ -180,15 +192,13 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
             </form>
           </section>
         </Match>
-        <Match when={route().devices}>
-          <Show when={route().project} keyed>{(project) => <DeviceInventory client={props.client} project={project} />}</Show>
-        </Match>
         <Match when={route().project && !route().issue}>
           <Show when={route().project} keyed>{(id) => <ProjectView client={props.client} project={id} onNavigate={navigate} onFollow={follow} />}</Show>
         </Match>
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
-            <IssueView client={props.client} project={route().project} id={route().issue} taskId={route().implementation} onFollow={follow} onNavigate={navigate} />
+            <IssueView client={props.client} project={route().project} id={route().issue} taskId={route().implementation}
+              reviewId={route().review} onFollow={follow} onNavigate={navigate} />
           }</Show>
         </Match>
       </Switch>
@@ -302,7 +312,7 @@ function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onS
   </form>;
 }
 
-function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const save = action();
   const refresh = () => { void refetch(); };
@@ -332,7 +342,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </section>
       <Discussion client={props.client} project={props.project} issue={props.id} />
       <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
-      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} />
+      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId} onNavigate={props.onNavigate} />
     </>}</Show>
   </>;
 }

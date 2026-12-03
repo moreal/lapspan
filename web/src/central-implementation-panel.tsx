@@ -3,7 +3,7 @@ import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
-import { devicesLink, implementationLink, taskGroupLink } from "./central-routes";
+import { executorSetupLink, implementationLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
@@ -51,7 +51,7 @@ export function IssueImplementationPanel(props: {
   const [error, setError] = createSignal("");
   const executor = createExecutorPresence(props.client, () => props.project);
   const executorMissing = () => !executor.unavailable() && executor.presence()?.state === "unconfigured";
-  const runtimeLink = () => devicesLink(props.project);
+  const runtimeLink = () => executorSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
   const detail = createTaskDetail({
     selection: selected,

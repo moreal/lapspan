@@ -28,6 +28,10 @@ Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
 across the workspace. Use an issue ID or `project/issue` to find a specific
 record. Arrow keys move between results and Enter opens the selected record.
 
+**Work inbox** shows issue-linked implementation and review tasks across
+projects. **Needs an answer** lists tasks with an unanswered operator question.
+Use **All tasks** to filter by project or status and reopen a saved task.
+
 ### Authentik sign-in
 
 Create a confidential OpenID Connect application and register the exact
@@ -71,11 +75,13 @@ as `Authorization: Bearer <token>` over HTTPS. The Device generates its own
 credential and persists it before requesting enrollment so that an interrupted
 enrollment can be retried with the same credential.
 
-In the workspace, open a project's **Devices and workers** page and select
-**Register Device**. Enter the host ID, allowed profiles, concurrent slots, and
+Open **Devices and workers** in the workspace sidebar, choose a project, and
+select **Register Device**. Enter the host ID, allowed profiles, concurrent slots, and
 the Central admin token. Save the generated enrollment token in the Device
 host's runtime secret file. The grant stays pending until the Device enrolls.
-Workers appear after the daemon begins requesting work.
+The registration screen shows when the Device enrolls and its Workers begin
+requesting work. For implementation tasks, choose **Connect project executor**
+on the same project's runtime page.
 [NixOS Device configuration](../nix/README.md#device)
 
 | Method and path | Bearer | Request and response |

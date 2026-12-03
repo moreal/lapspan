@@ -285,6 +285,10 @@ struct TaskFilters {
     state: Option<TaskState>,
     kind: Option<TaskKind>,
     after: Option<String>,
+    #[serde(default)]
+    issue_linked: bool,
+    #[serde(default)]
+    needs_answer: bool,
 }
 
 async fn list<Q: Queue + Clone>(
@@ -293,7 +297,7 @@ async fn list<Q: Queue + Clone>(
     headers: HeaderMap,
 ) -> Reply {
     let access = central.workspace_access(&headers)?;
-    let restricted = access == WorkspaceAccess::Operator;
+    let restricted = access == WorkspaceAccess::Operator || filters.issue_linked;
     if let Some(project) = &filters.project {
         check_identifier(project)?;
     }
@@ -323,8 +327,11 @@ async fn list<Q: Queue + Clone>(
             SELECT review.id, review.request->>'project' AS project, review.issue_id, review.phase,
                    review.created_at, review.request->>'revision' AS revision,
                    COALESCE(review.request->'task'->>'outcome', review.request->>'prompt') AS outcome,
-                   'review' AS kind, NULL::text AS state, false AS cancel_requested, NULL::jsonb AS budget_hold,
-                   NOT (review.request ? 'patch') AS source_only
+                   'review' AS kind, NULL::text AS state, review.phase = 'cancelling' AS cancel_requested,
+                   NULL::jsonb AS budget_hold, NOT (review.request ? 'patch') AS source_only,
+                   review.phase = 'waiting' AND EXISTS (SELECT 1 FROM pika_review_questions question
+                       WHERE question.workflow_id=review.id AND question.round=review.plan_round+1
+                         AND question.answer IS NULL) AS needs_answer
             FROM pika_review_workflows AS review
             WHERE $7 AND ($1::text IS NULL OR review.request->>'project' = $1)
               AND ($2::text IS NULL OR review.issue_id = $2)
@@ -334,7 +341,12 @@ async fn list<Q: Queue + Clone>(
             SELECT implementation.id, implementation.project, implementation.issue_id, implementation.phase,
                    implementation.created_at, implementation.observation->>'revision', implementation.request->>'outcome',
                    'implementation', implementation.state, implementation.cancel_requested,
-                   implementation.observation->'budgetHold', false
+                   implementation.observation->'budgetHold', false,
+                   implementation.state='waiting' AND NOT implementation.cancel_requested
+                     AND implementation.observation->'question'->>'id' IS NOT NULL
+                     AND NOT EXISTS (SELECT 1 FROM pika_implementation_task_answers answer
+                         WHERE answer.task_id=implementation.id
+                           AND answer.question_id=implementation.observation->'question'->>'id')
             FROM pika_implementation_tasks AS implementation
             WHERE $8 AND ($1::text IS NULL OR implementation.project = $1)
               AND ($2::text IS NULL OR implementation.issue_id = $2)
@@ -342,6 +354,7 @@ async fn list<Q: Queue + Clone>(
                   WHERE issue.project_id = implementation.project AND issue.id = implementation.issue_id))
          ), anchor AS (SELECT created_at, id FROM visible WHERE id = $5), page AS (
             SELECT * FROM visible WHERE ($6::text IS NULL OR state = $6 OR (kind = 'review' AND phase = ANY($4)))
+              AND (NOT $9 OR needs_answer)
               AND ($5::text IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
             ORDER BY created_at DESC, id DESC LIMIT 51
          )
@@ -350,6 +363,9 @@ async fn list<Q: Queue + Clone>(
                  'id', id, 'project', project, 'issueId', issue_id,
                  'revision', revision, 'prompt', outcome, 'outcome', outcome,
                  'kind', kind, 'state', state, 'phase', phase, 'cancelRequested', cancel_requested,
+                 'needsAnswer', needs_answer,
+                 'projectName', (SELECT p.name FROM pika_projects p WHERE p.id=page.project),
+                 'issueTitle', (SELECT i.title FROM pika_issues i WHERE i.project_id=page.project AND i.id=page.issue_id),
                  'createdAtMs', (extract(epoch FROM created_at) * 1000)::bigint
              ) || CASE WHEN budget_hold IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budgetHold',budget_hold) END
                || CASE WHEN source_only THEN jsonb_build_object('sourceOnly',true) ELSE '{}'::jsonb END
@@ -358,6 +374,7 @@ async fn list<Q: Queue + Clone>(
     ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)
         .bind(filters.state.map(TaskState::as_str))
         .bind(filters.kind != Some(TaskKind::Implementation)).bind(filters.kind != Some(TaskKind::Review))
+        .bind(filters.needs_answer)
         .fetch_one(central.reviews.pool()).await?;
     if !anchor_visible {
         return Err(ApiError::NotFound);

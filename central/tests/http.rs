@@ -4455,6 +4455,10 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
+        .with_implementation_executors(
+            &json!({"page-work-project":{"executorId":"fixture","token":GRANT}}).to_string(),
+        )
+        .unwrap()
         .with_workspace_ui(&assets, OTHER)
         .unwrap()
         .router();
@@ -4531,6 +4535,63 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
     assert_eq!(page[0]["id"], "page-review-01");
     assert_eq!(page[1]["id"], "page-review-00");
     assert!(second["nextCursor"].is_null());
+    sqlx::query("UPDATE pika_review_workflows SET phase='waiting' WHERE id IN ('page-review-00','page-review-01','page-hidden-review')")
+        .execute(&storage).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_review_questions(workflow_id,round,question,reason,answer) VALUES
+        ('page-review-00',1,'Which path?','Need scope.',NULL),
+        ('page-review-01',1,'Already handled?','Need scope.','Yes'),
+        ('page-hidden-review',1,'Private?','Need scope.',NULL)",
+    )
+    .execute(&storage)
+    .await
+    .unwrap();
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/page-work-project",
+        ADMIN,
+        json!({"name":"Executor project"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/page-work-project/issues/work-issue",
+        ADMIN,
+        json!({"title":"Answer the executor","description":"A linked issue","criteria":""}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for request_id in ["has-question", "budget-wait", "answer-pending"] {
+        call(&app,"POST","/v1/tasks",OTHER,
+            json!({"requestId":request_id,"project":"page-work-project","issueId":"work-issue","outcome":request_id}),StatusCode::ACCEPTED).await;
+    }
+    sqlx::query("UPDATE pika_implementation_tasks SET phase='waiting',state='waiting',
+          observation=CASE WHEN request->>'outcome'='budget-wait' THEN '{}'::jsonb ELSE '{\"question\":{\"id\":\"question-1\"}}'::jsonb END
+          WHERE project='page-work-project'")
+        .execute(&storage).await.unwrap();
+    sqlx::query("INSERT INTO pika_implementation_task_answers(task_id,question_id,answer)
+        SELECT id,'question-1','Already submitted' FROM pika_implementation_tasks WHERE request->>'outcome'='answer-pending'")
+        .execute(&storage).await.unwrap();
+    let inbox = call(
+        &app,
+        "GET",
+        "/v1/tasks?issue_linked=true&needs_answer=true",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let tasks = inbox["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["kind"], "implementation");
+    assert_eq!(tasks[0]["outcome"], "has-question");
+    assert_eq!(tasks[0]["issueTitle"], "Answer the executor");
+    assert_eq!(tasks[1]["id"], "page-review-00");
+    assert_eq!(tasks[1]["projectName"], "Task pages");
+    assert!(tasks.iter().all(|task| task["needsAnswer"] == true));
     for query in [
         "/v1/tasks?project=page-project&after=page-hidden-review",
         "/v1/tasks?project=foreign-project&after=page-review-02",
