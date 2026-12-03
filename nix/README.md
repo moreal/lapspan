@@ -415,7 +415,12 @@ To generate a standalone NixOS module, open the project's **Devices and
 workers** page and select **Connect project executor**. Enter the executor ID,
 checkout path, and checkout owner. The download includes the local project
 service and its connector with the project and Central origin filled in.
-Follow the on-screen steps to provide model settings and runtime credentials.
+Select **Include model settings in the module** to configure the Responses
+endpoint and its model in the download. Otherwise, supply
+`pika-pi-model.json` beside the module. **Generate executor token** displays
+the token for the checkout host and the matching project entry to merge into
+Central’s executor configuration. Store both provider and executor
+credentials in the runtime secret files shown on the setup page.
 
 For the homelab inventory, copy [the project executor role](examples/homelab/pika-pi-project-executor.nix)
 to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to

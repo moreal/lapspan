@@ -150,6 +150,7 @@ textarea.input { resize: vertical; }
 .runtime-actions a.review-action { display: inline-flex; align-items: center; text-decoration: none; }
 .runtime-steps { display: grid; gap: .5rem; margin: 0; padding-inline-start: 1.5rem; overflow-wrap: anywhere; }
 .executor-setup { max-width: 36rem; }
+.executor-model-option { display: flex; align-items: center; gap: .5rem; margin-block: .75rem; }
 .runtime-projects { display: grid; gap: .625rem; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .runtime-projects li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .625rem 1rem; }
 

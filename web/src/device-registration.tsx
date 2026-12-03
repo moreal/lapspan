@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
 import { downloadNixModule, nixString } from "./nixos-download";
+import { createRuntimeToken } from "./runtime-token";
 
 const idPattern = "(?!(?:\\.|\\.\\.)$)[A-Za-z0-9_.\\-]{1,128}";
 const profileId = new RegExp(`^${idPattern}$`);
@@ -58,7 +59,7 @@ export function DeviceRegistration(props: {
     if (!admin) return;
     if (adminToken) adminToken.value = "";
     if (pending?.id !== id) {
-      pending = { id, token: Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+      pending = { id, token: createRuntimeToken() };
     }
     const grant = { id, project: props.project, profiles: [...new Set(profiles)], capacity: Number(data.get("capacity")) };
     setBusy(true);

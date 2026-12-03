@@ -456,6 +456,36 @@ try {
   assert.ok(executorModule.includes('executorId = "browser-builder";'));
   assert.ok(executorModule.includes('checkout = "/var/lib/pika/test \\${checkout}";'));
   assert.ok(executorModule.includes('user = "pika-builder";'));
+  assert.ok(executorModule.includes("builtins.readFile ./pika-pi-model.json"));
+  await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Generate executor token')");
+  const generated = await evaluate("document.querySelector('.executor-setup input[readonly]').value");
+  assert.match(generated, /^[a-f0-9]{64}$/);
+  const centralGrant = JSON.parse(await evaluate("document.querySelector('.executor-setup textarea[readonly]').value"));
+  assert.deepEqual(centralGrant, { [project]: { executorId: "browser-builder", token: generated } });
+  await rm(moduleFile);
+  await click(`document.querySelector(${JSON.stringify(executorForm + ' input[type="checkbox"]')})`);
+  for (const [name, value] of Object.entries({
+    upstreamUrl: "https://secrettest@models.example.org/v1/responses", provider: "test-provider",
+    model: "provider/test-model", version: "rates-1", contextWindow: "4096", maxOutputTokens: "8192",
+  })) await fill(executorForm + ` [name="${name}"]`, value);
+  await submit(executorForm);
+  await waitFor(bodyHas("Enter an HTTPS /v1/responses endpoint"), "endpoint must omit credentials");
+  await fill(executorForm + ' [name="upstreamUrl"]', "https://models.example.org/v1/responses");
+  await submit(executorForm);
+  await waitFor(bodyHas("Maximum output tokens must fit within the context window."), "model limits validated before download");
+  await fill(executorForm + ' [name="maxOutputTokens"]', "1024");
+  await submit(executorForm);
+  const completeModule = await until(async () => {
+    try { return await readFile(moduleFile, "utf8"); }
+    catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }, "executor module with inlined model settings");
+  assert.ok(completeModule.includes('upstreamUrl = "https://models.example.org/v1/responses";'));
+  assert.ok(completeModule.includes('model = "provider/test-model";'));
+  assert.ok(completeModule.includes("maxOutputTokens = 1024;"));
+  assert.ok(completeModule.includes('upstreamTokenFile = "/run/secrets/pika-pi-project-model-token";'));
+  assert.ok(!completeModule.includes("builtins.readFile") && !completeModule.includes("secrettest") && !completeModule.includes(generated));
+  await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Clear generated token')");
+  assert.equal(await evaluate("document.querySelector('.executor-setup input[readonly]')"), null);
   await followPath(runtimePath);
   await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
   await followPath("/workspace/-/-/devices");
