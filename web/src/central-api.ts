@@ -44,9 +44,22 @@ export type IssueAssignment = {
   assignedToMe: boolean;
   canAssign: boolean;
 };
-export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment }
+export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment; following: boolean | null }
 export type AssignedIssue = Pick<Issue, "id" | "title" | "status" | "priority"> & { projectId: string; projectName: string };
 export type MyIssuesQuery = { includeClosed: boolean; after?: string };
+export type WorkspaceNotification = {
+  id: string;
+  projectId: string;
+  projectName: string;
+  issueId: string;
+  issueTitle: string;
+  actorName: string | null;
+  createdAt: string;
+  read: boolean;
+} & (
+  | { kind: "comment" | "edited"; taskId: null; state: null }
+  | { kind: "review" | "implementation"; taskId: string; state: string }
+);
 export type WorkspaceActor =
   | { kind: "account"; name: string }
   | { kind: "administrator_token" }
@@ -325,7 +338,16 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
 
 const isIssuePage = (value: unknown): value is IssuePage =>
   record(value) && Array.isArray(value.reviews) && value.reviews.every(summary) &&
+  (value.following === null || typeof value.following === "boolean") &&
   isIssueAssignment(value.assignment) && isIssue(value);
+
+const isWorkspaceNotification = (value: unknown): value is WorkspaceNotification =>
+  record(value) && typeof value.id === "string" && typeof value.projectId === "string" &&
+  typeof value.projectName === "string" && typeof value.issueId === "string" &&
+  typeof value.issueTitle === "string" && (value.actorName === null || typeof value.actorName === "string") &&
+  typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt)) && typeof value.read === "boolean" &&
+  ((value.kind === "comment" || value.kind === "edited") && value.taskId === null && value.state === null ||
+   (value.kind === "review" || value.kind === "implementation") && typeof value.taskId === "string" && typeof value.state === "string");
 
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
   record(value) && value.kind === "implementation" && typeof value.id === "string" &&
@@ -626,6 +648,29 @@ export function centralClient(token?: string) {
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     assignIssue: async (project: string, id: string, assign: boolean) =>
       decode(await request(`${issuePath(project, id)}/assignee`, assign ? "PUT" : "DELETE"), isIssueAssignment),
+    followIssue: async (project: string, id: string, follow: boolean) => {
+      const value = decode(await request(`${issuePath(project, id)}/follow`, follow ? "PUT" : "DELETE"), record);
+      if (typeof value.following !== "boolean") throw new Error("Central returned an unexpected follow state.");
+      return value.following;
+    },
+    notifications: async (query: { unread: boolean; after?: string }) => {
+      const params = new URLSearchParams();
+      if (query.unread) params.set("unread", "true");
+      if (query.after) params.set("after", query.after);
+      const page = decode(await request(`/v1/workspace/notifications?${params}`), record);
+      if (page.nextCursor !== null && typeof page.nextCursor !== "string") {
+        throw new Error("Central returned an unexpected notification cursor.");
+      }
+      return { notifications: list(page.notifications, isWorkspaceNotification), nextCursor: page.nextCursor };
+    },
+    unreadNotifications: async () => {
+      const value = decode(await request("/v1/workspace/notifications/unread-count"), record);
+      if (typeof value.unread !== "number" || !Number.isSafeInteger(value.unread) || value.unread < 0) {
+        throw new Error("Central returned an unexpected unread count.");
+      }
+      return value.unread;
+    },
+    markNotificationRead: (id: string) => request(`/v1/workspace/notifications/${encodeURIComponent(id)}/read`, "PUT"),
     myIssues: async (query: MyIssuesQuery) => {
       const params = new URLSearchParams();
       if (query.includeClosed) params.set("include_closed", "true");

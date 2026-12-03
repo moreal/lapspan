@@ -8,6 +8,8 @@ export const deviceSetupLink = (project: string) => `${devicesLink(project)}/reg
 export const executorSetupLink = (project: string) => `${devicesLink(project)}/executor`;
 export const taskGroupsLink = `${workspaceRoot}/-/-/task-groups`;
 export const myIssuesLink = `${workspaceRoot}/-/-/my-issues`;
+export const notificationsLink = `${workspaceRoot}/-/-/notifications`;
+export const allNotificationsLink = `${notificationsLink}/all`;
 export const workLink = `${workspaceRoot}/-/-/work`;
 export const attentionLink = `${workLink}/attention`;
 export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURIComponent(id)}`;
@@ -22,6 +24,7 @@ interface WorkspaceRoute {
   devices: boolean;
   board?: true;
   myIssues?: true;
+  notifications?: "unread" | "all";
   runtimeSetup?: "register" | "executor";
   work?: "all" | "attention";
   taskGroups?: true;
@@ -34,6 +37,10 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
   try {
     const parts = pathname.replace(/\/$/, "").split("/").map(decodeURIComponent);
     const [, , project = "", issue = "", section, id] = parts;
+    if (project === "-" && issue === "-" && section === "notifications") {
+      if (parts.length === 5) return { project: "", issue: "", devices: false, notifications: "unread" };
+      if (parts.length === 6 && id === "all") return { project: "", issue: "", devices: false, notifications: "all" };
+    }
     if (project === "-" && issue === "-" && section === "my-issues" && parts.length === 5) {
       return { project: "", issue: "", devices: false, myIssues: true };
     }

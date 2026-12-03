@@ -44,6 +44,13 @@ the current assignee, and Activity records each assignment change. **My issues**
 collects open assignments across projects. Select **Include done and canceled
 issues** to see closed assignments as well.
 
+Use **Follow issue** to receive personal notifications for new comments,
+edits, and review or implementation state changes on that issue. In
+**Notifications**, open a notification or use **Mark read** to clear it from
+the unread list. **All notifications** includes items already read.
+Following starts with new events. Signing in with Authentik enables the
+personal subscriptions and unread history.
+
 Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
 across the workspace. Use an issue ID or `project/issue` to find a specific
 record. Arrow keys move between results and Enter opens the selected record.

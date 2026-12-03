@@ -12,11 +12,12 @@ import { IssueBoard } from "./issue-board";
 import { IssueActivity } from "./issue-activity";
 import { MyIssues } from "./my-issues";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, issueLink, myIssuesLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, issueLink, myIssuesLink, notificationsLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
 import { WorkInbox } from "./work-inbox";
+import { WorkspaceNotifications } from "./workspace-notifications";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -109,6 +110,18 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const [route, setRoute] = createSignal(workspaceRoute(window.location.pathname));
   const [projectPage, setProjectPage] = createSignal("");
   const [profile] = createResource(() => capture(props.client.profile));
+  const personalAccount = () => profile()?.data?.kind === "account";
+  const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
+  const unreadCount = () => unread()?.data ?? 0;
+  const refreshNotifications = () => {
+    if (personalAccount() && !unread.loading && !document.hidden) void updateUnread();
+  };
+  const notificationTimer = window.setInterval(refreshNotifications, 6_000);
+  document.addEventListener("visibilitychange", refreshNotifications);
+  onCleanup(() => {
+    window.clearInterval(notificationTimer);
+    document.removeEventListener("visibilitychange", refreshNotifications);
+  });
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
@@ -142,6 +155,14 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <div class="nav-group">
           <a href={attentionLink} aria-current={route().work ? "page" : undefined}
             onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
+          <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
+            onClick={(event) => follow(event, notificationsLink)}>Notifications
+            <Show when={unreadCount() > 0}>
+              <span class="workspace-notification-count" aria-label={`${unreadCount()} unread notifications`}>
+                {unreadCount() > 99 ? "99+" : unreadCount()}
+              </span>
+            </Show>
+          </a>
           <a href={myIssuesLink} aria-current={route().myIssues ? "page" : undefined}
             onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
           <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
@@ -167,6 +188,12 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
+        <Match when={route().notifications}>
+          <Show when={route().notifications} keyed>{(mode) =>
+            <WorkspaceNotifications mode={mode} client={props.client} actor={profile()?.data}
+              profileLoading={profile.loading} onFollow={follow} onOpen={navigate} onRead={() => void updateUnread()} />
+          }</Show>
+        </Match>
         <Match when={route().myIssues}>
           <MyIssues client={props.client} actor={profile()?.data} profileLoading={profile.loading} onFollow={follow} />
         </Match>
@@ -348,7 +375,14 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const save = action();
   const assignmentSave = action();
+  const followSave = action();
   const refresh = () => { void refetch(); };
+  function changeFollowing(follow: boolean) {
+    void followSave.run(async () => {
+      const following = await props.client.followIssue(props.project, props.id, follow);
+      mutate((current) => current?.data ? { data: { ...current.data, following } } : current);
+    });
+  }
   function updateAssignment(assign: boolean) {
     void assignmentSave.run(async () => {
       try {
@@ -382,6 +416,13 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           </Show>
         </dd></div>
       </dl>
+      <Show when={current().following !== null}>
+        <button class="review-action issue-follow" type="button" disabled={followSave.busy()}
+          onClick={() => changeFollowing(!current().following)}>
+          {current().following ? "Unfollow issue" : "Follow issue"}
+        </button>
+      </Show>
+      <Show when={followSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <section class="card issue-detail" aria-labelledby="description">
         <h2 id="description">Description</h2>

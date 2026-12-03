@@ -622,6 +622,12 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .work-inbox-entry > span:first-child { flex: 1 1 18rem; }
 .work-inbox-entry small { display: block; color: var(--muted); margin-block-start: .15rem; }
 .work-inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; font-size: .8rem; color: var(--muted); }
+.workspace-notification-count { margin-inline-start: auto; border-radius: 1rem; padding: .1rem .45rem; background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+.notification-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
+.notification-row .work-inbox-entry { flex: 1 1 20rem; min-inline-size: 0; }
+.notification-details { display: grid; gap: .25rem; font-size: .8rem; color: var(--muted); }
+.notification-empty { padding-block: .75rem; }
+.issue-follow { margin-block: .6rem; }
 @media (hover: hover) {
   .work-inbox-entry:hover, .work-inbox-nav a:hover { background: var(--surface-hover); }
 }

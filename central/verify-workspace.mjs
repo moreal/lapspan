@@ -334,6 +334,11 @@ try {
   await signIn();
   await waitFor(bodyHas("Register project"), "workspace");
   await waitFor("document.querySelector('.workspace-account-name')?.textContent === 'Operator token'", "signed-in workspace profile");
+  await click("document.querySelector('nav a[href=\"/workspace/-/-/notifications\"]')");
+  await waitFor(bodyHas("Sign in with Authentik to follow issues and receive notifications."), "notifications require a personal account");
+  await click("document.querySelector('main a[href=\"/workspace/-/-/notifications/all\"]')");
+  assert.equal(await evaluate("location.pathname"), "/workspace/-/-/notifications/all");
+  await click("document.querySelector('.brand')");
   await click("document.querySelector('nav a[href=\"/workspace/-/-/my-issues\"]')");
   await waitFor(bodyHas("Sign in with Authentik to see the issues assigned to you."), "My issues requires a personal account");
   assert.equal(await evaluate("location.pathname"), "/workspace/-/-/my-issues");
@@ -411,6 +416,7 @@ try {
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Backlog[\s\S]*No priority/);
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Assignee\s+Unassigned/);
   assert.equal(await evaluate("document.querySelector('.issue-assignee button') === null"), true);
+  assert.equal(await evaluate("document.querySelector('.issue-follow') === null"), true);
   const searchProject = `${project}-search`;
   const remoteIssue = "search-target";
   await central(`/v1/projects/${searchProject}`, { name: "Another project" }, token);

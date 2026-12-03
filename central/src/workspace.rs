@@ -11,10 +11,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
-use crate::{ApiError, Central, Reply, check_identifier};
+use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 mod issue_activity;
 mod issue_assignment;
+mod notifications;
 
 #[derive(Deserialize)]
 struct Project {
@@ -123,6 +124,9 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
+        .route("/v1/workspace/notifications", get(notifications::list::<Q>))
+        .route("/v1/workspace/notifications/unread-count", get(notifications::unread_count::<Q>))
+        .route("/v1/workspace/notifications/{id}/read", put(notifications::mark_read::<Q>))
         .route("/v1/projects", get(list_projects::<Q>))
         .route(
             "/v1/projects/{project}",
@@ -154,6 +158,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/issues/{issue}/assignee",
             put(issue_assignment::claim::<Q>).delete(issue_assignment::release::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/follow",
+            put(notifications::follow::<Q>).delete(notifications::unfollow::<Q>),
         )
 }
 
@@ -392,6 +400,12 @@ async fn get_issue<Q: Queue + Clone>(
     let mut row = read_issue(pool, &project, &issue).await?;
     row["reviews"] = json!(crate::reviews::issue_history(pool, &project, &issue).await?);
     row["assignment"] = json!(issue_assignment::read(pool, &project, &issue, &principal).await?);
+    row["following"] = match principal {
+        WorkspacePrincipal::Account(account) => {
+            json!(notifications::is_following(pool, &project, &issue, &account.key).await?)
+        }
+        _ => Value::Null,
+    };
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(row)).into_response())
 }
 

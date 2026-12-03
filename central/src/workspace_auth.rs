@@ -759,6 +759,7 @@ mod tests {
         assert_eq!(next_page["issues"].as_array().unwrap().len(), 2);
         assert_eq!(next_page["issues"][0]["id"], "item-051");
         assert!(next_page["nextCursor"].is_null());
+        exercise_notifications(&app, &pool, &alice, &bob).await;
         let token_claim = axum::http::Request::put(assignee.as_str())
             .header(header::AUTHORIZATION, format!("Bearer {admin}"))
             .body(Body::empty())
@@ -768,6 +769,166 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         std::fs::remove_dir_all(&assets).unwrap();
+    }
+
+    async fn exercise_notifications(
+        app: &Router,
+        pool: &sqlx::PgPool,
+        alice: &HeaderValue,
+        bob: &HeaderValue,
+    ) {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let call =
+            |method: &str, path: &str, cookie: &HeaderValue, body: serde_json::Value, expected| {
+                let app = app.clone();
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(
+                        header::COOKIE,
+                        cookie.to_str().unwrap().split(';').next().unwrap(),
+                    )
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, ORIGIN)
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                async move {
+                    let response = app.oneshot(request).await.unwrap();
+                    let status = response.status();
+                    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                    assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+                    if bytes.is_empty() {
+                        json!(null)
+                    } else {
+                        serde_json::from_slice(&bytes).unwrap()
+                    }
+                }
+            };
+        let following = "/v1/projects/identity/issues/shared/follow";
+        let issue = "/v1/projects/identity/issues/shared";
+        let comments = "/v1/projects/identity/issues/shared/comments";
+        let inbox = "/v1/workspace/notifications";
+        let unread_count = format!("{inbox}/unread-count");
+        for _ in 0..2 {
+            assert_eq!(
+                call("PUT", following, alice, json!(null), StatusCode::OK).await,
+                json!({"following":true})
+            );
+        }
+        assert_eq!(
+            call("GET", issue, alice, json!(null), StatusCode::OK).await["following"],
+            true
+        );
+        assert_eq!(
+            call("GET", &unread_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":0})
+        );
+        let other_comment = json!({"id":"comment-from-bob","body":"New update."});
+        call(
+            "POST",
+            comments,
+            bob,
+            other_comment.clone(),
+            StatusCode::CREATED,
+        )
+        .await;
+        call("POST", comments, bob, other_comment, StatusCode::OK).await;
+        call(
+            "POST",
+            comments,
+            alice,
+            json!({"id":"own-comment","body":"My own update."}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call(
+            "POST",
+            "/v1/projects/other/issues/shared/comments",
+            bob,
+            json!({"id":"other","body":"Unfollowed issue."}),
+            StatusCode::CREATED,
+        )
+        .await;
+        call("PATCH", issue, bob, json!({"version":3,"title":"Edited by Bob","description":"Imported context","criteria":""}), StatusCode::OK).await;
+        call("POST", "/v1/tasks", bob, json!({
+            "requestId":"notify-review","project":"identity","issueId":"shared","outcome":"Check the notification flow",
+            "review":{"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"}
+        }), StatusCode::ACCEPTED).await;
+        sqlx::query(
+            "UPDATE pika_review_workflows SET phase='waiting' WHERE id='task-notify-review'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pika_implementation_tasks(id, project, issue_id, executor_id, request, local_request, trace_id)
+             VALUES ('impl-notify','identity','shared','fixture','{\"outcome\":\"Build notifications\"}','{}',repeat('a',32))",
+        ).execute(pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO pika_implementation_task_events(task_id,event)
+             VALUES ('impl-notify','{\"phase\":\"waiting\",\"state\":\"waiting\"}'),
+                    ('impl-notify','{\"phase\":\"waiting\",\"state\":\"waiting\",\"kind\":\"answer_accepted\"}'),
+                    ('impl-notify','{\"phase\":\"failed\",\"state\":\"failed\"}')",
+        ).execute(pool).await.unwrap();
+
+        let page = call("GET", inbox, alice, json!(null), StatusCode::OK).await;
+        let events = page["notifications"].as_array().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "implementation",
+                "implementation",
+                "review",
+                "edited",
+                "comment"
+            ]
+        );
+        assert_eq!(events[4]["actorName"], "Bob Example");
+        assert_eq!(events[2]["state"], "waiting");
+        assert_eq!(events[2]["taskId"], "task-notify-review");
+        assert!(!page.to_string().contains("alice-key"));
+        let read = format!("{inbox}/{}/read", events[4]["id"].as_str().unwrap());
+        call("PUT", &read, bob, json!(null), StatusCode::NOT_FOUND).await;
+        for _ in 0..2 {
+            call("PUT", &read, alice, json!(null), StatusCode::NO_CONTENT).await;
+        }
+        let unread = call(
+            "GET",
+            &format!("{inbox}?unread=true"),
+            alice,
+            json!(null),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(unread["notifications"].as_array().unwrap().len(), 4);
+        let all = call("GET", inbox, alice, json!(null), StatusCode::OK).await;
+        assert_eq!(all["notifications"][4]["read"], true);
+        call("DELETE", following, alice, json!(null), StatusCode::OK).await;
+        call(
+            "POST",
+            comments,
+            bob,
+            json!({"id":"after-unfollow","body":"No new notification."}),
+            StatusCode::CREATED,
+        )
+        .await;
+        assert_eq!(
+            call("GET", &unread_count, alice, json!(null), StatusCode::OK).await,
+            json!({"unread":4})
+        );
+        assert_eq!(
+            call("GET", &unread_count, bob, json!(null), StatusCode::OK).await,
+            json!({"unread":0})
+        );
     }
 
     #[test]
