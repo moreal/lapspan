@@ -33,6 +33,10 @@ export interface IssueFilters extends Partial<IssueTriage> {
   blocked?: boolean;
 }
 
+export function issueBlockedFilter(value: FormDataEntryValue | null) {
+  return value === "true" ? true : value === "false" ? false : undefined;
+}
+
 export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
   const status = params.get("status");
   const priority = params.get("priority");
@@ -42,7 +46,7 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
     status: isIssueStatus(status) ? status : undefined,
     priority: isIssuePriority(priority) ? priority : undefined,
     q: typeof q === "string" ? q.trim() || undefined : undefined,
-    blocked: blocked === "true" ? true : blocked === "false" ? false : undefined,
+    blocked: issueBlockedFilter(blocked),
   };
 }
 

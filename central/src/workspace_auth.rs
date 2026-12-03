@@ -764,6 +764,43 @@ mod tests {
         assert_eq!(next_page["issues"][0]["id"], "item-051");
         assert!(next_page["nextCursor"].is_null());
         exercise_notifications(&app, &pool, &alice, &bob).await;
+        let predecessor = "/v1/projects/identity/issues/portfolio-predecessor";
+        request(
+            "PUT",
+            predecessor,
+            &bob,
+            json!({"title":"Prepare assigned work","description":"Open dependency","criteria":"","status":"todo"}),
+        )
+        .await;
+        let relation = format!("{predecessor}/relations/blocks/other/item-051");
+        assert_eq!(
+            request("PUT", &relation, &bob, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let blocked_path = format!("{my_issues}?blocked=true");
+        let (_, blocked) = request("GET", &blocked_path, &alice, json!(null)).await;
+        assert!(blocked["nextCursor"].is_null());
+        assert_eq!(blocked["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(blocked["issues"][0]["id"], "item-051");
+        assert_eq!(blocked["issues"][0]["openBlockerCount"], 1);
+        let (_, other_account) = request("GET", &blocked_path, &bob, json!(null)).await;
+        assert_eq!(other_account["issues"], json!([]));
+        let ready_path = format!("{my_issues}?blocked=false&after=other/item-050");
+        let (_, ready) = request("GET", &ready_path, &alice, json!(null)).await;
+        assert_eq!(ready["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(ready["issues"][0]["id"], "shared");
+        request(
+            "PATCH",
+            predecessor,
+            &bob,
+            json!({"version":1,"title":"Prepare assigned work","description":"Dependency complete","criteria":"","status":"done"}),
+        )
+        .await;
+        let (_, blocked) = request("GET", &blocked_path, &alice, json!(null)).await;
+        assert_eq!(blocked["issues"], json!([]));
+        let (_, ready) = request("GET", &ready_path, &alice, json!(null)).await;
+        assert_eq!(ready["issues"][0]["id"], "item-051");
+        assert_eq!(ready["issues"][0]["openBlockerCount"], 0);
         let link = format!("{issue}/relations/related/other/shared");
         assert_eq!(
             request("PUT", &link, &alice, json!(null)).await.0,

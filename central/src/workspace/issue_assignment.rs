@@ -146,6 +146,7 @@ pub(super) struct MyIssuesQuery {
     after: Option<String>,
     #[serde(default)]
     include_closed: bool,
+    blocked: Option<bool>,
 }
 
 pub(super) async fn my_issues<Q: Queue + Clone>(
@@ -167,18 +168,21 @@ pub(super) async fn my_issues<Q: Queue + Clone>(
     }
     let mut issues: Vec<DbJson<Value>> = sqlx::query_scalar(
         "SELECT jsonb_build_object('projectId', i.project_id, 'projectName', p.name, 'id', i.id,
-            'title', i.title, 'status', i.status, 'priority', i.priority)
+            'title', i.title, 'status', i.status, 'priority', i.priority, 'openBlockerCount', dependencies.open_blockers)
          FROM pika_issue_assignments a
          JOIN pika_issues i ON i.project_id=a.project_id AND i.id=a.issue_id
          JOIN pika_projects p ON p.id=a.project_id
+         CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          WHERE a.account_key=$1 AND ($2 OR i.status NOT IN ('done','canceled'))
            AND ($3::text IS NULL OR (a.project_id,a.issue_id) > ($3,$4))
+           AND ($5::boolean IS NULL OR (dependencies.open_blockers > 0) = $5)
          ORDER BY a.project_id,a.issue_id LIMIT 51",
     )
     .bind(&account.key)
     .bind(query.include_closed)
     .bind(after.map(|(project, _)| project))
     .bind(after.map(|(_, issue)| issue))
+    .bind(query.blocked)
     .fetch_all(central.reviews.pool())
     .await?;
     let next = if issues.len() > 50 {

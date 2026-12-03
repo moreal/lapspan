@@ -49,7 +49,9 @@ An Authentik operator can claim an unassigned issue with **Assign to me** and
 release their own assignment with **Unassign me**. The list and board show
 the current assignee, and Activity records each assignment change. **My issues**
 collects open assignments across projects. Select **Include done and canceled
-issues** to see closed assignments as well.
+issues** to see closed assignments as well. Use **Dependencies** to show
+only blocked assignments or issues with no open blockers. The filter applies
+across all assigned projects before pagination.
 
 Use **Follow issue** to receive personal notifications for new comments,
 edits, and review or implementation state changes on that issue. Followers

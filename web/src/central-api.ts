@@ -66,8 +66,8 @@ export type IssueAssignment = {
   canAssign: boolean;
 };
 export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment; following: boolean | null }
-export type AssignedIssue = Pick<Issue, "id" | "title" | "status" | "priority"> & { projectId: string; projectName: string };
-export type MyIssuesQuery = { includeClosed: boolean; after?: string };
+export type AssignedIssue = Pick<Issue, "id" | "title" | "status" | "priority"> & { projectId: string; projectName: string; openBlockerCount: number };
+export type MyIssuesQuery = { includeClosed: boolean; after?: string; blocked?: boolean };
 export type WorkspaceNotification = {
   id: string;
   projectId: string;
@@ -333,7 +333,7 @@ const isIssue = (value: unknown): value is Issue =>
 const isAssignedIssue = (value: unknown): value is AssignedIssue => record(value) &&
   typeof value.id === "string" && typeof value.title === "string" &&
   typeof value.projectId === "string" && typeof value.projectName === "string" &&
-  isIssueStatus(value.status) && isIssuePriority(value.priority);
+  isIssueStatus(value.status) && isIssuePriority(value.priority) && isNatural(value.openBlockerCount);
 
 const isIssueAssignment = (value: unknown): value is IssueAssignment =>
   record(value) && (value.assigneeName === null || typeof value.assigneeName === "string") &&
@@ -738,6 +738,7 @@ export function centralClient(token?: string) {
     myIssues: async (query: MyIssuesQuery) => {
       const params = new URLSearchParams();
       if (query.includeClosed) params.set("include_closed", "true");
+      if (query.blocked !== undefined) params.set("blocked", String(query.blocked));
       if (query.after) params.set("after", query.after);
       const page = decode(await request(`/v1/workspace/my-issues?${params}`), record);
       if (page.nextCursor !== null && typeof page.nextCursor !== "string") {

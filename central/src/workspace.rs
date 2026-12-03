@@ -370,13 +370,7 @@ async fn list_issues<Q: Queue + Clone>(
         "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object(
             'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers)
          FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
-         CROSS JOIN LATERAL (
-            SELECT count(*) AS open_blockers
-            FROM pika_issue_relations r
-            JOIN pika_issues blocker ON blocker.project_id = r.source_project AND blocker.id = r.source_issue
-            WHERE r.kind = 'blocks' AND r.target_project = i.project_id AND r.target_issue = i.id
-              AND blocker.status NOT IN ('done', 'canceled') AND i.status NOT IN ('done', 'canceled')
-         ) dependencies
+         CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          WHERE i.project_id = $1 AND i.id > $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)

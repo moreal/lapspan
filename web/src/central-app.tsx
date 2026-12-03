@@ -11,6 +11,7 @@ import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
+import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { MyIssues } from "./my-issues";
@@ -312,13 +313,7 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
       <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
-        <label class="field">Dependencies
-          <select class="input" name="blocked" value={view().filters.blocked === undefined ? "" : String(view().filters.blocked)}>
-            <option value="">Any dependencies</option>
-            <option value="true">Blocked</option>
-            <option value="false">No open blockers</option>
-          </select>
-        </label>
+        <IssueDependencyFilter blocked={view().filters.blocked} />
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>
           <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
