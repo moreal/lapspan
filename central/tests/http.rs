@@ -3946,7 +3946,7 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
         .execute(&pool).await.unwrap();
     sqlx::query(
         "INSERT INTO pika_issues(project_id,id,title,description,criteria) VALUES
-        ('search-north','parser','Language update','Support 100% fidelity','private criteria'),
+        ('search-north','parser','Language update','Support 100% fidelity for the workspace-search fixture','private criteria'),
         ('search-south','parser','Another parser','Private description','private criteria'),
         ('search-south','query','Parser rules','Description','private criteria')",
     )
@@ -4002,7 +4002,7 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     let literal = call(
         &app,
         "GET",
-        &format!("{search}?q=100%25"),
+        &format!("{search}?q=100%25%20fidelity"),
         ADMIN,
         Value::Null,
         StatusCode::OK,
