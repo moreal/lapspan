@@ -1,0 +1,152 @@
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { errorMessage, RunRequestError } from "./api";
+import type { CentralClient, Issue } from "./central-api";
+import { issueLink } from "./central-routes";
+import { DataTable } from "./data-table";
+import { IssueBlockerBadge } from "./issue-blocker-badge";
+import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
+
+export function IssueStatusLabel(props: { issue: Issue }) {
+  return <span class="issue-status" data-status={props.issue.status}>{issueStatuses[props.issue.status]}</span>;
+}
+
+export function IssuePriorityLabel(props: { issue: Issue }) {
+  return <span class="issue-priority" data-priority={props.issue.priority}>{issuePriorities[props.issue.priority]}</span>;
+}
+
+export function ProjectIssueList(props: {
+  client: CentralClient;
+  project: string;
+  issues?: Awaited<ReturnType<CentralClient["issues"]>>;
+  loading: boolean;
+  failed: boolean;
+  filtered: boolean;
+  reload: () => void;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
+  const [selected, setSelected] = createSignal(new Map<string, number>());
+  const [status, setStatus] = createSignal<Issue["status"]>();
+  const [priority, setPriority] = createSignal<Issue["priority"]>();
+  const [saving, setSaving] = createSignal(false);
+  const [notice, setNotice] = createSignal("");
+  const [error, setError] = createSignal("");
+  const [selectAll, setSelectAll] = createSignal<HTMLInputElement>();
+  const issues = () => props.loading ? [] : props.issues ?? [];
+  const allSelected = () => issues().length > 0 && issues().every((issue) => selected().has(issue.id));
+  createEffect(() => {
+    const input = selectAll();
+    if (input) input.indeterminate = selected().size > 0 && !allSelected();
+  });
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
+
+  function select(issue: Issue, checked: boolean) {
+    const next = new Map(selected());
+    if (checked) next.set(issue.id, issue.version);
+    else next.delete(issue.id);
+    setSelected(next);
+    setNotice("");
+  }
+
+  async function apply() {
+    if (saving() || props.loading || !selected().size || (!status() && !priority())) return;
+    setSaving(true);
+    setError("");
+    const targets = Array.from(selected(), ([id, version]) => ({ id, version }));
+    try {
+      const updated = await props.client.updateIssueTriage(props.project, targets, { status: status(), priority: priority() });
+      if (disposed) return;
+      setSelected(new Map());
+      setStatus(undefined);
+      setPriority(undefined);
+      setNotice(updated === 0 ? "The selected issues already have these values."
+        : updated === 1 ? "Updated 1 issue." : `Updated ${updated} issues.`);
+      props.reload();
+    } catch (cause) {
+      if (disposed) return;
+      if (cause instanceof RunRequestError && cause.status === 409) {
+        setSelected(new Map());
+        setError("The selected issues changed. Select them again from the refreshed list.");
+        props.reload();
+      } else setError(errorMessage(cause, "Could not update the selected issues."));
+    } finally {
+      if (!disposed) setSaving(false);
+    }
+  }
+
+  return <>
+    <Show when={issues().length}>
+      <div class="issue-list-actions">
+        <label class="issue-select-toggle"><input type="checkbox" checked={allSelected()}
+          ref={(input) => setSelectAll(input)} disabled={saving()}
+          onChange={(event) => {
+            setSelected(new Map(event.currentTarget.checked ? issues().map(({ id, version }) => [id, version]) : []));
+            setNotice("");
+          }} />Select visible issues</label>
+        <Show when={selected().size}>
+          <span>{selected().size} selected</span>
+          <button class="issue-clear-filters" type="button" disabled={saving()} onClick={() => setSelected(new Map())}>Clear selection</button>
+        </Show>
+      </div>
+      <Show when={selected().size}>
+        <form class="issue-filters" aria-label="Update selected issues" onSubmit={(event) => {
+          event.preventDefault();
+          void apply();
+        }}>
+          <label class="field">Set status<select class="input" name="status" value={status() ?? ""} disabled={saving()}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setStatus(isIssueStatus(value) ? value : undefined);
+            }}>
+            <option value="">Keep status</option>
+            <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+          </select></label>
+          <label class="field">Set priority<select class="input" name="priority" value={priority() ?? ""} disabled={saving()}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setPriority(isIssuePriority(value) ? value : undefined);
+            }}>
+            <option value="">Keep priority</option>
+            <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+          </select></label>
+          <div><button class="review-action" type="submit" disabled={saving() || (!status() && !priority())}>
+            {saving() ? "Updating…" : "Apply to selected"}
+          </button></div>
+        </form>
+      </Show>
+    </Show>
+    <Show when={notice()}><p class="muted" role="status">{notice()}</p></Show>
+    <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+    <div aria-busy={props.loading || saving()}>
+      <DataTable label="Project issues" columns={["Issue", "Status", "Priority", "Assignee"]}>
+        <For each={issues()} fallback={<tr><td colspan={4}><span role="status">
+          {props.loading ? "Loading issues…" : props.failed ? "Issues unavailable." : props.filtered ? "No matching issues." : "No issues yet."}
+        </span></td></tr>}>{(issue) => {
+          const path = issueLink(props.project, issue.id);
+          return <tr data-selected={selected().has(issue.id) || undefined}>
+            <th scope="row">
+              <div class="issue-row-heading">
+                <label class="issue-select-toggle">
+                  <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
+                    onChange={(event) => select(issue, event.currentTarget.checked)} />
+                </label>
+                <div class="issue-row-content">
+                  <a class="issue-row-link" href={path} onClick={(event) => props.onFollow(event, path)}>
+                    <span>{issue.title}</span><small>{issue.id}</small>
+                  </a>
+                  <IssueBlockerBadge count={issue.openBlockerCount} />
+                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
+                    <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
+                  </div>
+                </div>
+              </div>
+            </th>
+            <td><IssueStatusLabel issue={issue} /></td>
+            <td><IssuePriorityLabel issue={issue} /></td>
+            <td class="issue-table-assignee"><bdi>{issue.assigneeName ?? "Unassigned"}</bdi></td>
+          </tr>;
+        }}</For>
+      </DataTable>
+    </div>
+  </>;
+}

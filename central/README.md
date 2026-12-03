@@ -70,6 +70,11 @@ Use **New issue** from the workspace sidebar. When you're working in a
 project, its creation form opens directly. From workspace views such as
 **My issues**, choose a project by name or ID first.
 
+On the project list, select individual issues or choose **Select visible
+issues**. Set a status, a priority, or both, then select **Apply to selected**.
+The update is atomic. If any selected issue changed in another session,
+the list refreshes so you can review the latest versions before selecting again.
+
 **Work inbox** shows issue-linked implementation and review tasks across
 projects. **Needs an answer** lists tasks with an unanswered operator question.
 Use **All tasks** to filter by project or status and reopen a saved task.

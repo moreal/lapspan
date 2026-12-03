@@ -4280,6 +4280,151 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_projects(id,name) VALUES ('batch','Batch'),('other','Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria,status) VALUES
+         ('batch','first','First','Keep description','Keep criteria','todo'),
+         ('batch','second','Second','Keep description','Keep criteria','todo'),
+         ('batch','closed-together','Closed together','Keep description','Keep criteria','todo'),
+         ('other','open-target','Open target','Keep description','Keep criteria','todo')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issue_relations(kind,source_project,source_issue,target_project,target_issue) VALUES
+         ('blocks','batch','first','other','open-target'),
+         ('blocks','batch','second','other','open-target'),
+         ('blocks','batch','first','batch','closed-together')",
+    ).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issue_follows(project_id,issue_id,account_key) VALUES
+         ('other','open-target','follower'),('batch','closed-together','follower')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let path = "/v1/projects/batch/issues";
+    let valid = json!({"issues":[{"id":"second","version":1},{"id":"first","version":1},
+                                {"id":"closed-together","version":1}],"status":"done","priority":"high"});
+    call(
+        &app,
+        "PATCH",
+        path,
+        OTHER,
+        valid.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let mut stale = valid.clone();
+    stale["issues"][0]["version"] = json!(2);
+    call(&app, "PATCH", path, ADMIN, stale, StatusCode::CONFLICT).await;
+    let mut duplicate = valid.clone();
+    duplicate["issues"][0] = duplicate["issues"][1].clone();
+    call(
+        &app,
+        "PATCH",
+        path,
+        ADMIN,
+        duplicate,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let before = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert!(
+        before
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["status"] == "todo" && issue["version"] == 1)
+    );
+
+    assert_eq!(
+        call(&app, "PATCH", path, ADMIN, valid, StatusCode::OK).await,
+        json!({"updated":3})
+    );
+    let after = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["status"] == "done"
+                && issue["priority"] == "high"
+                && issue["version"] == 2
+                && issue["description"] == "Keep description"
+                && issue["criteria"] == "Keep criteria")
+    );
+    let notices: Vec<String> = sqlx::query_scalar(
+        "SELECT issue_id FROM pika_workspace_notifications WHERE kind='unblocked' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(notices, ["open-target"]);
+    let (edits,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM pika_issue_edits WHERE project_id='batch'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(edits, 3);
+    let no_change = json!({"issues":[{"id":"first","version":2}],"status":"done"});
+    assert_eq!(
+        call(&app, "PATCH", path, ADMIN, no_change, StatusCode::OK).await,
+        json!({"updated":0})
+    );
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
+        after
+    );
+
+    let edit_priority = |priority: &'static str, first: &'static str, second: &'static str| {
+        let app = app.clone();
+        async move {
+            let body = json!({"issues":[{"id":first,"version":2},{"id":second,"version":2}],"priority":priority});
+            let request = Request::builder()
+                .method("PATCH")
+                .uri(path)
+                .header("authorization", format!("Bearer {ADMIN}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+    let (low, urgent) = tokio::join!(
+        edit_priority("low", "first", "second"),
+        edit_priority("urgent", "second", "first")
+    );
+    let winning_priority = match (low, urgent) {
+        (StatusCode::OK, StatusCode::CONFLICT) => "low",
+        (StatusCode::CONFLICT, StatusCode::OK) => "urgent",
+        statuses => panic!("expected exactly one committed update, got {statuses:?}"),
+    };
+    let after_race = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    for issue in after_race.as_array().unwrap() {
+        if issue["id"] == "closed-together" {
+            assert_eq!(issue["priority"], "high");
+            assert_eq!(issue["version"], 2);
+        } else {
+            assert_eq!(issue["priority"], winning_priority);
+            assert_eq!(issue["version"], 3);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

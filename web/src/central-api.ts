@@ -756,6 +756,10 @@ export function centralClient(token?: string) {
     },
     saveIssue: async (project: string, id: string, issue: Omit<Issue, "id" | "version">, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),
+    updateIssueTriage: async (project: string, selection: Pick<Issue, "id" | "version">[], changes: Partial<IssueTriage>) => {
+      const response = decode(await request(`${projectPath(project)}/issues`, "PATCH", { issues: selection, ...changes }), record);
+      return decode(response.updated, isNatural);
+    },
     issueActivity: async (project: string, id: string, query: IssueActivityQuery) => {
       const parameters = new URLSearchParams();
       if (query.kind) parameters.set("kind", query.kind);

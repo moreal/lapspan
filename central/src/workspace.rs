@@ -16,6 +16,7 @@ use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 mod issue_activity;
 mod issue_assignment;
 mod issue_relations;
+mod issue_triage;
 mod notifications;
 
 #[derive(Deserialize)]
@@ -151,7 +152,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}/executor",
             get(super::implementation_tasks::project_executor_presence::<Q>),
         )
-        .route("/v1/projects/{project}/issues", get(list_issues::<Q>))
+        .route(
+            "/v1/projects/{project}/issues",
+            get(list_issues::<Q>).patch(issue_triage::edit::<Q>),
+        )
         .route(
             "/v1/projects/{project}/issues/{issue}",
             put(put_issue::<Q>)

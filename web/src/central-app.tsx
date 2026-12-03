@@ -8,13 +8,12 @@ import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
-import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
-import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { MyIssues } from "./my-issues";
+import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
@@ -348,28 +347,11 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
       </form>
       <Show when={props.board} fallback={<>
         <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
-        <div aria-busy={issues.loading}>
-          <DataTable label="Project issues" columns={["Issue", "Status", "Priority", "Assignee"]}>
-            <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={4}>
-              <span role="status">{issues.loading ? "Loading issues…" : issues()?.error ? "Issues unavailable." : issueQuery(view().filters) ? "No matching issues." : "No issues yet."}</span>
-            </td></tr>}>{(issue) =>
-              <tr>
-                <th scope="row"><a class="issue-row-link" href={issueLink(props.project, issue.id)}
-                  onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
-                  <span>{issue.title}</span><small>{issue.id}</small>
-                </a>
-                  <IssueBlockerBadge count={issue.openBlockerCount} />
-                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
-                    <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
-                  </div>
-                </th>
-                <td><IssueStatusLabel issue={issue} /></td>
-                <td><IssuePriorityLabel issue={issue} /></td>
-                <td class="issue-table-assignee"><bdi>{issue.assigneeName ?? "Unassigned"}</bdi></td>
-              </tr>
-            }</For>
-          </DataTable>
-        </div>
+        <Show when={view()} keyed>{(_scope) =>
+          <ProjectIssueList client={props.client} project={props.project} issues={issues()?.data}
+            loading={issues.loading} failed={Boolean(issues()?.error)} filtered={Boolean(tabs())}
+            reload={() => void refetch()} onFollow={props.onFollow} />
+        }</Show>
         <div class="issue-list-actions">
           <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
           <Show when={!issues.loading && issues()?.data?.length === 100 && issues()?.data?.at(-1)?.id}>{(cursor) =>
@@ -428,14 +410,6 @@ function TriageFields(props: { filters?: boolean; status?: Issue["status"]; prio
       <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
   </>;
-}
-
-function IssueStatusLabel(props: { issue: Issue }) {
-  return <span class="issue-status" data-status={props.issue.status}>{issueStatuses[props.issue.status]}</span>;
-}
-
-function IssuePriorityLabel(props: { issue: Issue }) {
-  return <span class="issue-priority" data-priority={props.issue.priority}>{issuePriorities[props.issue.priority]}</span>;
 }
 
 function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onSave: (data: FormData) => void }) {

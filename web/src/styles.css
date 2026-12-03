@@ -794,6 +794,11 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-collection .data-table thead { background: var(--surface-subtle); }
 .issue-collection .data-table th:first-child { inline-size: 100%; }
 .issue-collection .data-table .issue-row-link { display: inline-grid; align-content: center; gap: .2rem; overflow-wrap: anywhere; text-decoration: none; }
+.issue-row-heading { display: flex; align-items: flex-start; gap: .5rem; }
+.issue-row-content { min-inline-size: 0; }
+.issue-select-toggle { display: inline-flex; align-items: center; gap: .4rem; min-block-size: var(--control-size); cursor: pointer; }
+.issue-select-toggle input { inline-size: 1rem; block-size: 1rem; accent-color: var(--accent); }
+.issue-row-heading .issue-select-toggle { justify-content: center; min-inline-size: 1.7rem; }
 .issue-row-link small { color: var(--muted); font: .75rem var(--mono); }
 .issue-row-mobile-triage { display: none; }
 .issue-collection [data-priority="none"] { white-space: nowrap; }
