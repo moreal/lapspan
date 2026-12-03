@@ -70,13 +70,18 @@ const upstream = createHttpServer(async (request, response) => {
       response.writeHead(503).end();
       return;
     }
-    const forwarded = await fetch(meteringCentral + request.url, {
-      method: "PUT",
-      headers: { Authorization: request.headers.authorization, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(4_000),
-    });
-    response.writeHead(forwarded.status).end(await forwarded.text());
+    try {
+      const forwarded = await fetch(meteringCentral + request.url, {
+        method: "PUT",
+        headers: { Authorization: request.headers.authorization, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(4_000),
+      });
+      const content = await forwarded.text();
+      response.writeHead(forwarded.status).end(content);
+    } catch {
+      response.writeHead(503).end();
+    }
     return;
   }
   upstreamRequests.push({
