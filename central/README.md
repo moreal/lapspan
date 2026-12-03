@@ -19,8 +19,10 @@ their existing credentials. In token mode, the browser keeps the operator token
 in memory until sign-out or reload. Configure either an operator token or OpenID
 Connect to enable the workspace.
 
-Each project has a searchable issue list. Issue status and priority are
-independent of implementation and review task states. Existing issues start
+Each project has a searchable issue list and a board grouped by status. Use
+the status picker on a card or drag it to another column to move an issue.
+Issue status and priority are independent of implementation and review task
+states. Existing issues start
 in Backlog with no priority. Search and filters apply before pagination, and
 the project URL keeps the selected filters when opened again.
 

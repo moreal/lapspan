@@ -465,7 +465,50 @@ try {
   await evaluate("history.back()");
   await waitFor(`${issueTable}?.innerText.includes('Urgent')`, "browser Back restores filtered issue list");
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(`${filters} [name=priority]`)}).value`), "urgent");
-  await click("document.querySelector('.issue-row-link')");
+  const boardIssue = `/v1/projects/${project}/issues/board-fixture`;
+  const boardTitle = "Verify board movement";
+  const boardDraft = { title: boardTitle, description: "Verify that status changes preserve concurrent edits.", criteria: "Confirm both move controls.", status: "todo", priority: "normal" };
+  const original = await central(boardIssue, boardDraft, token);
+  await click("document.querySelector('.issue-view-tabs a[href*=\"/-/board\"]')");
+  await waitFor("document.querySelector('[data-board-status=in_progress]')?.innerText.includes('Keep the form open')", "board shares list filters");
+  assert.equal(await evaluate("document.querySelectorAll('.issue-board-column').length"), 1);
+  assert.equal(await evaluate("new URLSearchParams(location.search).get('priority')"), "urgent");
+  await click("document.querySelector('.issue-clear-filters')");
+  const boardCard = (status) => `document.querySelector('[data-board-status=${status}] a[href$="/board-fixture"]')`;
+  await waitFor(`Boolean(${boardCard("todo")})`, "unfiltered board card");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320 && document.querySelector('.issue-board').scrollWidth > document.querySelector('.issue-board').clientWidth", "board columns scroll inside a 320px viewport");
+  await send("Emulation.clearDeviceMetricsOverride");
+  const freshTitle = boardTitle + " after an edit";
+  const simultaneousEdit = await fetch(origin + boardIssue, {
+    method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ ...boardDraft, title: freshTitle, version: original.version }),
+  });
+  assert.ok(simultaneousEdit.ok);
+  await fill(`select[aria-label="Change status for ${boardTitle}"]`, "in_progress");
+  await waitFor(bodyHas("The issue changed while the board was open."), "stale board rejects a conflicting move");
+  await waitFor(`${boardCard("todo")}?.textContent === ${JSON.stringify(freshTitle)}`, "board refreshes the concurrently edited title");
+  const moveSelect = `select[aria-label="Change status for ${freshTitle}"]`;
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(moveSelect)}).value`), "todo");
+  await fill(moveSelect, "in_progress");
+  await waitFor(`Boolean(${boardCard("in_progress")}) && !${boardCard("todo")}`, "status picker moves the issue between columns");
+  assert.equal(await evaluate("document.activeElement.id"), "issue-board-in_progress");
+  await evaluate(`(() => {
+    const card = (${boardCard("in_progress")}).closest("li");
+    const destination = document.querySelector('[data-board-status="done"]');
+    const dataTransfer = new DataTransfer();
+    card.dispatchEvent(new DragEvent("dragstart", { dataTransfer, bubbles: true }));
+    destination.dispatchEvent(new DragEvent("dragover", { dataTransfer, bubbles: true, cancelable: true }));
+    destination.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor(`Boolean(${boardCard("done")})`, "drag and drop moves the issue to Done");
+  const boardSaved = await central(boardIssue, undefined, token);
+  assert.equal(boardSaved.status, "done");
+  assert.equal(boardSaved.title, freshTitle);
+  assert.equal(boardSaved.criteria, boardDraft.criteria);
+  await click("document.querySelector('.issue-view-tabs a:not([aria-current])')");
+  await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "returned to the issue list");
+  await click("document.querySelector('.issue-row-link[href$=\"/file-stays-open\"]')");
 
   await writeFile(patch, "diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1,2 @@\n old\n+new\n");
   const criteria = ["The new setting is present.", "The new setting retains the former spelling.", "A save test passes."];

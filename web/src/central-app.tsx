@@ -8,8 +8,9 @@ import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
+import { IssueBoard } from "./issue-board";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, devicesLink, issueLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, issueLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -193,7 +194,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           </section>
         </Match>
         <Match when={route().project && !route().issue}>
-          <Show when={route().project} keyed>{(id) => <ProjectView client={props.client} project={id} onNavigate={navigate} onFollow={follow} />}</Show>
+          <Show when={route().board ? boardLink(route().project) : projectLink(route().project)} keyed>{(_path) =>
+            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)}
+              onNavigate={navigate} onFollow={follow} />
+          }</Show>
         </Match>
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
@@ -206,15 +210,17 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   </div>;
 }
 
-function ProjectView(props: { client: CentralClient; project: string; onNavigate: (path: string) => void; onFollow: (event: MouseEvent, path: string) => void }) {
+function ProjectView(props: { client: CentralClient; project: string; board: boolean; onNavigate: (path: string) => void; onFollow: (event: MouseEvent, path: string) => void }) {
   const initial = new URLSearchParams(window.location.search);
   const [view, setView] = createSignal({ filters: issueFilters(initial), after: initial.get("after") || undefined });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
-  const [issues, { refetch }] = createResource(view, (query) => capture(() => props.client.issues(props.project, query)));
+  const [issues, { refetch }] = createResource(() => props.board ? false : view(), (query) => capture(() => props.client.issues(props.project, query)));
   const generatedId = crypto.randomUUID();
   const save = action();
+  const routePath = () => props.board ? boardLink(props.project) : projectLink(props.project);
+  const tabs = () => issueQuery(view().filters);
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
-    window.history.replaceState(window.history.state, "", `${projectLink(props.project)}${issueQuery(filters, after)}`);
+    window.history.replaceState(window.history.state, "", `${routePath()}${issueQuery(filters, after)}`);
     setView({ filters, after });
   };
   const resetFilters = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
@@ -226,6 +232,12 @@ function ProjectView(props: { client: CentralClient; project: string; onNavigate
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
       <h2 id="issue-list">Issues</h2>
+      <nav class="issue-view-tabs" aria-label="Issue view">
+        <a aria-current={!props.board ? "page" : undefined} href={projectLink(props.project) + tabs()}
+          onClick={(event) => props.onFollow(event, projectLink(props.project) + tabs())}>List</a>
+        <a aria-current={props.board ? "page" : undefined} href={boardLink(props.project) + tabs()}
+          onClick={(event) => props.onFollow(event, boardLink(props.project) + tabs())}>Board</a>
+      </nav>
       <details>
         <summary>New issue</summary>
         <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
@@ -243,31 +255,37 @@ function ProjectView(props: { client: CentralClient; project: string; onNavigate
           <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
         </div>
       </form>
-      <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
-      <div aria-busy={issues.loading}>
-        <DataTable label="Project issues" columns={["Issue", "Status", "Priority"]}>
-          <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={3}>
-            <span role="status">{issues.loading ? "Loading issues…" : issues()?.error ? "Issues unavailable." : issueQuery(view().filters) ? "No matching issues." : "No issues yet."}</span>
-          </td></tr>}>{(issue) =>
-            <tr>
-              <th scope="row"><a class="issue-row-link" href={issueLink(props.project, issue.id)}
-                onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
-                <span>{issue.title}</span><small>{issue.id}</small>
-              </a>
-                <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} /></div>
-              </th>
-              <td><IssueStatusLabel issue={issue} /></td>
-              <td><IssuePriorityLabel issue={issue} /></td>
-            </tr>
-          }</For>
-        </DataTable>
-      </div>
-      <div class="issue-list-actions">
-        <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
-        <Show when={!issues.loading && issues()?.data?.length === 100 && issues()?.data?.at(-1)?.id}>{(cursor) =>
-          <button type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</button>
+      <Show when={props.board} fallback={<>
+        <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+        <div aria-busy={issues.loading}>
+          <DataTable label="Project issues" columns={["Issue", "Status", "Priority"]}>
+            <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={3}>
+              <span role="status">{issues.loading ? "Loading issues…" : issues()?.error ? "Issues unavailable." : issueQuery(view().filters) ? "No matching issues." : "No issues yet."}</span>
+            </td></tr>}>{(issue) =>
+              <tr>
+                <th scope="row"><a class="issue-row-link" href={issueLink(props.project, issue.id)}
+                  onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
+                  <span>{issue.title}</span><small>{issue.id}</small>
+                </a>
+                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} /></div>
+                </th>
+                <td><IssueStatusLabel issue={issue} /></td>
+                <td><IssuePriorityLabel issue={issue} /></td>
+              </tr>
+            }</For>
+          </DataTable>
+        </div>
+        <div class="issue-list-actions">
+          <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
+          <Show when={!issues.loading && issues()?.data?.length === 100 && issues()?.data?.at(-1)?.id}>{(cursor) =>
+            <button type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</button>
+          }</Show>
+        </div>
+      </>}>
+        <Show when={tabs() || "all"} keyed>{(_query) =>
+          <IssueBoard client={props.client} project={props.project} filters={view().filters} onFollow={props.onFollow} />
         }</Show>
-      </div>
+      </Show>
     </section>
     <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} />
   </>;
