@@ -1,4 +1,4 @@
-import { createResource, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { DataTable, StatusLabel } from "./data-table";
@@ -112,6 +112,21 @@ interface ReviewStage {
   state: string;
   reportVerdict?: ReportVerdict;
   attempts: ReviewAttempt[];
+  workerWait?: ReviewWorkerWait;
+}
+
+const workerWaitLabels = {
+  no_online_workers: "No review workers online",
+  no_matching_worker: "No online worker matches the requirements",
+  awaiting_claim: "Waiting for a matching worker to claim this stage",
+};
+
+type WorkerSetupState = Exclude<keyof typeof workerWaitLabels, "awaiting_claim">;
+
+interface ReviewWorkerWait {
+  state: keyof typeof workerWaitLabels;
+  profile: string;
+  requiredCapabilities: string[];
 }
 
 type ReviewWait = {
@@ -193,9 +208,16 @@ export function reviewConversation(value: unknown): value is ReviewConversation 
       typeof message.text === "string" && message.text.length > 0 && encoder.encode(message.text).length <= 24 * 1024);
 }
 
+function isReviewWorkerWait(value: unknown): value is ReviewWorkerWait {
+  return record(value) && typeof value.state === "string" && Object.hasOwn(workerWaitLabels, value.state) &&
+    isReviewIdentifier(value.profile) && Array.isArray(value.requiredCapabilities) &&
+    value.requiredCapabilities.every((capability) => typeof capability === "string");
+}
+
 function stage(value: unknown): value is ReviewStage {
   return record(value) && typeof value.state === "string" && Array.isArray(value.attempts) &&
     (value.reportVerdict === undefined || isReportVerdict(value.reportVerdict)) &&
+    (value.workerWait === undefined || (value.state === "queued" && isReviewWorkerWait(value.workerWait))) &&
     value.attempts.every(reviewAttempt);
 }
 
@@ -598,9 +620,15 @@ export function ReviewDetails(props: {
   onCancel: (id: string) => void;
   onAnswer: (id: string, questionId: string, answer: string) => void;
   loadTranscript?: LoadReviewConversation;
+  workerSetup?: (state: WorkerSetupState) => JSX.Element;
 }) {
   const current = () => props.review;
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
+  const workerSetupState = (): WorkerSetupState | undefined => {
+    const waiting = Object.values(current().stages).map((stage) => stage.workerWait?.state);
+    if (waiting.includes("no_online_workers")) return "no_online_workers";
+    if (waiting.includes("no_matching_worker")) return "no_matching_worker";
+  };
   const criterionResults = () => {
     const results = current().criterionResults;
     return results?.length ? results : undefined;
@@ -641,10 +669,21 @@ export function ReviewDetails(props: {
               const description = (): { label: string; reason?: string } => reportVerdicts[key()];
               return <><span>{description().label}</span><Show when={description().reason}>{(reason) => <small>{reason()}</small>}</Show></>;
             }}</Show>
-            <Show when={worker()}>{(key) => <small>{key().device} / {key().worker}</small>}</Show>
+            <Show when={entry()?.workerWait}>{(wait) => <>
+              <small class="wrap-path">{workerWaitLabels[wait().state]}</small>
+              <Show when={wait().state !== "awaiting_claim"}>
+                <small class="wrap-path">Requires <code>{wait().profile}</code>
+                  {wait().requiredCapabilities.length > 0 && ` · ${wait().requiredCapabilities.join(", ")}`}
+                </small>
+              </Show>
+            </>}</Show>
+            <Show when={worker()}>{(key) => <small class="wrap-path">
+              {entry()?.state === "queued" ? "Previous attempt on " : ""}{key().device} / {key().worker}
+            </small>}</Show>
           </li>;
         }}</For>
       </ul>
+      <Show when={workerSetupState()} keyed>{(state) => props.workerSetup?.(state)}</Show>
       <Show when={current().id} keyed>{(reviewId) =>
         <ReviewAttemptHistory reviewId={reviewId} review={current()} loadTranscript={props.loadTranscript} />
       }</Show>

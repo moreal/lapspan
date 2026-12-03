@@ -8,7 +8,7 @@ import { createTaskHistory } from "./central-task-history";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewWorkerCoverage } from "./review-worker-coverage";
 import { beginTaskRequest } from "./task-requests";
-import { deviceSetupLink, reviewLink } from "./central-routes";
+import { devicesLink, deviceSetupLink, reviewLink } from "./central-routes";
 
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
@@ -132,7 +132,14 @@ export function IssueReviewPanel(props: {
       <Show when={review.data()}>{(current) => <>
         <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript}
           onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
-          onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))} />
+          onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))}
+          workerSetup={(state) => {
+            const needsDevice = state === "no_online_workers";
+            const path = needsDevice ? registerDevice() : devicesLink(props.project);
+            return <a href={path} onClick={(event) => props.onFollow(event, path)}>
+              {needsDevice ? "Register a Device" : "View Devices and workers"}
+            </a>;
+          }} />
         <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <ModelBudget client={props.client} project={props.project}
           view={{ kind: "review", id: current().id, phase: current().phase }} />

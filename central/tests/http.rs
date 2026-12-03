@@ -6067,6 +6067,7 @@ projects = ["release-project"]
     let credential = "c4".repeat(32);
     let claim = "/v1/devices/release-check-device/claim";
     let complete = "/v1/devices/release-check-device/complete";
+    let detail_path = "/v1/reviews/release-check-run";
     let worker = |profile| json!({"worker":profile,"profiles":[profile],"capacity":3});
     let old_correctness = json!({"worker":"correctness-old","profiles":["correctness"],"capacity":3,
         "profile_capabilities":{"correctness":["limit.cpu","limit.memory","limit.processes"]}});
@@ -6185,6 +6186,20 @@ projects = ["release-project"]
     .await;
     service.advance_reviews().await.unwrap();
 
+    let queued = call(&app, "GET", detail_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        queued["stages"]["plan"]["workerWait"],
+        json!({"state":"no_online_workers","profile":"orchestrator","requiredCapabilities":[]})
+    );
+    call(
+        &app,
+        "POST",
+        claim,
+        &credential,
+        old_correctness.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     let plan = call(
         &app,
         "POST",
@@ -6218,6 +6233,13 @@ projects = ["release-project"]
     )
     .await;
     service.advance_reviews().await.unwrap();
+    let queued = call(&app, "GET", detail_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        queued["stages"]["api"]["workerWait"]["state"],
+        "awaiting_claim"
+    );
+    assert!(queued["stages"].get("retry").is_none());
+    assert!(queued["stages"]["plan"].get("workerWait").is_none());
     let first = call(
         &app,
         "POST",
@@ -6318,6 +6340,20 @@ projects = ["release-project"]
         StatusCode::NO_CONTENT,
     )
     .await;
+    let queued = call(&app, "GET", detail_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(
+        queued["stages"]["retry"]["workerWait"]["state"],
+        "no_matching_worker"
+    );
+    assert_eq!(
+        queued["stages"]["retry"]["workerWait"]["requiredCapabilities"],
+        json!([
+            "limit.cpu",
+            "limit.memory",
+            "limit.processes",
+            "sandbox.attempt-resources"
+        ])
+    );
     let second = call(
         &app,
         "POST",

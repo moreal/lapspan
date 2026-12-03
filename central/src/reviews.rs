@@ -1703,6 +1703,34 @@ struct UncoveredStage<'a> {
     capabilities: Vec<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkerWait {
+    NoOnlineWorkers,
+    NoMatchingWorker,
+    AwaitingClaim,
+}
+
+fn worker_wait(
+    workers: &[BTreeMap<String, Vec<String>>],
+    profile: &str,
+    capabilities: &[String],
+) -> WorkerWait {
+    if workers.is_empty() {
+        WorkerWait::NoOnlineWorkers
+    } else if workers.iter().any(|worker| {
+        worker.get(profile).is_some_and(|advertised| {
+            capabilities
+                .iter()
+                .all(|required| advertised.contains(required))
+        })
+    }) {
+        WorkerWait::AwaitingClaim
+    } else {
+        WorkerWait::NoMatchingWorker
+    }
+}
+
 pub(super) async fn workflow_coverage<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path((project, workflow)): Path<(String, String)>,
@@ -1730,14 +1758,8 @@ pub(super) async fn workflow_coverage<Q: Queue + Clone>(
                 slot => schedule.agent(slot),
             };
             let capabilities = schedule.job_capabilities(stage, profile, query.source_only);
-            let covered = workers.iter().any(|worker| {
-                worker.get(profile).is_some_and(|advertised| {
-                    capabilities
-                        .iter()
-                        .all(|required| advertised.contains(required))
-                })
-            });
-            (!covered).then_some(UncoveredStage {
+            let waiting = worker_wait(&workers, profile, &capabilities);
+            (!matches!(waiting, WorkerWait::AwaitingClaim)).then_some(UncoveredStage {
                 stage,
                 profile,
                 capabilities,
@@ -1875,6 +1897,7 @@ async fn review_detail<Q: Queue>(
     } else {
         Default::default()
     };
+    let mut online_workers = None;
     for stage in &stage_order {
         if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
             if cancelled {
@@ -1897,6 +1920,25 @@ async fn review_detail<Q: Queue>(
                 json!(job.attempts)
             };
             let mut detail = json!({"id":job.job.id,"profile":job.job.profile,"state":job.state,"attempts":attempts});
+            if job.state == JobState::Queued
+                && matches!(phase.as_str(), "planning" | "reviewing" | "synthesizing")
+            {
+                if online_workers.is_none() {
+                    online_workers = Some(
+                        central
+                            .registry
+                            .online_worker_profiles(&project, central.ttl)
+                            .await?,
+                    );
+                }
+                if let Some(workers) = &online_workers {
+                    detail["workerWait"] = json!({
+                        "state": worker_wait(workers, &job.job.profile, &job.job.required_capabilities),
+                        "profile": job.job.profile,
+                        "requiredCapabilities": job.job.required_capabilities,
+                    });
+                }
+            }
             if let Some(verdict) = verdict {
                 detail["reportVerdict"] = json!(verdict);
             }
