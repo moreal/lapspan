@@ -763,6 +763,7 @@ try {
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=comment]')?.innerText.includes('Verify the draft stays editable.')`, "comment in Activity");
   assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=comment] .issue-activity-author').textContent`), "Operator token");
+  assert.equal(await evaluate(`Boolean(${activity}.querySelector('[data-activity-kind=comment] button'))`), false);
   await click(activityFilter("Comments"));
   await waitFor(`${activity}?.children.length === 1 && ${activity}?.firstElementChild.dataset.activityKind === 'comment'`, "comments-only Activity");
   await click(activityFilter("All activity"));

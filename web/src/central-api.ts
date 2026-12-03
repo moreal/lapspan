@@ -128,7 +128,7 @@ type IssueChanges = {
 export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "created"; author?: WorkspaceActor | null }
   | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
-  | { kind: "comment"; body: string; author?: WorkspaceActor | null }
+  | { kind: "comment"; commentId: string; body: string; revision: number; editedAt: string | null; canEdit: boolean; author?: WorkspaceActor | null }
   | { kind: "assignment"; assigned: boolean; author: WorkspaceActor }
   | { kind: "relation"; relationship: IssueRelationKind; added: boolean; target: IssueLocation & { title: string }; author: WorkspaceActor }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
@@ -412,7 +412,9 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
         (changes.dueDate === undefined || isChange(changes.dueDate, (date): date is string | null => date === null || isCalendarDate(date))) &&
         [changes.title, changes.description, changes.criteria].every((change) => change === undefined || change === true);
     }
-    case "comment": return typeof value.body === "string";
+    case "comment": return typeof value.body === "string" && isReviewIdentifier(value.commentId) &&
+      isNatural(value.revision) && value.revision > 0 && typeof value.canEdit === "boolean" &&
+      (value.editedAt === null || typeof value.editedAt === "string" && Number.isFinite(Date.parse(value.editedAt)));
     case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author);
     case "relation":
       return typeof value.added === "boolean" && isIssueRelationKind(value.relationship) && isWorkspaceActor(value.author) &&
@@ -860,6 +862,8 @@ export function centralClient(token?: string) {
     },
     comment: (project: string, id: string, commentId: string, body: string) =>
       request(`${issuePath(project, id)}/comments`, "POST", { id: commentId, body }),
+    editComment: (project: string, id: string, commentId: string, revision: number, body: string) =>
+      request(`${issuePath(project, id)}/comments/${encodeURIComponent(commentId)}`, "PATCH", { revision, body }),
     review: async (id: string, scope: { project: string; issueId: string }): Promise<ReviewDetail> => {
       const value = decode(await request(taskPath(id)), record);
       if (value.project !== scope.project || value.issueId !== scope.issueId) {

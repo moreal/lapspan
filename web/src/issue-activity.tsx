@@ -1,6 +1,7 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { TextField } from "@kobalte/core/text-field";
-import { errorMessage } from "./api";
+import { errorMessage, RunRequestError } from "./api";
 import { Markdown } from "./markdown";
 import { dueDateText } from "./issue-due-date";
 import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
@@ -34,7 +35,7 @@ function activityLabel(event: IssueActivityEvent): string {
   switch (event.kind) {
     case "created": return "Issue created";
     case "edited": return editSummary(event.changes);
-    case "comment": return "Comment";
+    case "comment": return event.editedAt ? "Comment · edited" : "Comment";
     case "assignment": return event.assigned ? "Assigned issue to self" : "Unassigned issue from self";
     case "relation": return `${event.added ? "Linked issue" : "Unlinked issue"} · ${issueRelationLabels[event.relationship]}`;
     case "review": return `Review · ${reviewPhases[event.phase] ?? event.phase}`;
@@ -47,6 +48,67 @@ function activityLabel(event: IssueActivityEvent): string {
       return `Implementation · ${status}`;
     }
   }
+}
+
+function IssueComment(props: {
+  comment: Extract<IssueActivityEvent, { kind: "comment" }>;
+  save: (revision: number, body: string) => Promise<unknown>;
+  refresh: () => Promise<unknown>;
+}) {
+  const [edit, setEdit] = createSignal<{ revision: number; body: string }>();
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  let editButton: HTMLButtonElement | undefined;
+  let input: HTMLTextAreaElement | undefined;
+  const close = () => {
+    setEdit(undefined);
+    setError("");
+    queueMicrotask(() => editButton?.focus());
+  };
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    const draft = edit();
+    if (!draft?.body.trim() || saving()) return;
+    setSaving(true);
+    setError("");
+    try {
+      await props.save(draft.revision, draft.body.trim());
+      await props.refresh();
+      close();
+    } catch (cause) {
+      if (cause instanceof RunRequestError && cause.status === 409) {
+        setError("This comment changed in another session. Your draft is still here. Cancel to see the latest version.");
+        await props.refresh();
+      } else {
+        setError(errorMessage(cause, "Could not save the comment."));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <Show when={edit()} fallback={<>
+    <Markdown source={props.comment.body} />
+    <Show when={props.comment.canEdit}>
+      <div><button ref={editButton} class="review-action" type="button" onClick={() => {
+        setEdit({ revision: props.comment.revision, body: props.comment.body });
+        queueMicrotask(() => input?.focus());
+      }}>Edit comment</button></div>
+    </Show>
+  </>}>{(draft) =>
+    <form aria-label="Edit comment" onSubmit={save}>
+      <TextField class="field" required disabled={saving()} value={draft().body}
+        onChange={(body) => setEdit((current) => current && { ...current, body })}>
+        <TextField.Label>Comment text</TextField.Label>
+        <TextField.TextArea ref={input} class="input" rows={3} maxlength={16_384} />
+      </TextField>
+      <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+      <div class="issue-list-actions">
+        <button class="review-action" type="submit" disabled={saving() || !draft().body.trim()}>Save comment</button>
+        <button type="button" onClick={close} disabled={saving()}>Cancel</button>
+      </div>
+    </form>
+  }</Show>;
 }
 
 export function IssueActivity(props: {
@@ -69,13 +131,14 @@ export function IssueActivity(props: {
     async ({ query }, { value }) => {
       try {
         const page = await props.client.issueActivity(props.project, props.issue, query);
-        const previous = new Map(value?.page?.events.map((event) => [event.id, event]));
-        return { query, page: { ...page, events: page.events.map((event) => previous.get(event.id) ?? event) }, error: "" };
+        return { query, page, error: "" };
       } catch (cause) {
         return { query, page: value?.query === query ? value.page : undefined, error: errorMessage(cause, "Could not load activity.") };
       }
     });
   const current = () => activity()?.query === query() ? activity() : undefined;
+  const [snapshot, setSnapshot] = createStore<{ events: IssueActivityEvent[] }>({ events: [] });
+  createEffect(() => setSnapshot("events", reconcile(current()?.page?.events ?? [])));
   const refreshRecent = () => {
     if (props.active && !document.hidden && !activity.loading && !query().before) void refetch();
   };
@@ -134,7 +197,7 @@ export function IssueActivity(props: {
     <Show when={!current() && activity.loading}><p class="muted" role="status">Loading activity…</p></Show>
     <Show when={current()?.page}>{(page) => <>
       <ol class="issue-activity-list" aria-label="Issue activity" tabindex={0}>
-        <For each={page().events} fallback={<li class="muted">
+        <For each={snapshot.events} fallback={<li class="muted">
           {query().kind === "comment" ? "No comments yet." : query().kind === "relation" ? "No relationship changes yet." : "No activity yet."}
         </li>}>{(event) => {
           const link = event.kind === "review" ? { path: reviewLink(props.project, props.issue, event.taskId), title: event.outcome }
@@ -149,7 +212,9 @@ export function IssueActivity(props: {
               </div>
               <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
             </div>
-            {event.kind === "comment" && <Markdown source={event.body} />}
+            {event.kind === "comment" && <IssueComment comment={event}
+              save={(revision, body) => props.client.editComment(props.project, props.issue, event.commentId, revision, body)}
+              refresh={async () => { await refetch(); }} />}
             {link &&
               <a class="issue-activity-task" href={link.path} onClick={(event) => props.onFollow(event, link.path)}>{link.title}</a>}
           </li>;

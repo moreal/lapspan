@@ -746,6 +746,39 @@ mod tests {
             request("POST", &comments, &bob, note).await.0,
             StatusCode::OK
         );
+        let comment_path = format!("{comments}/note");
+        let edit = json!({"body":"A corrected claim","revision":1});
+        let denied = Request::patch(&comment_path)
+            .header(header::COOKIE, cookie_value(&bob))
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(edit.to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(denied).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                request("PATCH", &comment_path, &alice, edit.clone()).await.0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        assert_eq!(
+            request("PATCH", &comment_path, &alice, json!({"body":"A stale edit","revision":1})).await.0,
+            StatusCode::CONFLICT
+        );
+        let (status, replayed) = request("POST", &comments, &alice, json!({"id":"note","body":"Comment"})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(replayed["body"], "A corrected claim");
+        assert_eq!(replayed["revision"], 2);
+        assert!(replayed.get("body_sha256").is_none());
+        let (_, owned) = request("GET", &activity, &alice, json!(null)).await;
+        let comment = owned["events"].as_array().unwrap().iter()
+            .find(|event| event["kind"] == "comment").unwrap();
+        assert_eq!(comment["commentId"], "note");
+        assert_eq!(comment["canEdit"], true);
+        assert!(comment["editedAt"].is_string());
 
         sqlx::query("UPDATE pika_issues SET status='done',version=version+1,updated_at=clock_timestamp() WHERE project_id='identity' AND id='shared'")
             .execute(&pool).await.unwrap();
@@ -757,6 +790,8 @@ mod tests {
             events[1]["author"],
             json!({"kind":"account","name":"Alice Example"})
         );
+        assert_eq!(events[1]["body"], "A corrected claim");
+        assert_eq!(events[1]["canEdit"], false);
         assert_eq!(
             events[2]["author"],
             json!({"kind":"account","name":"Bob Example"})

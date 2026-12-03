@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
-    routing::{get, put},
+    routing::{get, patch, put},
 };
 use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::Queue;
@@ -119,6 +119,13 @@ struct Comment {
     body: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentEdit {
+    body: String,
+    revision: i32,
+}
+
 #[derive(Deserialize, Default)]
 struct Position<T> {
     after: Option<T>,
@@ -187,6 +194,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/issues/{issue}/comments",
             get(list_comments::<Q>).post(post_comment::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/comments/{comment}",
+            patch(edit_comment::<Q>),
         )
         .route(
             "/v1/projects/{project}/issues/{issue}/activity",
@@ -619,23 +630,67 @@ async fn post_comment<Q: Queue + Clone>(
     lock_issue(&mut tx, &project, &issue).await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body, author)
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id, issue_id, id) DO NOTHING RETURNING to_jsonb(c)-'author'",
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id, issue_id, id) DO NOTHING
+         RETURNING to_jsonb(c)-'author'",
     ).bind(&project).bind(&issue).bind(&body.id).bind(&body.body)
         .bind(DbJson(principal.activity_actor())).fetch_optional(&mut *tx).await?;
     let (new, value) = match row {
         Some(row) => (true, row.0),
         None => {
             let row = sqlx::query_scalar::<_, DbJson<Value>>(
-                "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND id = $3",
-            ).bind(project).bind(issue).bind(&body.id).fetch_one(&mut *tx).await?;
-            if row.0["body"] != body.body {
-                return Err(ApiError::Conflict);
-            }
+                "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c
+                 LEFT JOIN pika_issue_comment_originals original ON original.comment_cursor=c.cursor
+                 WHERE c.project_id=$1 AND c.issue_id=$2 AND c.id=$3
+                   AND COALESCE(original.body_sha256, sha256(convert_to(c.body, 'UTF8')))=sha256(convert_to($4, 'UTF8'))",
+            ).bind(project).bind(issue).bind(&body.id).bind(&body.body)
+                .fetch_optional(&mut *tx).await?.ok_or(ApiError::Conflict)?;
             (false, row.0)
         }
     };
     tx.commit().await?;
     created(new, value)
+}
+
+async fn edit_comment<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue, comment)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(edit): Json<CommentEdit>,
+) -> Reply {
+    let WorkspacePrincipal::Account(account) = central.workspace_principal(&headers)? else {
+        return Err(ApiError::Unauthorized);
+    };
+    check_identifier(&project)?;
+    check_identifier(&issue)?;
+    check_identifier(&comment)?;
+    text(&edit.body, 16_384)?;
+    if edit.revision < 1 {
+        return Err(ApiError::Invalid("comment revision must be positive"));
+    }
+    let mut tx = central.reviews.pool().begin().await?;
+    let (cursor, body, revision) = sqlx::query_as::<_, (i64, String, i32)>(
+        "SELECT cursor, body, revision FROM pika_issue_comments
+         WHERE project_id=$1 AND issue_id=$2 AND id=$3 AND author->>'accountKey'=$4 FOR UPDATE",
+    )
+    .bind(&project).bind(&issue).bind(&comment).bind(&account.key)
+    .fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+    if body != edit.body {
+        if revision != edit.revision {
+            return Err(ApiError::Conflict);
+        }
+        sqlx::query(
+            "WITH original AS (
+                INSERT INTO pika_issue_comment_originals (comment_cursor, body_sha256)
+                VALUES ($1, sha256(convert_to($2, 'UTF8'))) ON CONFLICT DO NOTHING
+             )
+             UPDATE pika_issue_comments SET body=$3, revision=revision+1, edited_at=clock_timestamp()
+             WHERE cursor=$1",
+        )
+        .bind(cursor).bind(body).bind(edit.body)
+        .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn lock_issue(

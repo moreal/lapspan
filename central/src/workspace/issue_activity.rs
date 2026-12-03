@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, header},
     response::IntoResponse,
 };
 use pika_pi_queue::Queue;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as DbJson;
 
 use super::require_issue;
-use crate::{ApiError, Central, Reply, check_identifier};
+use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,7 +58,11 @@ pub(super) async fn list<Q: Queue + Clone>(
     Query(query): Query<ActivityQuery>,
     headers: HeaderMap,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
+    let account = match &principal {
+        WorkspacePrincipal::Account(account) => Some(account.key.as_str()),
+        _ => None,
+    };
     check_identifier(&project)?;
     check_identifier(&issue)?;
     let anchor = query.before.as_deref().map(decode_cursor).transpose()?;
@@ -73,7 +77,9 @@ pub(super) async fn list<Q: Queue + Clone>(
             SELECT created_at, 'edited', version, jsonb_build_object('changes', changes, 'author', author-'accountKey')
             FROM pika_issue_edits WHERE project_id=$1 AND issue_id=$2 AND $3 IS NULL
             UNION ALL
-            SELECT created_at, 'comment', cursor, jsonb_build_object('body', body, 'author', author-'accountKey')
+            SELECT created_at, 'comment', cursor, jsonb_build_object(
+                'body', body, 'author', author-'accountKey', 'commentId', id, 'revision', revision,
+                'editedAt', edited_at, 'canEdit', COALESCE(author->>'accountKey'=$6, false))
             FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2 AND ($3 IS NULL OR $3='comment')
             UNION ALL
             SELECT created_at, 'assignment', cursor, jsonb_build_object('assigned', assigned,
@@ -123,6 +129,7 @@ pub(super) async fn list<Q: Queue + Clone>(
     .bind(query.kind.as_ref().map(ActivityFilter::as_str))
     .bind(anchor.map(|(kind, _)| kind))
     .bind(anchor.map(|(_, sequence)| sequence))
+    .bind(account)
     .fetch_one(pool)
     .await?;
     if !found {
@@ -134,5 +141,9 @@ pub(super) async fn list<Q: Queue + Clone>(
     } else {
         None
     };
-    Ok(Json(json!({"events": events, "nextCursor": next})).into_response())
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"events": events, "nextCursor": next})),
+    )
+        .into_response())
 }
