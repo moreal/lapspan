@@ -156,11 +156,19 @@ interface RemoteReview {
   phase: (typeof reviewPhases)[number];
 }
 
+interface ImplementationClarification {
+  id: string;
+  question: string | null;
+  reason: string | null;
+  answer: string | null;
+}
+
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
   groupId?: string | null;
   question?: TaskQuestion | null;
+  clarifications?: ImplementationClarification[];
   answerPending?: boolean | null;
   commitSha?: string | null;
   traceId?: string | null;
@@ -343,10 +351,17 @@ export const isImplementationReviewId = (value: unknown): value is string =>
 const isRemoteReview = (value: unknown): value is RemoteReview =>
   record(value) && isImplementationReviewId(value.id) && reviewPhases.some((phase) => phase === value.phase);
 
+const isImplementationClarification = (value: unknown): value is ImplementationClarification =>
+  record(value) && typeof value.id === "string" &&
+  (value.answer === null || typeof value.answer === "string") &&
+  (typeof value.question === "string" && typeof value.reason === "string" ||
+    value.question === null && value.reason === null && typeof value.answer === "string");
+
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.question == null || isTaskQuestion(value.question)) &&
+  (value.clarifications === undefined || Array.isArray(value.clarifications) && value.clarifications.every(isImplementationClarification)) &&
   (value.answerPending == null || typeof value.answerPending === "boolean") &&
   (value.commitSha == null || typeof value.commitSha === "string") &&
   (value.traceId == null || typeof value.traceId === "string") &&

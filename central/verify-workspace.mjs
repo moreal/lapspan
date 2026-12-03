@@ -294,8 +294,8 @@ try {
     await send("Network.enable");
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
     await signIn();
-    const selectTask = `[...document.querySelectorAll('[aria-labelledby="implementation-tasks-title"] li button')]
-      .find((button) => button.firstElementChild?.textContent === ${JSON.stringify(artifactOutcome)})`;
+    const selectTask = `[...document.querySelectorAll('[aria-labelledby="implementation-tasks-title"] li a')]
+      .find((link) => link.firstElementChild?.textContent === ${JSON.stringify(artifactOutcome)})`;
     await waitFor(`Boolean(${selectTask})`, "implementation task");
     await click(selectTask);
     await waitFor(bodyHas(artifactTask), "selected implementation task");

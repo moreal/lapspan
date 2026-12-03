@@ -1,15 +1,15 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
-import { taskGroupLink } from "./central-routes";
+import { implementationLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
-import { TaskAnswerForm } from "./task-answer-form";
+import { ImplementationConversation } from "./implementation-conversation";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
@@ -42,9 +42,10 @@ export function IssueImplementationPanel(props: {
   issue: Issue;
   taskId?: string;
   onFollow: (event: MouseEvent, path: string) => void;
+  onNavigate: (path: string) => void;
 }) {
-  const [selected, select] = createSignal(props.taskId);
-  createEffect(() => { select(props.taskId); });
+  const selected = () => props.taskId;
+  const taskLink = (id: string) => implementationLink(props.project, props.issue.id, id);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks");
@@ -78,6 +79,37 @@ export function IssueImplementationPanel(props: {
 
   return <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title">
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
+    <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+    <details open={!selected()}>
+      <summary>New implementation</summary>
+      <form aria-label="Submit implementation" onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const value = form.get("outcome");
+        if (typeof value !== "string" || !value.trim()) return;
+        const outcome = value.trim();
+        const { project, issue } = props;
+        const issueId = issue.id;
+        const files = form.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
+        void apply(async () => {
+          const inputArtifacts = await readInputArtifacts(files);
+          const inputs = inputArtifacts.length ? { inputArtifacts } : {};
+          const request = await beginTaskRequest({ kind: "implementation", project, issueId, outcome, ...inputs });
+          const accepted = await props.client.submitImplementation({ requestId: request.requestId, project, issueId, outcome, ...inputs });
+          request.acknowledge();
+          props.onNavigate(taskLink(accepted.id));
+          return accepted;
+        });
+      }}>
+        <label class="field">Desired outcome<textarea name="outcome" class="input" value={props.issue.description} required rows={3} maxlength={16_384} /></label>
+        <label class="field">
+          Input files
+          <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
+        </label>
+        <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
+        <button class="review-action" type="submit" disabled={busy()}>Submit implementation</button>
+      </form>
+    </details>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <ul class="central-review-list">
       <For each={history.ids()} fallback={<Show when={!history.initialLoading() && !history.error()}><li>No implementation tasks.</li></Show>}>
@@ -86,9 +118,10 @@ export function IssueImplementationPanel(props: {
             const current = selected() === id ? detail.data() : undefined;
             return status(current ?? task(), current?.question != null);
           };
-          return <li><button type="button" aria-pressed={selected() === id} onClick={() => select(id)}>
+          return <li><a class="implementation-task-link" href={taskLink(id)} aria-current={selected() === id ? "page" : undefined}
+            onClick={(event) => props.onFollow(event, taskLink(id))}>
             <span>{task().outcome}</span><span>{label()}</span>
-          </button></li>;
+          </a></li>;
         }}</Show>}
       </For>
     </ul>
@@ -103,6 +136,11 @@ export function IssueImplementationPanel(props: {
     <Show when={detail.data()}>{(current) =>
       <section aria-label="Implementation task details">
         <p role="status">{status(current(), current().question != null)}</p>
+        <ImplementationConversation task={current()} canAnswer={!cancelling(current()) && current().state === "waiting"}
+          busy={busy()} onAnswer={(questionId, answer) => {
+            const id = current().id;
+            void apply(() => props.client.answerImplementation(id, questionId, answer));
+          }} />
         <Show when={!cancelling(current()) && current().budgetHold}>{(hold) =>
           <p>{budgetHoldMessage(hold())}</p>
         }</Show>
@@ -158,16 +196,6 @@ export function IssueImplementationPanel(props: {
           <summary>Result diff</summary>
           <CodeBlock source={patch()} language="diff" label={current().patchSha256 ?? undefined} />
         </details>}</Show>
-        <Show when={!cancelling(current()) && current().state === "waiting" && current().question?.id} keyed>{(questionId) => <>
-          <h3>{current().question?.question}</h3>
-          <p>{current().question?.reason}</p>
-          <Show when={!current().answerPending} fallback={<p>Answer submitted</p>}>
-            <TaskAnswerForm label="Answer implementation question" busy={busy()} onAnswer={(answer) => {
-              const id = current().id;
-              void apply(() => props.client.answerImplementation(id, questionId, answer));
-            }} />
-          </Show>
-        </>}</Show>
         <Show when={active(current()) && current().phase !== "reviewed" && !cancelling(current())}>
           <button type="button" disabled={busy()} onClick={() => {
             const id = current().id;
@@ -176,36 +204,5 @@ export function IssueImplementationPanel(props: {
         </Show>
       </section>
     }</Show>
-    <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-    <details>
-      <summary>New implementation</summary>
-      <form aria-label="Submit implementation" onSubmit={(event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const value = form.get("outcome");
-        if (typeof value !== "string" || !value.trim()) return;
-        const outcome = value.trim();
-        const { project, issue } = props;
-        const issueId = issue.id;
-        const files = form.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
-        void apply(async () => {
-          const inputArtifacts = await readInputArtifacts(files);
-          const inputs = inputArtifacts.length ? { inputArtifacts } : {};
-          const request = await beginTaskRequest({ kind: "implementation", project, issueId, outcome, ...inputs });
-          const accepted = await props.client.submitImplementation({ requestId: request.requestId, project, issueId, outcome, ...inputs });
-          request.acknowledge();
-          select(accepted.id);
-          return accepted;
-        });
-      }}>
-        <label class="field">Desired outcome<textarea name="outcome" class="input" value={props.issue.description} required rows={3} maxlength={16_384} /></label>
-        <label class="field">
-          Input files
-          <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
-        </label>
-        <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
-        <button class="review-action" type="submit" disabled={busy()}>Submit implementation</button>
-      </form>
-    </details>
   </section>;
 }

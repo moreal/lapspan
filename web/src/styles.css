@@ -576,7 +576,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   padding: 0;
 }
 
-.central-review-list button {
+.central-review-list button, .implementation-task-link {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -585,13 +585,26 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   width: 100%;
 }
 
-.central-review-list button span:first-child, .central-reviews code {
+.central-review-list :is(button, .implementation-task-link) span:first-child, .central-reviews code {
   overflow-wrap: anywhere;
 }
 
 .central-review-list button[aria-pressed="true"] {
   font-weight: 650;
 }
+
+.implementation-task-link { align-items: center; min-block-size: var(--control-size); padding: .4rem .65rem; border-radius: var(--radius-control); text-decoration: none; }
+.implementation-task-link[aria-current="page"] { background: var(--accent-soft); }
+@media (hover: hover) {
+  .implementation-task-link:hover { background: var(--surface-hover); }
+}
+.implementation-conversation { display: grid; gap: .8rem; margin-block: .85rem 1.25rem; }
+.implementation-messages { display: grid; gap: .8rem; padding: 0; list-style: none; }
+.implementation-messages > li { inline-size: fit-content; max-inline-size: min(100%, 65ch); padding: .65rem .8rem; border: 1px solid var(--line); border-radius: var(--radius-panel); }
+.implementation-messages > .implementation-user-message { justify-self: end; background: var(--surface-subtle); }
+.implementation-messages strong { display: block; margin-block-end: .25rem; font-size: .8rem; }
+.implementation-messages p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.implementation-messages p + p { margin-block-start: .3rem; }
 
 .central-review-stages {
   display: grid;

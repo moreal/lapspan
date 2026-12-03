@@ -376,6 +376,19 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          || COALESCE((SELECT jsonb_build_object('remoteReview',jsonb_build_object('id', review.id, 'phase', review.phase))
          FROM pika_implementation_remote_reviews link JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE link.task_id=pika_implementation_tasks.id),'{}'::jsonb)
+         || jsonb_build_object('clarifications', (
+          SELECT COALESCE(jsonb_agg(jsonb_build_object('id',question_id,'question',question,
+          'reason',reason,'answer',answer) ORDER BY position NULLS FIRST, old_cursor, question_id), '[]'::jsonb)
+         FROM (SELECT q.question_id,q.question,q.reason,a.answer,q.position,NULL::bigint AS old_cursor
+               FROM pika_implementation_task_questions q
+               LEFT JOIN pika_implementation_task_answers a USING (task_id,question_id) WHERE q.task_id=$1
+               UNION ALL
+               SELECT a.question_id,NULL,NULL,a.answer,NULL,
+                 (SELECT min(cursor) FROM pika_implementation_task_events e WHERE e.task_id=a.task_id
+                   AND e.event->>'kind'='answer_accepted' AND e.event->>'questionId'=a.question_id)
+               FROM pika_implementation_task_answers a WHERE a.task_id=$1 AND NOT EXISTS
+                 (SELECT 1 FROM pika_implementation_task_questions q
+                  WHERE q.task_id=a.task_id AND q.question_id=a.question_id)) history))
          FROM pika_implementation_tasks WHERE id=$1 AND (NOT $2 OR issue_id IS NOT NULL)")
         .bind(id).bind(access == WorkspaceAccess::Operator).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?.0)
 }
@@ -913,6 +926,50 @@ fn bounded_object(value: &Value, fields: &[&str]) -> Result<Value, ApiError> {
     Ok(sanitize(value, fields))
 }
 
+async fn record_question(
+    tx: &mut Transaction<'_, Postgres>,
+    task_id: &str,
+    value: &Value,
+) -> Result<Value, ApiError> {
+    let invalid = ApiError::Invalid("invalid implementation question");
+    let id = value["id"]
+        .as_str()
+        .filter(|id| local_identifier(id, 100))
+        .ok_or(invalid)?;
+    let text = |field: &str| {
+        value[field]
+            .as_str()
+            .filter(|text| !text.trim().is_empty() && text.len() <= 4096 && !text.contains('\0'))
+            .ok_or(ApiError::Invalid("invalid implementation question"))
+    };
+    let question = text("question")?;
+    let reason = text("reason")?;
+    sqlx::query(
+        "INSERT INTO pika_implementation_task_questions (task_id,question_id,question,reason)
+        VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    )
+    .bind(task_id)
+    .bind(id)
+    .bind(question)
+    .bind(reason)
+    .execute(&mut **tx)
+    .await?;
+    let matches = sqlx::query_scalar::<_, bool>(
+        "SELECT question=$3 AND reason=$4 FROM pika_implementation_task_questions
+        WHERE task_id=$1 AND question_id=$2",
+    )
+    .bind(task_id)
+    .bind(id)
+    .bind(question)
+    .bind(reason)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !matches {
+        return Err(ApiError::Conflict);
+    }
+    Ok(json!({"id":id,"question":question,"reason":reason}))
+}
+
 fn reviewer_assignment_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 40
@@ -1295,7 +1352,7 @@ async fn sync<Q: Queue + Clone>(
     }
     if state == "waiting" {
         if let Some(question) = input.observation.get("question") {
-            observation["question"] = bounded_object(question, &["id", "question", "reason"])?;
+            observation["question"] = record_question(&mut tx, &id, question).await?;
         }
     } else {
         observation

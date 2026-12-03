@@ -186,7 +186,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
-            <IssueView client={props.client} project={route().project} id={route().issue} taskId={route().implementation} onFollow={follow} />
+            <IssueView client={props.client} project={route().project} id={route().issue} taskId={route().implementation} onFollow={follow} onNavigate={navigate} />
           }</Show>
         </Match>
       </Switch>
@@ -300,7 +300,7 @@ function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onS
   </form>;
 }
 
-function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; onFollow: (event: MouseEvent, path: string) => void }) {
+function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const save = action();
   const refresh = () => { void refetch(); };
@@ -329,7 +329,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         </details>
       </section>
       <Discussion client={props.client} project={props.project} issue={props.id} />
-      <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} />
+      <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
       <IssueReviewPanel client={props.client} project={props.project} issue={props.id} />
     </>}</Show>
   </>;

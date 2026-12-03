@@ -286,9 +286,10 @@ submission and sent to the configured project executor. Task detail includes
 the name, digest and byte count for each input. Reusing a request ID requires
 the same instructions and inputs.
 
-The issue detail shows the project operator session ID after the executor
-reports it. The conversation is stored by the local implementation service
-and can be inspected there with `pika-pi task operator-session PROJECT`.
+Open an implementation task from its issue to see the original request and
+the project operator's questions and answers. The task link can be reopened
+after work resumes or finishes. The local implementation service retains the
+full operator session for `pika-pi task operator-session PROJECT`.
 
 Set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on Central to a private JSON file that
 maps project IDs to `{ "executorId": "machine-id", "token": "64 hexadecimal characters" }`.

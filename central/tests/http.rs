@@ -7685,6 +7685,17 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
     .await;
     assert_eq!(public_waiting["state"], "waiting");
     assert!(public_waiting.get("resumeToken").is_none());
+    assert_eq!(
+        public_waiting["clarifications"],
+        json!([{
+            "id":"concurrency-question","question":"Proceed?","reason":"Ask the operator.","answer":null
+        }])
+    );
+    let mut changed_question = protected_waiting.clone();
+    changed_question["question"]["question"] = json!("Replace the saved question?");
+    call(&app, "POST", &format!("/v1/project-executor/{}/{first_id}/sync", first.project), first.token,
+        json!({"executorId":"solver","localInstance":first.instance,"after":2,"events":[],"observation":changed_question}),
+        StatusCode::CONFLICT).await;
     first
         .sync(
             &app,
@@ -7769,6 +7780,13 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
     .await;
     assert_eq!(locally_cancelled["state"], "cancelled");
     assert_eq!(locally_cancelled["answerPending"], false);
+    assert!(locally_cancelled.get("question").is_none());
+    assert_eq!(
+        locally_cancelled["clarifications"],
+        json!([{
+            "id":"concurrency-question","question":"Proceed?","reason":"Ask the operator.","answer":"Proceed."
+        }])
+    );
 
     call(
         &app,
