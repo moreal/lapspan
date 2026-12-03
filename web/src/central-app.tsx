@@ -130,6 +130,7 @@ function readWorkspaceRoute() {
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
   const [route, setRoute] = createSignal(readWorkspaceRoute());
   const [projectPage, setProjectPage] = createSignal("");
+  const [menuOpen, setMenuOpen] = createSignal(false);
   const [profile] = createResource(() => capture(props.client.profile));
   const personalAccount = () => profile()?.data?.kind === "account";
   const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
@@ -159,11 +160,13 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     }
     const next = readWorkspaceRoute();
     setRoute(next);
+    setMenuOpen(false);
     if (!next.review && !next.implementation) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
   }
   const onLocationChange = () => {
     const wasCreating = route().newIssue;
     setRoute(readWorkspaceRoute());
+    setMenuOpen(false);
     if (wasCreating && !route().newIssue) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
   };
   window.addEventListener("popstate", onLocationChange);
@@ -186,47 +189,51 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
 
   return <div class="console-shell">
     <a class="skip-link" href="#main-content">Skip to content</a>
-    <aside class="console-sidebar">
+    <aside class="console-sidebar" classList={{ "workspace-menu-open": menuOpen() }}>
       <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
         <span class="brand-mark" aria-hidden="true">π</span>pika-pi
       </a>
       <WorkspaceSearch client={props.client} navigate={navigate} />
-      <nav class="workspace-nav" aria-label="Workspace">
-        <div class="nav-group">
-          <a class="workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
-            onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</a>
-          <a href={attentionLink} aria-current={route().work ? "page" : undefined}
-            onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
-          <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
-            onClick={(event) => follow(event, notificationsLink)}>Notifications
-            <Show when={unreadCount() > 0}>
-              <span class="workspace-notification-count" aria-label={`${unreadCount()} unread notifications`}>
-                {unreadCount() > 99 ? "99+" : unreadCount()}
-              </span>
+      <a class="review-action workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
+        onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</a>
+      <button class="workspace-menu-toggle" type="button" aria-controls="workspace-sidebar-links" aria-expanded={menuOpen()}
+        onClick={() => setMenuOpen(!menuOpen())}>Workspace menu</button>
+      <div class="workspace-sidebar-links" id="workspace-sidebar-links">
+        <nav class="workspace-nav" aria-label="Workspace">
+          <div class="nav-group">
+            <a href={attentionLink} aria-current={route().work ? "page" : undefined}
+              onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
+            <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
+              onClick={(event) => follow(event, notificationsLink)}>Notifications
+              <Show when={unreadCount() > 0}>
+                <span class="workspace-notification-count" aria-label={`${unreadCount()} unread notifications`}>
+                  {unreadCount() > 99 ? "99+" : unreadCount()}
+                </span>
+              </Show>
+            </a>
+            <a href={myIssuesLink} aria-current={route().myIssues ? "page" : undefined}
+              onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
+            <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
+              onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
+            <a href={runtime()} aria-current={route().devices ? "page" : undefined}
+              onClick={(event) => follow(event, runtime())}>Devices and workers</a>
+          </div>
+          <div class="nav-group workspace-project-links"><span class="nav-label">Projects</span>
+            <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
+              aria-current={route().project === project.id && !route().devices && !route().issue && !route().newIssue ? "page" : undefined}
+              onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
+            <Show when={projects()?.data?.length === 100}>
+              <button type="button" onClick={nextProjects}>Next projects</button>
             </Show>
-          </a>
-          <a href={myIssuesLink} aria-current={route().myIssues ? "page" : undefined}
-            onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
-          <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
-            onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
-          <a href={runtime()} aria-current={route().devices ? "page" : undefined}
-            onClick={(event) => follow(event, runtime())}>Devices and workers</a>
+            <Show when={projectPage()}><button type="button" onClick={firstProjects}>First page</button></Show>
+          </div>
+        </nav>
+        <div class="workspace-account" aria-label="Workspace account">
+          <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
+          <button type="button" onClick={props.onSignOut}>Sign out</button>
         </div>
-        <div class="nav-group"><span class="nav-label">Projects</span>
-          <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
-            aria-current={route().project === project.id && !route().devices && !route().issue && !route().newIssue ? "page" : undefined}
-            onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
-          <Show when={projects()?.data?.length === 100}>
-            <button type="button" onClick={nextProjects}>Next projects</button>
-          </Show>
-          <Show when={projectPage()}><button type="button" onClick={firstProjects}>First page</button></Show>
-        </div>
-      </nav>
-      <div class="workspace-account" aria-label="Workspace account">
-        <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
-        <button type="button" onClick={props.onSignOut}>Sign out</button>
+        <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
       </div>
-      <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
@@ -433,11 +440,11 @@ function IssuePriorityLabel(props: { issue: Issue }) {
 
 function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onSave: (data: FormData) => void }) {
   return <form aria-label={props.initial ? "Edit issue" : "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
-    <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
     <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
     <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
     <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
     <div class="issue-triage-fields"><TriageFields status={props.initial?.status} priority={props.initial?.priority} /></div>
+    <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
     <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : "Create issue"}</button>
   </form>;

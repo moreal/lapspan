@@ -36,6 +36,9 @@ h1, h2, h3, h4 { margin: 0; }
 }
 .workspace-account { display: grid; gap: .35rem; min-inline-size: 0; }
 .workspace-account-name { color: var(--sidebar-text); font-size: .8125rem; font-weight: 600; overflow-wrap: anywhere; }
+.workspace-sidebar-links { display: grid; gap: 16px; min-inline-size: 0; }
+.workspace-menu-toggle { display: none; }
+.console-sidebar .workspace-create-issue { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .skip-link {
   position: fixed;
   top: .5rem;
@@ -447,9 +450,24 @@ button:disabled { cursor: wait; opacity: .65; }
     border-inline-end: none;
     border-bottom: 1px solid var(--line);
   }
-  .console-sidebar .workspace-nav { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .console-sidebar .workspace-create-issue { grid-column: 1; grid-row: 2; }
+  .workspace-menu-toggle {
+    display: block;
+    grid-column: 2;
+    grid-row: 2;
+    min-height: var(--control-size);
+    color: var(--sidebar-text);
+    background: var(--sidebar);
+    border: 1px solid var(--sidebar-hover);
+    border-radius: var(--radius-control);
+    cursor: pointer;
+  }
+  .workspace-sidebar-links { display: none; grid-column: 1 / -1; }
+  .workspace-menu-open .workspace-sidebar-links { display: grid; }
+  .console-sidebar .workspace-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px; }
+  .workspace-nav .workspace-project-links { max-block-size: 18rem; overflow-y: auto; }
   .nav-group { grid-template-columns: minmax(0, 1fr); }
-  .review-action { grid-column: 2; grid-row: 1; }
+  .console-sidebar > .review-action:not(.workspace-create-issue) { grid-column: 2; grid-row: 1; }
 }
 
 .table-toolbar {
@@ -762,7 +780,6 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-create-panel { max-inline-size: 46rem; }
 .issue-create-project { overflow-wrap: anywhere; }
 .issue-create-project strong { margin-inline-start: .35rem; }
-.workspace-nav .workspace-create-issue { background: var(--accent-soft); color: var(--accent); }
 .issue-filters, .issue-triage-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
