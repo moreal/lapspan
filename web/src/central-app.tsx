@@ -16,6 +16,7 @@ import { IssueLabelEditor } from "./issue-labels";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
+import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
@@ -117,7 +118,8 @@ function WorkspaceApp() {
 }
 
 function readWorkspaceRoute() {
-  const route = workspaceRoute(window.location.pathname);
+  const search = window.location.search;
+  const route = { ...workspaceRoute(window.location.pathname), search };
   if (!route.project || !route.issue) return route;
   const fragment = window.location.hash.slice(1);
   const legacyPath = route.issueSection !== "review" && isImplementationReviewId(fragment)
@@ -125,7 +127,7 @@ function readWorkspaceRoute() {
     : !route.issueSection && fragment === "discussion" ? issueSectionLink(route.project, route.issue, "activity") : undefined;
   if (!legacyPath) return route;
   window.history.replaceState(window.history.state, "", legacyPath + window.location.search);
-  return workspaceRoute(legacyPath);
+  return { ...workspaceRoute(legacyPath), search };
 }
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
@@ -181,6 +183,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
     navigate(path);
+  }
+
+  function replaceProjectView(path: string) {
+    window.history.replaceState(window.history.state, "", path);
+    setRoute(readWorkspaceRoute());
   }
 
   function cancelIssueCreation() {
@@ -294,7 +301,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().project && !route().issue}>
           <Show when={route().board ? boardLink(route().project) : projectLink(route().project)} keyed>{(_path) =>
-            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)} onFollow={follow} />
+            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)}
+              search={route().search} personal={personalAccount()} onFollow={follow} onReplaceView={replaceProjectView} />
           }</Show>
         </Match>
         <Match when={route().issue}>
@@ -308,17 +316,26 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   </div>;
 }
 
-function ProjectView(props: { client: CentralClient; project: string; board: boolean; onFollow: (event: MouseEvent, path: string) => void }) {
-  const initial = new URLSearchParams(window.location.search);
-  const [view, setView] = createSignal({ filters: issueFilters(initial), after: initial.get("after") || undefined });
+function ProjectView(props: {
+  client: CentralClient;
+  project: string;
+  board: boolean;
+  search: string;
+  personal: boolean;
+  onFollow: (event: MouseEvent, path: string) => void;
+  onReplaceView: (path: string) => void;
+}) {
+  const view = createMemo(() => {
+    const params = new URLSearchParams(props.search);
+    return { filters: issueFilters(params), after: params.get("after") || undefined };
+  });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
   const [labels, { refetch: refreshLabels }] = createResource(() => capture(() => props.client.issueLabels(props.project)));
   const [issues, { refetch }] = createResource(() => props.board ? false : view(), (query) => capture(() => props.client.issues(props.project, query)));
   const routePath = () => props.board ? boardLink(props.project) : projectLink(props.project);
   const tabs = () => issueQuery(view().filters);
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
-    window.history.replaceState(window.history.state, "", `${routePath()}${issueQuery(filters, after)}`);
-    setView({ filters, after });
+    props.onReplaceView(`${routePath()}${issueQuery(filters, after)}`);
   };
   const resetFilters = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     event.currentTarget.form?.reset();
@@ -339,6 +356,10 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
         <a aria-current={props.board ? "page" : undefined} href={boardLink(props.project) + tabs()}
           onClick={(event) => props.onFollow(event, boardLink(props.project) + tabs())}>Board</a>
       </nav>
+      <Show when={props.personal}>
+        <SavedIssueViews client={props.client} project={props.project} mode={props.board ? "board" : "list"}
+          filters={view().filters} onFollow={props.onFollow} />
+      </Show>
       <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />

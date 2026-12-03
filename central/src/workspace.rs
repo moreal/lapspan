@@ -7,7 +7,7 @@ use axum::{
 };
 use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::Queue;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
@@ -19,6 +19,7 @@ mod issue_labels;
 mod issue_relations;
 mod issue_triage;
 mod notifications;
+mod saved_views;
 
 #[derive(Deserialize)]
 struct Project {
@@ -34,7 +35,7 @@ struct Issue {
     priority: Option<IssuePriority>,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum IssueStatus {
     #[default]
@@ -57,7 +58,7 @@ impl IssueStatus {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum IssuePriority {
     #[default]
@@ -136,6 +137,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .merge(issue_relations::routes::<Q>())
         .merge(issue_labels::routes::<Q>())
+        .merge(saved_views::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))

@@ -160,6 +160,9 @@ on the same project's runtime page.
 | `POST /v1/projects/{project}/labels` | Operator or admin | Creates a label with JSON `name`. Returns 201 with its ID, or 200 with the existing label when the same name is submitted again, ignoring case. |
 | `PUT /v1/projects/{project}/issues/{issue}/labels/{label}` | Operator or admin | Adds a project label to the issue. Repeated requests return 204. |
 | `DELETE /v1/projects/{project}/issues/{issue}/labels/{label}` | Operator or admin | Removes the label from the issue and keeps it available to the project. Returns 204. |
+| `GET /v1/projects/{project}/saved-views` | Authentik account | Lists that account's saved views for the project. |
+| `POST /v1/projects/{project}/saved-views` | Authentik account | Saves JSON `name`, `mode` (`list` or `board`), and `filters` with optional `q`, `status`, `priority`, `blocked`, and `label`. Returns 201 for a new view, 200 for an identical replay, or 409 if that name already has different settings. |
+| `DELETE /v1/projects/{project}/saved-views/{view}` | Authentik account | Removes the view from that account. Returns 204 for a deleted or absent view. |
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |

@@ -825,6 +825,10 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-label { display: inline-flex; gap: .45rem; align-items: center; max-width: 100%; padding: .15rem .45rem; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-hover); font-size: .75rem; overflow-wrap: anywhere; }
 .issue-labels li { min-width: 0; }
 .issue-label-editor { display: grid; gap: .65rem; padding-block: .7rem; }
+.saved-view-content { display: grid; gap: .65rem; padding-block: .65rem; }
+.saved-view-content > ul { display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }
+.saved-view-content > ul > li { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
+.saved-view-content > ul a { min-inline-size: 0; overflow-wrap: anywhere; }
 .issue-relations-list { display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }
 .issue-relations-list li { display: flex; flex-wrap: wrap; gap: .4rem .65rem; align-items: center; padding-block: .35rem; }
 .issue-relations-list li > a, .issue-relations-list li > button:only-child { min-width: 0; display: grid; gap: .15rem; text-align: start; overflow-wrap: anywhere; }

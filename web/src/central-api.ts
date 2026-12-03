@@ -59,6 +59,12 @@ export interface Issue extends IssueTriage {
   labels?: IssueLabel[];
 }
 export type IssueLabel = { id: string; name: string };
+export interface SavedIssueView {
+  id: string;
+  name: string;
+  mode: "list" | "board";
+  filters: IssueFilters;
+}
 interface ProjectIssue extends Issue {
   openBlockerCount: number;
 }
@@ -330,6 +336,15 @@ const isIssueRelation = (value: unknown): value is IssueRelation =>
 
 const isIssueLabel = (value: unknown): value is IssueLabel =>
   record(value) && isReviewIdentifier(value.id) && typeof value.name === "string";
+
+const isSavedIssueView = (value: unknown): value is SavedIssueView => {
+  if (!record(value) || !isReviewIdentifier(value.id) || typeof value.name !== "string" ||
+      (value.mode !== "list" && value.mode !== "board") || !record(value.filters)) return false;
+  const { q, status, priority, blocked, label } = value.filters;
+  return (q === undefined || typeof q === "string") && (status === undefined || isIssueStatus(status)) &&
+    (priority === undefined || isIssuePriority(priority)) && (blocked === undefined || typeof blocked === "boolean") &&
+    (label === undefined || isReviewIdentifier(label));
+};
 
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
@@ -720,6 +735,12 @@ export function centralClient(token?: string) {
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
       list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isProjectIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    savedIssueViews: async (project: string) =>
+      list(await request(`${projectPath(project)}/saved-views`), isSavedIssueView),
+    saveIssueView: async (project: string, view: Omit<SavedIssueView, "id">) =>
+      decode(await request(`${projectPath(project)}/saved-views`, "POST", view), isSavedIssueView),
+    removeIssueView: (project: string, id: string) =>
+      request(`${projectPath(project)}/saved-views/${encodeURIComponent(id)}`, "DELETE"),
     issueLabels: async (project: string) => list(await request(`${projectPath(project)}/labels`), isIssueLabel),
     createIssueLabel: async (project: string, name: string) =>
       decode(await request(`${projectPath(project)}/labels`, "POST", { name }), isIssueLabel),

@@ -624,6 +624,50 @@ mod tests {
             json!({"name":"Identity"}),
         )
         .await;
+        let views = "/v1/projects/identity/saved-views";
+        let input = json!({"name":" Needs triage ","mode":"board","filters":{"q":"  docs ","status":"todo","blocked":false}});
+        let (status, saved) = request("POST", views, &alice, input.clone()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(saved["name"], "Needs triage");
+        assert_eq!(
+            saved["filters"],
+            json!({"q":"docs","status":"todo","blocked":false})
+        );
+        assert_eq!(
+            request("POST", views, &alice, input).await,
+            (StatusCode::OK, saved.clone())
+        );
+        let conflict = json!({"name":"needs triage","mode":"list","filters":{}});
+        assert_eq!(
+            request("POST", views, &alice, conflict).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(request("GET", views, &bob, json!(null)).await.1, json!([]));
+        let saved_path = format!("{views}/{}", saved["id"].as_str().unwrap());
+        assert_eq!(
+            request("DELETE", &saved_path, &bob, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request("GET", views, &alice, json!(null)).await.1,
+            json!([saved])
+        );
+        assert_eq!(
+            request("DELETE", &saved_path, &alice, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request("GET", views, &alice, json!(null)).await.1,
+            json!([])
+        );
+        let history = Request::get(views)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(history).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
         let manager = auth
             .new_session(OperatorIdentity {
                 name: "Device Manager".into(),
