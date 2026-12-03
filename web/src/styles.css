@@ -684,8 +684,23 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 }
 .issue-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .issue-list-actions:empty { display: none; }
-.issue-row-link { display: block; overflow-wrap: anywhere; }
-.issue-row-link small { display: block; color: var(--muted); font: .75rem var(--mono); font-weight: 400; }
+.issue-clear-filters { appearance: none; color: var(--muted); background: none; border: 0; border-radius: var(--radius-control); min-block-size: var(--control-size); padding-inline: .65rem; cursor: pointer; }
+.issue-collection .data-table { inline-size: 100%; border-collapse: collapse; font-size: .875rem; }
+.issue-collection .data-table th, .issue-collection .data-table td { padding: .65rem .75rem; border-block-end: 1px solid var(--line); text-align: start; }
+.issue-collection .data-table thead { background: var(--surface-subtle); }
+.issue-collection .data-table th:first-child { inline-size: 100%; }
+.issue-collection .data-table .issue-row-link { display: inline-grid; align-content: center; gap: .2rem; overflow-wrap: anywhere; text-decoration: none; }
+.issue-row-link small { color: var(--muted); font: .75rem var(--mono); }
+.issue-row-mobile-triage { display: none; }
+.issue-collection [data-priority="none"] { white-space: nowrap; }
+@media (hover: hover) {
+  .issue-clear-filters:hover { background: var(--surface-hover); color: var(--text); }
+  .issue-row-link:hover > span { text-decoration: underline; }
+}
+@media (max-width: 550px) {
+  .issue-collection .data-table th:not(:first-child), .issue-collection .data-table td:not(:first-child) { display: none; }
+  .issue-row-mobile-triage { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .75rem; font-weight: 400; }
+}
 .issue-triage-summary { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; margin: 0; }
 .issue-status { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .issue-status::before { content: ""; border: 1.5px solid currentColor; border-radius: 50%; inline-size: .6rem; block-size: .6rem; }

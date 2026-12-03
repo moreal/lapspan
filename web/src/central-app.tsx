@@ -228,7 +228,7 @@ function ProjectView(props: { client: CentralClient; project: string; onNavigate
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>
-          <button type="button" onClick={resetFilters}>Clear</button>
+          <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
         </div>
       </form>
       <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
@@ -240,8 +240,10 @@ function ProjectView(props: { client: CentralClient; project: string; onNavigate
             <tr>
               <th scope="row"><a class="issue-row-link" href={issueLink(props.project, issue.id)}
                 onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
-                {issue.title}<small>{issue.id}</small>
-              </a></th>
+                <span>{issue.title}</span><small>{issue.id}</small>
+              </a>
+                <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} /></div>
+              </th>
               <td><IssueStatusLabel issue={issue} /></td>
               <td><IssuePriorityLabel issue={issue} /></td>
             </tr>
