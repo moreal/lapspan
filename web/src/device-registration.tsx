@@ -127,13 +127,14 @@ export function DeviceRegistration(props: {
         <ol class="runtime-steps">
           <li>Save the enrollment token in the host’s secret store. The homelab SOPS field is <code>enrollment_token</code>.</li>
           <li>On NixOS, import <code>inputs.pika-pi.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
+          <li>To enroll before configuring workers, set <code>services.pika-pi.device.enrollmentOnly = true</code>. Disable it when the worker profiles are ready.</li>
           <Show when={usesModel}>
             <li>Configure the model provider JSON at <code>/etc/pika-pi/review-model.json</code> and its token at <code>/run/secrets/pika-pi-model-token</code>, or change the paths in the module.</li>
           </Show>
           <Show when={customProfiles.length}>
             <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.pika-pi.device.profiles</code>.</li>
           </Show>
-          <li>Apply the host configuration and check <code>systemctl status pika-pi-device</code>. This page updates after the first worker polls Central.</li>
+          <li>Apply the host configuration and check <code>systemctl status pika-pi-device</code>. This page updates when the Device enrolls and when workers start polling.</li>
         </ol>
         <details>
           <summary>Using an existing Device daemon</summary>

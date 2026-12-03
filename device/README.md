@@ -4,6 +4,10 @@ Run `nix build .#device` for the daemon. The [NixOS module](../nix/README.md)
 generates its Linux sandbox profiles and supplies the initial enrollment
 token through systemd. The daemon connects to Central over HTTPS, saves its
 credential under `STATE_DIRECTORY`, and requests work for each configured slot.
+Run `pika-pi-device --enroll-only` to save the Device credential and exit
+before starting any workers. This mode needs the Central origin, Device ID,
+state directory, and enrollment token. The regular daemon reuses that
+credential when started with the same state directory.
 
 Each profile supplies a fixed command and arguments. A Central job supplies
 the input artifact as JSON with `artifact.content_base64` and `artifact.sha256`.

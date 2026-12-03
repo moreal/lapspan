@@ -46,17 +46,46 @@ async function deviceFixture(context, statusFor) {
 
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PIKA_DEVICE_")));
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const start = () => run(process.execPath, [daemon], { timeout: 10_000, env: {
+  const start = (enrollmentOnly = false) => run(process.execPath, enrollmentOnly ? [daemon, "--enroll-only"] : [daemon], { timeout: 10_000, env: {
     ...env,
     PIKA_CENTRAL_URL: origin,
     PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
     PIKA_DEVICE_ID: "worker",
     STATE_DIRECTORY: state,
-    PIKA_DEVICE_PROFILES_FILE: profiles,
+    PIKA_DEVICE_PROFILES_FILE: enrollmentOnly ? "" : profiles,
     PIKA_ENROLLMENT_TOKEN_FILE: enrollment,
   } });
   return { start, state, origin, enrollment, requests };
 }
+
+test("enrollment-only mode provisions and rotates credentials without polling for work", async context => {
+  const { start, state, enrollment, requests } = await deviceFixture(context, ({ path }) =>
+    path.endsWith("/enroll") ? 204 : 401);
+  await start(true);
+  const identityPath = join(state, "identity.json");
+  const identity = JSON.parse(await readFile(identityPath, "utf8"));
+  assert.deepEqual(requests, [{
+    path: "/v1/devices/worker/enroll", auth: `Bearer ${token}`, body: { credential: identity.token },
+  }]);
+  await start(true);
+  assert.equal(requests.length, 1);
+  const freshGrant = "4".repeat(64);
+  await writeFile(enrollment, freshGrant);
+  await start(true);
+  const rotated = JSON.parse(await readFile(identityPath, "utf8"));
+  assert.notEqual(rotated.token, identity.token);
+  assert.deepEqual(requests.slice(1), [{
+    path: "/v1/devices/worker/enroll", auth: `Bearer ${freshGrant}`, body: { credential: rotated.token },
+  }]);
+  await start(true);
+  assert.equal(requests.length, 2);
+  if (supported) {
+    await assert.rejects(start(), { code: 1, stderr: /Central refused Device claims \(HTTP 401\)/ });
+    assert.equal(requests.at(-1).path, "/v1/devices/worker/claim");
+    assert.equal(requests.at(-1).auth, `Bearer ${rotated.token}`);
+    assert.equal(requests.length, 3);
+  }
+});
 
 async function startDevice(context, enrollmentStatuses) {
   let submitted = 0;

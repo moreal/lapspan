@@ -41,6 +41,7 @@ in
 {
   options.services.pika-pi.device = {
     enable = lib.mkEnableOption "the pika-pi Device daemon";
+    enrollmentOnly = lib.mkEnableOption "Device enrollment without starting workers";
     package = lib.mkOption {
       type = lib.types.package;
       description = "Package containing bin/pika-pi-device and its Linux execution backend.";
@@ -157,7 +158,7 @@ in
         message = "services.pika-pi.device.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
       }
       {
-        assertion = cfg.profiles != {};
+        assertion = cfg.enrollmentOnly || cfg.profiles != {};
         message = "services.pika-pi.device.profiles must define at least one sandbox profile.";
       }
       {
@@ -167,7 +168,7 @@ in
         message = "Device model configuration and a runtime token file must be configured together.";
       }
       {
-        assertion = cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
+        assertion = cfg.enrollmentOnly || cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
         message = "Device profiles using the model broker require modelConfigFile.";
       }
     ] ++ lib.mapAttrsToList (name: profile: {
@@ -216,11 +217,15 @@ in
         PIKA_CENTRAL_URL = cfg.centralUrl;
         PIKA_DEVICE_ID = cfg.deviceId;
         PIKA_DEVICE_CAPACITY = toString cfg.capacity;
+      } // lib.optionalAttrs (!cfg.enrollmentOnly) {
         PIKA_DEVICE_PROFILES_FILE = toString profilesFile;
-      } // lib.optionalAttrs (cfg.modelConfigFile != null) { PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile; };
+      } // lib.optionalAttrs (!cfg.enrollmentOnly && cfg.modelConfigFile != null) {
+        PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
+      };
 
       serviceConfig = {
-        ExecStart = if delegatedControllers == [] then daemon else "${boundedDaemon} ${daemon} ${delegate}";
+        ExecStart = if cfg.enrollmentOnly then "${daemon} --enroll-only"
+          else if delegatedControllers == [] then daemon else "${boundedDaemon} ${daemon} ${delegate}";
         User = "pika-pi-device";
         Group = "pika-pi-device";
         NoNewPrivileges = true;
@@ -230,11 +235,14 @@ in
         StateDirectory = "pika-pi-device";
         StateDirectoryMode = "0700";
         LoadCredential = [ "enrollment-token:${cfg.enrollmentTokenFile}" ]
-          ++ lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
+          ++ lib.optional (!cfg.enrollmentOnly && cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
-      } // lib.optionalAttrs (delegatedControllers != []) {
+      } // lib.optionalAttrs cfg.enrollmentOnly {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      } // lib.optionalAttrs (!cfg.enrollmentOnly && delegatedControllers != []) {
         Delegate = delegate;
         DelegateSubgroup = "daemon";
       };

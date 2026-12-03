@@ -123,7 +123,9 @@ export function DeviceInventory(props: {
       <DataTable label="Device capacity" columns={["Device", "State", "Used slots", "Available slots", "Capacity", "Actions"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
         <For each={snapshot.devices} fallback={<tr><td colspan={6}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
-          <tr><th class="mono wrap-path" scope="row">{device.id}</th><td><StatusLabel phase={device.status} /></td>
+          <tr><th class="mono wrap-path" scope="row">{device.id}</th>
+            <td><StatusLabel phase={device.status} label={device.status === "disconnected" && !device.workers.length
+              ? "Enrolled · awaiting first worker" : undefined} /></td>
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
             <td class="numeric">{device.capacity}</td>
             <td><DeviceRevocation device={device}

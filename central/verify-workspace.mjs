@@ -409,6 +409,13 @@ try {
     const inventory = await central(`/v1/projects/${project}/devices`, undefined, token);
     assert.equal(inventory.devices[0].status, "pending");
     assert.deepEqual(inventory.devices[0].workers, []);
+    await waitFor(bodyHas("services.pika-pi.device.enrollmentOnly = true"), "enrollment-only instructions");
+    const enrollment = await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]').value");
+    await post(`/v1/devices/${project}-device/enroll`, { credential: randomBytes(32).toString("hex") }, enrollment, [204]);
+    await waitFor("document.querySelector('[aria-label=\"Device capacity\"] [data-phase=disconnected]')?.textContent === 'Enrolled · awaiting first worker'", "enrolled Device without workers");
+    const enrolled = (await central(`/v1/projects/${project}/devices`, undefined, token)).devices[0];
+    assert.equal(enrolled.availableSlots, 0);
+    assert.deepEqual(enrolled.workers, []);
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
   }

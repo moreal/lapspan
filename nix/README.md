@@ -91,6 +91,11 @@ services.pika-pi.device = {
 Register the Device ID with the same profiles and enrollment token using the
 [Central API](../central/README.md). `piReviewProfiles` selects the packaged
 Pi SDK review roles. These require a [metered model provider](../device/README.md#metered-provider).
+Set `services.pika-pi.device.enrollmentOnly = true` to enroll the host before
+its model and worker profiles are ready. This runs the Device service once
+and saves its credential without polling Central for jobs. When the host is
+ready, disable enrollment-only mode and redeploy with the same state directory.
+
 For a test Device, set `allowFixtureReviews = true` to permit deterministic
 review responses when the model broker is disabled. A named swarm's worker slots use the profile named by
 their `agent` field. To run several slots at once, give the project's Devices

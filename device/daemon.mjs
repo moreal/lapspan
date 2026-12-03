@@ -20,7 +20,7 @@ class DeviceAuthenticationRejected extends Error {
   }
 }
 
-function settings(env) {
+function settings(env, enrollmentOnly) {
   const url = new URL(env.PIKA_CENTRAL_URL ?? "");
   const loopback = ["127.0.0.1", "[::1]"].includes(url.hostname);
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback && env.PIKA_DEVICE_ALLOW_LOOPBACK_HTTP === "1"))
@@ -31,13 +31,15 @@ function settings(env) {
   const capacity = Number(env.PIKA_DEVICE_CAPACITY ?? 1);
   const state = env.STATE_DIRECTORY ?? "";
   const profilesFile = env.PIKA_DEVICE_PROFILES_FILE ?? "";
-  if (!identifier.test(device) || !Number.isInteger(capacity) || capacity < 1 || capacity > 256 ||
-      !isAbsolute(state) || !isAbsolute(profilesFile)) {
-    throw new Error("Device requires an ID, bounded capacity, a state directory and a profiles file");
+  if (!identifier.test(device) || !Number.isInteger(capacity) || capacity < 1 || capacity > 256 || !isAbsolute(state)) {
+    throw new Error("Device requires an ID, bounded capacity and an absolute state directory");
+  }
+  if (!enrollmentOnly && !isAbsolute(profilesFile)) {
+    throw new Error("Device workers require an absolute profiles file");
   }
   const enrollmentFile = env.PIKA_ENROLLMENT_TOKEN_FILE ??
     (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "enrollment-token"));
-  return { url, device, capacity, state, profilesFile, enrollmentFile };
+  return { url, device, capacity, state, profilesFile, enrollmentFile, enrollmentOnly };
 }
 
 async function storeFile(path, data, { replace = false } = {}) {
@@ -143,11 +145,17 @@ async function rotateIdentity(config, identity, enrollment, signal) {
 
 async function enrollIfNeeded(config, identity, signal) {
   const marker = join(config.state, "enrolled");
-  try { await readFile(marker); return identity; }
-  catch (error) { if (error.code !== "ENOENT") throw error; }
+  let enrolled = true;
+  try { await readFile(marker); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    enrolled = false;
+  }
+  if (enrolled && !config.enrollmentOnly) return identity;
   const enrollment = await readEnrollment(config);
+  if (enrolled && (!enrollment || identity.enrollmentDigest === enrollment.digest)) return identity;
   if (!enrollment) throw new Error("Device has no enrollment token file");
-  if (identity.enrollmentDigest && identity.enrollmentDigest !== enrollment.digest) {
+  if (enrolled || (identity.enrollmentDigest && identity.enrollmentDigest !== enrollment.digest)) {
     identity = await rotateIdentity(config, identity, enrollment, signal);
   } else {
     if (identity.enrollmentDigest === undefined) {
@@ -285,8 +293,12 @@ const shutdown = new AbortController();
 const stop = () => shutdown.abort();
 
 async function main() {
-  const config = settings(process.env);
+  const config = settings(process.env, process.argv[2] === "--enroll-only");
   await mkdir(config.state, { recursive: true, mode: 0o700 });
+  if (config.enrollmentOnly) {
+    await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
+    return;
+  }
   const profiles = await loadProfiles(config.profilesFile);
   const broker = await loadModelBroker(config.state);
   if (!broker && [...profiles.values()].some((profile) => profile.modelBroker)) {

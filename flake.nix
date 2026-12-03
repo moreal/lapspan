@@ -85,7 +85,7 @@
           };
           config = {
             assertions = lib.optional cfg.enable {
-              assertion = cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
+              assertion = cfg.enrollmentOnly || cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
               message = "Packaged Pi review profiles require the model broker. Configure services.pika-pi.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
             };
             services.pika-pi.device = {
