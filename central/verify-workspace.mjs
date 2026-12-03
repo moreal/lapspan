@@ -385,12 +385,23 @@ try {
     await send("Network.enable");
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
     await signIn();
-    await openIssueSection("Implementation");
-    const selectTask = `[...document.querySelectorAll('[aria-labelledby="implementation-tasks-title"] li a')]
-      .find((link) => link.firstElementChild?.textContent === ${JSON.stringify(artifactOutcome)})`;
-    await waitFor(`Boolean(${selectTask})`, "implementation task");
-    await click(selectTask);
+    const { commitSha } = await central("/v1/tasks/" + encodeURIComponent(artifactTask), undefined, token);
+    assert.match(commitSha, /^[a-f0-9]{40,64}$/);
+    await waitFor("Boolean(document.querySelector('.workspace-search-trigger'))", "workspace search");
+    await click("document.querySelector('.workspace-search-trigger')");
+    const search = ".workspace-search-dialog input";
+    const taskLink = `document.querySelector('.workspace-search-results a[href$="/${artifactTask}"]')`;
+    for (const term of [artifactTask, commitSha.slice(0, 8).toUpperCase()]) {
+      await fill(search, term);
+      await waitFor(`(${taskLink})?.innerText.includes('Implementation')`, `search result for ${term}`);
+    }
+    await click(taskLink);
     await waitFor(bodyHas(artifactTask), "selected implementation task");
+    const resultDiff = "[...document.querySelectorAll('details > summary')].find((summary) => summary.textContent === 'Result diff')";
+    await waitFor(`Boolean(${resultDiff})`, "result diff after commit search");
+    await click(resultDiff);
+    await waitFor(`(${resultDiff}).parentElement.innerText.includes('diff --git ')`, "applied diff content");
+    console.log("PASS: Chrome found a completed task by ID and commit prefix and opened its applied diff");
     const download = `[...document.querySelectorAll('[aria-label="Implementation task details"] button')]
       .find((button) => button.textContent === "Download verification artifact")`;
     await waitFor(`Boolean(${download})`, "verification artifact download");

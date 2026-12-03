@@ -1,11 +1,23 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { CentralClient, WorkspaceSearchHit } from "./central-api";
-import { issueLink, projectLink } from "./central-routes";
+import { implementationLink, issueLink, projectLink, reviewLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
 import { createWorkspaceSearch } from "./workspace-search-data";
 
 function destination(hit: WorkspaceSearchHit) {
-  return hit.kind === "project" ? projectLink(hit.id) : issueLink(hit.projectId, hit.id);
+  switch (hit.kind) {
+    case "project": return projectLink(hit.id);
+    case "issue": return issueLink(hit.projectId, hit.id);
+    case "task": return (hit.taskKind === "review" ? reviewLink : implementationLink)(hit.projectId, hit.issueId, hit.id);
+  }
+}
+
+function resultType(hit: WorkspaceSearchHit) {
+  switch (hit.kind) {
+    case "project": return "Project";
+    case "issue": return issueStatuses[hit.status];
+    case "task": return hit.taskKind === "review" ? "Review" : "Implementation";
+  }
 }
 
 export function WorkspaceSearch(props: { client: CentralClient; navigate: (path: string) => void }) {
@@ -75,7 +87,7 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
         const first = found()?.results[0];
         if (first) select(destination(first));
       }}>
-        <input class="input" type="search" aria-label="Search projects and issues" placeholder="Search by title or ID" maxlength={200}
+        <input class="input" type="search" aria-label="Search projects and issues or find a task" placeholder="Search by title, ID or commit SHA" maxlength={200}
           autocomplete="off" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
       </form>
       <Show when={state().kind === "loading"}><p class="muted" role="status">Searching…</p></Show>
@@ -84,7 +96,7 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
       </div>}</Show>
       <Show when={found()}>{(page) => <>
         <p class="muted" role="status">{page().hasMore ? `First ${page().results.length} results. Refine your search to narrow them down.` :
-          page().results.length === 0 ? "No matching projects or issues." : `${page().results.length} ${page().results.length === 1 ? "result" : "results"}`}</p>
+          page().results.length === 0 ? "No matching projects, issues or tasks." : `${page().results.length} ${page().results.length === 1 ? "result" : "results"}`}</p>
         <Show when={page().results.length}>
           <ul class="workspace-search-results" aria-label="Search results">
             <For each={page().results}>{(hit) => <li><a href={destination(hit)} onClick={(event) => {
@@ -92,8 +104,11 @@ export function WorkspaceSearch(props: { client: CentralClient; navigate: (path:
               event.preventDefault();
               select(destination(hit));
             }}>
-              <span><strong>{hit.title}</strong><small>{hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.id}`}</small></span>
-              <small>{hit.kind === "project" ? "Project" : issueStatuses[hit.status]}</small>
+              <span><strong>{hit.title}</strong><small>
+                {hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.kind === "task" ? hit.issueId : hit.id}`}
+                {hit.kind === "task" && hit.commitSha && <> · <code>{hit.commitSha.slice(0, 12)}</code></>}
+              </small></span>
+              <small>{resultType(hit)}</small>
             </a></li>}</For>
           </ul>
         </Show>

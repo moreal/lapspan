@@ -13,7 +13,9 @@ import { isIssueDueFilter, isIssuePriority, isIssueStatus, issueQuery, type Issu
 export interface Project { id: string; name: string }
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
-  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] };
+  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] }
+  | { kind: "task"; id: string; title: string; projectId: string; projectName: string; issueId: string;
+      taskKind: "implementation" | "review"; commitSha: string | null };
 export type IssueRelationKind = "related" | "blocks" | "blocked_by";
 export interface IssueLocation { project: string; issue: string }
 export interface IssueRelation extends IssueLocation {
@@ -346,8 +348,11 @@ const isProject = (value: unknown): value is Project =>
 
 const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
-  (value.kind === "project" || value.kind === "issue" && typeof value.projectId === "string" &&
-    typeof value.projectName === "string" && isIssueStatus(value.status));
+  (value.kind === "project" || typeof value.projectId === "string" && typeof value.projectName === "string" &&
+    (value.kind === "issue" && isIssueStatus(value.status) ||
+      value.kind === "task" && typeof value.issueId === "string" &&
+      (value.taskKind === "implementation" || value.taskKind === "review") &&
+      (value.commitSha === null || typeof value.commitSha === "string")));
 
 const isIssueRelationKind = (value: unknown): value is IssueRelationKind =>
   value === "related" || value === "blocks" || value === "blocked_by";
@@ -740,6 +745,7 @@ export function centralClient(token?: string) {
     searchWorkspace: async (term: string, signal: AbortSignal, kind?: WorkspaceSearchHit["kind"]) => {
       const params = new URLSearchParams({ q: term });
       if (kind) params.set("kind", kind);
+      else params.set("include_tasks", "true");
       const response = decode(await request(`/v1/workspace/search?${params}`, "GET", undefined, signal), record);
       if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
       return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };

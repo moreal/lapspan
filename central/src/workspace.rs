@@ -147,6 +147,8 @@ struct IssueListQuery {
 struct WorkspaceSearchQuery {
     q: String,
     kind: Option<SearchKind>,
+    #[serde(default)]
+    include_tasks: bool,
 }
 
 #[derive(Deserialize)]
@@ -154,6 +156,17 @@ struct WorkspaceSearchQuery {
 enum SearchKind {
     Issue,
     Project,
+    Task,
+}
+
+impl SearchKind {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Issue => "issue",
+            Self::Project => "project",
+            Self::Task => "task",
+        }
+    }
 }
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
@@ -229,13 +242,26 @@ async fn search_workspace<Q>(
     central.workspace_access(&headers)?;
     let mut results = match search_term(Some(&query.q))? {
         None => Vec::new(),
-        Some(term) => sqlx::query_scalar::<_, DbJson<Value>>(
-            "WITH term AS (SELECT lower($1::text) AS value), hits AS (
+        Some(term) => {
+            let commit_prefix = ((7..=64).contains(&term.len()) && term.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| term.to_ascii_lowercase());
+            sqlx::query_scalar::<_, DbJson<Value>>(
+            "WITH term AS (SELECT lower($1::text) AS value), implementation_matches AS (
+               SELECT id, project, issue_id, request, observation, created_at, 0 AS rank
+               FROM pika_implementation_tasks
+               WHERE $4 AND id=$1 AND issue_id IS NOT NULL
+               UNION ALL
+               SELECT id, project, issue_id, request, observation, created_at, 4 AS rank
+               FROM pika_implementation_tasks
+               WHERE $4 AND id<>$1 AND issue_id IS NOT NULL AND observation->>'commitSha' IS NOT NULL
+                 AND (observation->>'commitSha') COLLATE \"C\" >= $3
+                 AND (observation->>'commitSha') COLLATE \"C\" < ($3 || 'g')
+             ), hits AS (
                SELECT jsonb_build_object('kind','project','id',p.id,'title',p.name) AS hit,
                       CASE WHEN lower(p.id)=term.value THEN 1 WHEN lower(p.name)=term.value THEN 3 ELSE 4 END AS rank,
                       p.created_at AS recent,p.id AS project,p.id
                FROM pika_projects p CROSS JOIN term
-               WHERE NOT $2 AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
+               WHERE ($2 IS NULL OR $2='project') AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
                                          'projectName',p.name,'status',i.status),
@@ -245,13 +271,34 @@ async fn search_workspace<Q>(
                            ELSE 6 END,
                       i.updated_at,i.project_id,i.id
                FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
-               WHERE NOT $3 AND (lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
+               WHERE ($2 IS NULL OR $2='issue') AND (lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
                  OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)
+               UNION ALL
+               SELECT jsonb_build_object('kind','task','taskKind','implementation','id',t.id,
+                      'title',COALESCE(t.request->>'outcome',i.title),'projectId',t.project,'projectName',p.name,
+                      'issueId',t.issue_id,'commitSha',t.observation->>'commitSha'),
+                      t.rank,t.created_at,t.project,t.id
+               FROM implementation_matches t
+               JOIN pika_issues i ON i.project_id=t.project AND i.id=t.issue_id
+               JOIN pika_projects p ON p.id=t.project
+               UNION ALL
+               SELECT jsonb_build_object('kind','task','taskKind','review','id',r.id,
+                      'title',COALESCE(r.request->'task'->>'outcome',r.request->>'prompt',i.title),
+                      'projectId',r.issue_project,'projectName',p.name,'issueId',r.issue_id,'commitSha',NULL),
+                      0,r.created_at,r.issue_project,r.id
+               FROM pika_review_workflows r
+               JOIN pika_issues i ON i.project_id=r.issue_project AND i.id=r.issue_id
+               JOIN pika_projects p ON p.id=r.issue_project
+               WHERE $4 AND r.id=$1
              ) SELECT hit FROM hits ORDER BY rank,recent DESC,project,id LIMIT 26",
-        ).bind(term)
-        .bind(matches!(query.kind, Some(SearchKind::Issue)))
-        .bind(matches!(query.kind, Some(SearchKind::Project)))
-        .fetch_all(central.reviews.pool()).await?,
+            )
+            .bind(term)
+            .bind(query.kind.as_ref().map(SearchKind::as_str))
+            .bind(commit_prefix)
+            .bind(matches!(query.kind, Some(SearchKind::Task)) || query.kind.is_none() && query.include_tasks)
+            .fetch_all(central.reviews.pool())
+            .await?
+        }
     };
     let has_more = results.len() > 25;
     results.truncate(25);

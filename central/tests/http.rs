@@ -4276,6 +4276,48 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     )
     .await;
     assert_eq!(blank, json!({"results":[],"hasMore":false}));
+
+    let commit = "24b1e03".to_owned() + &"e".repeat(33);
+    sqlx::query(
+        "INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,trace_id,observation)
+         VALUES ('implementation-search-fixture','search-north','parser','test','{\"outcome\":\"Apply the parser changes\"}','{}',repeat('a',32),$1),
+                ('implementation-unlinked-fixture','search-north',NULL,'test','{\"outcome\":\"Unlinked task\"}','{}',repeat('b',32),$1)",
+    )
+    .bind(sqlx::types::Json(json!({"commitSha":commit,"resultDiff":"not part of search"})))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_review_workflows(id,request) VALUES
+         ('task-review-search-fixture','{\"project\":\"search-south\",\"issueId\":\"parser\",\"prompt\":\"Review the parser changes\"}')",
+    )
+    .execute(&pool).await.unwrap();
+    for (query, expected) in [
+        ("q=implementation-search-fixture&include_tasks=true", json!({
+            "kind":"task","taskKind":"implementation","id":"implementation-search-fixture","title":"Apply the parser changes",
+            "projectId":"search-north","projectName":"Parser North","issueId":"parser","commitSha":commit
+        })),
+        ("q=24B1E03&kind=task", json!({
+            "kind":"task","taskKind":"implementation","id":"implementation-search-fixture","title":"Apply the parser changes",
+            "projectId":"search-north","projectName":"Parser North","issueId":"parser","commitSha":commit
+        })),
+        ("q=task-review-search-fixture&include_tasks=true", json!({
+            "kind":"task","taskKind":"review","id":"task-review-search-fixture","title":"Review the parser changes",
+            "projectId":"search-south","projectName":"Parser South","issueId":"parser","commitSha":null
+        })),
+    ] {
+        let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
+        assert_eq!(result, json!({"results":[expected],"hasMore":false}));
+    }
+    for query in [
+        "q=implementation-search-fixture",
+        "q=implementation-search-fixture&kind=project&include_tasks=true",
+        "q=implementation-unlinked-fixture&include_tasks=true",
+        "q=24b1e0&kind=task",
+    ] {
+        let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
+        assert_eq!(result, json!({"results":[],"hasMore":false}));
+    }
 }
 
 #[tokio::test]
