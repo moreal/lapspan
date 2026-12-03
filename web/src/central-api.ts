@@ -107,10 +107,11 @@ export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
   | { kind: "comment"; body: string; author?: WorkspaceActor | null }
   | { kind: "assignment"; assigned: boolean; author: WorkspaceActor }
+  | { kind: "relation"; relationship: IssueRelationKind; added: boolean; target: IssueLocation & { title: string }; author: WorkspaceActor }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
 );
-export type IssueActivityQuery = { kind?: "comment"; before?: string };
+export type IssueActivityQuery = { kind?: "comment" | "relation"; before?: string };
 interface TaskSubmission {
   requestId: string;
   project: string;
@@ -314,8 +315,11 @@ const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   (value.kind === "project" || value.kind === "issue" && typeof value.projectId === "string" &&
     typeof value.projectName === "string" && isIssueStatus(value.status));
 
+const isIssueRelationKind = (value: unknown): value is IssueRelationKind =>
+  value === "related" || value === "blocks" || value === "blocked_by";
+
 const isIssueRelation = (value: unknown): value is IssueRelation =>
-  record(value) && (value.kind === "related" || value.kind === "blocks" || value.kind === "blocked_by") &&
+  record(value) && isIssueRelationKind(value.kind) &&
   isReviewIdentifier(value.project) && isReviewIdentifier(value.issue) &&
   typeof value.title === "string" && isIssueStatus(value.status);
 
@@ -356,6 +360,10 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
     }
     case "comment": return typeof value.body === "string";
     case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author);
+    case "relation":
+      return typeof value.added === "boolean" && isIssueRelationKind(value.relationship) && isWorkspaceActor(value.author) &&
+        record(value.target) && isReviewIdentifier(value.target.project) && isReviewIdentifier(value.target.issue) &&
+        typeof value.target.title === "string";
     case "review":
     case "implementation":
       return typeof value.taskId === "string" && typeof value.outcome === "string" && typeof value.phase === "string" &&

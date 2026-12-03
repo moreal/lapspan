@@ -32,9 +32,10 @@ show the relationship and the linked issue's current status.
 The **Dependencies** filter narrows both the issue list and board. Open issues
 show a blocker count while at least one predecessor is still open.
 
-Each issue's **Activity** shows comments, issue edits, and recorded review and
-implementation progress in reverse chronological order. Use **Comments** to
-read or post in the discussion. Task entries link to their own detail pages.
+Each issue's **Activity** shows comments, issue edits, relationship changes, and
+recorded review and implementation progress in reverse chronological order.
+Use **Comments** to read the discussion and **Links** to inspect relationship
+changes. Task entries link to their own detail pages.
 Older task and comment records remain visible. Field changes are recorded
 starting with the Activity migration.
 
@@ -139,6 +140,7 @@ on the same project's runtime page.
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |
+| `GET /v1/projects/{project}/issues/{issue}/activity` | Operator or admin | Returns recent activity with an optional `before` cursor. Use `kind=comment` or `kind=relation` to filter the timeline. |
 | `GET /v1/projects/{project}/issues/{issue}/relations` | Operator or admin | Returns linked issues with relationship kind, project, issue, title, and status. |
 | `PUT /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Adds a `related`, `blocks`, or `blocked_by` relationship. Returns 204 for success and 409 for a circular dependency. |
 | `DELETE /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Removes the relationship from both issues. Returns 204. |

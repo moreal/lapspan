@@ -8,10 +8,10 @@ use axum::{
 use pika_pi_queue::Queue;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::types::Json as DbJson;
+use sqlx::{PgConnection, types::Json as DbJson};
 
 use super::require_issue;
-use crate::{ApiError, Central, Reply, check_identifier};
+use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
@@ -42,21 +42,63 @@ struct Relation {
     target_issue: String,
 }
 
+type IssueRef<'a> = (&'a str, &'a str);
+
+struct Edge<'a> {
+    kind: &'static str,
+    source: IssueRef<'a>,
+    target: IssueRef<'a>,
+}
+
+impl Edge<'_> {
+    async fn record(
+        &self,
+        db: &mut PgConnection,
+        added: bool,
+        actor: &WorkspacePrincipal,
+    ) -> Result<(), ApiError> {
+        let (source_project, source_issue) = self.source;
+        let (target_project, target_issue) = self.target;
+        sqlx::query(
+            "INSERT INTO pika_issue_relation_events
+                (kind, source_project, source_issue, source_title, target_project, target_issue, target_title, added, author)
+             SELECT $1, source.project_id, source.id, source.title, target.project_id, target.id, target.title, $6, $7
+             FROM pika_issues source CROSS JOIN pika_issues target
+             WHERE source.project_id = $2 AND source.id = $3 AND target.project_id = $4 AND target.id = $5",
+        )
+        .bind(self.kind)
+        .bind(source_project)
+        .bind(source_issue)
+        .bind(target_project)
+        .bind(target_issue)
+        .bind(added)
+        .bind(DbJson(actor.activity_actor()))
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+}
+
 impl Relation {
-    fn issues(&self) -> ((&str, &str), (&str, &str)) {
+    fn issues(&self) -> (IssueRef<'_>, IssueRef<'_>) {
         (
             (&self.project, &self.issue),
             (&self.target_project, &self.target_issue),
         )
     }
 
-    fn edge(&self) -> (&'static str, (&str, &str), (&str, &str)) {
+    fn edge(&self) -> Edge<'_> {
         let (here, there) = self.issues();
-        match self.kind {
+        let (kind, source, target) = match self.kind {
             Kind::Related if here > there => ("related", there, here),
             Kind::Related => ("related", here, there),
             Kind::Blocks => ("blocks", here, there),
             Kind::BlockedBy => ("blocks", there, here),
+        };
+        Edge {
+            kind,
+            source,
+            target,
         }
     }
 
@@ -116,15 +158,17 @@ async fn add<Q: Queue>(
     headers: HeaderMap,
     Path(relation): Path<Relation>,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let actor = central.workspace_principal(&headers)?;
     relation.validate()?;
     let pool = central.reviews.pool();
-    let (kind, (source_project, source_issue), (target_project, target_issue)) = relation.edge();
+    let edge = relation.edge();
+    let (source_project, source_issue) = edge.source;
+    let (target_project, target_issue) = edge.target;
     require_issue(pool, source_project, source_issue).await?;
     require_issue(pool, target_project, target_issue).await?;
 
     let mut tx = pool.begin().await?;
-    if kind == "blocks" {
+    if edge.kind == "blocks" {
         const DEPENDENCY_GRAPH_LOCK: i64 = 52_473_820_176_610_839;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(DEPENDENCY_GRAPH_LOCK)
@@ -150,17 +194,21 @@ async fn add<Q: Queue>(
             return Err(ApiError::IssueDependencyCycle);
         }
     }
-    sqlx::query(
+    let added = sqlx::query(
         "INSERT INTO pika_issue_relations (kind, source_project, source_issue, target_project, target_issue)
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
     )
-    .bind(kind)
+    .bind(edge.kind)
     .bind(source_project)
     .bind(source_issue)
     .bind(target_project)
     .bind(target_issue)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected() == 1;
+    if added {
+        edge.record(&mut tx, true, &actor).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -170,21 +218,29 @@ async fn remove<Q: Queue>(
     headers: HeaderMap,
     Path(relation): Path<Relation>,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let actor = central.workspace_principal(&headers)?;
     relation.validate()?;
     let pool = central.reviews.pool();
     require_issue(pool, &relation.project, &relation.issue).await?;
-    let (kind, (source_project, source_issue), (target_project, target_issue)) = relation.edge();
-    sqlx::query(
+    let edge = relation.edge();
+    let (source_project, source_issue) = edge.source;
+    let (target_project, target_issue) = edge.target;
+    let mut tx = pool.begin().await?;
+    let removed = sqlx::query(
         "DELETE FROM pika_issue_relations
          WHERE kind = $1 AND source_project = $2 AND source_issue = $3 AND target_project = $4 AND target_issue = $5",
     )
-    .bind(kind)
+    .bind(edge.kind)
     .bind(source_project)
     .bind(source_issue)
     .bind(target_project)
     .bind(target_issue)
-    .execute(pool)
-    .await?;
+    .execute(&mut *tx)
+    .await?
+    .rows_affected() == 1;
+    if removed {
+        edge.record(&mut tx, false, &actor).await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

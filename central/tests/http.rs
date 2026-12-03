@@ -4413,6 +4413,55 @@ async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
         call(&app, "GET", a, ADMIN, Value::Null, StatusCode::OK).await,
         json!({"relations":[]})
     );
+    call(
+        &app,
+        "DELETE",
+        &reciprocal,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let history_a = format!(
+        "{}/activity?kind=relation",
+        a.trim_end_matches("/relations")
+    );
+    let history_b = format!(
+        "{}/activity?kind=relation",
+        b.trim_end_matches("/relations")
+    );
+    let events_a = call(&app, "GET", &history_a, ADMIN, Value::Null, StatusCode::OK).await;
+    let events_b = call(&app, "GET", &history_b, ADMIN, Value::Null, StatusCode::OK).await;
+    let entries_a = events_a["events"].as_array().unwrap();
+    let entries_b = events_b["events"].as_array().unwrap();
+    assert_eq!(entries_a.len(), 4);
+    assert_eq!(entries_b.len(), 5);
+    let removed = &entries_a[0];
+    assert_eq!(removed["relationship"], "blocks");
+    assert_eq!(removed["added"], false);
+    assert_eq!(
+        removed["target"],
+        json!({"project":"relations-b","issue":"first","title":"first"})
+    );
+    assert_eq!(removed["author"], json!({"kind":"administrator_token"}));
+    let other_side = entries_b
+        .iter()
+        .find(|event| event["id"] == removed["id"])
+        .unwrap();
+    assert_eq!(other_side["relationship"], "blocked_by");
+    assert_eq!(other_side["target"]["project"], "relations-a");
+    assert_eq!(other_side["at"], removed["at"]);
+    let cursor = removed["id"].as_str().unwrap();
+    let older = call(
+        &app,
+        "GET",
+        &format!("{history_a}&before={cursor}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(older["events"], json!(entries_a[1..]));
 }
 
 #[tokio::test]

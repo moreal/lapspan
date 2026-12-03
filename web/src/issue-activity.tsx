@@ -2,7 +2,8 @@ import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
-import { implementationLink, reviewLink } from "./central-routes";
+import { implementationLink, issueLink, reviewLink } from "./central-routes";
+import { issueRelationLabels } from "./issue-relations";
 import { issuePriorities, issueStatuses } from "./issue-triage";
 import { labels as reviewPhases } from "./issue-reviews";
 
@@ -28,6 +29,7 @@ function activityLabel(event: IssueActivityEvent): string {
     case "edited": return editSummary(event.changes);
     case "comment": return "Comment";
     case "assignment": return event.assigned ? "Assigned issue to self" : "Unassigned issue from self";
+    case "relation": return `${event.added ? "Linked issue" : "Unlinked issue"} · ${issueRelationLabels[event.relationship]}`;
     case "review": return `Review · ${reviewPhases[event.phase] ?? event.phase}`;
     case "implementation": {
       const status = event.action === "answer_accepted" ? "Answer submitted"
@@ -106,6 +108,7 @@ export function IssueActivity(props: {
       <div class="issue-view-tabs" role="group" aria-label="Filter activity">
         <button type="button" aria-pressed={!query().kind} onClick={() => setQuery({})}>All activity</button>
         <button type="button" aria-pressed={query().kind === "comment"} onClick={() => setQuery({ kind: "comment" })}>Comments</button>
+        <button type="button" aria-pressed={query().kind === "relation"} onClick={() => setQuery({ kind: "relation" })}>Links</button>
       </div>
     </div>
     <form aria-label="Post comment" onSubmit={postComment}>
@@ -124,9 +127,13 @@ export function IssueActivity(props: {
     <Show when={!current() && activity.loading}><p class="muted" role="status">Loading activity…</p></Show>
     <Show when={current()?.page}>{(page) => <>
       <ol class="issue-activity-list" aria-label="Issue activity" tabindex={0}>
-        <For each={page().events} fallback={<li class="muted">{query().kind ? "No comments yet." : "No activity yet."}</li>}>{(event) => {
-          const path = event.kind === "review" ? reviewLink(props.project, props.issue, event.taskId)
-            : event.kind === "implementation" ? implementationLink(props.project, props.issue, event.taskId) : undefined;
+        <For each={page().events} fallback={<li class="muted">
+          {query().kind === "comment" ? "No comments yet." : query().kind === "relation" ? "No relationship changes yet." : "No activity yet."}
+        </li>}>{(event) => {
+          const link = event.kind === "review" ? { path: reviewLink(props.project, props.issue, event.taskId), title: event.outcome }
+            : event.kind === "implementation" ? { path: implementationLink(props.project, props.issue, event.taskId), title: event.outcome }
+            : event.kind === "relation" ? { path: issueLink(event.target.project, event.target.issue), title: event.target.title }
+            : undefined;
           return <li data-activity-kind={event.kind}>
             <div class="issue-activity-entry">
               <div class="issue-activity-byline">
@@ -136,8 +143,8 @@ export function IssueActivity(props: {
               <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
             </div>
             {event.kind === "comment" && <p class="central-copy">{event.body}</p>}
-            {path && "outcome" in event &&
-              <a class="issue-activity-task" href={path} onClick={(event) => props.onFollow(event, path)}>{event.outcome}</a>}
+            {link &&
+              <a class="issue-activity-task" href={link.path} onClick={(event) => props.onFollow(event, link.path)}>{link.title}</a>}
           </li>;
         }}</For>
       </ol>

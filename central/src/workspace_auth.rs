@@ -584,7 +584,11 @@ mod tests {
                 let response = app.oneshot(request).await.unwrap();
                 let status = response.status();
                 let bytes = response.into_body().collect().await.unwrap().to_bytes();
-                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let body: serde_json::Value = if bytes.is_empty() {
+                    json!(null)
+                } else {
+                    serde_json::from_slice(&bytes).unwrap()
+                };
                 assert!(
                     status.is_success() || status == StatusCode::CONFLICT,
                     "{status}: {body}"
@@ -760,6 +764,32 @@ mod tests {
         assert_eq!(next_page["issues"][0]["id"], "item-051");
         assert!(next_page["nextCursor"].is_null());
         exercise_notifications(&app, &pool, &alice, &bob).await;
+        let link = format!("{issue}/relations/related/other/shared");
+        assert_eq!(
+            request("PUT", &link, &alice, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            request("DELETE", &link, &bob, json!(null)).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (_, links) = request(
+            "GET",
+            &format!("{activity}?kind=relation"),
+            &alice,
+            json!(null),
+        )
+        .await;
+        assert_eq!(links["events"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            links["events"][0]["author"],
+            json!({"kind":"account","name":"Bob Example"})
+        );
+        assert_eq!(
+            links["events"][1]["author"],
+            json!({"kind":"account","name":"Alice Example"})
+        );
+        assert!(!links.to_string().contains("accountKey"));
         let token_claim = axum::http::Request::put(assignee.as_str())
             .header(header::AUTHORIZATION, format!("Bearer {admin}"))
             .body(Body::empty())

@@ -505,7 +505,15 @@ try {
   await waitFor(`Boolean(${relationButton("Unlink blocks Keep the form open")})`, "unlink action remains available");
   await click(relationButton("Unlink blocks Keep the form open"));
   await waitFor(`document.querySelector('${relations}').innerText.includes("No linked issues.")`, "dependency removed from reciprocal issue");
-  await evaluate("history.back()");
+  const activity = "document.querySelector('.issue-activity-list')";
+  const activityFilter = (label) => `[...document.querySelectorAll('.issue-activity-heading button')].find((button) => button.textContent === ${JSON.stringify(label)})`;
+  await openIssueSection("Activity");
+  await click(activityFilter("Links"));
+  const linkedEvents = `${activity}?.querySelectorAll('[data-activity-kind=relation]')`;
+  await waitFor(`${linkedEvents}?.length === 2`, "relationship history on the predecessor");
+  assert.match(await evaluate(`${linkedEvents}[0].innerText`), /Unlinked issue · Blocks[\s\S]*Operator token/);
+  assert.match(await evaluate(`${linkedEvents}[1].innerText`), /Linked issue · Blocks/);
+  await click(`${linkedEvents}[0].querySelector('a')`);
   await waitFor(`document.querySelector('${relations}')?.innerText.includes("No linked issues.")`, "dependency removed from original issue");
   await evaluate("document.querySelector('.workspace-search-trigger').focus(); document.querySelector('.workspace-search-trigger').click()");
   await waitFor("document.querySelector('.workspace-search-dialog').open", "reopened workspace search");
@@ -513,8 +521,6 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await waitFor("!document.querySelector('.workspace-search-dialog').open && document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes populated search and restores focus");
-  const activity = "document.querySelector('.issue-activity-list')";
-  const activityFilter = (label) => `[...document.querySelectorAll('.issue-activity-heading button')].find((button) => button.textContent === ${JSON.stringify(label)})`;
   assert.equal(await evaluate(`Boolean(${activity})`), false);
   await openIssueSection("Implementation");
   await waitFor("document.querySelector('#implementation-tasks-title') !== null", "implementation screen");
@@ -527,6 +533,10 @@ try {
   await evaluate("location.hash = 'discussion'");
   await waitFor("location.pathname.endsWith('/activity') && location.hash === ''", "old activity link redirects to section");
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "issue creation in Activity");
+  await click(activityFilter("Links"));
+  await waitFor(`${linkedEvents}?.length === 2`, "relationship history on the dependent issue");
+  assert.match(await evaluate(`${linkedEvents}[0].innerText`), /Unlinked issue · Blocked by[\s\S]*Operator token/);
+  await click(activityFilter("All activity"));
   const commentField = "section[aria-labelledby=discussion] textarea";
   await fill(commentField, "Verify the draft stays editable.");
   await openIssueSection("Implementation");

@@ -16,6 +16,16 @@ use crate::{ApiError, Central, Reply, check_identifier};
 #[serde(rename_all = "snake_case")]
 enum ActivityFilter {
     Comment,
+    Relation,
+}
+
+impl ActivityFilter {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Comment => "comment",
+            Self::Relation => "relation",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -30,7 +40,7 @@ fn decode_cursor(value: &str) -> Result<(&str, i64), ApiError> {
     let (kind, sequence) = value.split_once(':').ok_or_else(error)?;
     if !matches!(
         kind,
-        "created" | "edited" | "comment" | "review" | "implementation" | "assignment"
+        "created" | "edited" | "comment" | "review" | "implementation" | "assignment" | "relation"
     ) {
         return Err(error());
     }
@@ -58,31 +68,44 @@ pub(super) async fn list<Q: Queue + Clone>(
         "WITH activity AS NOT MATERIALIZED (
             SELECT created_at, 'created' AS kind, 1::bigint AS sequence,
                    jsonb_build_object('author', created_by-'accountKey') AS payload
-            FROM pika_issues WHERE project_id=$1 AND id=$2 AND NOT $3
+            FROM pika_issues WHERE project_id=$1 AND id=$2 AND $3::text IS NULL
             UNION ALL
             SELECT created_at, 'edited', version, jsonb_build_object('changes', changes, 'author', author-'accountKey')
-            FROM pika_issue_edits WHERE project_id=$1 AND issue_id=$2 AND NOT $3
+            FROM pika_issue_edits WHERE project_id=$1 AND issue_id=$2 AND $3 IS NULL
             UNION ALL
             SELECT created_at, 'comment', cursor, jsonb_build_object('body', body, 'author', author-'accountKey')
-            FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2
+            FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2 AND ($3 IS NULL OR $3='comment')
             UNION ALL
             SELECT created_at, 'assignment', cursor, jsonb_build_object('assigned', assigned,
                 'author', jsonb_build_object('kind','account','name',assignee_name))
-            FROM pika_issue_assignment_events WHERE project_id=$1 AND issue_id=$2 AND NOT $3
+            FROM pika_issue_assignment_events WHERE project_id=$1 AND issue_id=$2 AND $3 IS NULL
+            UNION ALL
+            SELECT created_at, 'relation', cursor, jsonb_build_object(
+                'relationship', kind, 'added', added, 'author', author-'accountKey',
+                'target', jsonb_build_object('project', target_project, 'issue', target_issue, 'title', target_title))
+            FROM pika_issue_relation_events
+            WHERE source_project=$1 AND source_issue=$2 AND ($3 IS NULL OR $3='relation')
+            UNION ALL
+            SELECT created_at, 'relation', cursor, jsonb_build_object(
+                'relationship', CASE kind WHEN 'blocks' THEN 'blocked_by' ELSE kind END,
+                'added', added, 'author', author-'accountKey',
+                'target', jsonb_build_object('project', source_project, 'issue', source_issue, 'title', source_title))
+            FROM pika_issue_relation_events
+            WHERE target_project=$1 AND target_issue=$2 AND ($3 IS NULL OR $3='relation')
             UNION ALL
             SELECT event.created_at, 'review', event.cursor, jsonb_build_object(
                 'taskId', workflow.id, 'phase', event.phase,
                 'outcome', COALESCE(workflow.request->'task'->>'outcome', workflow.request->>'prompt'))
             FROM pika_review_workflows workflow
             JOIN pika_review_task_events event ON event.workflow_id=workflow.id
-            WHERE workflow.request->>'project'=$1 AND workflow.request->>'issueId'=$2 AND NOT $3
+            WHERE workflow.request->>'project'=$1 AND workflow.request->>'issueId'=$2 AND $3 IS NULL
             UNION ALL
             SELECT event.created_at, 'implementation', event.cursor, jsonb_build_object(
                 'taskId', task.id, 'phase', event.event->>'phase', 'state', event.event->>'state',
                 'action', event.event->>'kind', 'outcome', task.request->>'outcome')
             FROM pika_implementation_tasks task
             JOIN pika_implementation_task_events event ON event.task_id=task.id
-            WHERE task.project=$1 AND task.issue_id=$2 AND NOT $3
+            WHERE task.project=$1 AND task.issue_id=$2 AND $3 IS NULL
         ), anchor AS (
             SELECT created_at, kind, sequence FROM activity WHERE kind=$4 AND sequence=$5
         ), page AS (
@@ -97,7 +120,7 @@ pub(super) async fn list<Q: Queue + Clone>(
     )
     .bind(project)
     .bind(issue)
-    .bind(query.kind.is_some())
+    .bind(query.kind.as_ref().map(ActivityFilter::as_str))
     .bind(anchor.map(|(kind, _)| kind))
     .bind(anchor.map(|(_, sequence)| sequence))
     .fetch_one(pool)

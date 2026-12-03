@@ -5,11 +5,13 @@ import { issueLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
 import { createWorkspaceSearch } from "./workspace-search-data";
 
-const relationKinds = [
-  { id: "blocked_by", label: "Blocked by" },
-  { id: "blocks", label: "Blocks" },
-  { id: "related", label: "Related to" },
-] satisfies { id: IssueRelationKind; label: string }[];
+export const issueRelationLabels = {
+  blocked_by: "Blocked by",
+  blocks: "Blocks",
+  related: "Related to",
+} satisfies Record<IssueRelationKind, string>;
+
+const relationKinds: IssueRelationKind[] = ["blocked_by", "blocks", "related"];
 
 export function IssueRelations(props: {
   active: boolean;
@@ -63,10 +65,10 @@ export function IssueRelations(props: {
     <Show when={links()?.data}>{(entries) =>
       <Show when={entries().length > 0} fallback={<p class="muted">No linked issues.</p>}>
         <For each={relationKinds}>{(relationship) =>
-          <Show when={entries().filter((link) => link.kind === relationship.id).length > 0}>
-            <h3>{relationship.label}</h3>
-            <ul class="issue-relations-list" aria-label={relationship.label}>
-              <For each={entries().filter((link) => link.kind === relationship.id)}>{(link) => {
+          <Show when={entries().some((link) => link.kind === relationship)}>
+            <h3>{issueRelationLabels[relationship]}</h3>
+            <ul class="issue-relations-list" aria-label={issueRelationLabels[relationship]}>
+              <For each={entries().filter((link) => link.kind === relationship)}>{(link) => {
                 const path = () => issueLink(link.project, link.issue);
                 return <li>
                   <a href={path()} onClick={(event) => props.onFollow(event, path())}>
@@ -75,7 +77,7 @@ export function IssueRelations(props: {
                   </a>
                   <span class="issue-status" data-status={link.status}>{issueStatuses[link.status]}</span>
                   <button class="review-action" type="button" disabled={busy()}
-                    aria-label={`Unlink ${relationship.label.toLowerCase()} ${link.title}`}
+                    aria-label={`Unlink ${issueRelationLabels[relationship].toLowerCase()} ${link.title}`}
                     onClick={() => void change("DELETE", link, link.kind, link.title)}>Unlink</button>
                 </li>;
               }}</For>
@@ -91,11 +93,11 @@ export function IssueRelations(props: {
       <div class="issue-relation-picker">
         <label class="field">Relationship
           <select class="input" onChange={(event) => {
-            const choice = relationKinds.find((entry) => entry.id === event.currentTarget.value);
-            if (choice) setKind(choice.id);
+            const choice = relationKinds.find((entry) => entry === event.currentTarget.value);
+            if (choice) setKind(choice);
           }}>
             <For each={relationKinds}>{(relationship) =>
-              <option value={relationship.id} selected={relationship.id === kind()}>{relationship.label}</option>
+              <option value={relationship} selected={relationship === kind()}>{issueRelationLabels[relationship]}</option>
             }</For>
           </select>
         </label>
