@@ -62,6 +62,13 @@ as `Authorization: Bearer <token>` over HTTPS. The Device generates its own
 credential and persists it before requesting enrollment so that an interrupted
 enrollment can be retried with the same credential.
 
+In the workspace, open a project's **Devices and workers** page and select
+**Register Device**. Enter the host ID, allowed profiles, concurrent slots, and
+the Central admin token. Save the generated enrollment token in the Device
+host's runtime secret file. The grant stays pending until the Device enrolls.
+Workers appear after the daemon begins requesting work.
+[NixOS Device configuration](../nix/README.md#device)
+
 | Method and path | Bearer | Request and response |
 | --- | --- | --- |
 | `PUT /v1/admin/devices/{device}` | Admin | JSON `enrollment_token`, `projects`, `profiles`, `capacity`. Returns 201 for a new grant or 204 for an identical replay. |

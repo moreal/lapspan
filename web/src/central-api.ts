@@ -459,6 +459,10 @@ export function centralClient(token?: string) {
       const page = decode(await request(`${projectPath(project)}/devices`, "GET", undefined, signal), record);
       return list(page.devices, isDevice);
     },
+    registerDevice: (grant: { id: string; project: string; profiles: string[]; capacity: number; enrollmentToken: string },
+      signal: AbortSignal) => request(`/v1/admin/devices/${encodeURIComponent(grant.id)}`, "PUT", {
+      projects: [grant.project], profiles: grant.profiles, capacity: grant.capacity, enrollment_token: grant.enrollmentToken,
+    }, signal),
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),

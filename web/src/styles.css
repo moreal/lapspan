@@ -137,6 +137,12 @@ textarea.input { resize: vertical; }
 .mono { font-family: var(--mono); }
 .input.patch { background: var(--surface-hover); }
 .field-description { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.device-registration { margin-block: 12px 18px; }
+.device-registration > summary { width: fit-content; cursor: pointer; font-weight: 650; }
+.device-registration > form, .device-registration-result { max-width: 36rem; margin-top: 12px; }
+.device-registration-result { display: grid; gap: 12px; }
+.device-registration-result ol { margin: 0; padding-inline-start: 1.5rem; }
+.device-registration-result li { margin-block: 4px; }
 
 .file-button {
   position: relative;

@@ -540,11 +540,12 @@ Central origin with the deployment's HTTPS origin.
 ```
 
 Generate the host SSH key with `just host-keygen pika-device` through the
-homelab development shell. Use sops to store the `enrollment_token` field
-in `secrets/hosts/pika-device/pika-pi.yaml`. Register the Device with its
-host name, matching enrollment token and capacity, allowed project IDs,
-and the `orchestrator`, `correctness`, and `tests` profiles using the
-[Central API](../central/README.md).
+homelab development shell. In the workspace, open the project's
+**Devices and workers** page and choose **Register Device** to generate the
+enrollment token. Use the host name, matching capacity, and the `orchestrator`,
+`correctness`, and `tests` profiles. Use SOPS to store the `enrollment_token`
+field in `secrets/hosts/pika-device/pika-pi.yaml`. For a Device shared by multiple
+projects, use the [Central API](../central/README.md).
 
 The role defaults to one CPU, 1 GiB of memory, and 96 processes and threads
 per review attempt. Allow room in the VM for the daemon and the OS when

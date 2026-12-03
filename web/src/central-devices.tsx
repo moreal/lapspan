@@ -3,31 +3,36 @@ import { createStore, reconcile } from "solid-js/store";
 import { errorMessage } from "./api";
 import type { CentralClient, Device } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
+import { DeviceRegistration } from "./device-registration";
 
 export function DeviceInventory(props: { project: string; client: CentralClient }) {
   const [snapshot, setSnapshot] = createStore<{ devices: Device[] }>({ devices: [] });
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal("");
-  const controller = new AbortController();
+  let controller: AbortController | undefined;
   let timer: number | undefined;
 
   async function refresh() {
+    window.clearTimeout(timer);
+    controller?.abort();
+    const request = new AbortController();
+    controller = request;
     try {
-      const devices = await props.client.devices(props.project, controller.signal);
-      if (controller.signal.aborted) return;
+      const devices = await props.client.devices(props.project, request.signal);
+      if (request.signal.aborted) return;
       setSnapshot("devices", reconcile(devices));
       setLoaded(true);
       setError("");
     } catch (cause) {
-      if (!controller.signal.aborted) setError(errorMessage(cause, "Could not load devices and workers."));
+      if (!request.signal.aborted) setError(errorMessage(cause, "Could not load devices and workers."));
     } finally {
-      if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5_000);
+      if (!request.signal.aborted) timer = window.setTimeout(refresh, 5_000);
     }
   }
 
   onMount(() => { void refresh(); });
   onCleanup(() => {
-    controller.abort();
+    controller?.abort();
     window.clearTimeout(timer);
   });
 
@@ -39,6 +44,7 @@ export function DeviceInventory(props: { project: string; client: CentralClient 
     </p>}</Show>
     <section class="card issue-detail inventory" aria-labelledby="device-heading">
       <h2 id="device-heading">Devices</h2>
+      <DeviceRegistration project={props.project} onRegistered={() => { void refresh(); }} />
       <DataTable label="Device capacity" columns={["Device", "State", "Used slots", "Available slots", "Capacity"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
         <For each={snapshot.devices} fallback={<tr><td colspan={5}>{empty("No devices for this project.")}</td></tr>}>{(device) =>
