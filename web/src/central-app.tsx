@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
-import { centralClient, type CentralClient, type Issue } from "./central-api";
+import { centralClient, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
 import { errorMessage } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -107,6 +107,7 @@ function WorkspaceApp() {
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
   const [route, setRoute] = createSignal(workspaceRoute(window.location.pathname));
   const [projectPage, setProjectPage] = createSignal("");
+  const [profile] = createResource(() => capture(props.client.profile));
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
@@ -155,7 +156,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <Show when={projectPage()}><button type="button" onClick={firstProjects}>First page</button></Show>
         </div>
       </nav>
-      <button type="button" onClick={props.onSignOut}>Sign out</button>
+      <div class="workspace-account" aria-label="Workspace account">
+        <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
+        <button type="button" onClick={props.onSignOut}>Sign out</button>
+      </div>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </aside>
     <main id="main-content" class="page central-workspace">

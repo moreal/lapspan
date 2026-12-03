@@ -290,24 +290,34 @@ impl<Q> Central<Q> {
     }
 
     fn workspace_access(&self, headers: &HeaderMap) -> Result<WorkspaceAccess, ApiError> {
+        self.workspace_principal(headers)
+            .map(|principal| match principal {
+                WorkspacePrincipal::AdministratorToken => WorkspaceAccess::Administrator,
+                WorkspacePrincipal::OperatorToken | WorkspacePrincipal::Account(_) => {
+                    WorkspaceAccess::Operator
+                }
+            })
+    }
+
+    fn workspace_principal(&self, headers: &HeaderMap) -> Result<WorkspacePrincipal, ApiError> {
         if !headers.contains_key(AUTHORIZATION) {
             return self
                 .workspace_ui
                 .as_ref()
                 .and_then(|ui| ui.oidc.as_ref())
-                .filter(|oidc| oidc.accepts(headers))
-                .map(|_| WorkspaceAccess::Operator)
+                .and_then(|oidc| oidc.operator(headers))
+                .map(WorkspacePrincipal::Account)
                 .ok_or(ApiError::Unauthorized);
         }
         let token = bearer(headers)?;
         if bool::from(token.ct_eq(&self.admin)) {
-            Ok(WorkspaceAccess::Administrator)
+            Ok(WorkspacePrincipal::AdministratorToken)
         } else if self
             .workspace_ui
             .as_ref()
             .is_some_and(|ui| ui.accepts(&token))
         {
-            Ok(WorkspaceAccess::Operator)
+            Ok(WorkspacePrincipal::OperatorToken)
         } else {
             Err(ApiError::Unauthorized)
         }
@@ -346,7 +356,7 @@ where
             .workspace_ui
             .as_ref()
             .and_then(|ui| ui.oidc.as_ref())
-        && oidc.accepts(request.headers())
+        && oidc.operator(request.headers()).is_some()
         && !oidc.same_origin(request.headers())
     {
         return Err(ApiError::Unauthorized);
@@ -358,6 +368,30 @@ where
 enum WorkspaceAccess {
     Administrator,
     Operator,
+}
+
+enum WorkspacePrincipal {
+    AdministratorToken,
+    OperatorToken,
+    Account(std::sync::Arc<workspace_auth::OperatorIdentity>),
+}
+
+impl WorkspacePrincipal {
+    fn activity_actor(&self) -> serde_json::Value {
+        let mut actor = self.public_profile();
+        if let Self::Account(identity) = self {
+            actor["accountKey"] = serde_json::json!(identity.key);
+        }
+        actor
+    }
+
+    fn public_profile(&self) -> serde_json::Value {
+        match self {
+            Self::Account(identity) => serde_json::json!({"kind":"account", "name":identity.name}),
+            Self::AdministratorToken => serde_json::json!({"kind":"administrator_token"}),
+            Self::OperatorToken => serde_json::json!({"kind":"operator_token"}),
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -57,6 +57,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/workspace/{*path}", get(index::<Q>))
         .route("/assets/{name}", get(asset::<Q>))
         .route("/v1/operator/session", get(session::<Q>))
+        .route("/v1/operator/profile", get(profile::<Q>))
         .route("/v1/operator/sign-in", get(sign_in::<Q>))
         .route("/v1/operator/oidc/start", get(start::<Q>))
         .route("/v1/operator/oidc/callback", get(callback::<Q>))
@@ -212,6 +213,15 @@ async fn session<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: H
     Ok((
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store")],
+    )
+        .into_response())
+}
+
+async fn profile<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
+    let principal = central.workspace_principal(&headers)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(principal.public_profile()),
     )
         .into_response())
 }

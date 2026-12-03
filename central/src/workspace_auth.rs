@@ -14,6 +14,7 @@ use openidconnect::{
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::{ApiError, StartupError};
@@ -58,7 +59,17 @@ pub struct WorkspaceAuth {
 #[derive(Default)]
 struct Sessions {
     pending: HashMap<String, Pending>,
-    active: HashMap<[u8; 32], Instant>,
+    active: HashMap<[u8; 32], ActiveSession>,
+}
+
+struct ActiveSession {
+    expires: Instant,
+    operator: Arc<OperatorIdentity>,
+}
+
+pub(super) struct OperatorIdentity {
+    pub key: String,
+    pub name: String,
 }
 
 struct Pending {
@@ -200,7 +211,24 @@ impl WorkspaceAuth {
         {
             return Err(ApiError::Unauthorized);
         }
-        Ok((pending.destination, self.new_session()?))
+        let name = user
+            .name()
+            .and_then(|name| name.get(None))
+            .and_then(|name| display_name(name.as_str()))
+            .or_else(|| {
+                user.preferred_username()
+                    .and_then(|name| display_name(name.as_str()))
+            })
+            .unwrap_or_else(|| "Workspace member".into());
+        let mut key = Sha256::new();
+        key.update(self.issuer.as_str());
+        key.update([0]);
+        key.update(claims.subject().as_str());
+        let operator = OperatorIdentity {
+            key: hex::encode(key.finalize()),
+            name,
+        };
+        Ok((pending.destination, self.new_session(operator)?))
     }
 
     fn consume(&self, headers: &HeaderMap, state: &str) -> Result<Pending, ApiError> {
@@ -218,32 +246,36 @@ impl WorkspaceAuth {
             .ok_or(ApiError::Unauthorized)
     }
 
-    fn new_session(&self) -> Result<HeaderValue, ApiError> {
+    fn new_session(&self, operator: OperatorIdentity) -> Result<HeaderValue, ApiError> {
         let mut token = [0; 32];
         getrandom::fill(&mut token).map_err(|_| ApiError::Storage)?;
         let value = hex::encode(token);
         let digest = crate::digest(&value).ok_or(ApiError::Storage)?;
         let now = Instant::now();
         let mut sessions = self.state.lock().map_err(|_| ApiError::Storage)?;
-        sessions.active.retain(|_, expiry| *expiry > now);
+        sessions.active.retain(|_, session| session.expires > now);
         if sessions.active.len() >= MAX_ENTRIES {
             return Err(ApiError::OidcUnavailable);
         }
-        sessions
-            .active
-            .insert(digest, now + Duration::from_secs(SESSION_SECONDS));
+        sessions.active.insert(
+            digest,
+            ActiveSession {
+                expires: now + Duration::from_secs(SESSION_SECONDS),
+                operator: Arc::new(operator),
+            },
+        );
         cookie(SESSION_COOKIE, &value, SESSION_SECONDS)
     }
 
-    pub fn accepts(&self, headers: &HeaderMap) -> bool {
-        session_id(headers).is_some_and(|token| {
-            self.state.lock().ok().is_some_and(|sessions| {
-                sessions
-                    .active
-                    .get(&token)
-                    .is_some_and(|expiry| *expiry > Instant::now())
-            })
-        })
+    pub(super) fn operator(&self, headers: &HeaderMap) -> Option<Arc<OperatorIdentity>> {
+        let token = session_id(headers)?;
+        self.state
+            .lock()
+            .ok()?
+            .active
+            .get(&token)
+            .filter(|session| session.expires > Instant::now())
+            .map(|session| Arc::clone(&session.operator))
     }
 
     pub fn logout(&self, headers: &HeaderMap) -> Result<HeaderValue, ApiError> {
@@ -267,6 +299,17 @@ impl WorkspaceAuth {
             .is_some_and(|origin| origin == self.origin.as_str())
             && origins.next().is_none()
     }
+}
+
+fn display_name(value: &str) -> Option<String> {
+    let clean: String = value
+        .trim()
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(120)
+        .collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_owned())
 }
 
 fn https_url(value: &str) -> Result<Url, StartupError> {
@@ -382,7 +425,11 @@ mod tests {
                     let token = headers[header::AUTHORIZATION].to_str().unwrap();
                     let subject = if token == "Bearer wrong-subject" { "mallory" } else { "alice" };
                     let groups = if token == "Bearer no-group" { vec!["Visitors"] } else { vec!["Pika Pi Operators"] };
-                    Json(json!({"sub":subject,"groups":groups}))
+                    let mut user = json!({"sub":subject,"groups":groups,"preferred_username":"alice"});
+                    if token != "Bearer allowed-username" {
+                        user["name"] = json!("  Alice Example  ");
+                    }
+                    Json(user)
                 }))).await.unwrap()
         });
         let mut auth = WorkspaceAuth::configure(
@@ -397,8 +444,10 @@ mod tests {
         auth.issuer = IssuerUrl::new(issuer).unwrap();
         auth.http = reqwest::Client::new();
 
+        let mut account_key = None;
         for case in [
             "allowed",
+            "allowed-username",
             "no-group",
             "wrong-subject",
             "bad-signature",
@@ -432,7 +481,7 @@ mod tests {
             );
             let result = auth.finish(&headers, &fields["state"], code.clone()).await;
             assert!(auth.finish(&headers, &fields["state"], code).await.is_err());
-            if case != "allowed" {
+            if !case.starts_with("allowed") {
                 assert!(result.is_err(), "{case}");
                 continue;
             }
@@ -444,10 +493,21 @@ mod tests {
                 header::COOKIE,
                 value.split(';').next().unwrap().parse().unwrap(),
             );
-            assert!(auth.accepts(&headers));
+            let actor = auth.operator(&headers).unwrap();
+            let expected = if case == "allowed" {
+                "Alice Example"
+            } else {
+                "alice"
+            };
+            assert_eq!(actor.name, expected);
+            if let Some(key) = &account_key {
+                assert_eq!(&actor.key, key);
+            } else {
+                account_key = Some(actor.key.clone());
+            }
             headers.insert(header::ORIGIN, "https://another.example".parse().unwrap());
             assert!(auth.logout(&headers).is_err());
-            assert!(auth.accepts(&headers));
+            assert!(auth.operator(&headers).is_some());
             headers.insert(header::ORIGIN, ORIGIN.parse().unwrap());
             assert!(
                 auth.logout(&headers)
@@ -456,9 +516,135 @@ mod tests {
                     .unwrap()
                     .ends_with("Max-Age=0")
             );
-            assert!(!auth.accepts(&headers));
+            assert!(auth.operator(&headers).is_none());
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+    async fn workspace_activity_attributes_cookie_sessions_without_exposing_account_keys() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+
+        let url = std::env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+        let admin = "a".repeat(64);
+        let auth = WorkspaceAuth::configure(
+            &json!({"issuer":"https://login.example","origin":ORIGIN,"clientId":"pika",
+                "operatorGroup":"Pika Pi Operators"})
+            .to_string(),
+            SECRET,
+        )
+        .unwrap();
+        let assets =
+            std::env::temp_dir().join(format!("pika-identity-assets-{}", std::process::id()));
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("central.html"), "<title>Workspace</title>").unwrap();
+        let mut service = crate::Central::connect(&url, &admin, Duration::from_secs(30))
+            .await
+            .unwrap();
+        service.workspace_ui = Some(
+            crate::workspace_ui::WorkspaceUi::open(&assets, None, Some(auth.clone())).unwrap(),
+        );
+        let pool = service.reviews.pool().clone();
+        let app = service.router();
+        let alice = auth
+            .new_session(OperatorIdentity {
+                name: "Alice Example".into(),
+                key: "alice-key".into(),
+            })
+            .unwrap();
+        let bob = auth
+            .new_session(OperatorIdentity {
+                name: "Bob Example".into(),
+                key: "bob-key".into(),
+            })
+            .unwrap();
+        let issue = "/v1/projects/identity/issues/shared";
+        let activity = format!("{issue}/activity");
+        let comments = format!("{issue}/comments");
+        let request = |method: &str, path: &str, cookie: &HeaderValue, body: serde_json::Value| {
+            let app = app.clone();
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(
+                    header::COOKIE,
+                    cookie.to_str().unwrap().split(';').next().unwrap(),
+                )
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, ORIGIN)
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            async move {
+                let response = app.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(status.is_success(), "{status}: {body}");
+                (status, body)
+            }
+        };
+        let (_, profile) = request("GET", "/v1/operator/profile", &alice, json!(null)).await;
+        assert_eq!(profile, json!({"kind":"account","name":"Alice Example"}));
+        request(
+            "PUT",
+            "/v1/projects/identity",
+            &alice,
+            json!({"name":"Identity"}),
+        )
+        .await;
+        let (_, created) = request(
+            "PUT",
+            issue,
+            &alice,
+            json!({"title":"A shared issue","description":"Test identity","criteria":""}),
+        )
+        .await;
+        assert!(created.get("created_by").is_none());
+        request(
+            "PATCH",
+            issue,
+            &bob,
+            json!({"version":1,"title":"A shared issue","description":"Edited","criteria":""}),
+        )
+        .await;
+        let note =
+            json!({"id":"note","body":"Comment","author":{"kind":"account","name":"Forged name"}});
+        let (_, written) = request("POST", &comments, &alice, note.clone()).await;
+        assert!(written.get("author").is_none());
+        assert_eq!(
+            request("POST", &comments, &bob, note).await.0,
+            StatusCode::OK
+        );
+
+        sqlx::query("UPDATE pika_issues SET status='done',version=version+1,updated_at=clock_timestamp() WHERE project_id='identity' AND id='shared'")
+            .execute(&pool).await.unwrap();
+        let (_, result) = request("GET", &activity, &bob, json!(null)).await;
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(events.len(), 4);
+        assert!(events[0]["author"].is_null());
+        assert_eq!(
+            events[1]["author"],
+            json!({"kind":"account","name":"Alice Example"})
+        );
+        assert_eq!(
+            events[2]["author"],
+            json!({"kind":"account","name":"Bob Example"})
+        );
+        assert_eq!(
+            events[3]["author"],
+            json!({"kind":"account","name":"Alice Example"})
+        );
+        assert!(!result.to_string().contains("accountKey"));
+        let key: String = sqlx::query_scalar("SELECT author->>'accountKey' FROM pika_issue_comments WHERE project_id='identity' AND issue_id='shared'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(key, "alice-key");
+        std::fs::remove_dir_all(&assets).unwrap();
     }
 
     #[test]

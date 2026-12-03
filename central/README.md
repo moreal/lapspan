@@ -32,6 +32,12 @@ read or post in the discussion. Task entries link to their own detail pages.
 Older task and comment records remain visible. Field changes are recorded
 starting with the Activity migration.
 
+New issue creation, edits, and comments show the authenticated operator's
+display name. Authentik names come from verified UserInfo claims. Actions with
+shared credentials carry the corresponding token label. Author history starts
+with this migration. The workspace account label is available
+through `GET /v1/operator/profile`.
+
 Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
 across the workspace. Use an issue ID or `project/issue` to find a specific
 record. Arrow keys move between results and Enter opens the selected record.

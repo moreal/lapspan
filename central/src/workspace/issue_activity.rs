@@ -56,13 +56,14 @@ pub(super) async fn list<Q: Queue + Clone>(
     require_issue(pool, &project, &issue).await?;
     let (found, DbJson(mut events)) = sqlx::query_as::<_, (bool, DbJson<Vec<Value>>)>(
         "WITH activity AS NOT MATERIALIZED (
-            SELECT created_at, 'created' AS kind, 1::bigint AS sequence, '{}'::jsonb AS payload
+            SELECT created_at, 'created' AS kind, 1::bigint AS sequence,
+                   jsonb_build_object('author', created_by-'accountKey') AS payload
             FROM pika_issues WHERE project_id=$1 AND id=$2 AND NOT $3
             UNION ALL
-            SELECT created_at, 'edited', version, jsonb_build_object('changes', changes)
+            SELECT created_at, 'edited', version, jsonb_build_object('changes', changes, 'author', author-'accountKey')
             FROM pika_issue_edits WHERE project_id=$1 AND issue_id=$2 AND NOT $3
             UNION ALL
-            SELECT created_at, 'comment', cursor, jsonb_build_object('body', body)
+            SELECT created_at, 'comment', cursor, jsonb_build_object('body', body, 'author', author-'accountKey')
             FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2
             UNION ALL
             SELECT event.created_at, 'review', event.cursor, jsonb_build_object(

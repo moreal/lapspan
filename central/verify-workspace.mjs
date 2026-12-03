@@ -333,6 +333,7 @@ try {
   }
   await signIn();
   await waitFor(bodyHas("Register project"), "workspace");
+  await waitFor("document.querySelector('.workspace-account-name')?.textContent === 'Operator token'", "signed-in workspace profile");
   await fill("[name=id]", project);
   await fill("[name=name]", "Browser verification");
   await submit("section[aria-label='Register a project'] form");
@@ -441,6 +442,7 @@ try {
   await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=comment]')?.innerText.includes('Verify the draft stays editable.')`, "comment in Activity");
+  assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=comment] .issue-activity-author').textContent`), "Operator token");
   await click(activityFilter("Comments"));
   await waitFor(`${activity}?.children.length === 1 && ${activity}?.firstElementChild.dataset.activityKind === 'comment'`, "comments-only Activity");
   await click(activityFilter("All activity"));
@@ -459,6 +461,7 @@ try {
   await waitFor(bodyHas("Keep the draft after a retry."), "saved criteria");
   await waitFor("document.querySelector('.issue-properties').innerText.includes('Urgent')", "saved triage properties");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=edited]')?.innerText.includes('Status changed from Backlog to In progress')`, "issue edit in Activity without reload");
+  assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=edited] .issue-activity-author').textContent`), "Operator token");
 
   await click("document.querySelector('.back-link')");
   const issueTable = "document.querySelector('table[aria-label], .issue-collection table')";

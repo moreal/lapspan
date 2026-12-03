@@ -1,7 +1,7 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
-import type { CentralClient, IssueActivityEvent, IssueActivityQuery } from "./central-api";
+import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
 import { implementationLink, reviewLink } from "./central-routes";
 import { issuePriorities, issueStatuses } from "./issue-triage";
 import { labels as reviewPhases } from "./issue-reviews";
@@ -126,7 +126,10 @@ export function IssueActivity(props: {
             : event.kind === "implementation" ? implementationLink(props.project, props.issue, event.taskId) : undefined;
           return <li data-activity-kind={event.kind}>
             <div class="issue-activity-entry">
-              <span>{activityLabel(event)}</span>
+              <div class="issue-activity-byline">
+                <span>{activityLabel(event)}</span>
+                {"author" in event && event.author && <bdi class="issue-activity-author">{workspaceActorLabel(event.author)}</bdi>}
+              </div>
               <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
             </div>
             {event.kind === "comment" && <p class="central-copy">{event.body}</p>}

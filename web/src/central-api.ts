@@ -39,6 +39,19 @@ export interface Issue extends IssueTriage {
   version: number;
 }
 export interface IssuePage extends Issue { reviews: ReviewSummary[] }
+export type WorkspaceActor =
+  | { kind: "account"; name: string }
+  | { kind: "administrator_token" }
+  | { kind: "operator_token" };
+
+export function workspaceActorLabel(actor: WorkspaceActor) {
+  switch (actor.kind) {
+    case "account": return actor.name;
+    case "administrator_token": return "Administrator token";
+    case "operator_token": return "Operator token";
+  }
+}
+
 type Change<T> = { from: T; to: T };
 type IssueChanges = {
   status?: Change<Issue["status"]>;
@@ -48,9 +61,9 @@ type IssueChanges = {
   criteria?: true;
 };
 export type IssueActivityEvent = { id: string; at: string } & (
-  | { kind: "created" }
-  | { kind: "edited"; changes: IssueChanges }
-  | { kind: "comment"; body: string }
+  | { kind: "created"; author?: WorkspaceActor | null }
+  | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
+  | { kind: "comment"; body: string; author?: WorkspaceActor | null }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
 );
@@ -265,9 +278,13 @@ function isChange<T>(value: unknown, check: (value: unknown) => value is T): val
   return record(value) && check(value.from) && check(value.to);
 }
 
+const isWorkspaceActor = (value: unknown): value is WorkspaceActor =>
+  record(value) && (value.kind === "administrator_token" || value.kind === "operator_token" ||
+    value.kind === "account" && typeof value.name === "string" && value.name.length > 0);
+
 function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
   if (!record(value) || typeof value.id !== "string" || typeof value.at !== "string" ||
-      !Number.isFinite(Date.parse(value.at))) return false;
+      !Number.isFinite(Date.parse(value.at)) || value.author != null && !isWorkspaceActor(value.author)) return false;
   switch (value.kind) {
     case "created": return true;
     case "edited": {
@@ -536,6 +553,7 @@ export function centralClient(token?: string) {
 
   return {
     login: () => request("/v1/operator/session"),
+    profile: async () => decode(await request("/v1/operator/profile"), isWorkspaceActor),
     signInMethods: async () => {
       const value = decode(await request("/v1/operator/sign-in"), record);
       if (typeof value.oidc !== "boolean" || typeof value.token !== "boolean") {

@@ -343,7 +343,7 @@ async fn list_issues<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id > $2
+        "SELECT to_jsonb(i)-'created_by' FROM pika_issues i WHERE project_id = $1 AND id > $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
          AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
@@ -362,7 +362,7 @@ async fn list_issues<Q: Queue + Clone>(
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(i) FROM pika_issues i WHERE project_id = $1 AND id = $2",
+        "SELECT to_jsonb(i)-'created_by' FROM pika_issues i WHERE project_id = $1 AND id = $2",
     )
     .bind(project)
     .bind(issue)
@@ -392,15 +392,15 @@ async fn put_issue<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(body): Json<Issue>,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
     body.validate()?;
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)",
+        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
     )
     .bind(&project)
     .bind(&issue)
@@ -409,6 +409,7 @@ async fn put_issue<Q: Queue + Clone>(
     .bind(&body.criteria)
     .bind(body.status.unwrap_or_default().as_str())
     .bind(body.priority.unwrap_or_default().as_str())
+    .bind(DbJson(principal.activity_actor()))
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {
@@ -436,16 +437,21 @@ async fn edit_issue<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(body): Json<IssueEdit>,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
     body.issue.validate()?;
     let pool = central.reviews.pool();
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('pika.issue_actor', $1::jsonb::text, true)")
+        .bind(DbJson(principal.activity_actor()))
+        .execute(&mut *tx)
+        .await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "UPDATE pika_issues AS i SET title = $4, description = $5, criteria = $6,
          status = COALESCE($7, status), priority = COALESCE($8, priority),
          version = version + 1, updated_at = clock_timestamp()
-         WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)",
+         WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)-'created_by'",
     )
     .bind(&project)
     .bind(&issue)
@@ -455,8 +461,9 @@ async fn edit_issue<Q: Queue + Clone>(
     .bind(&body.issue.criteria)
     .bind(body.issue.status.map(IssueStatus::as_str))
     .bind(body.issue.priority.map(IssuePriority::as_str))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     if let Some(row) = row {
         return Ok(Json(row.0).into_response());
     }
@@ -480,7 +487,7 @@ async fn list_comments<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_issue(pool, &project, &issue).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(c) FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND cursor > $3
+        "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND cursor > $3
          ORDER BY cursor LIMIT 100",
     ).bind(project).bind(issue).bind(after).fetch_all(pool).await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
@@ -492,7 +499,7 @@ async fn post_comment<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(body): Json<Comment>,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
     check_identifier(&body.id)?;
@@ -500,14 +507,15 @@ async fn post_comment<Q: Queue + Clone>(
     let mut tx = central.reviews.pool().begin().await?;
     lock_issue(&mut tx, &project, &issue).await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (project_id, issue_id, id) DO NOTHING RETURNING to_jsonb(c)",
-    ).bind(&project).bind(&issue).bind(&body.id).bind(&body.body).fetch_optional(&mut *tx).await?;
+        "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body, author)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id, issue_id, id) DO NOTHING RETURNING to_jsonb(c)-'author'",
+    ).bind(&project).bind(&issue).bind(&body.id).bind(&body.body)
+        .bind(DbJson(principal.activity_actor())).fetch_optional(&mut *tx).await?;
     let (new, value) = match row {
         Some(row) => (true, row.0),
         None => {
             let row = sqlx::query_scalar::<_, DbJson<Value>>(
-                "SELECT to_jsonb(c) FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND id = $3",
+                "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND id = $3",
             ).bind(project).bind(issue).bind(&body.id).fetch_one(&mut *tx).await?;
             if row.0["body"] != body.body {
                 return Err(ApiError::Conflict);
