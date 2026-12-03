@@ -809,7 +809,12 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-board-card > a:hover { text-decoration: underline; }
 .issue-board-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem; font-size: .75rem; }
 .issue-board-meta small { color: var(--muted); font-size: inherit; }
+.issue-board-assignee { color: var(--muted); font-size: .75rem; }
 .issue-board-card select { padding: .25rem; font-size: .875rem; }
+.issue-table-assignee { overflow-wrap: anywhere; }
+.issue-assignee { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .6rem; overflow-wrap: anywhere; }
+.my-issues-filter { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
+.my-issues-empty { padding-block: .75rem; }
 @media (hover: hover) {
   .issue-clear-filters:hover { background: var(--surface-hover); color: var(--text); }
   .issue-row-link:hover > span { text-decoration: underline; }

@@ -7,6 +7,7 @@ export const runtimeLink = devicesLink("-");
 export const deviceSetupLink = (project: string) => `${devicesLink(project)}/register`;
 export const executorSetupLink = (project: string) => `${devicesLink(project)}/executor`;
 export const taskGroupsLink = `${workspaceRoot}/-/-/task-groups`;
+export const myIssuesLink = `${workspaceRoot}/-/-/my-issues`;
 export const workLink = `${workspaceRoot}/-/-/work`;
 export const attentionLink = `${workLink}/attention`;
 export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURIComponent(id)}`;
@@ -20,6 +21,7 @@ interface WorkspaceRoute {
   issue: string;
   devices: boolean;
   board?: true;
+  myIssues?: true;
   runtimeSetup?: "register" | "executor";
   work?: "all" | "attention";
   taskGroups?: true;
@@ -32,6 +34,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
   try {
     const parts = pathname.replace(/\/$/, "").split("/").map(decodeURIComponent);
     const [, , project = "", issue = "", section, id] = parts;
+    if (project === "-" && issue === "-" && section === "my-issues" && parts.length === 5) {
+      return { project: "", issue: "", devices: false, myIssues: true };
+    }
     if (project && project !== "-" && issue === "-" && section === "board" && parts.length === 5) {
       return { project, issue: "", devices: false, board: true };
     }

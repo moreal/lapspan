@@ -14,6 +14,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 use crate::{ApiError, Central, Reply, check_identifier};
 
 mod issue_activity;
+mod issue_assignment;
 
 #[derive(Deserialize)]
 struct Project {
@@ -121,6 +122,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
+        .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
         .route("/v1/projects", get(list_projects::<Q>))
         .route(
             "/v1/projects/{project}",
@@ -148,6 +150,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/issues/{issue}/activity",
             get(issue_activity::list::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/assignee",
+            put(issue_assignment::claim::<Q>).delete(issue_assignment::release::<Q>),
         )
 }
 
@@ -343,7 +349,9 @@ async fn list_issues<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(i)-'created_by' FROM pika_issues i WHERE project_id = $1 AND id > $2
+        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object('assigneeName', a.assignee_name)
+         FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
+         WHERE i.project_id = $1 AND i.id > $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
          AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
@@ -377,13 +385,14 @@ async fn get_issue<Q: Queue + Clone>(
     Path((project, issue)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
     let pool = central.reviews.pool();
     let mut row = read_issue(pool, &project, &issue).await?;
     row["reviews"] = json!(crate::reviews::issue_history(pool, &project, &issue).await?);
-    Ok(Json(row).into_response())
+    row["assignment"] = json!(issue_assignment::read(pool, &project, &issue, &principal).await?);
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(row)).into_response())
 }
 
 async fn put_issue<Q: Queue + Clone>(

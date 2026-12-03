@@ -37,8 +37,16 @@ export interface Issue extends IssueTriage {
   description: string;
   criteria: string;
   version: number;
+  assigneeName?: string | null;
 }
-export interface IssuePage extends Issue { reviews: ReviewSummary[] }
+export type IssueAssignment = {
+  assigneeName: string | null;
+  assignedToMe: boolean;
+  canAssign: boolean;
+};
+export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment }
+export type AssignedIssue = Pick<Issue, "id" | "title" | "status" | "priority"> & { projectId: string; projectName: string };
+export type MyIssuesQuery = { includeClosed: boolean; after?: string };
 export type WorkspaceActor =
   | { kind: "account"; name: string }
   | { kind: "administrator_token" }
@@ -64,6 +72,7 @@ export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "created"; author?: WorkspaceActor | null }
   | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
   | { kind: "comment"; body: string; author?: WorkspaceActor | null }
+  | { kind: "assignment"; assigned: boolean; author: WorkspaceActor }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
 );
@@ -271,8 +280,18 @@ const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
+  (value.assigneeName == null || typeof value.assigneeName === "string") &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
+
+const isAssignedIssue = (value: unknown): value is AssignedIssue => record(value) &&
+  typeof value.id === "string" && typeof value.title === "string" &&
+  typeof value.projectId === "string" && typeof value.projectName === "string" &&
+  isIssueStatus(value.status) && isIssuePriority(value.priority);
+
+const isIssueAssignment = (value: unknown): value is IssueAssignment =>
+  record(value) && (value.assigneeName === null || typeof value.assigneeName === "string") &&
+  typeof value.assignedToMe === "boolean" && typeof value.canAssign === "boolean";
 
 function isChange<T>(value: unknown, check: (value: unknown) => value is T): value is Change<T> {
   return record(value) && check(value.from) && check(value.to);
@@ -294,6 +313,7 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
         [changes.title, changes.description, changes.criteria].every((change) => change === undefined || change === true);
     }
     case "comment": return typeof value.body === "string";
+    case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author);
     case "review":
     case "implementation":
       return typeof value.taskId === "string" && typeof value.outcome === "string" && typeof value.phase === "string" &&
@@ -304,7 +324,8 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
 }
 
 const isIssuePage = (value: unknown): value is IssuePage =>
-  record(value) && Array.isArray(value.reviews) && value.reviews.every(summary) && isIssue(value);
+  record(value) && Array.isArray(value.reviews) && value.reviews.every(summary) &&
+  isIssueAssignment(value.assignment) && isIssue(value);
 
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
   record(value) && value.kind === "implementation" && typeof value.id === "string" &&
@@ -603,6 +624,18 @@ export function centralClient(token?: string) {
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
       list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    assignIssue: async (project: string, id: string, assign: boolean) =>
+      decode(await request(`${issuePath(project, id)}/assignee`, assign ? "PUT" : "DELETE"), isIssueAssignment),
+    myIssues: async (query: MyIssuesQuery) => {
+      const params = new URLSearchParams();
+      if (query.includeClosed) params.set("include_closed", "true");
+      if (query.after) params.set("after", query.after);
+      const page = decode(await request(`/v1/workspace/my-issues?${params}`), record);
+      if (page.nextCursor !== null && typeof page.nextCursor !== "string") {
+        throw new Error("Central returned an unexpected My issues cursor.");
+      }
+      return { issues: list(page.issues, isAssignedIssue), nextCursor: page.nextCursor };
+    },
     saveIssue: async (project: string, id: string, issue: Omit<Issue, "id" | "version">, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),
     issueActivity: async (project: string, id: string, query: IssueActivityQuery) => {

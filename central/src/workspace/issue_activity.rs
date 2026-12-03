@@ -30,7 +30,7 @@ fn decode_cursor(value: &str) -> Result<(&str, i64), ApiError> {
     let (kind, sequence) = value.split_once(':').ok_or_else(error)?;
     if !matches!(
         kind,
-        "created" | "edited" | "comment" | "review" | "implementation"
+        "created" | "edited" | "comment" | "review" | "implementation" | "assignment"
     ) {
         return Err(error());
     }
@@ -65,6 +65,10 @@ pub(super) async fn list<Q: Queue + Clone>(
             UNION ALL
             SELECT created_at, 'comment', cursor, jsonb_build_object('body', body, 'author', author-'accountKey')
             FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2
+            UNION ALL
+            SELECT created_at, 'assignment', cursor, jsonb_build_object('assigned', assigned,
+                'author', jsonb_build_object('kind','account','name',assignee_name))
+            FROM pika_issue_assignment_events WHERE project_id=$1 AND issue_id=$2 AND NOT $3
             UNION ALL
             SELECT event.created_at, 'review', event.cursor, jsonb_build_object(
                 'taskId', workflow.id, 'phase', event.phase,

@@ -27,6 +27,7 @@ function activityLabel(event: IssueActivityEvent): string {
     case "created": return "Issue created";
     case "edited": return editSummary(event.changes);
     case "comment": return "Comment";
+    case "assignment": return event.assigned ? "Assigned issue to self" : "Unassigned issue from self";
     case "review": return `Review · ${reviewPhases[event.phase] ?? event.phase}`;
     case "implementation": {
       const status = event.action === "answer_accepted" ? "Answer submitted"
@@ -44,6 +45,7 @@ export function IssueActivity(props: {
   project: string;
   issue: string;
   issueVersion: number;
+  assigneeName: string | null;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [query, setQuery] = createSignal<IssueActivityQuery>({});
@@ -52,8 +54,8 @@ export function IssueActivity(props: {
   const [postError, setPostError] = createSignal("");
   let commentId = crypto.randomUUID();
   let heading: HTMLHeadingElement | undefined;
-  const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number }>(
-    () => ({ query: query(), version: props.issueVersion }),
+  const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number; assignee: string | null }>(
+    () => ({ query: query(), version: props.issueVersion, assignee: props.assigneeName }),
     async ({ query }, { value }) => {
       try {
         const page = await props.client.issueActivity(props.project, props.issue, query);

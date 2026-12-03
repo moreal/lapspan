@@ -334,6 +334,10 @@ try {
   await signIn();
   await waitFor(bodyHas("Register project"), "workspace");
   await waitFor("document.querySelector('.workspace-account-name')?.textContent === 'Operator token'", "signed-in workspace profile");
+  await click("document.querySelector('nav a[href=\"/workspace/-/-/my-issues\"]')");
+  await waitFor(bodyHas("Sign in with Authentik to see the issues assigned to you."), "My issues requires a personal account");
+  assert.equal(await evaluate("location.pathname"), "/workspace/-/-/my-issues");
+  await click("document.querySelector('.brand')");
   await fill("[name=id]", project);
   await fill("[name=name]", "Browser verification");
   await submit("section[aria-label='Register a project'] form");
@@ -405,6 +409,8 @@ try {
   await waitFor(bodyHas("Keep the user's edits."), "issue details");
   assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open`);
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Backlog[\s\S]*No priority/);
+  assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Assignee\s+Unassigned/);
+  assert.equal(await evaluate("document.querySelector('.issue-assignee button') === null"), true);
   const searchProject = `${project}-search`;
   const remoteIssue = "search-target";
   await central(`/v1/projects/${searchProject}`, { name: "Another project" }, token);

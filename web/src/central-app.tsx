@@ -2,7 +2,7 @@ import { createResource, createSignal, For, Match, onCleanup, Show, Switch, type
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
 import { centralClient, workspaceActorLabel, type CentralClient, type Issue } from "./central-api";
-import { errorMessage } from "./api";
+import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
@@ -10,8 +10,9 @@ import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { DataTable } from "./data-table";
 import { IssueBoard } from "./issue-board";
 import { IssueActivity } from "./issue-activity";
+import { MyIssues } from "./my-issues";
 import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, issueLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, issueLink, myIssuesLink, projectLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -141,6 +142,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <div class="nav-group">
           <a href={attentionLink} aria-current={route().work ? "page" : undefined}
             onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
+          <a href={myIssuesLink} aria-current={route().myIssues ? "page" : undefined}
+            onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
           <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
             onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
           <a href={runtime()} aria-current={route().devices ? "page" : undefined}
@@ -164,6 +167,9 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     </aside>
     <main id="main-content" class="page central-workspace">
       <Switch>
+        <Match when={route().myIssues}>
+          <MyIssues client={props.client} actor={profile()?.data} profileLoading={profile.loading} onFollow={follow} />
+        </Match>
         <Match when={route().work}>
           <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} client={props.client} onFollow={follow} />}</Show>
         </Match>
@@ -263,8 +269,8 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
       <Show when={props.board} fallback={<>
         <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
         <div aria-busy={issues.loading}>
-          <DataTable label="Project issues" columns={["Issue", "Status", "Priority"]}>
-            <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={3}>
+          <DataTable label="Project issues" columns={["Issue", "Status", "Priority", "Assignee"]}>
+            <For each={issues.loading ? [] : issues()?.data} fallback={<tr><td colspan={4}>
               <span role="status">{issues.loading ? "Loading issues…" : issues()?.error ? "Issues unavailable." : issueQuery(view().filters) ? "No matching issues." : "No issues yet."}</span>
             </td></tr>}>{(issue) =>
               <tr>
@@ -272,10 +278,13 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
                   onClick={(event) => props.onFollow(event, issueLink(props.project, issue.id))}>
                   <span>{issue.title}</span><small>{issue.id}</small>
                 </a>
-                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} /></div>
+                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
+                    <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
+                  </div>
                 </th>
                 <td><IssueStatusLabel issue={issue} /></td>
                 <td><IssuePriorityLabel issue={issue} /></td>
+                <td class="issue-table-assignee"><bdi>{issue.assigneeName ?? "Unassigned"}</bdi></td>
               </tr>
             }</For>
           </DataTable>
@@ -336,9 +345,24 @@ function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onS
 }
 
 function IssueView(props: { client: CentralClient; project: string; id: string; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
-  const [issue, { refetch }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
+  const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const save = action();
+  const assignmentSave = action();
   const refresh = () => { void refetch(); };
+  function updateAssignment(assign: boolean) {
+    void assignmentSave.run(async () => {
+      try {
+        const assignment = await props.client.assignIssue(props.project, props.id, assign);
+        mutate((current) => current?.data ? { data: { ...current.data, assignment } } : current);
+      } catch (cause) {
+        if (cause instanceof RunRequestError && cause.status === 409) {
+          refresh();
+          throw new Error("The assignee changed. Check the current assignee and try again.");
+        }
+        throw cause;
+      }
+    });
+  }
   return <>
     <header class="page-heading">
       <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
@@ -349,7 +373,16 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd><IssueStatusLabel issue={current()} /></dd></div>
         <div><dt>Priority</dt><dd><IssuePriorityLabel issue={current()} /></dd></div>
+        <div><dt>Assignee</dt><dd class="issue-assignee">
+          <bdi>{current().assignment.assigneeName ?? "Unassigned"}</bdi>
+          <Show when={current().assignment.canAssign && (!current().assignment.assigneeName || current().assignment.assignedToMe)}>
+            <button class="review-action" type="button" disabled={assignmentSave.busy()} onClick={() => updateAssignment(!current().assignment.assignedToMe)}>
+              {current().assignment.assignedToMe ? "Unassign me" : "Assign to me"}
+            </button>
+          </Show>
+        </dd></div>
       </dl>
+      <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <section class="card issue-detail" aria-labelledby="description">
         <h2 id="description">Description</h2>
         <p class="central-copy">{current().description}</p>
@@ -363,7 +396,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           }} />
         </details>
       </section>
-      <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version} onFollow={props.onFollow} />
+      <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version}
+        assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
       <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
       <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId} onNavigate={props.onNavigate} />
     </>}</Show>

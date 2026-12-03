@@ -585,7 +585,10 @@ mod tests {
                 let status = response.status();
                 let bytes = response.into_body().collect().await.unwrap().to_bytes();
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert!(status.is_success(), "{status}: {body}");
+                assert!(
+                    status.is_success() || status == StatusCode::CONFLICT,
+                    "{status}: {body}"
+                );
                 (status, body)
             }
         };
@@ -644,6 +647,126 @@ mod tests {
         let key: String = sqlx::query_scalar("SELECT author->>'accountKey' FROM pika_issue_comments WHERE project_id='identity' AND issue_id='shared'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(key, "alice-key");
+
+        let assignee = format!("{issue}/assignee");
+        let (_, claimed) = request("PUT", &assignee, &alice, json!(null)).await;
+        assert_eq!(
+            claimed,
+            json!({"assigneeName":"Alice Example","assignedToMe":true,"canAssign":true})
+        );
+        assert_eq!(
+            request("PUT", &assignee, &alice, json!(null)).await.1,
+            claimed
+        );
+        for method in ["PUT", "DELETE"] {
+            assert_eq!(
+                request(method, &assignee, &bob, json!(null)).await.0,
+                StatusCode::CONFLICT
+            );
+        }
+        let (_, detail) = request("GET", issue, &bob, json!(null)).await;
+        assert_eq!(detail["version"], 3);
+        assert_eq!(detail["assignment"]["assigneeName"], "Alice Example");
+        assert_eq!(detail["assignment"]["assignedToMe"], false);
+        let (_, project_issues) =
+            request("GET", "/v1/projects/identity/issues", &bob, json!(null)).await;
+        assert_eq!(project_issues[0]["assigneeName"], "Alice Example");
+        assert!(!project_issues.to_string().contains("alice-key"));
+
+        request("PUT", "/v1/projects/other", &bob, json!({"name":"Other"})).await;
+        let other = "/v1/projects/other/issues/shared";
+        request(
+            "PUT",
+            other,
+            &alice,
+            json!({"title":"Open issue","description":"Across projects","criteria":""}),
+        )
+        .await;
+        request("PUT", &format!("{other}/assignee"), &alice, json!(null)).await;
+        let my_issues = "/v1/workspace/my-issues";
+        let (_, open) = request("GET", my_issues, &alice, json!(null)).await;
+        assert_eq!(open["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(open["issues"][0]["projectId"], "other");
+        let (_, all) = request(
+            "GET",
+            &format!("{my_issues}?include_closed=true"),
+            &alice,
+            json!(null),
+        )
+        .await;
+        assert_eq!(all["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(all["issues"][0]["status"], "done");
+        let (_, bob_issues) = request(
+            "GET",
+            &format!("{my_issues}?include_closed=true"),
+            &bob,
+            json!(null),
+        )
+        .await;
+        assert_eq!(bob_issues["issues"], json!([]));
+
+        let (_, released) = request("DELETE", &assignee, &alice, json!(null)).await;
+        assert!(released["assigneeName"].is_null());
+        assert_eq!(
+            request("DELETE", &assignee, &alice, json!(null)).await.1,
+            released
+        );
+        let (_, history) = request("GET", &activity, &alice, json!(null)).await;
+        let assignments = history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "assignment")
+            .collect::<Vec<_>>();
+        assert_eq!(assignments.len(), 2);
+        assert_eq!(assignments[0]["assigned"], false);
+        assert_eq!(assignments[1]["assigned"], true);
+
+        let (alice_claim, bob_claim) = tokio::join!(
+            request("PUT", &assignee, &alice, json!(null)),
+            request("PUT", &assignee, &bob, json!(null)),
+        );
+        assert!(
+            (alice_claim.0 == StatusCode::OK && bob_claim.0 == StatusCode::CONFLICT)
+                || (bob_claim.0 == StatusCode::OK && alice_claim.0 == StatusCode::CONFLICT)
+        );
+        sqlx::query(
+            "INSERT INTO pika_issues(project_id,id,title,description,criteria)
+             SELECT 'other','item-'||lpad(n::text,3,'0'),'Pagination fixture','Open issue','' FROM generate_series(1,51) n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pika_issue_assignments(project_id,issue_id,account_key,assignee_name)
+             SELECT project_id,id,'alice-key','Alice Example' FROM pika_issues
+             WHERE project_id='other' AND id LIKE 'item-%'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (_, first_page) = request("GET", my_issues, &alice, json!(null)).await;
+        assert_eq!(first_page["issues"].as_array().unwrap().len(), 50);
+        let cursor = first_page["nextCursor"].as_str().unwrap();
+        assert_eq!(cursor, "other/item-050");
+        let (_, next_page) = request(
+            "GET",
+            &format!("{my_issues}?after={cursor}"),
+            &alice,
+            json!(null),
+        )
+        .await;
+        assert_eq!(next_page["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(next_page["issues"][0]["id"], "item-051");
+        assert!(next_page["nextCursor"].is_null());
+        let token_claim = axum::http::Request::put(assignee.as_str())
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(token_claim).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
         std::fs::remove_dir_all(&assets).unwrap();
     }
 

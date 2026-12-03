@@ -135,6 +135,7 @@ function BoardColumn(props: {
                 <small class="mono">{issue.id}</small><span class="issue-priority" data-priority={issue.priority}>{issuePriorities[issue.priority]}</span>
               </div>
               <a href={path} draggable={false} onClick={(event) => props.onFollow(event, path)}>{issue.title}</a>
+              <Show when={issue.assigneeName}>{(name) => <bdi class="issue-board-assignee">{name()}</bdi>}</Show>
               <select aria-label={`Change status for ${issue.title}`} class="input" value={issue.status} disabled={Boolean(props.saving)}
                 onChange={(event) => {
                   const status = event.currentTarget.value;
