@@ -56,7 +56,9 @@ export interface Issue extends IssueTriage {
   criteria: string;
   version: number;
   assigneeName?: string | null;
+  labels?: IssueLabel[];
 }
+export type IssueLabel = { id: string; name: string };
 interface ProjectIssue extends Issue {
   openBlockerCount: number;
 }
@@ -326,10 +328,14 @@ const isIssueRelation = (value: unknown): value is IssueRelation =>
   isReviewIdentifier(value.project) && isReviewIdentifier(value.issue) &&
   typeof value.title === "string" && isIssueStatus(value.status);
 
+const isIssueLabel = (value: unknown): value is IssueLabel =>
+  record(value) && isReviewIdentifier(value.id) && typeof value.name === "string";
+
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
+  (value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(isIssueLabel))) &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
 
@@ -714,6 +720,11 @@ export function centralClient(token?: string) {
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
       list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isProjectIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    issueLabels: async (project: string) => list(await request(`${projectPath(project)}/labels`), isIssueLabel),
+    createIssueLabel: async (project: string, name: string) =>
+      decode(await request(`${projectPath(project)}/labels`, "POST", { name }), isIssueLabel),
+    updateIssueLabel: (source: IssueLocation, label: string, attach: boolean) =>
+      request(`${issuePath(source.project, source.issue)}/labels/${encodeURIComponent(label)}`, attach ? "PUT" : "DELETE"),
     issueRelations: async (source: IssueLocation) =>
       list(decode(await request(relationPath(source)), record).relations, isIssueRelation),
     updateIssueRelation: (options: { source: IssueLocation; target: IssueLocation; kind: IssueRelationKind; method: "PUT" | "DELETE" }) =>

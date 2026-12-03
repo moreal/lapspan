@@ -31,6 +31,7 @@ export interface IssueTriage {
 export interface IssueFilters extends Partial<IssueTriage> {
   q?: string;
   blocked?: boolean;
+  label?: string;
 }
 
 export function issueBlockedFilter(value: FormDataEntryValue | null) {
@@ -42,11 +43,13 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
   const priority = params.get("priority");
   const q = params.get("q");
   const blocked = params.get("blocked");
+  const label = params.get("label");
   return {
     status: isIssueStatus(status) ? status : undefined,
     priority: isIssuePriority(priority) ? priority : undefined,
     q: typeof q === "string" ? q.trim() || undefined : undefined,
     blocked: issueBlockedFilter(blocked),
+    label: typeof label === "string" ? label || undefined : undefined,
   };
 }
 
@@ -56,6 +59,7 @@ export function issueQuery(filters: IssueFilters, after?: string) {
   if (filters.status) query.set("status", filters.status);
   if (filters.priority) query.set("priority", filters.priority);
   if (filters.blocked !== undefined) query.set("blocked", String(filters.blocked));
+  if (filters.label) query.set("label", filters.label);
   if (after) query.set("after", after);
   return query.size ? `?${query}` : "";
 }

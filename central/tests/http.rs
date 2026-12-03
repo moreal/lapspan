@@ -4280,6 +4280,133 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_labels_are_idempotent_project_scoped_and_filter_before_pagination() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_projects(id,name) VALUES ('labels','Labels'),('other','Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria)
+         SELECT 'labels', 'issue-' || lpad(n::text,3,'0'), 'Issue ' || n,'Description',''
+         FROM generate_series(1,102) n
+         UNION ALL SELECT 'other','issue-102','Other issue','Description',''",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let catalog = "/v1/projects/labels/labels";
+    call(
+        &app,
+        "GET",
+        catalog,
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        catalog,
+        ADMIN,
+        json!({"name":"  "}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let label = call(
+        &app,
+        "POST",
+        catalog,
+        ADMIN,
+        json!({"name":" Onboarding "}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let retry = call(
+        &app,
+        "POST",
+        catalog,
+        ADMIN,
+        json!({"name":"onboarding"}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(label, retry);
+    assert_eq!(label["name"], "Onboarding");
+    let label_id = label["id"].as_str().unwrap();
+    let foreign = format!("/v1/projects/other/issues/issue-102/labels/{label_id}");
+    call(
+        &app,
+        "PUT",
+        &foreign,
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/projects/other/labels",
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        json!([])
+    );
+    let issue = "/v1/projects/labels/issues/issue-102";
+    let membership = format!("{issue}/labels/{label_id}");
+    for _ in 0..2 {
+        call(
+            &app,
+            "PUT",
+            &membership,
+            ADMIN,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    assert_eq!(
+        call(&app, "GET", issue, ADMIN, Value::Null, StatusCode::OK).await["labels"],
+        json!([label])
+    );
+    let filter = format!("/v1/projects/labels/issues?status=backlog&label={label_id}");
+    let filtered = call(&app, "GET", &filter, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["id"], "issue-102");
+    assert_eq!(filtered[0]["labels"], json!([label]));
+    for _ in 0..2 {
+        call(
+            &app,
+            "DELETE",
+            &membership,
+            ADMIN,
+            Value::Null,
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    assert_eq!(
+        call(&app, "GET", &filter, ADMIN, Value::Null, StatusCode::OK).await,
+        json!([])
+    );
+    assert_eq!(
+        call(&app, "GET", catalog, ADMIN, Value::Null, StatusCode::OK).await,
+        json!([label])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

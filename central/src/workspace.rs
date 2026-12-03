@@ -15,6 +15,7 @@ use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 mod issue_activity;
 mod issue_assignment;
+mod issue_labels;
 mod issue_relations;
 mod issue_triage;
 mod notifications;
@@ -115,6 +116,7 @@ struct IssueListQuery {
     status: Option<IssueStatus>,
     priority: Option<IssuePriority>,
     blocked: Option<bool>,
+    label: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +135,7 @@ enum SearchKind {
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .merge(issue_relations::routes::<Q>())
+        .merge(issue_labels::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
@@ -372,11 +375,15 @@ async fn list_issues<Q: Queue + Clone>(
     check_identifier(&project)?;
     let after = pagination(query.after)?;
     let search = search_term(query.q.as_deref())?;
+    if let Some(label) = &query.label {
+        check_identifier(label)?;
+    }
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object(
-            'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers)
+            'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
+            'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          WHERE i.project_id = $1 AND i.id > $2
@@ -385,6 +392,8 @@ async fn list_issues<Q: Queue + Clone>(
          AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
              OR strpos(lower(title), lower($5)) > 0 OR strpos(lower(description), lower($5)) > 0)
          AND ($6::boolean IS NULL OR (dependencies.open_blockers > 0) = $6)
+         AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM pika_issue_labels link
+              WHERE (link.project_id, link.issue_id, link.label_id) = (i.project_id, i.id, $7)))
          ORDER BY id LIMIT 100",
     )
     .bind(project)
@@ -393,6 +402,7 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(query.priority.map(IssuePriority::as_str))
     .bind(search)
     .bind(query.blocked)
+    .bind(query.label)
     .fetch_all(pool)
     .await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
@@ -400,7 +410,8 @@ async fn list_issues<Q: Queue + Clone>(
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(i)-'created_by' FROM pika_issues i WHERE project_id = $1 AND id = $2",
+        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object('labels', pika_labels_for_issue(i.project_id, i.id))
+         FROM pika_issues i WHERE project_id = $1 AND id = $2",
     )
     .bind(project)
     .bind(issue)

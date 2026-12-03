@@ -12,6 +12,7 @@ import { IssueBoard } from "./issue-board";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
+import { IssueLabelEditor } from "./issue-labels";
 import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { IssueProjectPicker } from "./issue-project-picker";
@@ -310,6 +311,7 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
   const initial = new URLSearchParams(window.location.search);
   const [view, setView] = createSignal({ filters: issueFilters(initial), after: initial.get("after") || undefined });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
+  const [labels, { refetch: refreshLabels }] = createResource(() => capture(() => props.client.issueLabels(props.project)));
   const [issues, { refetch }] = createResource(() => props.board ? false : view(), (query) => capture(() => props.client.issues(props.project, query)));
   const routePath = () => props.board ? boardLink(props.project) : projectLink(props.project);
   const tabs = () => issueQuery(view().filters);
@@ -340,11 +342,20 @@ function ProjectView(props: { client: CentralClient; project: string; board: boo
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
         <IssueDependencyFilter blocked={view().filters.blocked} />
+        <label class="field">Label<select class="input" name="label">
+          <option value="" selected={!view().filters.label}>All labels</option>
+          <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
+            <option value={label()} selected>Selected label</option>}
+          </Show>
+          <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
+        </select></label>
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>
           <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
         </div>
       </form>
+      <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
+        <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
       <Show when={props.board} fallback={<>
         <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
         <Show when={view()} keyed>{(_scope) =>
@@ -518,6 +529,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
               }} />
             </details>
           </section>
+          <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}
+            attached={current().labels} onChanged={async () => { await refetch(); }} />
           <IssueRelations active={active("overview")} client={props.client}
             source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
         </div>
