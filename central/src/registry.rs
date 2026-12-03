@@ -87,6 +87,10 @@ impl Registry {
         for (version, migration) in [
             (1, include_str!("../migrations/001_device_registry.sql")),
             (2, include_str!("../migrations/002_device_workers.sql")),
+            (
+                3,
+                include_str!("../migrations/003_device_grant_version.sql"),
+            ),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_device_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -133,7 +137,7 @@ impl Registry {
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (id) DO UPDATE SET enrollment_digest = EXCLUDED.enrollment_digest,
                  projects = EXCLUDED.projects, profiles = EXCLUDED.profiles, capacity = EXCLUDED.capacity,
-                 credential_digest = NULL, revoked_at = NULL
+                 credential_digest = NULL, revoked_at = NULL, grant_version = registry.grant_version + 1
              WHERE registry.revoked_at IS NOT NULL",
         ).bind(device).bind(enrollment.as_slice()).bind(&grant.projects).bind(&grant.profiles).bind(grant.capacity)
             .execute(&mut *tx).await?.rows_affected() == 1;
@@ -162,10 +166,21 @@ impl Registry {
     pub async fn begin_revocation(
         &self,
         device: &str,
+        expected_grant_version: Option<i32>,
     ) -> Result<Option<Transaction<'static, Postgres>>, ApiError> {
         let mut tx = self.pool.begin().await?;
-        let updated = sqlx::query("UPDATE pika_device_registry SET revoked_at = COALESCE(revoked_at, clock_timestamp()) WHERE id = $1")
-            .bind(device).execute(&mut *tx).await?.rows_affected();
+        let updated = sqlx::query(
+            "UPDATE pika_device_registry SET revoked_at = COALESCE(revoked_at, clock_timestamp())
+             WHERE id = $1 AND ($2::integer IS NULL OR grant_version = $2)",
+        )
+        .bind(device)
+        .bind(expected_grant_version)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated == 0 && expected_grant_version.is_some() {
+            return Err(ApiError::DeviceGrantChanged);
+        }
         Ok((updated == 1).then_some(tx))
     }
 
@@ -294,8 +309,8 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
     check_identifier(&project)?;
     workspace::require_project(central.reviews.pool(), &project).await?;
     let stale_after_ms = worker_staleness_ms(central.ttl);
-    let devices = sqlx::query_as::<_, (String, i32, bool, bool, Json<Vec<WorkerPresence>>)>(
-        "SELECT d.id,d.capacity,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
+    let devices = sqlx::query_as::<_, (String, i32, i32, bool, bool, Json<Vec<WorkerPresence>>)>(
+        "SELECT d.id,d.capacity,d.grant_version,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',w.worker,
                 'status',CASE WHEN d.revoked_at IS NULL
                     AND w.last_seen_at > statement_timestamp() - $2 * interval '1 millisecond'
@@ -318,7 +333,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
             .insert(worker, in_project);
     }
     let mut result = Vec::with_capacity(devices.len());
-    for (id, capacity, enrolled, revoked, Json(mut workers)) in devices {
+    for (id, capacity, grant_version, enrolled, revoked, Json(mut workers)) in devices {
         let active = occupied.remove(&id).unwrap_or_default();
         let mut online = 0;
         let mut idle = 0;
@@ -345,7 +360,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
         } else {
             0
         };
-        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"activeSlots":active_slots,
+        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"grantVersion":grant_version,"activeSlots":active_slots,
             "availableSlots":available_slots,"workers":workers}));
     }
     Ok((

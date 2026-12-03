@@ -5,6 +5,7 @@ import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, runtimeLink } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceRegistration } from "./device-registration";
+import { DeviceRevocation } from "./device-revocation";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 
 type Follow = (event: MouseEvent, path: string) => void;
@@ -47,6 +48,8 @@ export function DeviceInventory(props: {
   const [snapshot, setSnapshot] = createStore<{ devices: Device[] }>({ devices: [] });
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [revoked, setRevoked] = createSignal("");
+  let devicesHeading!: HTMLHeadingElement;
   let controller: AbortController | undefined;
   let timer: number | undefined;
 
@@ -116,14 +119,23 @@ export function DeviceInventory(props: {
       {loaded() && " Showing the last successful update."}
     </p>}</Show>
     <section class="card issue-detail inventory" aria-labelledby="device-heading">
-      <h2 id="device-heading">Devices</h2>
+      <h2 id="device-heading" tabindex={-1} ref={devicesHeading}>Devices</h2>
       <p class="muted">Review workers run on enrolled Devices and advertise their installed profiles.</p>
-      <DataTable label="Device capacity" columns={["Device", "State", "Used slots", "Available slots", "Capacity"]}
+      <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
+      <DataTable label="Device capacity" columns={["Device", "State", "Used slots", "Available slots", "Capacity", "Actions"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
-        <For each={snapshot.devices} fallback={<tr><td colspan={5}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
+        <For each={snapshot.devices} fallback={<tr><td colspan={6}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
           <tr><th class="mono wrap-path" scope="row">{device.id}</th><td><StatusLabel phase={device.status} /></td>
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
-            <td class="numeric">{device.capacity}</td></tr>
+            <td class="numeric">{device.capacity}</td>
+            <td><DeviceRevocation device={device}
+              onGrantChanged={() => { void refresh(); }}
+              onRevoked={(id) => {
+                setRevoked(id);
+                devicesHeading.focus();
+                void refresh();
+              }} /></td>
+          </tr>
         }</For>
       </DataTable>
     </section>

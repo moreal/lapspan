@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::{
@@ -226,6 +226,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .route(
                 "/v1/admin/devices/{device}",
                 put(provision::<Q>).delete(revoke::<Q>),
+            )
+            .route(
+                "/v1/admin/devices/{device}/grants/{version}",
+                delete(revoke_grant::<Q>),
             )
             .route(
                 "/v1/admin/devices/{device}/workers",
@@ -496,10 +500,31 @@ async fn revoke<Q: Queue + Clone>(
     Path(device): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    central.admin(&headers)?;
-    check_identifier(&device)?;
-    if let Some(revocation) = central.registry.begin_revocation(&device).await? {
-        central.queue.release_device(&device).await?;
+    revoke_device(&central, &headers, &device, None).await
+}
+
+async fn revoke_grant<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((device, version)): Path<(String, i32)>,
+    headers: HeaderMap,
+) -> Reply {
+    revoke_device(&central, &headers, &device, Some(version)).await
+}
+
+async fn revoke_device<Q: Queue + Clone>(
+    central: &Central<Q>,
+    headers: &HeaderMap,
+    device: &str,
+    expected_grant_version: Option<i32>,
+) -> Reply {
+    central.admin(headers)?;
+    check_identifier(device)?;
+    if let Some(revocation) = central
+        .registry
+        .begin_revocation(device, expected_grant_version)
+        .await?
+    {
+        central.queue.release_device(device).await?;
         revocation.commit().await?;
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -851,6 +876,7 @@ enum ApiError {
     ReviewSwarmForbidden,
     NotFound,
     Conflict,
+    DeviceGrantChanged,
     CheckpointCapacity,
     BudgetExceeded(i64),
     Storage,
@@ -891,6 +917,10 @@ impl IntoResponse for ApiError {
             ),
             Self::NotFound => (StatusCode::NOT_FOUND, "record not found"),
             Self::Conflict => (StatusCode::CONFLICT, "request conflicts with stored state"),
+            Self::DeviceGrantChanged => (
+                StatusCode::PRECONDITION_FAILED,
+                "Device grant changed. Refresh Devices and try again.",
+            ),
             Self::CheckpointCapacity => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "review job reached its model checkpoint capacity",

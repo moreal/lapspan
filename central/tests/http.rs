@@ -11584,6 +11584,7 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
     assert_eq!(pending["staleAfterMs"], 30_000);
     assert_eq!(pending["devices"].as_array().unwrap().len(), 1);
     assert_eq!(pending["devices"][0]["status"], "pending");
+    assert_eq!(pending["devices"][0]["grantVersion"], 1);
     call(
         &app,
         "POST",
@@ -11678,6 +11679,59 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
         &app,
         "DELETE",
         visible,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let revoked = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(revoked["devices"][0]["status"], "revoked");
+    let replacement = "a6".repeat(32);
+    let replacement_grant = json!({"enrollment_token":replacement,"projects":[project, other],"profiles":["tests"],"capacity":2});
+    call(
+        &app,
+        "PUT",
+        visible,
+        ADMIN,
+        replacement_grant.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        visible,
+        ADMIN,
+        replacement_grant,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "DELETE",
+        &format!("{visible}/grants/1"),
+        ADMIN,
+        Value::Null,
+        StatusCode::PRECONDITION_FAILED,
+    )
+    .await;
+    let pending = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(pending["devices"][0]["grantVersion"], 2);
+    assert_eq!(pending["devices"][0]["status"], "pending");
+    let current = format!("{visible}/grants/2");
+    call(
+        &app,
+        "DELETE",
+        &current,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "DELETE",
+        &current,
         ADMIN,
         Value::Null,
         StatusCode::NO_CONTENT,

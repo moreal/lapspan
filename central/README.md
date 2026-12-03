@@ -107,7 +107,9 @@ select **Register Device**. Enter the host ID, allowed profiles, concurrent slot
 the Central admin token. Save the generated enrollment token in the Device
 host's runtime secret file. The grant stays pending until the Device enrolls.
 The registration screen shows when the Device enrolls and its Workers begin
-requesting work. For implementation tasks, choose **Connect project executor**
+requesting work. Select **Revoke** beside a Device to disable its grant across
+all projects. A Device can enroll again after an administrator issues a fresh
+grant. For implementation tasks, choose **Connect project executor**
 on the same project's runtime page.
 [NixOS Device configuration](../nix/README.md#device)
 
@@ -115,6 +117,7 @@ on the same project's runtime page.
 | --- | --- | --- |
 | `PUT /v1/admin/devices/{device}` | Admin | JSON `enrollment_token`, `projects`, `profiles`, `capacity`. Returns 201 for a new grant or 204 for an identical replay. |
 | `DELETE /v1/admin/devices/{device}` | Admin | Revokes the grant and returns its active attempts to the queue if retries remain. Returns 204. |
+| `DELETE /v1/admin/devices/{device}/grants/{version}` | Admin | Revokes the grant with the `grantVersion` from project Device inventory. Returns 204, or 412 if the grant version is no longer current. |
 | `POST /v1/devices/{device}/enroll` | Enrollment | JSON `credential`. Returns 204. Re-enrollment after revocation requires a fresh grant and credential. |
 | `POST /v1/jobs` | Admin | JSON `id`, `project`, `profile`, `input`, `max_attempts`, and optional `required_capabilities`. Returns the job ID with 201 for a new job or 200 for an identical replay. |
 | `GET /v1/jobs/{job}` | Admin | Returns the job, state, and attempt history. |

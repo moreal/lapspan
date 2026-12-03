@@ -36,6 +36,7 @@ interface DeviceWorker {
 export interface Device {
   id: string;
   status: "online" | "disconnected" | "pending" | "revoked";
+  grantVersion?: number;
   capacity: number;
   activeSlots: number;
   availableSlots: number;
@@ -422,6 +423,7 @@ const isDeviceWorker = (value: unknown): value is DeviceWorker =>
 const isDevice = (value: unknown): value is Device =>
   record(value) && typeof value.id === "string" &&
   ["online", "disconnected", "pending", "revoked"].some((state) => state === value.status) &&
+  (value.grantVersion === undefined || (isNatural(value.grantVersion) && value.grantVersion > 0)) &&
   isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
   Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
 
@@ -601,6 +603,7 @@ export function centralClient(token?: string) {
   }
 
   const projectPath = (project: string) => `/v1/projects/${encodeURIComponent(project)}`;
+  const adminDevicePath = (device: string) => `/v1/admin/devices/${encodeURIComponent(device)}`;
   const issuePath = (project: string, issue: string) => `${projectPath(project)}/issues/${encodeURIComponent(issue)}`;
   const taskPath = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
   const taskGroupsPath = "/v1/task-groups";
@@ -663,9 +666,11 @@ export function centralClient(token?: string) {
       return list(page.devices, isDevice);
     },
     registerDevice: (grant: { id: string; project: string; profiles: string[]; capacity: number; enrollmentToken: string },
-      signal: AbortSignal) => request(`/v1/admin/devices/${encodeURIComponent(grant.id)}`, "PUT", {
+      signal: AbortSignal) => request(adminDevicePath(grant.id), "PUT", {
       projects: [grant.project], profiles: grant.profiles, capacity: grant.capacity, enrollment_token: grant.enrollmentToken,
     }, signal),
+    revokeDevice: (device: { id: string; grantVersion: number }, signal: AbortSignal) =>
+      request(`${adminDevicePath(device.id)}/grants/${device.grantVersion}`, "DELETE", undefined, signal),
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
