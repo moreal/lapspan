@@ -3935,6 +3935,94 @@ async fn workspace_issue_triage_persists_and_filters_before_pagination() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_projects(id,name) VALUES ('search-north','Parser North'),('search-south','Parser South');")
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria) VALUES
+        ('search-north','parser','Language update','Support 100% fidelity','private criteria'),
+        ('search-south','parser','Another parser','Private description','private criteria'),
+        ('search-south','query','Parser rules','Description','private criteria')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO pika_issues(project_id,id,title,description,criteria)
+        SELECT 'search-north','a-' || i,'Archived result','parser historical example','' FROM generate_series(1,40) i")
+        .execute(&pool).await.unwrap();
+    let search = "/v1/workspace/search";
+    call(
+        &app,
+        "GET",
+        &format!("{search}?q=parser"),
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let results = call(
+        &app,
+        "GET",
+        &format!("{search}?q=PaRsEr"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(results["hasMore"], true);
+    let hits = results["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 25);
+    assert_eq!(hits[0]["id"], "parser");
+    assert_eq!(hits[1]["id"], "parser");
+    assert!(
+        hits.iter()
+            .any(|hit| hit["kind"] == "project" && hit["id"] == "search-south")
+    );
+    assert!(
+        hits.iter()
+            .all(|hit| hit.get("description").is_none() && hit.get("criteria").is_none())
+    );
+    let scoped = call(
+        &app,
+        "GET",
+        &format!("{search}?q=search-north%2Fparser"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(scoped["hasMore"], false);
+    assert_eq!(scoped["results"][0]["projectId"], "search-north");
+    let literal = call(
+        &app,
+        "GET",
+        &format!("{search}?q=100%25"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(literal["results"].as_array().unwrap().len(), 1);
+    let blank = call(
+        &app,
+        "GET",
+        &format!("{search}?q=%20"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blank, json!({"results":[],"hasMore":false}));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let assets = env::temp_dir().join(format!("pika-operator-web-{}", std::process::id()));

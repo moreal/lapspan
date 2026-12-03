@@ -318,7 +318,7 @@ try {
   await waitFor(bodyHas("Register project"), "workspace");
   await fill("[name=id]", project);
   await fill("[name=name]", "Browser verification");
-  await submit("form");
+  await submit("section[aria-label='Register a project'] form");
   await waitFor(bodyHas("New issue"), "project detail");
   if (admin) {
     await waitFor(bodyHas("No limit"), "uncapped budget");
@@ -353,6 +353,35 @@ try {
   await waitFor(bodyHas("Keep the user's edits."), "issue details");
   assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open`);
   assert.match(await evaluate("document.querySelector('.issue-properties').innerText"), /Backlog[\s\S]*No priority/);
+  const searchProject = `${project}-search`;
+  const remoteIssue = "search-target";
+  await central(`/v1/projects/${searchProject}`, { name: "Another project" }, token);
+  await central(`/v1/projects/${searchProject}/issues/${remoteIssue}`,
+    { title: "Find the remote issue", description: "Workspace search coverage", criteria: "" }, token);
+  const searchDialog = ".workspace-search-dialog";
+  const searchInput = searchDialog + " input";
+  await evaluate(`document.querySelector('.workspace-search-trigger').focus();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }));`);
+  await waitFor(`document.activeElement === document.querySelector(${JSON.stringify(searchInput)})`, "search panel focus");
+  await fill(searchInput, `${searchProject}/${remoteIssue}`);
+  await waitFor(bodyHas("Find the remote issue"), "cross-project search result");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor(`(() => {
+    const rect = document.querySelector('${searchDialog}').getBoundingClientRect();
+    return document.documentElement.clientWidth === 320 && rect.left >= 0 && rect.right <= 320;
+  })()`, "search dialog fits a 320px viewport");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
+  assert.equal(await evaluate("document.activeElement.matches('.workspace-search-results a')"), true);
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await waitFor(`location.pathname === ${JSON.stringify(`/workspace/${searchProject}/${remoteIssue}`)}`, "keyboard opened remote issue");
+  await evaluate("history.back()");
+  await waitFor(bodyHas("Keep the user's edits."), "browser Back after search");
+  await evaluate("document.querySelector('.workspace-search-trigger').focus(); document.querySelector('.workspace-search-trigger').click()");
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await waitFor("document.activeElement === document.querySelector('.workspace-search-trigger')", "Escape closes search and restores focus");
   await fill("#discussion ~ ol + form textarea, section[aria-labelledby=discussion] textarea", "Verify the draft stays editable.");
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(bodyHas("Verify the draft stays editable."), "discussion entry");

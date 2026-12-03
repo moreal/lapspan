@@ -12,6 +12,7 @@ import { issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issu
 import { devicesLink, issueLink, projectLink, taskGroupsLink, workspaceRoot, workspaceRoute } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
+import { WorkspaceSearch } from "./workspace-search";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -128,6 +129,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
         <span class="brand-mark" aria-hidden="true">π</span>pika-pi
       </a>
+      <WorkspaceSearch client={props.client} navigate={navigate} />
       <nav class="workspace-nav" aria-label="Workspace">
         <div class="nav-group">
           <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}

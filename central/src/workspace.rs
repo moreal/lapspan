@@ -110,9 +110,15 @@ struct IssueListQuery {
     priority: Option<IssuePriority>,
 }
 
+#[derive(Deserialize)]
+struct WorkspaceSearchQuery {
+    q: String,
+}
+
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
+        .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/projects", get(list_projects::<Q>))
         .route(
             "/v1/projects/{project}",
@@ -137,6 +143,53 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}/issues/{issue}/comments",
             get(list_comments::<Q>).post(post_comment::<Q>),
         )
+}
+
+fn search_term(term: Option<&str>) -> Result<Option<&str>, ApiError> {
+    let term = term.map(str::trim).filter(|term| !term.is_empty());
+    if term.is_some_and(|term| term.chars().count() > 200 || term.contains('\0')) {
+        return Err(ApiError::Invalid("invalid search term"));
+    }
+    Ok(term)
+}
+
+async fn search_workspace<Q>(
+    State(central): State<Central<Q>>,
+    Query(query): Query<WorkspaceSearchQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    let mut results = match search_term(Some(&query.q))? {
+        None => Vec::new(),
+        Some(term) => sqlx::query_scalar::<_, DbJson<Value>>(
+            "WITH term AS (SELECT lower($1::text) AS value), hits AS (
+               SELECT jsonb_build_object('kind','project','id',p.id,'title',p.name) AS hit,
+                      CASE WHEN lower(p.id)=term.value THEN 1 WHEN lower(p.name)=term.value THEN 3 ELSE 4 END AS rank,
+                      p.created_at AS recent,p.id AS project,p.id
+               FROM pika_projects p CROSS JOIN term
+               WHERE strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0
+               UNION ALL
+               SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
+                                         'projectName',p.name,'status',i.status),
+                      CASE WHEN lower(i.project_id || '/' || i.id)=term.value THEN 0 WHEN lower(i.id)=term.value THEN 2
+                           WHEN lower(i.title)=term.value THEN 3
+                           WHEN strpos(lower(i.title),term.value)>0 OR strpos(lower(i.id),term.value)>0 THEN 5
+                           ELSE 6 END,
+                      i.updated_at,i.project_id,i.id
+               FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
+               WHERE lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
+                 OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0
+             ) SELECT hit FROM hits ORDER BY rank,recent DESC,project,id LIMIT 26",
+        ).bind(term).fetch_all(central.reviews.pool()).await?,
+    };
+    let has_more = results.len() > 25;
+    results.truncate(25);
+    let results: Vec<_> = results.into_iter().map(|row| row.0).collect();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"results":results,"hasMore":has_more})),
+    )
+        .into_response())
 }
 
 async fn trace_viewer<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
@@ -280,14 +333,7 @@ async fn list_issues<Q: Queue + Clone>(
     central.workspace_access(&headers)?;
     check_identifier(&project)?;
     let after = pagination(query.after)?;
-    let search = query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|term| !term.is_empty());
-    if search.is_some_and(|term| term.chars().count() > 200 || term.contains('\0')) {
-        return Err(ApiError::Invalid("invalid issue search term"));
-    }
+    let search = search_term(query.q.as_deref())?;
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(

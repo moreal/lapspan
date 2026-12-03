@@ -24,6 +24,10 @@ independent of implementation and review task states. Existing issues start
 in Backlog with no priority. Search and filters apply before pagination, and
 the project URL keeps the selected filters when opened again.
 
+Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
+across the workspace. Use an issue ID or `project/issue` to find a specific
+record. Arrow keys move between results and Enter opens the selected record.
+
 ### Authentik sign-in
 
 Create a confidential OpenID Connect application and register the exact

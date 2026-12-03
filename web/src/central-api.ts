@@ -10,6 +10,9 @@ import type { LoadReviewConversation } from "./review-conversation";
 import { isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
+export type WorkspaceSearchHit =
+  | { kind: "project"; id: string; title: string }
+  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] };
 export type ProjectExecutorPresence =
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
   | { state: "online" | "stale"; lastPollAtMs: number };
@@ -210,6 +213,11 @@ export interface BudgetSummary {
 
 const isProject = (value: unknown): value is Project =>
   record(value) && typeof value.id === "string" && typeof value.name === "string";
+
+const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
+  record(value) && typeof value.id === "string" && typeof value.title === "string" &&
+  (value.kind === "project" || value.kind === "issue" && typeof value.projectId === "string" &&
+    typeof value.projectName === "string" && isIssueStatus(value.status));
 
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
@@ -475,6 +483,11 @@ export function centralClient(token?: string) {
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
+    searchWorkspace: async (term: string, signal: AbortSignal) => {
+      const response = decode(await request(`/v1/workspace/search?${new URLSearchParams({ q: term })}`, "GET", undefined, signal), record);
+      if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
+      return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };
+    },
     executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
       const value = decode(await request(`${projectPath(project)}/executor`), record);
       const { state, lastPollAtMs } = value;
