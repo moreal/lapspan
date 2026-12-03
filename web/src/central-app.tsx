@@ -309,7 +309,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
     </header>
     <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
     <Show when={issue()?.data}>{(current) => <>
-      <dl class="issue-properties">
+      <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd><IssueStatusLabel issue={current()} /></dd></div>
         <div><dt>Priority</dt><dd><IssuePriorityLabel issue={current()} /></dd></div>
       </dl>
