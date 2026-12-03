@@ -19,5 +19,5 @@ test("task group and child detail routes leave existing project and issue paths 
   assert.deepEqual(workspaceRoute(taskGroupsLink), { project: "", issue: "", devices: false, taskGroups: true, taskGroup: undefined });
   assert.deepEqual(workspaceRoute(taskGroupLink("group-123")), { project: "", issue: "", devices: false, taskGroups: true, taskGroup: "group-123" });
   assert.deepEqual(workspaceRoute(implementationLink("alpha", "-", "impl-123")),
-    { project: "alpha", issue: "-", devices: false, implementation: "impl-123" });
+    { project: "alpha", issue: "-", devices: false, issueSection: "implementation", implementation: "impl-123" });
 });
