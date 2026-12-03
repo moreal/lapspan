@@ -440,7 +440,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <IssueActivity client={props.client} project={props.project} issue={props.id} issueVersion={current().version}
         assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
       <IssueImplementationPanel client={props.client} project={props.project} issue={current()} taskId={props.taskId} onFollow={props.onFollow} onNavigate={props.onNavigate} />
-      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId} onNavigate={props.onNavigate} />
+      <IssueReviewPanel client={props.client} project={props.project} issue={props.id} reviewId={props.reviewId}
+        onNavigate={props.onNavigate} onFollow={props.onFollow} />
     </>}</Show>
   </>;
 }

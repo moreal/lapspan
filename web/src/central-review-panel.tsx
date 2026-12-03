@@ -7,7 +7,7 @@ import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { beginTaskRequest } from "./task-requests";
-import { reviewLink } from "./central-routes";
+import { deviceSetupLink, reviewLink } from "./central-routes";
 
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
@@ -17,12 +17,20 @@ function reviewFromFragment() {
   return isImplementationReviewId(id) ? id : undefined;
 }
 
-export function IssueReviewPanel(props: { client: CentralClient; project: string; issue: string; reviewId?: string; onNavigate: (path: string) => void }) {
+export function IssueReviewPanel(props: {
+  client: CentralClient;
+  project: string;
+  issue: string;
+  reviewId?: string;
+  onNavigate: (path: string) => void;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
   const [linkedReview, setLinkedReview] = createSignal(reviewFromFragment());
   const selected = () => props.reviewId ?? linkedReview();
   const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
   const [sourceOnly, setSourceOnly] = createSignal(false);
+  const registerDevice = () => deviceSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews");
   const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
     try {
@@ -170,6 +178,10 @@ export function IssueReviewPanel(props: { client: CentralClient; project: string
           void history.refetch();
         });
       }}>
+        <p class="field-description">
+          Reviews run on Device workers. <a href={registerDevice()}
+            onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
+        </p>
         <label class="field">Workflow<select name="workflow" class="input"
           disabled={workflows.loading || !workflows()?.names?.length} required>
           <For each={workflows()?.names} fallback={<option value="">No workflow selected</option>}>{(workflow) =>

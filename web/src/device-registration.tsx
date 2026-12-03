@@ -4,13 +4,37 @@ import { centralClient, type Device } from "./central-api";
 
 const idPattern = "(?!(?:\\.|\\.\\.)$)[A-Za-z0-9_.\\-]{1,128}";
 const profileId = new RegExp(`^${idPattern}$`);
-const reviewProfiles = "orchestrator, correctness, tests";
+const reviewProfiles = new Set(["orchestrator", "correctness", "tests"]);
 type DeviceGrant = Parameters<ReturnType<typeof centralClient>["registerDevice"]>[0];
 type RegisteredDevice = Omit<DeviceGrant, "enrollmentToken">;
+
+function downloadDeviceModule(grant: RegisteredDevice) {
+  const profiles = grant.profiles.filter((profile) => reviewProfiles.has(profile));
+  const module = `{
+  services.pika-pi.device = {
+    enable = true;
+    centralUrl = ${JSON.stringify(window.location.origin)};
+    deviceId = ${JSON.stringify(grant.id)};
+    capacity = ${grant.capacity};
+    enrollmentTokenFile = "/run/secrets/pika-pi-enrollment-token";
+${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.stringify(profile)).join(" ")} ];
+    modelConfigFile = "/etc/pika-pi/review-model.json";
+    modelTokenFile = "/run/secrets/pika-pi-model-token";
+` : ""}  };
+}
+`;
+  const url = URL.createObjectURL(new Blob([module], { type: "text/plain" }));
+  const download = document.createElement("a");
+  download.href = url;
+  download.download = `pika-pi-device-${grant.id}.nix`;
+  download.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
 
 export function DeviceRegistration(props: {
   project: string;
   device: (id: string) => Device | undefined;
+  inventoryUnavailable: boolean;
   onRegistered: () => void;
 }) {
   const [busy, setBusy] = createSignal(false);
@@ -67,36 +91,57 @@ export function DeviceRegistration(props: {
           <span class="field-description">Use the ID configured on the host. NixOS uses its hostname by default.</span>
         </label>
         <label class="field">Profiles
-          <input class="input" name="profiles" required value={reviewProfiles} />
+          <input class="input" name="profiles" required value={[...reviewProfiles].join(", ")} />
           <span class="field-description">Use the profiles installed on the Device, separated by commas.</span>
         </label>
         <label class="field">Concurrent slots<input class="input" name="capacity" type="number" required min={1} max={256} value={1} /></label>
-        <label class="field">Central admin token<input class="input" name="adminToken" required type="password" /></label>
+        <label class="field">Central admin token
+          <input class="input" name="adminToken" required type="password" />
+          <span class="field-description">Use the deployment administrator’s API token to authorize enrollment.</span>
+        </label>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <div><button class="review-action" type="submit" disabled={busy()}>{busy() ? "Registering…" : "Register Device"}</button></div>
       </form>
     }>{(grant) => {
       const device = () => props.device(grant.id);
       const online = () => device()?.workers.filter((worker) => worker.status === "online").length ?? 0;
+      const customProfiles = grant.profiles.filter((profile) => !reviewProfiles.has(profile));
+      const usesModel = customProfiles.length < grant.profiles.length;
+      const connection = () => {
+        if (props.inventoryUnavailable) return "Connection status unavailable";
+        switch (device()?.status) {
+          case "revoked": return "Grant revoked";
+          case "online": return `${online()} ${online() === 1 ? "worker" : "workers"} online`;
+          case "disconnected": return "Enrolled, waiting for a worker to poll";
+          default: return "Waiting for the Device to enroll";
+        }
+      };
       return <div class="device-registration-result">
-        <p role="status"><strong>Device registered.</strong> {grant.id} · {
-          device()?.status === "revoked" ? "Grant revoked"
-            : online() ? `${online()} ${online() === 1 ? "worker" : "workers"} online`
-            : device()?.status === "disconnected" ? "Enrolled, waiting for a worker to poll"
-            : "Waiting for the Device to enroll"
-        }</p>
+        <p role="status"><strong>Device registered.</strong> {grant.id} · {connection()}</p>
         <Show when={token()}>
           <label class="field">Enrollment token
             <input class="input mono" aria-label="Enrollment token" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
             <span class="field-description">Save this token before leaving this page.</span>
           </label>
         </Show>
+        <h2>Connect the Device</h2>
         <ol class="runtime-steps">
-          <li>Save the token in the host’s secret file. The homelab SOPS field is <code>enrollment_token</code>.</li>
-          <li>For NixOS, use <code>nix/examples/homelab/pika-pi-device.nix</code> or the Device module. Set Central to <code>{window.location.origin}</code>, Device ID to <code>{grant.id}</code>, capacity to {grant.capacity}, and install <code>{grant.profiles.join(", ")}</code>. Pi review profiles also require a model provider on the host.</li>
-          <li>Start the daemon. On NixOS, check <code>systemctl status pika-pi-device</code>. The Worker count updates as the daemon starts polling Central.</li>
+          <li>Save the enrollment token in the host’s secret store. The homelab SOPS field is <code>enrollment_token</code>.</li>
+          <li>On NixOS, import <code>inputs.pika-pi.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
+          <Show when={usesModel}>
+            <li>Configure the model provider JSON at <code>/etc/pika-pi/review-model.json</code> and its token at <code>/run/secrets/pika-pi-model-token</code>, or change the paths in the module.</li>
+          </Show>
+          <Show when={customProfiles.length}>
+            <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.pika-pi.device.profiles</code>.</li>
+          </Show>
+          <li>Apply the host configuration and check <code>systemctl status pika-pi-device</code>. This page updates after the first worker polls Central.</li>
         </ol>
+        <details>
+          <summary>Using an existing Device daemon</summary>
+          <p>Set Central to <code>{window.location.origin}</code>, use Device ID <code>{grant.id}</code> and capacity {grant.capacity}, and install <code>{grant.profiles.join(", ")}</code>. Start the daemon with the saved enrollment token.</p>
+        </details>
         <div class="runtime-actions">
+          <button class="review-action" type="button" onClick={() => downloadDeviceModule(grant)}>Download NixOS module</button>
           <Show when={token()}><button class="review-action" type="button" onClick={() => setToken("")}>Hide token</button></Show>
           <button class="review-action" type="button" onClick={() => { setToken(""); setRegistered(undefined); }}>Register another Device</button>
         </div>

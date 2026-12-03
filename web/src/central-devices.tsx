@@ -96,6 +96,7 @@ export function DeviceInventory(props: {
       <section class="card issue-detail" aria-label="Device registration">
         <DeviceRegistration project={props.project}
           device={(id) => snapshot.devices.find((device) => device.id === id)}
+          inventoryUnavailable={Boolean(error())}
           onRegistered={() => { void refresh(); }} />
       </section>
     </Show>
