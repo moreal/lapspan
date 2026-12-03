@@ -10,6 +10,7 @@ import { ModelBudget } from "./central-budget";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { IssueBoard } from "./issue-board";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
+import { IssueHierarchyPanel } from "./issue-hierarchy";
 import { IssueActivity } from "./issue-activity";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
@@ -151,6 +152,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
   const runtime = () => route().project ? devicesLink(route().project) : runtimeLink;
+  const newIssueParent = () => route().newIssue && route().project
+    ? new URLSearchParams(route().search).get("parent") || undefined : undefined;
   const firstProjects = () => setProjectPage("");
   const nextProjects = () => setProjectPage(projects()?.data?.at(-1)?.id ?? "");
 
@@ -192,7 +195,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
 
   function cancelIssueCreation() {
     if (window.history.state?.issueCreationStartedHere === true) window.history.back();
-    else navigate(route().project ? projectLink(route().project) : workspaceRoot, true);
+    else {
+      const project = route().project;
+      const parent = newIssueParent();
+      navigate(parent ? issueLink(project, parent) : project ? projectLink(project) : workspaceRoot, true);
+    }
   }
 
   return <div class="console-shell">
@@ -247,13 +254,13 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">
-            <h1 tabindex={-1}>New issue</h1>
+            <h1 tabindex={-1}>{newIssueParent() ? "New sub-issue" : "New issue"}</h1>
             <button class="review-action" type="button" onClick={cancelIssueCreation}>Cancel</button>
           </header>
-          <Show when={route().project} keyed fallback={
+          <Show when={route().project && JSON.stringify([route().project, newIssueParent()])} keyed fallback={
             <IssueProjectPicker client={props.client} projects={projects()?.data} onFollow={follow} onPick={navigate} />
-          }>{(project) => <CreateIssue client={props.client} project={project}
-            onCreated={(id) => navigate(issueLink(project, id), true)} />}</Show>
+          }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()}
+            onCreated={(id) => navigate(issueLink(route().project, id), true)} />}</Show>
         </Match>
         <Match when={route().notifications}>
           <Show when={route().notifications} keyed>{(mode) =>
@@ -407,24 +414,35 @@ function issueFields(form: FormData): Omit<Issue, "id" | "version"> {
     status: triage.status ?? "backlog", priority: triage.priority ?? "none" };
 }
 
-function CreateIssue(props: { client: CentralClient; project: string; onCreated: (id: string) => void }) {
-  const [project, { refetch }] = createResource(() => capture(() => props.client.project(props.project)));
+function CreateIssue(props: { client: CentralClient; project: string; parentIssue?: string; onCreated: (id: string) => void }) {
+  const [context, { refetch }] = createResource(() => capture(async () => {
+    const [project, parent] = await Promise.all([
+      props.client.project(props.project),
+      props.parentIssue ? props.client.issue(props.project, props.parentIssue) : undefined,
+    ]);
+    return { project, parent };
+  }));
   const id = crypto.randomUUID();
   const save = action();
   let disposed = false;
   onCleanup(() => { disposed = true; });
 
   return <section class="card issue-detail issue-create-panel" aria-label="Issue details">
-    <Show when={project.loading}><p class="muted" role="status">Loading project…</p></Show>
-    <Show when={project()?.error}>{(message) => <div class="issue-list-actions">
+    <Show when={context.loading}><p class="muted" role="status">Loading project…</p></Show>
+    <Show when={context()?.error}>{(message) => <div class="issue-list-actions">
       <p class="error" role="alert">{message()}</p><button type="button" onClick={() => void refetch()}>Retry</button>
     </div>}</Show>
-    <Show when={project()?.data}>{(selected) => <>
-      <p class="issue-create-project">Project <strong>{selected().name}</strong></p>
-      <IssueFields busy={save.busy()} error={save.error()} onSave={(form) => {
+    <Show when={context()?.data}>{(selected) => <>
+      <p class="issue-create-project">Project <strong>{selected().project.name}</strong></p>
+      <Show when={selected().parent}>{(parent) => <p class="issue-create-project">Parent issue <strong>{parent().title}</strong></p>}</Show>
+      <IssueFields submitLabel={props.parentIssue ? "Create sub-issue" : undefined} busy={save.busy()} error={save.error()} onSave={(form) => {
         if (save.busy()) return;
         void save.run(async () => {
-          const issue = await props.client.saveIssue(props.project, field(form, "id") || id, issueFields(form));
+          const newId = field(form, "id") || id;
+          const details = issueFields(form);
+          const issue = props.parentIssue
+            ? await props.client.createSubIssue(props.project, newId, props.parentIssue, details)
+            : await props.client.saveIssue(props.project, newId, details);
           if (!disposed) props.onCreated(issue.id);
         });
       }} />
@@ -445,15 +463,15 @@ function TriageFields(props: { filters?: boolean; status?: Issue["status"]; prio
   </>;
 }
 
-function IssueFields(props: { initial?: Issue; busy: boolean; error: string; onSave: (data: FormData) => void }) {
-  return <form aria-label={props.initial ? "Edit issue" : "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
+function IssueFields(props: { initial?: Issue; submitLabel?: string; busy: boolean; error: string; onSave: (data: FormData) => void }) {
+  return <form aria-label={props.initial ? "Edit issue" : props.submitLabel ?? "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
     <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
     <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
     <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
     <div class="issue-triage-fields"><TriageFields status={props.initial?.status} priority={props.initial?.priority} /></div>
     <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
-    <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : "Create issue"}</button>
+    <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : props.submitLabel ?? "Create issue"}</button>
   </form>;
 }
 
@@ -551,6 +569,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
               }} />
             </details>
           </section>
+          <IssueHierarchyPanel active={active("overview")} client={props.client}
+            source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
           <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}
             attached={current().labels} onChanged={async () => { await refetch(); }} />
           <IssueRelations active={active("overview")} client={props.client}

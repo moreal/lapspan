@@ -20,6 +20,7 @@ mod issue_relations;
 mod issue_triage;
 mod notifications;
 mod saved_views;
+mod sub_issues;
 
 #[derive(Deserialize)]
 struct Project {
@@ -33,6 +34,14 @@ struct Issue {
     criteria: String,
     status: Option<IssueStatus>,
     priority: Option<IssuePriority>,
+}
+
+#[derive(Deserialize)]
+struct NewIssue {
+    #[serde(flatten)]
+    issue: Issue,
+    #[serde(rename = "parentIssueId")]
+    parent_issue_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -138,6 +147,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .merge(issue_relations::routes::<Q>())
         .merge(issue_labels::routes::<Q>())
         .merge(saved_views::routes::<Q>())
+        .merge(sub_issues::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
@@ -448,17 +458,25 @@ async fn put_issue<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path((project, issue)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<Issue>,
+    Json(new): Json<NewIssue>,
 ) -> Reply {
     let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
+    let body = new.issue;
     body.validate()?;
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
+    if let Some(parent) = &new.parent_issue_id {
+        check_identifier(parent)?;
+        if parent == &issue {
+            return Err(ApiError::Invalid("An issue cannot be its own parent."));
+        }
+        require_issue(pool, &project, parent).await?;
+    }
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
+        "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
     )
     .bind(&project)
     .bind(&issue)
@@ -468,6 +486,7 @@ async fn put_issue<Q: Queue + Clone>(
     .bind(body.status.unwrap_or_default().as_str())
     .bind(body.priority.unwrap_or_default().as_str())
     .bind(DbJson(principal.activity_actor()))
+    .bind(&new.parent_issue_id)
     .fetch_optional(pool)
     .await?;
     if let Some(row) = row {
@@ -477,6 +496,9 @@ async fn put_issue<Q: Queue + Clone>(
     if row["title"] != body.title
         || row["description"] != body.description
         || row["criteria"] != body.criteria
+        || new
+            .parent_issue_id
+            .is_some_and(|parent| row["parent_issue_id"] != parent)
         || body
             .status
             .is_some_and(|status| row["status"] != status.as_str())

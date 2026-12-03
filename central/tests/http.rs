@@ -4280,6 +4280,227 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn sub_issues_are_atomic_project_scoped_and_cycle_free() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::query("INSERT INTO pika_projects(id,name) VALUES ('tree','Tree'),('other','Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria)
+         VALUES ('tree','root','Root','Description',''),('tree','first','First','Description',''),
+                ('tree','second','Second','Description',''),('tree','left','Left','Description',''),
+                ('tree','right','Right','Description',''),('other','foreign','Foreign','Description','')",
+    ).execute(&pool).await.unwrap();
+    let tree = "/v1/projects/tree/issues";
+    let attached = |parent: &str, child: &str| format!("{tree}/{parent}/sub-issues/{child}");
+    let new_issue = format!("{tree}/added");
+    let mut child = json!({"title":"Added","description":"Description","criteria":"","parentIssueId":"foreign"});
+    call(
+        &app,
+        "PUT",
+        &new_issue,
+        ADMIN,
+        child.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        &new_issue,
+        ADMIN,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    child["parentIssueId"] = json!("root");
+    let created = call(
+        &app,
+        "PUT",
+        &new_issue,
+        ADMIN,
+        child.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(created["parent_issue_id"], "root");
+    call(&app, "PUT", &new_issue, ADMIN, child, StatusCode::OK).await;
+    let root_first = attached("root", "first");
+    call(
+        &app,
+        "PUT",
+        &root_first,
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &root_first,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &root_first,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &attached("first", "second"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &attached("second", "root"),
+        ADMIN,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &attached("second", "added"),
+        ADMIN,
+        Value::Null,
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let update = json!({"version":1,"title":"First","description":"Description","criteria":"","status":"done"});
+    call(
+        &app,
+        "PATCH",
+        &format!("{tree}/first"),
+        ADMIN,
+        update,
+        StatusCode::OK,
+    )
+    .await;
+    let list = format!("{tree}/root/sub-issues");
+    let result = call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(result["parent"], Value::Null);
+    assert_eq!(result["total"], 2);
+    assert_eq!(result["completed"], 1);
+    assert_eq!(result["children"][1]["status"], "done");
+    assert_eq!(result["nextCursor"], Value::Null);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("{tree}/added/sub-issues"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await["parent"]["id"],
+        "root"
+    );
+    call(
+        &app,
+        "DELETE",
+        &root_first,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "DELETE",
+        &root_first,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await["total"],
+        1
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("{tree}/first"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await["status"],
+        "done"
+    );
+
+    let link = |uri: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::put(uri)
+                    .header("authorization", format!("Bearer {ADMIN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    let (left, right) = tokio::join!(
+        link(attached("left", "right")),
+        link(attached("right", "left"))
+    );
+    let mut results = [left, right];
+    results.sort();
+    assert_eq!(results, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria,parent_issue_id)
+         SELECT 'tree','leaf-' || lpad(n::text,3,'0'),'Leaf','Description','','root'
+         FROM generate_series(1,101) n",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let first_page = call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(first_page["total"], 102);
+    assert_eq!(first_page["children"].as_array().unwrap().len(), 100);
+    let cursor = first_page["nextCursor"].as_str().unwrap();
+    let next_page = call(
+        &app,
+        "GET",
+        &format!("{list}?after={cursor}"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next_page["total"], 102);
+    assert_eq!(next_page["children"].as_array().unwrap().len(), 2);
+    assert_eq!(next_page["nextCursor"], Value::Null);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn issue_labels_are_idempotent_project_scoped_and_filter_before_pagination() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

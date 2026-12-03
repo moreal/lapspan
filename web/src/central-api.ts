@@ -57,6 +57,15 @@ export interface Issue extends IssueTriage {
   version: number;
   assigneeName?: string | null;
   labels?: IssueLabel[];
+  parent_issue_id?: string | null;
+}
+type HierarchyIssue = Pick<Issue, "id" | "title" | "status">;
+export interface IssueHierarchy {
+  parent: HierarchyIssue | null;
+  children: HierarchyIssue[];
+  total: number;
+  completed: number;
+  nextCursor: string | null;
 }
 export type IssueLabel = { id: string; name: string };
 export interface SavedIssueView {
@@ -350,6 +359,7 @@ const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
+  (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
   (value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(isIssueLabel))) &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
   typeof value.version === "number" && Number.isSafeInteger(value.version);
@@ -454,6 +464,15 @@ const isTaskVerification = (value: unknown): value is VerificationReport =>
 
 const isNatural = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isHierarchyIssue = (value: unknown): value is HierarchyIssue =>
+  record(value) && isReviewIdentifier(value.id) && typeof value.title === "string" && isIssueStatus(value.status);
+
+const isIssueHierarchy = (value: unknown): value is IssueHierarchy =>
+  record(value) && (value.parent === null || isHierarchyIssue(value.parent)) &&
+  Array.isArray(value.children) && value.children.every(isHierarchyIssue) &&
+  isNatural(value.total) && isNatural(value.completed) && value.completed <= value.total &&
+  (value.nextCursor === null || isReviewIdentifier(value.nextCursor));
 
 const isProjectIssue = (value: unknown): value is ProjectIssue =>
   record(value) && isNatural(value.openBlockerCount) && isIssue(value);
@@ -735,6 +754,14 @@ export function centralClient(token?: string) {
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) =>
       list(await request(`${projectPath(project)}/issues${options ? issueQuery(options.filters, options.after) : ""}`), isProjectIssue),
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    issueHierarchy: async (project: string, id: string, after?: string) => {
+      const query = after ? `?${new URLSearchParams({ after })}` : "";
+      return decode(await request(`${issuePath(project, id)}/sub-issues${query}`), isIssueHierarchy);
+    },
+    updateSubIssue: (project: string, parent: string, child: string, attach: boolean) =>
+      request(`${issuePath(project, parent)}/sub-issues/${encodeURIComponent(child)}`, attach ? "PUT" : "DELETE"),
+    createSubIssue: async (project: string, id: string, parentIssueId: string, issue: Omit<Issue, "id" | "version">) =>
+      decode(await request(issuePath(project, id), "PUT", { ...issue, parentIssueId }), isIssue),
     savedIssueViews: async (project: string) =>
       list(await request(`${projectPath(project)}/saved-views`), isSavedIssueView),
     saveIssueView: async (project: string, view: Omit<SavedIssueView, "id">) =>

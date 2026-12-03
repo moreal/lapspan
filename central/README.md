@@ -164,6 +164,9 @@ on the same project's runtime page.
 | `POST /v1/projects/{project}/saved-views` | Authentik account | Saves JSON `name`, `mode` (`list` or `board`), and `filters` with optional `q`, `status`, `priority`, `blocked`, and `label`. Returns 201 for a new view, 200 for an identical replay, or 409 if that name already has different settings. |
 | `DELETE /v1/projects/{project}/saved-views/{view}` | Authentik account | Removes the view from that account. Returns 204 for a deleted or absent view. |
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description` and `criteria`. |
+| `GET /v1/projects/{project}/issues/{issue}/sub-issues?after={id}` | Operator or admin | Returns the parent, a page of children, and the total and completed child counts. |
+| `PUT /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Links an existing issue in the same project to the parent. Returns 204, or 409 if the issue already has another parent or the link would create a cycle. To create a linked issue atomically, include `parentIssueId` in the issue creation request. |
+| `DELETE /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Removes the link from that parent and preserves the child issue. Returns 204. |
 | `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates all three issue fields when the supplied `version` still matches. Returns 409 on a concurrent edit. |
 | `GET /v1/projects/{project}/issues/{issue}/activity` | Operator or admin | Returns recent activity with an optional `before` cursor. Use `kind=comment` or `kind=relation` to filter the timeline. |

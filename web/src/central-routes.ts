@@ -3,6 +3,7 @@ export const projectLink = (project: string) => `${workspaceRoot}/${encodeURICom
 export const issueLink = (project: string, issue: string) => `${projectLink(project)}/${encodeURIComponent(issue)}`;
 export const boardLink = (project: string) => `${projectLink(project)}/-/board`;
 export const newIssueLink = (project = "") => `${projectLink(project || "-")}/-/new-issue`;
+export const newSubIssueLink = (project: string, issue: string) => `${newIssueLink(project)}?${new URLSearchParams({ parent: issue })}`;
 export const devicesLink = (project: string) => `${projectLink(project)}/-/devices`;
 export const runtimeLink = devicesLink("-");
 export const deviceSetupLink = (project: string) => `${devicesLink(project)}/register`;
