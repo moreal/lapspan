@@ -1,12 +1,11 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { createStore, reconcile } from "solid-js/store";
-import { errorMessage } from "./api";
+import { createSignal, For, Show } from "solid-js";
 import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
+import { createProjectDevices } from "./project-devices-data";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ReviewWorkerSetup } from "./review-worker-setup";
@@ -82,46 +81,18 @@ export function DeviceInventory(props: {
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
   const modelManager = () => props.canManageModelSettings ? props.client : undefined;
-  const [snapshot, setSnapshot] = createStore<{ devices: Device[] }>({ devices: [] });
-  const [loaded, setLoaded] = createSignal(false);
-  const [error, setError] = createSignal("");
+  const { devices, loaded, error, refresh } = createProjectDevices(props.client, props.project);
   const [revoked, setRevoked] = createSignal("");
   let devicesHeading!: HTMLHeadingElement;
-  let controller: AbortController | undefined;
-  let timer: number | undefined;
-
-  async function refresh() {
-    window.clearTimeout(timer);
-    controller?.abort();
-    const request = new AbortController();
-    controller = request;
-    try {
-      const devices = await props.client.devices(props.project, request.signal);
-      if (request.signal.aborted) return;
-      setSnapshot("devices", reconcile(devices));
-      setLoaded(true);
-      setError("");
-    } catch (cause) {
-      if (!request.signal.aborted) setError(errorMessage(cause, "Could not load devices and workers."));
-    } finally {
-      if (!request.signal.aborted) timer = window.setTimeout(refresh, 5_000);
-    }
-  }
-
-  onMount(() => { void refresh(); });
-  onCleanup(() => {
-    controller?.abort();
-    window.clearTimeout(timer);
-  });
 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   const inventory = () => devicesLink(props.project);
-  const selected = () => snapshot.devices.find(({ id }) => id === props.setupDevice);
+  const selected = () => devices().find(({ id }) => id === props.setupDevice);
   const selectedIsUsable = () => {
     const device = selected();
     return device && device.status !== "revoked" && device.profiles?.some((profile) => bundledReviewProfiles.has(profile));
   };
-  const workerDevices = () => props.setupDevice ? snapshot.devices.filter(({ id }) => id === props.setupDevice) : snapshot.devices;
+  const workerDevices = () => props.setupDevice ? devices().filter(({ id }) => id === props.setupDevice) : devices();
   const newDevice = () => deviceSetupLink(props.project);
   const reviewSetup = (id?: string) => reviewWorkerSetupLink(props.project, id);
   const reviewQueue = () => queuedWorkFor(props.project, "review");
@@ -143,7 +114,7 @@ export function DeviceInventory(props: {
       <section class="card issue-detail" aria-label="Device registration">
         <DeviceRegistration project={props.project}
           grantManager={props.canManageDeviceGrants ? props.client : undefined}
-          device={(id) => snapshot.devices.find((device) => device.id === id)}
+          device={(id) => devices().find((device) => device.id === id)}
           inventoryUnavailable={Boolean(error())}
           onRegistered={() => { void refresh(); }} onFollow={props.onFollow} />
       </section>
@@ -194,7 +165,7 @@ export function DeviceInventory(props: {
       <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
       <DataTable label="Device capacity" columns={["Device", "State", "Granted profiles", "Used slots", "Available slots", "Capacity", "Actions"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
-        <For each={snapshot.devices} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}
+        <For each={devices()} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}
           <Show when={loaded() && !error() && props.setup !== "register"}>
             {" "}<a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register your first Device</a>
           </Show>
@@ -237,7 +208,7 @@ export function DeviceInventory(props: {
     <section class="card issue-detail inventory" aria-labelledby="workers-heading">
       <h2 id="workers-heading">Workers</h2>
       <div class="runtime-actions">
-        <Show when={props.setup !== "review-workers" && loaded() && !snapshot.devices.some((device) => device.workers.some((worker) => worker.status === "online"))}>
+        <Show when={props.setup !== "review-workers" && loaded() && !devices().some((device) => device.workers.some((worker) => worker.status === "online"))}>
           <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>
             Configure review workers
           </a>

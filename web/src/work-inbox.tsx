@@ -1,8 +1,9 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { taskStates, type CentralClient, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
-import { devicesLink, executorSetupLink, reviewWorkerSetupLink, workViews, type WorkView } from "./central-routes";
+import { workViews, type WorkView } from "./central-routes";
 import { InboxTaskQuestion } from "./inbox-task-question";
+import { QueuedRuntime } from "./queued-runtime";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 
 function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
@@ -72,13 +73,6 @@ export function WorkInbox(props: {
   }
 
   const alternate = (view: WorkView) => workViews[view] + queryString({ project: query().project, kind: query().kind });
-  const connection = createMemo(() => {
-    const { project, kind } = query();
-    if (!queued() || !project) return undefined;
-    if (kind === "review") return { path: reviewWorkerSetupLink(project), label: "Configure review workers" };
-    if (kind === "implementation") return { path: executorSetupLink(project), label: "Connect project executor" };
-    return { path: devicesLink(project), label: "Devices and workers" };
-  });
   return <>
     <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
     <nav class="work-inbox-nav" aria-label="Work views">
@@ -108,8 +102,8 @@ export function WorkInbox(props: {
         </Show>
         <div><button class="review-action" type="submit">Apply filters</button></div>
       </form>
-      <Show when={connection()}>{(link) =>
-        <p><a href={link().path} onClick={(event) => props.onFollow(event, link().path)}>{link().label}</a></p>
+      <Show when={queued() && query().project} keyed>{(project) =>
+        <QueuedRuntime client={props.client} project={project} kind={query().kind} onFollow={props.onFollow} />
       }</Show>
       <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
       <p class="work-inbox-feedback" role="status">{answered()}</p>

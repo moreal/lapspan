@@ -93,8 +93,10 @@ the list refreshes so you can review the latest versions before selecting again.
 **Work inbox** shows issue-linked implementation and review tasks across
 projects. **Needs an answer** lists tasks with an unanswered operator question.
 **Queued** shows tasks waiting to run. Links in **Devices and workers** open
-that view for the project's reviews or implementations. Use **All tasks** to
-filter by project or status and reopen a saved task.
+that view for the project's reviews or implementations. With a project
+selected, the queue shows the executor's connection state and review worker
+capacity for the selected task type. Use **All tasks** to filter by project or
+status and reopen a saved task.
 
 ### Authentik sign-in
 

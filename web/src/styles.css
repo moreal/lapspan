@@ -647,6 +647,9 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .work-inbox-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .85rem; }
 .work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--control-size); padding-inline: .75rem; border-radius: var(--radius-control); text-decoration: none; }
 .work-inbox-nav a[aria-current="page"] { background: var(--accent-soft); }
+.queued-runtime { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; border-block: 1px solid var(--line); padding-block: .75rem; }
+.queued-runtime h2 { font-size: .875rem; }
+.queued-runtime p[role="status"] { margin-block: .5rem; }
 .work-inbox { display: grid; gap: .85rem; }
 .work-inbox-list { list-style: none; margin: 0; padding: 0; }
 .work-inbox-list li { border-block-start: 1px solid var(--line); }

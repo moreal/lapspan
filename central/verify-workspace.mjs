@@ -1607,10 +1607,13 @@ try {
   const taskEntry = `document.querySelector('.work-inbox-list a[href$="/review/${accepted[0].id}"]')`;
   await waitFor(`Boolean(${taskEntry})`, "submitted review in the project queue");
   const workFilters = "form[aria-label='Filter work']";
+  const queueWorkers = 'section[aria-label="Review worker status"]';
+  const queueExecutor = 'section[aria-label="Project executor status"]';
   assert.equal(await evaluate("document.querySelector('nav[aria-label=\"Work views\"] [aria-current=page]')?.textContent"), "Queued");
   assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(workFilters + " [name=state]")}))`), false);
   const reviewSetupPath = `/workspace/${project}/-/devices/review-workers`;
   assert.equal(await evaluate(`document.querySelector('main a[href="${reviewSetupPath}"]')?.textContent`), "Configure review workers");
+  assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(queueExecutor)}))`), false);
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(workFilters)}).elements.kind.value`), "review");
   await fill(workFilters + " [name=kind]", "implementation");
   await submit(workFilters);
@@ -1618,12 +1621,39 @@ try {
   assert.equal(await evaluate("location.pathname"), "/workspace/-/-/work/queued");
   assert.equal(await evaluate("new URLSearchParams(location.search).get('kind')"), "implementation");
   assert.equal(await evaluate(`document.querySelector('main a[href="/workspace/${project}/-/devices/executor"]')?.textContent`), "Connect project executor");
+  assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(queueWorkers)}))`), false);
+  await fill(workFilters + " [name=project]", searchProject);
+  await fill(workFilters + " [name=kind]", "");
+  await submit(workFilters);
+  await waitFor(`document.querySelector(${JSON.stringify(queueExecutor)})?.querySelector('[data-executor-state=unconfigured]') !== null &&
+    document.querySelector(${JSON.stringify(queueExecutor)})?.textContent.includes('Not configured')`, "executor status scoped to the selected project");
+  const workerStatus = `document.querySelector(${JSON.stringify(queueWorkers + ' [role=status]')})?.textContent`;
+  await waitFor(`${workerStatus} === 'No Devices registered for this project.'`, "queue shows that the selected project has no Device");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(queueWorkers + ` a[href="/workspace/${searchProject}/-/devices/register"]`)})?.textContent`), "Register Device");
+  if (admin) {
+    const queueDeviceId = `${searchProject}-queue-worker`;
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    await central(`/v1/admin/devices/${queueDeviceId}`, {
+      enrollment_token: enrollment, projects: [searchProject], profiles: ["queue-fixture"], capacity: 1,
+    });
+    await waitFor(`${workerStatus} === 'Waiting for Device enrollment.'`, "queue detects the newly registered Device");
+    await post(`/v1/devices/${queueDeviceId}/enroll`, { credential }, enrollment, [204]);
+    await waitFor(`${workerStatus} === 'No review workers online.'`, "queue detects enrollment before the worker polls");
+    await post(`/v1/devices/${queueDeviceId}/claim`, { worker: "queue-worker", profiles: ["queue-fixture"], capacity: 1 }, credential, [204]);
+    await waitFor(`${workerStatus} === '1 online worker · 1 available slot'`, "queue detects the first worker poll without reloading");
+  }
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth === 320", "queued runtime status fits at 320px");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await fill(workFilters + " [name=project]", project);
   await fill(workFilters + " [name=kind]", "review");
   await submit(workFilters);
   await waitFor(`Boolean(${taskEntry})`, "review filter restores the queued review");
   await click(taskEntry);
   await waitFor(bodyHas("Cancel review"), "queue link reopens the same review");
   console.log("PASS: Devices links to both project queues, and the Queued view keeps task types and runtime setup links in scope");
+  console.log("PASS: queued runtime status follows project and task type filters, updates in place, and fits at 320px");
   if (admin) {
     await recordUsage("review", accepted[0].id, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
     await waitFor("document.querySelector('[aria-label=\"Review model usage\"]') !== null", "review usage section");
