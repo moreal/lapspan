@@ -127,6 +127,23 @@ try {
     input.dispatchEvent(new Event("change", {bubbles:true}));
   })()`);
   const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
+  async function chooseWorkProject(term, id, keyboard = false) {
+    const dialog = ".project-filter-dialog[open]";
+    const input = dialog + " input[type=search]";
+    const trigger = "document.getElementById('work-project-trigger')";
+    await click(trigger);
+    await waitFor(`document.activeElement === document.querySelector(${JSON.stringify(input)})`, "project search focus");
+    await fill(input, term);
+    const choice = `[...document.querySelectorAll('${dialog} li button')].find((button) => button.querySelector('small')?.textContent === ${JSON.stringify(id)})`;
+    await waitFor(`Boolean(${choice})`, "project filter search result");
+    if (keyboard) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    } else {
+      await click(choice);
+    }
+    await waitFor(`document.activeElement === ${trigger} && !document.querySelector('${dialog}')`, "project filter restores focus");
+  }
   const issueSection = (label) => `[...document.querySelectorAll('nav[aria-label="Issue sections"] a')].find(
     (link) => link.textContent === ${JSON.stringify(label)})`;
   async function openIssueSection(label) {
@@ -296,7 +313,7 @@ try {
     await click("document.querySelector('a[href=\"/workspace/-/-/work\"]')");
     await waitFor(`Boolean(${inboxEntry(title)}) && Boolean(${inboxEntry(otherTitle)})`, "all tasks retains the answered review");
     const workFilters = "form[aria-label='Filter work']";
-    await fill(workFilters + " [name=project]", questionProject);
+    await chooseWorkProject("Review questions workspace", questionProject);
     await fill(workFilters + " [name=state]", "waiting");
     await submit(workFilters);
     await waitFor(`Boolean(${inboxEntry(otherTitle)}) && !(${inboxEntry(title)})`, "project and task state filter");
@@ -1634,7 +1651,8 @@ try {
   assert.equal(await evaluate("new URLSearchParams(location.search).get('kind')"), "implementation");
   assert.equal(await evaluate(`document.querySelector('main a[href="/workspace/${project}/-/devices/executor"]')?.textContent`), "Connect project executor");
   assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(queueWorkers)}))`), false);
-  await fill(workFilters + " [name=project]", searchProject);
+  await chooseWorkProject("Another project", searchProject, true);
+  assert.equal(await evaluate("new URLSearchParams(location.search).get('project')"), project);
   await fill(workFilters + " [name=kind]", "");
   await submit(workFilters);
   await waitFor(`document.querySelector(${JSON.stringify(queueExecutor)})?.querySelector('[data-executor-state=unconfigured]') !== null &&
@@ -1658,7 +1676,7 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
   await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth === 320", "queued runtime status fits at 320px");
   await send("Emulation.clearDeviceMetricsOverride");
-  await fill(workFilters + " [name=project]", project);
+  await chooseWorkProject(project, project);
   await fill(workFilters + " [name=kind]", "review");
   await submit(workFilters);
   await waitFor(`Boolean(${taskEntry})`, "review filter restores the queued review");

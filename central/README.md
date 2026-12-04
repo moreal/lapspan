@@ -96,7 +96,8 @@ projects. **Needs an answer** lists tasks with an unanswered operator question.
 that view for the project's reviews or implementations. With a project
 selected, the queue shows the executor's connection state and review worker
 capacity for the selected task type. Use **All tasks** to filter by project or
-status and reopen a saved task.
+status and reopen a saved task. Search for a project by name or ID in the
+**Project** filter, then select **Apply filters**.
 
 ### Authentik sign-in
 

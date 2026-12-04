@@ -648,6 +648,11 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .work-inbox-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .85rem; }
 .work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--control-size); padding-inline: .75rem; border-radius: var(--radius-control); text-decoration: none; }
 .work-inbox-nav a[aria-current="page"] { background: var(--accent-soft); }
+.work-project-trigger { text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.project-filter-options { display: grid; align-content: start; justify-items: start; gap: .55rem; }
+.project-filter-options form, .project-filter-options ul { inline-size: 100%; }
+.project-filter-options li > button { display: block; inline-size: 100%; min-block-size: var(--control-size); padding: .55rem; border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.project-filter-options li > button:hover, .project-filter-options li > button:focus-visible { background: var(--surface-hover); }
 .queued-runtime { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; border-block: 1px solid var(--line); padding-block: .75rem; }
 .queued-runtime h2 { font-size: .875rem; }
 .queued-runtime p[role="status"] { margin-block: .5rem; }
@@ -679,6 +684,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .workspace-search-trigger kbd { font: .72rem var(--mono); white-space: nowrap; color: var(--sidebar-muted); }
 .workspace-search-dialog { position: fixed; inset-block: min(12dvh, 5rem) auto; inset-inline: max(.5rem, calc((100dvw - 36rem) / 2)) auto; inline-size: min(36rem, calc(100dvw - 1rem)); max-block-size: calc(100dvh - min(12dvh, 5rem) - 1rem); margin: 0; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 1rem; color: var(--text); background: var(--surface); }
 .workspace-search-dialog[open] { display: grid; gap: .65rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+.project-filter-dialog[open] { grid-template-rows: auto minmax(0, 1fr); }
 .workspace-search-dialog::backdrop { background: rgb(0 0 0 / .45); }
 .device-grant-dialog {
   inline-size: min(30rem, calc(100dvw - 1rem));

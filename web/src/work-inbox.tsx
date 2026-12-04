@@ -1,8 +1,9 @@
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
-import { taskStates, type CentralClient, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
+import { taskStates, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
 import { workViews, type WorkView } from "./central-routes";
 import { InboxTaskQuestion } from "./inbox-task-question";
+import { ProjectSearch } from "./project-search";
 import { QueuedRuntime } from "./queued-runtime";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 
@@ -41,6 +42,7 @@ export function WorkInbox(props: {
   mode: WorkView;
   search: string;
   client: CentralClient;
+  projects?: Project[];
   onFollow: (event: MouseEvent, path: string) => void;
   onFilterChange: (path: string) => void;
   onAnswered: () => void;
@@ -50,6 +52,34 @@ export function WorkInbox(props: {
   const attention = () => props.mode === "attention";
   const queued = () => props.mode === "queued";
   const query = createMemo(() => queryFromSearch(props.search, props.mode));
+  const appliedProject = createMemo(() => query().project);
+  const [projectId, setProjectId] = createSignal(appliedProject() ?? "");
+  const [picked, setPicked] = createSignal<Project>();
+  const [pickerOpen, setPickerOpen] = createSignal(false);
+  let projectDialog!: HTMLDialogElement;
+  let projectTrigger!: HTMLButtonElement;
+  createEffect(on(appliedProject, (id) => setProjectId(id ?? "")));
+  const knownProject = () => picked()?.id === projectId() ? picked() : props.projects?.find(({ id }) => id === projectId());
+  const [resolvedProject] = createResource(() => !knownProject() && projectId(), async (id) => {
+    try { return await props.client.project(id); }
+    catch { return undefined; }
+  });
+  const projectName = () => knownProject()?.name ??
+    (resolvedProject()?.id === projectId() ? resolvedProject()?.name : undefined) ?? (projectId() || "All projects");
+
+  function chooseProject(project?: Project) {
+    setPicked(project);
+    setProjectId(project?.id ?? "");
+    projectDialog.close();
+  }
+
+  function openProjectPicker() {
+    setPickerOpen(true);
+    projectDialog.showModal();
+    queueMicrotask(() => {
+      if (projectDialog.open) projectDialog.querySelector<HTMLInputElement>("input[type=search]")?.focus();
+    });
+  }
   const key = createMemo(() => queryString(query()));
   const [result, { refetch }] = createResource<Loaded, string>(key, async (requested, { value }) => {
     try {
@@ -88,7 +118,12 @@ export function WorkInbox(props: {
         change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
           state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")) });
       }}>
-        <label class="field">Project ID<input class="input" name="project" value={query().project ?? ""} maxlength={128} /></label>
+        <div class="field">
+          <label for="work-project-trigger">Project</label>
+          <button type="button" id="work-project-trigger" class="input work-project-trigger" ref={projectTrigger}
+            aria-haspopup="dialog" aria-label={`Project: ${projectName()}`} onClick={openProjectPicker}>{projectName()}</button>
+          <input name="project" type="hidden" value={projectId()} />
+        </div>
         <label class="field">Task type<select class="input" name="kind" value={query().kind ?? ""}>
           <option value="">All types</option>
           <option value="implementation">Implementation</option>
@@ -102,6 +137,22 @@ export function WorkInbox(props: {
         </Show>
         <div><button class="review-action" type="submit">Apply filters</button></div>
       </form>
+      <dialog class="workspace-search-dialog project-filter-dialog" aria-labelledby="work-project-title" ref={projectDialog}
+        onClose={() => { setPickerOpen(false); projectTrigger.focus(); }}>
+        <div class="workspace-search-header">
+          <h2 id="work-project-title">Filter by project</h2>
+          <button type="button" onClick={() => projectDialog.close()}>Close</button>
+        </div>
+        <div class="workspace-search-options project-filter-options">
+          <Show when={pickerOpen()}>
+            <button type="button" class="review-action" onClick={() => chooseProject()}>All projects</button>
+            <ProjectSearch client={props.client} projects={props.projects} onFirst={chooseProject}
+              renderChoice={(project) => <button type="button" onClick={() => chooseProject(project)}>
+                <span><strong>{project.name}</strong><small>{project.id}</small></span>
+              </button>} />
+          </Show>
+        </div>
+      </dialog>
       <Show when={queued() && query().project} keyed>{(project) =>
         <QueuedRuntime client={props.client} project={project} kind={query().kind} onFollow={props.onFollow} />
       }</Show>

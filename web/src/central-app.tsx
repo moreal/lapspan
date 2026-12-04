@@ -308,7 +308,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <MyIssues client={props.client} actor={profile()?.data} profileLoading={profile.loading} onFollow={follow} />
         </Match>
         <Match when={route().work}>
-          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} search={route().search} client={props.client}
+          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} search={route().search} client={props.client} projects={projects()?.data}
             onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateQuestions()} />}</Show>
         </Match>
         <Match when={route().taskGroups}>
