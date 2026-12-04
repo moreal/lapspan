@@ -802,6 +802,52 @@ mod tests {
         let inventory_path = "/v1/projects/identity/devices";
         let (_, inventory) = request("GET", inventory_path, &alice, json!(null)).await;
         let version = inventory["devices"][0]["grantVersion"].as_i64().unwrap();
+        let rotate = format!("{device}/grants/{version}/enrollment-token");
+        let replacement = "d".repeat(64);
+        let rotation = json!({"enrollment_token": replacement});
+        assert_denied("PUT", &rotate, &alice, ORIGIN, &rotation).await;
+        assert_denied("PUT", &rotate, &manager, "https://another.example", &rotation).await;
+        for _ in 0..2 {
+            assert_eq!(
+                request("PUT", &rotate, &manager, rotation.clone()).await.0,
+                StatusCode::NO_CONTENT
+            );
+        }
+        let stale_rotation = Request::put(&rotate)
+            .header(header::COOKIE, cookie_value(&manager))
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"enrollment_token":"e".repeat(64)}).to_string()))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(stale_rotation).await.unwrap().status(),
+            StatusCode::PRECONDITION_FAILED
+        );
+        let (_, updated) = request("GET", inventory_path, &alice, json!(null)).await;
+        let mut expected = inventory.clone();
+        expected["devices"][0]["grantVersion"] = json!(version + 1);
+        assert_eq!(updated, expected);
+        let version = version + 1;
+        let next_rotation = format!("{device}/grants/{version}/enrollment-token");
+        assert_eq!(
+            request("PUT", &next_rotation, &manager, json!({"enrollment_token":"c".repeat(64)})).await.0,
+            StatusCode::CONFLICT
+        );
+        for (token, status) in [
+            ("c".repeat(64), StatusCode::UNAUTHORIZED),
+            (replacement, StatusCode::NO_CONTENT),
+        ] {
+            let enrollment = Request::post("/v1/devices/identity-device/enroll")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"credential":"f".repeat(64)}).to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(enrollment).await.unwrap().status(), status);
+        }
+        assert_eq!(
+            request("PUT", &next_rotation, &manager, json!({"enrollment_token":"e".repeat(64)})).await.0,
+            StatusCode::CONFLICT
+        );
         let unversioned = Request::builder()
             .method("DELETE")
             .uri(device)

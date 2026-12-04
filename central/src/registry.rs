@@ -163,6 +163,46 @@ impl Registry {
         Ok(changed)
     }
 
+    pub async fn replace_enrollment_token(
+        &self,
+        device: &str,
+        expected_version: i32,
+        enrollment: &[u8; 32],
+    ) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        let (version, pending, same_token) = sqlx::query_as::<_, (i32, bool, bool)>(
+            "SELECT grant_version, credential_digest IS NULL AND revoked_at IS NULL, enrollment_digest = $2
+             FROM pika_device_registry WHERE id = $1 FOR UPDATE",
+        )
+        .bind(device)
+        .bind(enrollment.as_slice())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ApiError::DeviceGrantChanged)?;
+
+        if !pending {
+            return Err(ApiError::DeviceEnrollmentClosed);
+        }
+        if version != expected_version {
+            if expected_version.checked_add(1) == Some(version) && same_token {
+                return Ok(());
+            }
+            return Err(ApiError::DeviceGrantChanged);
+        }
+        if !record_token(&mut tx, device, enrollment).await? {
+            return Err(ApiError::Conflict);
+        }
+        sqlx::query(
+            "UPDATE pika_device_registry SET enrollment_digest = $2, grant_version = grant_version + 1 WHERE id = $1",
+        )
+        .bind(device)
+        .bind(enrollment.as_slice())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn begin_revocation(
         &self,
         device: &str,

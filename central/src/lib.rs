@@ -232,6 +232,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 delete(revoke_grant::<Q>),
             )
             .route(
+                "/v1/admin/devices/{device}/grants/{version}/enrollment-token",
+                put(replace_enrollment_token::<Q>),
+            )
+            .route(
                 "/v1/admin/devices/{device}/workers",
                 get(device_workers::<Q>),
             )
@@ -447,6 +451,11 @@ struct Enrollment {
 }
 
 #[derive(Deserialize)]
+struct EnrollmentToken {
+    enrollment_token: String,
+}
+
+#[derive(Deserialize)]
 struct Worker {
     worker: String,
     profiles: Vec<String>,
@@ -504,13 +513,7 @@ async fn provision<Q: Queue + Clone>(
     check_names(&request.grant.projects)?;
     check_names(&request.grant.profiles)?;
     check_capacity(request.grant.capacity)?;
-    let token =
-        digest(&request.enrollment_token).ok_or(ApiError::Invalid("invalid enrollment token"))?;
-    if central.privileged(&token) {
-        return Err(ApiError::Invalid(
-            "enrollment token must differ from privileged tokens",
-        ));
-    }
+    let token = enrollment_token(&central, &request.enrollment_token)?;
     request.grant.projects.sort_unstable();
     request.grant.projects.dedup();
     request.grant.profiles.sort_unstable();
@@ -525,6 +528,35 @@ async fn provision<Q: Queue + Clone>(
         StatusCode::NO_CONTENT
     };
     Ok(status.into_response())
+}
+
+fn enrollment_token<Q>(central: &Central<Q>, token: &str) -> Result<[u8; 32], ApiError> {
+    let token = digest(token).ok_or(ApiError::Invalid("invalid enrollment token"))?;
+    if central.privileged(&token) {
+        return Err(ApiError::Invalid(
+            "enrollment token must differ from privileged tokens",
+        ));
+    }
+    Ok(token)
+}
+
+async fn replace_enrollment_token<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((device, version)): Path<(String, i32)>,
+    headers: HeaderMap,
+    Json(request): Json<EnrollmentToken>,
+) -> Reply {
+    central.require_device_grant_manager(&headers)?;
+    check_identifier(&device)?;
+    if version <= 0 {
+        return Err(ApiError::Invalid("invalid Device grant version"));
+    }
+    let token = enrollment_token(&central, &request.enrollment_token)?;
+    central
+        .registry
+        .replace_enrollment_token(&device, version, &token)
+        .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn revoke<Q: Queue + Clone>(
@@ -909,6 +941,7 @@ enum ApiError {
     NotFound,
     Conflict,
     DeviceGrantChanged,
+    DeviceEnrollmentClosed,
     IssueDependencyCycle,
     CheckpointCapacity,
     BudgetExceeded(i64),
@@ -957,6 +990,10 @@ impl IntoResponse for ApiError {
             Self::DeviceGrantChanged => (
                 StatusCode::PRECONDITION_FAILED,
                 "Device grant changed. Refresh Devices and try again.",
+            ),
+            Self::DeviceEnrollmentClosed => (
+                StatusCode::CONFLICT,
+                "Only Devices awaiting enrollment can receive a replacement token.",
             ),
             Self::CheckpointCapacity => (
                 StatusCode::PAYLOAD_TOO_LARGE,

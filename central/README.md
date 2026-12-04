@@ -106,7 +106,8 @@ checks group membership on each sign-in and clears the local session on
 sign-out.
 
 Set `deviceManagementGroup` in the same JSON file to let signed-in members
-register Devices and revoke specific Device grant versions across the workspace.
+register Devices, replace enrollment tokens for pending Devices, and revoke
+specific Device grant versions across the workspace.
 Use a separate group from `operatorGroup` and give device managers membership
 in both groups. The Device screens use these members' same-origin sessions.
 The admin bearer token continues to work for automation.
@@ -149,6 +150,7 @@ on the same project's runtime page.
 | `PUT /v1/admin/devices/{device}` | Admin | JSON `enrollment_token`, `projects`, `profiles`, `capacity`. Returns 201 for a new grant or 204 for an identical replay. |
 | `DELETE /v1/admin/devices/{device}` | Admin | Revokes the grant and returns its active attempts to the queue if retries remain. Returns 204. |
 | `DELETE /v1/admin/devices/{device}/grants/{version}` | Admin | Revokes the grant with the `grantVersion` from project Device inventory. Returns 204, or 412 if the grant version is no longer current. |
+| `PUT /v1/admin/devices/{device}/grants/{version}/enrollment-token` | Admin | JSON `enrollment_token`. Replaces the token of a pending Device and advances its grant version. Returns 204 for a replacement or identical retry, 409 if enrollment is closed or the token was already used, and 412 if the grant version changed. A Device Manager session can also authorize the request. |
 | `POST /v1/devices/{device}/enroll` | Enrollment | JSON `credential`. Returns 204. Re-enrollment after revocation requires a fresh grant and credential. |
 | `POST /v1/jobs` | Admin | JSON `id`, `project`, `profile`, `input`, `max_attempts`, and optional `required_capabilities`. Returns the job ID with 201 for a new job or 200 for an identical replay. |
 | `GET /v1/jobs/{job}` | Admin | Returns the job, state, and attempt history. |

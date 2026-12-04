@@ -675,7 +675,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .workspace-search-dialog { position: fixed; inset-block: min(12dvh, 5rem) auto; inset-inline: max(.5rem, calc((100dvw - 36rem) / 2)) auto; inline-size: min(36rem, calc(100dvw - 1rem)); max-block-size: calc(100dvh - min(12dvh, 5rem) - 1rem); margin: 0; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: 1rem; color: var(--text); background: var(--surface); }
 .workspace-search-dialog[open] { display: grid; gap: .65rem; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(0, 1fr); }
 .workspace-search-dialog::backdrop { background: rgb(0 0 0 / .45); }
-.device-revoke-dialog {
+.device-grant-dialog {
   inline-size: min(30rem, calc(100dvw - 1rem));
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
@@ -685,10 +685,10 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   text-align: start;
   white-space: normal;
 }
-.device-revoke-dialog[open] { display: grid; gap: .75rem; }
-.device-revoke-dialog::backdrop { background: rgb(0 0 0 / .45); }
-.device-revoke-dialog form { display: grid; gap: .75rem; min-inline-size: 0; }
-.device-revoke-dialog input { min-inline-size: 0; }
+.device-grant-dialog[open] { display: grid; gap: .75rem; }
+.device-grant-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.device-grant-dialog form { display: grid; gap: .75rem; min-inline-size: 0; }
+.device-grant-dialog input { min-inline-size: 0; }
 .workspace-search-dialog form { min-inline-size: 0; padding: 0; }
 .workspace-search-dialog input { min-inline-size: 0; }
 .workspace-search-header, .workspace-search-error { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }

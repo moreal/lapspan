@@ -4,6 +4,7 @@ import { errorMessage } from "./api";
 import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
+import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
 import { ProjectExecutorSetup } from "./project-executor-setup";
@@ -167,6 +168,11 @@ export function DeviceInventory(props: {
                   Download NixOS module
                 </button>
               }</Show>
+              <Show when={!props.setup}>
+                <DeviceEnrollmentToken device={device}
+                  grantManager={props.canManageDeviceGrants ? props.client : undefined}
+                  onGrantChanged={() => { void refresh(); }} />
+              </Show>
               <DeviceRevocation device={device}
               grantManager={props.canManageDeviceGrants ? props.client : undefined}
               onGrantChanged={() => { void refresh(); }}

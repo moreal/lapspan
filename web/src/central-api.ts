@@ -828,6 +828,9 @@ export function centralClient(token?: string) {
     }, signal),
     revokeDevice: (device: { id: string; grantVersion: number }, signal: AbortSignal) =>
       request(`${adminDevicePath(device.id)}/grants/${device.grantVersion}`, "DELETE", undefined, signal),
+    replaceDeviceEnrollmentToken: (grant: { id: string; grantVersion: number; enrollmentToken: string }, signal: AbortSignal) =>
+      request(`${adminDevicePath(grant.id)}/grants/${grant.grantVersion}/enrollment-token`, "PUT",
+        { enrollment_token: grant.enrollmentToken }, signal),
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     registerModelRate: (rate: ModelRate, signal?: AbortSignal) =>

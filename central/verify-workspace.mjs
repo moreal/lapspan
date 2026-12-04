@@ -817,6 +817,29 @@ try {
     assert.ok(!deviceModule.includes(enrollment));
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
     console.log("PASS: an operator recovered Device configuration from inventory after leaving registration");
+
+    const pendingId = project + "-pending-token";
+    const lostToken = randomBytes(32).toString("hex");
+    await central(`/v1/admin/devices/${pendingId}`, {
+      enrollment_token: lostToken, projects: [project], profiles: ["tests"], capacity: 1,
+    });
+    const replace = `document.querySelector('button[aria-label="Replace enrollment token for ${pendingId}"]')`;
+    await waitFor(`Boolean(${replace})`, "pending Device token replacement");
+    await click(replace);
+    const rotation = 'dialog[open] form[aria-label="Replace enrollment token"]';
+    await fill(rotation + " [name=adminToken]", admin);
+    await submit(rotation);
+    const replacementTokenField = "dialog[open] [aria-label='Replacement enrollment token']";
+    await waitFor(`document.querySelector(${JSON.stringify(replacementTokenField)})?.value.length === 64`, "replacement token shown");
+    const replacementToken = await evaluate(`document.querySelector(${JSON.stringify(replacementTokenField)}).value`);
+    const enrollPending = `/v1/devices/${pendingId}/enroll`;
+    const pendingCredential = randomBytes(32).toString("hex");
+    await post(enrollPending, { credential: pendingCredential }, lostToken, [401]);
+    await post(enrollPending, { credential: pendingCredential }, replacementToken, [204]);
+    await click("document.querySelector('dialog[open] button')");
+    await waitFor("document.querySelector('[aria-label=\"Replacement enrollment token\"]') === null", "replacement cleared after closing");
+    await waitFor(`${replace} === null`, "replacement hidden after Device enrollment");
+    console.log("PASS: pending Device enrolled with a replacement token after the original was invalidated");
   }
   await followPath(`/workspace/-/-/devices`);
   await click(`document.querySelector('nav a[href="/workspace/${project}"]')`);

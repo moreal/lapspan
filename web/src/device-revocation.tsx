@@ -60,7 +60,7 @@ export function DeviceRevocation(props: {
       <button class="review-action" type="button" aria-haspopup="dialog" aria-label={`Revoke ${props.device.id}`}
         onClick={open}>Revoke</button>
     </Show>
-    <dialog class="device-revoke-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-impact`} ref={dialog}
+    <dialog class="device-grant-dialog" aria-labelledby={`${id}-title`} aria-describedby={`${id}-impact`} ref={dialog}
       onCancel={(event) => { if (busy()) event.preventDefault(); }}
       onClose={() => dialog.querySelector("form")?.reset()}>
       <h3 id={`${id}-title`} class="wrap-path">Revoke {props.device.id}</h3>
