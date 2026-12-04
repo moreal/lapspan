@@ -492,7 +492,9 @@ function ProjectView(props: {
         }</Show>
       </Show>
     </section>
-    <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} onManage={props.onFollow} />
+    <Show when={!archived()}>
+      <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} onManage={props.onFollow} />
+    </Show>
   </>;
 }
 
