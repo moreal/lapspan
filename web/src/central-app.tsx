@@ -211,7 +211,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     navigate(path);
   }
 
-  function replaceProjectView(path: string) {
+  function replaceView(path: string) {
     window.history.replaceState(window.history.state, "", path);
     setRoute(readWorkspaceRoute());
   }
@@ -297,8 +297,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <MyIssues client={props.client} actor={profile()?.data} profileLoading={profile.loading} onFollow={follow} />
         </Match>
         <Match when={route().work}>
-          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} client={props.client} onFollow={follow}
-            onAnswered={() => void updateQuestions()} />}</Show>
+          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} search={route().search} client={props.client}
+            onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateQuestions()} />}</Show>
         </Match>
         <Match when={route().taskGroups}>
           <Show when={route().taskGroup} keyed fallback={
@@ -342,7 +342,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <Match when={route().project && !route().issue}>
           <Show when={route().board ? boardLink(route().project) : projectLink(route().project)} keyed>{(_path) =>
             <ProjectView client={props.client} project={route().project} board={Boolean(route().board)}
-              search={route().search} personal={personalAccount()} onFollow={follow} onReplaceView={replaceProjectView} />
+              search={route().search} personal={personalAccount()} onFollow={follow} onReplaceView={replaceView} />
           }</Show>
         </Match>
         <Match when={route().issue}>

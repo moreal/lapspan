@@ -204,6 +204,7 @@ export interface WorkspaceTaskQuery {
   project?: string;
   issue?: string;
   state?: TaskState;
+  kind?: WorkspaceTask["kind"];
   after?: string;
   limit?: number;
 }
@@ -803,6 +804,7 @@ export function centralClient(token?: string) {
       if (query.project) params.set("project", query.project);
       if (query.issue) params.set("issue", query.issue);
       if (query.state) params.set("state", query.state);
+      if (query.kind) params.set("kind", query.kind);
       if (query.after) params.set("after", query.after);
       if (query.limit !== undefined) params.set("limit", String(query.limit));
       const page = decode(await request(`/v1/tasks?${params}`), record);

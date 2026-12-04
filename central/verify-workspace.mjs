@@ -1270,6 +1270,25 @@ try {
   await openIssueSection("Activity");
   await click(reviewActivity);
   await waitFor(bodyHas("Cancel review"), "activity link reopens selected review");
+  const queuePath = `/workspace/-/-/work?${new URLSearchParams({ project, state: "queued", kind: "review" })}`;
+  await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${runtimePath}"]')`);
+  const queueLink = `document.querySelector('main a[href="${queuePath}"]')`;
+  await waitFor(`Boolean(${queueLink})`, "queued reviews link in Devices");
+  await click(queueLink);
+  const taskEntry = `document.querySelector('.work-inbox-list a[href$="/review/${accepted[0].id}"]')`;
+  await waitFor(`Boolean(${taskEntry})`, "submitted review in the project queue");
+  const workFilters = "form[aria-label='Filter work']";
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(workFilters)}).elements.kind.value`), "review");
+  await fill(workFilters + " [name=kind]", "implementation");
+  await submit(workFilters);
+  await waitFor(bodyHas("No tasks match these filters."), "implementation filter excludes the review");
+  assert.equal(await evaluate("new URLSearchParams(location.search).get('kind')"), "implementation");
+  await fill(workFilters + " [name=kind]", "review");
+  await submit(workFilters);
+  await waitFor(`Boolean(${taskEntry})`, "review filter restores the queued review");
+  await click(taskEntry);
+  await waitFor(bodyHas("Cancel review"), "queue link reopens the same review");
+  console.log("PASS: Devices links to the project's queued reviews and Work inbox applies the selected task type");
   if (admin) {
     await recordUsage("review", accepted[0].id, { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 });
     await waitFor("document.querySelector('[aria-label=\"Review model usage\"]') !== null", "review usage section");

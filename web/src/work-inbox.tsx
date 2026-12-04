@@ -5,11 +5,16 @@ import { attentionLink, workLink } from "./central-routes";
 import { InboxTaskQuestion } from "./inbox-task-question";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 
-function queryFromUrl(): WorkspaceTaskQuery {
-  const params = new URLSearchParams(location.search);
+function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
+  return value === "review" || value === "implementation" ? value : undefined;
+}
+
+function queryFromSearch(search: string, attention: boolean): WorkspaceTaskQuery {
+  const params = new URLSearchParams(search);
   return {
     project: params.get("project") || undefined,
-    state: taskStates.find((state) => state === params.get("state")),
+    state: attention ? undefined : taskStates.find((state) => state === params.get("state")),
+    kind: taskKind(params.get("kind")),
     after: params.get("after") || undefined,
   };
 }
@@ -18,6 +23,7 @@ function queryString(query: WorkspaceTaskQuery) {
   const params = new URLSearchParams();
   if (query.project) params.set("project", query.project);
   if (query.state) params.set("state", query.state);
+  if (query.kind) params.set("kind", query.kind);
   if (query.after) params.set("after", query.after);
   return params.size ? `?${params}` : "";
 }
@@ -26,14 +32,16 @@ type Loaded = { key: string; page?: TaskPage<WorkspaceTask>; error?: string };
 
 export function WorkInbox(props: {
   mode: "attention" | "all";
+  search: string;
   client: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
+  onFilterChange: (path: string) => void;
   onAnswered: () => void;
 }) {
-  const [query, setQuery] = createSignal(queryFromUrl());
   const [answered, setAnswered] = createSignal("");
   let heading!: HTMLHeadingElement;
   const attention = () => props.mode === "attention";
+  const query = createMemo(() => queryFromSearch(props.search, attention()));
   const key = createMemo(() => queryString(query()));
   const [result, { refetch }] = createResource<Loaded, string>(key, async (requested, { value }) => {
     try { return { key: requested, page: await props.client.workspaceTasks(query(), attention()) }; }
@@ -49,11 +57,10 @@ export function WorkInbox(props: {
 
   function change(next: WorkspaceTaskQuery) {
     setAnswered("");
-    window.history.replaceState(window.history.state, "", (attention() ? attentionLink : workLink) + queryString(next));
-    setQuery(next);
+    props.onFilterChange((attention() ? attentionLink : workLink) + queryString(next));
   }
 
-  const alternate = (path: string) => path + queryString({ project: query().project });
+  const alternate = (path: string) => path + queryString({ project: query().project, kind: query().kind });
   return <>
     <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
     <nav class="work-inbox-nav" aria-label="Work views">
@@ -69,9 +76,14 @@ export function WorkInbox(props: {
         const project = form.get("project");
         const state = form.get("state");
         change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
-          state: taskStates.find((entry) => entry === state) });
+          state: taskStates.find((entry) => entry === state), kind: taskKind(form.get("kind")) });
       }}>
         <label class="field">Project ID<input class="input" name="project" value={query().project ?? ""} maxlength={128} /></label>
+        <label class="field">Task type<select class="input" name="kind" value={query().kind ?? ""}>
+          <option value="">All types</option>
+          <option value="implementation">Implementation</option>
+          <option value="review">Review</option>
+        </select></label>
         <Show when={!attention()}>
           <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
             <option value="">All states</option>

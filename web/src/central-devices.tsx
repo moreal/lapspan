@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage } from "./api";
 import type { CentralClient, Device, Project } from "./central-api";
-import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
+import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, workLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { DeviceRegistration, downloadDeviceModule } from "./device-registration";
@@ -109,6 +109,7 @@ export function DeviceInventory(props: {
 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   const inventory = () => devicesLink(props.project);
+  const reviewQueue = () => workLink + "?" + new URLSearchParams({ project: props.project, state: "queued", kind: "review" });
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
@@ -188,11 +189,14 @@ export function DeviceInventory(props: {
     </section>
     <section class="card issue-detail inventory" aria-labelledby="workers-heading">
       <h2 id="workers-heading">Workers</h2>
-      <Show when={props.setup !== "review-workers" && loaded() && !snapshot.devices.some((device) => device.workers.some((worker) => worker.status === "online"))}>
-        <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>
-          Configure review workers
-        </a>
-      </Show>
+      <div class="runtime-actions">
+        <Show when={props.setup !== "review-workers" && loaded() && !snapshot.devices.some((device) => device.workers.some((worker) => worker.status === "online"))}>
+          <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>
+            Configure review workers
+          </a>
+        </Show>
+        <a href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</a>
+      </div>
       <DataTable label="Worker availability" columns={["Worker", "Device", "Device state", "Worker contact", "Project lease", "Last seen", "Advertised profiles"]}>
         <Show when={snapshot.devices.some((device) => device.workers.length)}
           fallback={<tr><td colspan={7}>{empty("Workers appear when an enrolled Device starts polling Central.")}</td></tr>}>
