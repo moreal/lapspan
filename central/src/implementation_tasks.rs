@@ -568,6 +568,35 @@ pub(crate) async fn events<Q>(
     reply(StatusCode::OK, result)
 }
 
+pub(crate) async fn session<Q>(
+    State(central): State<Central<Q>>,
+    Path((task, session)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    let access = central.workspace_access(&headers)?;
+    check_identifier(&task)?;
+    if !local_identifier(&session, 160) {
+        return Err(ApiError::Invalid("invalid execution session ID"));
+    }
+    let DbJson(result) = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT jsonb_build_object('project',project,'issueId',issue_id,'attempt',(
+            SELECT event->'attempt'
+            FROM pika_implementation_task_events
+            WHERE task_id=$1 AND event->>'kind'='implementation_attempt'
+              AND event->'attempt'->>'sessionId'=$2
+            ORDER BY cursor DESC LIMIT 1
+         ))
+         FROM pika_implementation_tasks WHERE id=$1 AND (NOT $3 OR issue_id IS NOT NULL)",
+    )
+    .bind(task)
+    .bind(session)
+    .bind(access == WorkspaceAccess::Operator)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
+}
+
 async fn lock_task(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,

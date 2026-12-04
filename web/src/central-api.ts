@@ -258,7 +258,7 @@ export interface ImplementationAttempt {
 
 type ObservedImplementationAttempt = Omit<ImplementationAttempt, "toolSpans"> & { toolSpans?: unknown };
 
-type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "sessionId" | "startedAtMs"> & {
+export type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "sessionId" | "startedAtMs"> & {
   slotId: string | null;
   retryOf: string | null;
 } & (
@@ -914,6 +914,16 @@ export function centralClient(token?: string) {
     },
     implementationEvents: async (id: string, cursor?: number) =>
       parseEventPage(await request(`${taskPath(id)}/events${after(cursor)}`), parseImplementationEvent, cursor),
+    implementationSession: async (id: string, session: string, scope: { project: string; issueId: string }) => {
+      const value = decode(await request(`${taskPath(id)}/sessions/${encodeURIComponent(session)}`), record);
+      if (value.project !== scope.project || value.issueId !== scope.issueId) {
+        throw new Error("This execution session does not belong to the current issue.");
+      }
+      if (value.attempt === null) return null;
+      const attempt = decode(value.attempt, isImplementationAttemptEvent);
+      if (attempt.sessionId !== session) throw new Error("Central returned an unexpected execution session.");
+      return attempt;
+    },
     submitImplementation: async (submission: ImplementationTaskRequest) =>
       parseImplementationDetail(await request("/v1/tasks", "POST", submission)),
     answerImplementation: async (id: string, questionId: string, answer: string) =>

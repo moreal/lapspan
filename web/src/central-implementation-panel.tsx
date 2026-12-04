@@ -51,6 +51,10 @@ export function IssueImplementationPanel(props: {
   const selected = () => props.taskId;
   const taskLink = (id: string) => implementationLink(props.project, props.issue.id, id);
   const sessionLink = (task: string, id: string) => implementationSessionLink(props.project, props.issue.id, task, id);
+  const sessionAnchor = (task: string, id: string) => {
+    const href = sessionLink(task, id);
+    return { href, onClick: (event: MouseEvent) => props.onFollow(event, href) };
+  };
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [followUpSource, setFollowUpSource] = createSignal<ImplementationTask>();
@@ -290,7 +294,8 @@ export function IssueImplementationPanel(props: {
         </dl>
         <Show when={current().id} keyed>{(taskId) =>
           <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)}
-            active={props.active && !props.sessionId} attempts={current().implementationSpans ?? []} />
+            active={props.active && !props.sessionId} attempts={current().implementationSpans ?? []}
+            sessionLink={(id) => sessionAnchor(taskId, id)} />
         }</Show>
         <ImplementationAttempts task={current()} sessionLink={(id) => sessionLink(current().id, id)} onFollow={props.onFollow} />
         <Show when={current().inputArtifacts?.length}>
@@ -342,10 +347,8 @@ export function IssueImplementationPanel(props: {
     <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={detail.loading() && !detail.data()}><p role="status">Loading execution session…</p></Show>
     <Show when={detail.data()}>{(task) =>
-      <Show when={task().implementationSpans?.find((attempt) => attempt.sessionId === session)}
-        fallback={<p role="status">No execution session with this ID was recorded for this task.</p>}>
-        {(attempt) => <ImplementationSession attempt={attempt()} />}
-      </Show>
+      <ImplementationSession client={props.client} task={task()} sessionId={session}
+        link={(id) => sessionAnchor(task().id, id)} />
     }</Show>
   </section>}</Show>
   </>;

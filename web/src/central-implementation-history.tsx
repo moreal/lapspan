@@ -1,12 +1,13 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
-import type { CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationToolSpan } from "./central-api";
+import type { CentralClient, ImplementationAttempt, ImplementationAttemptEvent, ImplementationDetail, ImplementationToolSpan } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 
 type EventPage = Awaited<ReturnType<CentralClient["implementationEvents"]>>;
 type ProgressEvent = EventPage["events"][number];
 type Attempt = Extract<ProgressEvent, { kind: "implementation_attempt" }>["attempt"];
+type SessionLink = (id: string) => { href: string; onClick: (event: MouseEvent) => void };
 
 const pageSize = 100;
 const roleLabels: Record<Attempt["role"], string> = {
@@ -74,17 +75,53 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
   </div>;
 }
 
-export function ImplementationSession(props: { attempt: ImplementationAttempt }) {
+export function ImplementationSession(props: {
+  client: CentralClient;
+  task: ImplementationDetail;
+  sessionId: string;
+  link: SessionLink;
+}) {
+  const [result, { refetch }] = createResource<{ attempt?: ImplementationAttemptEvent | null; error?: string }>(async (_, { value }) => {
+    try {
+      const { id, project, issueId } = props.task;
+      return { attempt: await props.client.implementationSession(id, props.sessionId, { project, issueId }) };
+    } catch (cause) {
+      return { attempt: value?.attempt, error: errorMessage(cause, "Could not load execution session.") };
+    }
+  });
+  const recorded = () => props.task.implementationSpans?.find((attempt) => attempt.sessionId === props.sessionId);
+  const attempt = () => result()?.attempt ?? recorded();
+  const refresh = () => {
+    if (!document.hidden && !result.loading && attempt()?.state === "running") void refetch();
+  };
+  const timer = window.setInterval(refresh, 2_500);
+  onCleanup(() => window.clearInterval(timer));
   return <>
+    <Show when={result()?.error}>{(message) =>
+      <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+    }</Show>
+    <Show when={result.loading && !attempt()}><p role="status">Loading execution session…</p></Show>
+    <Show when={!result.loading && !result()?.error && !attempt()}>
+      <p role="status">No execution session with this ID was recorded for this task.</p>
+    </Show>
+    <Show when={attempt()}>{(current) => <>
     <dl class="metadata">
-      <dt>Role</dt><dd>{roleLabels[props.attempt.role]}</dd>
-      <dt>Session ID</dt><dd>{props.attempt.sessionId}</dd>
-      <dt>Status</dt><dd><StatusLabel {...attemptLabels[props.attempt.state]} /></dd>
-      <dt>Started</dt><dd><Timestamp ms={props.attempt.startedAtMs} /></dd>
-      <dt>Finished</dt><dd><Timestamp ms={props.attempt.finishedAtMs} /></dd>
+      <dt>Role</dt><dd>{roleLabels[current().role]}</dd>
+      <dt>Session ID</dt><dd>{current().sessionId}</dd>
+      <dt>Status</dt><dd><StatusLabel {...attemptLabels[current().state]} /></dd>
+      <dt>Started</dt><dd><Timestamp ms={current().startedAtMs} /></dd>
+      <Show when={current().finishedAtMs !== null ? current().finishedAtMs : undefined}>{(end) =>
+        <><dt>Finished</dt><dd><Timestamp ms={end()} /></dd></>
+      }</Show>
+      <Show when={result()?.attempt?.retryOf}>{(id) =>
+        <><dt>Retry of</dt><dd><a {...props.link(id())}>{id()}</a></dd></>
+      }</Show>
     </dl>
     <h3>Recorded tool activity</h3>
-    <ToolActivity spans={props.attempt.toolSpans} filterable />
+    <Show when={current().state !== "running"} fallback={<p class="muted">Tool activity is available after the attempt finishes.</p>}>
+      <ToolActivity spans={recorded()?.toolSpans} filterable />
+    </Show>
+    </>}</Show>
   </>;
 }
 
@@ -140,7 +177,7 @@ export function ImplementationAttempts(props: {
   </>;
 }
 
-function eventContent(event: ProgressEvent, executionAttempts: () => readonly ImplementationAttempt[] | undefined) {
+function eventContent(event: ProgressEvent, executionAttempts: () => readonly ImplementationAttempt[] | undefined, sessionLink?: SessionLink) {
   switch (event.kind) {
     case "answer_accepted": return <span>Answer accepted</span>;
     case "cancellation_requested": return <span>Cancellation requested</span>;
@@ -160,7 +197,9 @@ function eventContent(event: ProgressEvent, executionAttempts: () => readonly Im
         <details class="central-progress-session">
           <summary>{attempt.state === "running" && attempt.retryOf ? "Retry details" : "Session details"}</summary>
           <dl class="metadata">
-            <dt>Session ID</dt><dd><code>{attempt.sessionId}</code></dd>
+            <dt>Session ID</dt><dd><Show when={sessionLink} fallback={<code>{attempt.sessionId}</code>}>{(link) =>
+              <a {...link()(attempt.sessionId)}><code>{attempt.sessionId}</code></a>
+            }</Show></dd>
             <Show when={attempt.retryOf}>{(session) => <>
               <dt>Retry of</dt><dd><code>{session()}</code></dd>
             </>}</Show>
@@ -181,6 +220,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   active?: boolean;
   subject?: (event: T) => string;
   attempts?: readonly ImplementationAttempt[];
+  sessionLink?: SessionLink;
 }) {
   const [events, setEvents] = createSignal<T[]>([]);
   const [more, setMore] = createSignal(false);
@@ -221,7 +261,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
       <For each={events()}>{(event) =>
         <li>
           <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
-          {eventContent(event, () => props.attempts)}
+          {eventContent(event, () => props.attempts, props.sessionLink)}
           <Timestamp ms={eventTimestamp(event)} />
         </li>
       }</For>

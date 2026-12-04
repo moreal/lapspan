@@ -16,13 +16,17 @@ if (reviewQuestionFixture || reviewCriteriaFixture) {
   assert.equal(fixtureArgs.length, 1);
   assert.ok(adminFile);
 }
-const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture ? [] : fixtureArgs;
+const liveSession = fixtureArgs[0] === "--live-session" ? fixtureArgs.slice(1) : [];
+if (liveSession.length) assert.equal(liveSession.length, 5);
+const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture || liveSession.length ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
   assert.match(artifactDigest, /^[a-f0-9]{64}$/);
 }
-const entryPath = artifactArgs.length
+const entryPath = liveSession.length
+  ? "/workspace/" + liveSession.slice(0, 2).map(encodeURIComponent).join("/") + "/implementation/" + encodeURIComponent(liveSession[2])
+  : artifactArgs.length
   ? `/workspace/${encodeURIComponent(artifactProject)}/${encodeURIComponent(artifactIssue)}`
   : "/workspace";
 const chrome = process.env.PIKA_CHROME_EXECUTABLE ??
@@ -131,6 +135,24 @@ try {
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
   }
+  if (liveSession.length) {
+    const [, , , id, ready] = liveSession;
+    await signIn();
+    const timeline = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Progress timeline')";
+    await waitFor(`Boolean(${timeline})`, "implementation timeline");
+    await click(timeline);
+    const link = `document.querySelector('.central-progress a[href$="/sessions/${id}"]')`;
+    await waitFor(`Boolean(${link})`, "running session link");
+    await click(`(${link}).closest('details').querySelector('summary')`);
+    await click(link);
+    const status = "document.querySelector('[aria-labelledby=implementation-session] [data-phase]')";
+    await waitFor(`${status}?.textContent === 'Running'`, "live session running");
+    const path = await evaluate("location.pathname");
+    await writeFile(ready, "ready");
+    await waitFor(`${status}?.textContent === 'Interrupted'`, "running session reflects interruption without reload");
+    assert.equal(await evaluate("location.pathname"), path);
+    console.log("PASS: Chrome opened a running attempt from the timeline and reflected interruption in place");
+  } else {
   if (reviewQuestionFixture) {
     const questionProject = "review-questions-" + randomBytes(6).toString("hex");
     const issue = "checks-security-assumptions";
@@ -1049,6 +1071,7 @@ try {
   console.log("PASS: browser sign-in, project and issue forms, Activity, review upload, lost acknowledgement retry, and " +
     (reviewCriteriaFixture ? "review completion" : "cancellation") +
     (admin ? ", project budget and run usage" : ""));
+  }
 } finally {
   socket?.close();
   if (browser.exitCode === null && browser.signalCode === null) {

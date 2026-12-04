@@ -476,6 +476,17 @@ exec "$PIKA_TEST_GIT" "$@"
       throw error;
     }), local);
   assert.ok(alive(droppedPid));
+  const sessionPath = `${taskPath}/sessions/${dropped.sessionId}`;
+  assert.deepEqual(await centralRequest(sessionPath), { project, issueId: issue, attempt: dropped });
+  await centralRequest(sessionPath, { token: executorToken, expect: 401 });
+  const browserReady = join(temporary, "live-session-open");
+  const liveBrowser = browserExecutable && promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("central/verify-workspace.mjs", repository)),
+    centralOrigin, centralEnv.PIKA_OPERATOR_TOKEN_FILE, centralEnv.PIKA_ADMIN_TOKEN_FILE,
+    "--live-session", project, issue, accepted.id, dropped.sessionId, browserReady,
+  ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 })
+    .then(output => ({ output }), error => ({ error }));
+  if (liveBrowser) await waitFor("Chrome opens the running session", () => access(browserReady).then(() => true, () => false));
   await stop(bridge);
   await stop(local, "SIGKILL");
   await startLocal();
@@ -510,6 +521,12 @@ exec "$PIKA_TEST_GIT" "$@"
     if (task.state === "failed") throw new Error(task.error);
     return task.state === "succeeded" && task;
   }, bridge);
+  assert.equal((await centralRequest(sessionPath)).attempt.state, "interrupted");
+  if (liveBrowser) {
+    const result = await liveBrowser;
+    if (result.error) throw result.error;
+    process.stdout.write(result.output.stdout);
+  }
   assert.equal(completed.revision, baseline);
   assert.equal(completed.commitSha, appliedHead);
   assert.equal(completed.applicationStartedAtMs, applyingRun.applicationStartedAtMs);
