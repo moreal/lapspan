@@ -309,8 +309,8 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
     check_identifier(&project)?;
     workspace::require_project(central.reviews.pool(), &project).await?;
     let stale_after_ms = worker_staleness_ms(central.ttl);
-    let devices = sqlx::query_as::<_, (String, i32, i32, bool, bool, Json<Vec<WorkerPresence>>)>(
-        "SELECT d.id,d.capacity,d.grant_version,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
+    let devices = sqlx::query_as::<_, (String, i32, i32, Vec<String>, bool, bool, Json<Vec<WorkerPresence>>)>(
+        "SELECT d.id,d.capacity,d.grant_version,d.profiles,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',w.worker,
                 'status',CASE WHEN d.revoked_at IS NULL
                     AND w.last_seen_at > statement_timestamp() - $2 * interval '1 millisecond'
@@ -333,7 +333,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
             .insert(worker, in_project);
     }
     let mut result = Vec::with_capacity(devices.len());
-    for (id, capacity, grant_version, enrolled, revoked, Json(mut workers)) in devices {
+    for (id, capacity, grant_version, profiles, enrolled, revoked, Json(mut workers)) in devices {
         let active = occupied.remove(&id).unwrap_or_default();
         let mut online = 0;
         let mut idle = 0;
@@ -360,7 +360,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
         } else {
             0
         };
-        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"grantVersion":grant_version,"activeSlots":active_slots,
+        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"grantVersion":grant_version,"profiles":profiles,"activeSlots":active_slots,
             "availableSlots":available_slots,"workers":workers}));
     }
     Ok((

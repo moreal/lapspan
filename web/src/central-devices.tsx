@@ -4,7 +4,7 @@ import { errorMessage } from "./api";
 import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
-import { DeviceRegistration } from "./device-registration";
+import { DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
@@ -149,22 +149,33 @@ export function DeviceInventory(props: {
       <h2 id="device-heading" tabindex={-1} ref={devicesHeading}>Devices</h2>
       <p class="muted">Review workers run on enrolled Devices and advertise their installed profiles.</p>
       <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
-      <DataTable label="Device capacity" columns={["Device", "State", "Used slots", "Available slots", "Capacity", "Actions"]}
+      <DataTable label="Device capacity" columns={["Device", "State", "Granted profiles", "Used slots", "Available slots", "Capacity", "Actions"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
-        <For each={snapshot.devices} fallback={<tr><td colspan={6}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
+        <For each={snapshot.devices} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
           <tr><th class="mono wrap-path" scope="row">{device.id}</th>
-            <td><StatusLabel phase={device.status} label={device.status === "disconnected" && !device.workers.length
-              ? "Enrolled · awaiting first worker" : undefined} /></td>
+            <td><StatusLabel phase={device.status} label={
+              device.status === "pending" ? "Awaiting enrollment" :
+              device.status === "disconnected" && !device.workers.length ? "Enrolled · awaiting first worker" : undefined
+            } /></td>
+            <td class="wrap-path">{device.profiles?.join(", ") || "—"}</td>
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
             <td class="numeric">{device.capacity}</td>
-            <td><DeviceRevocation device={device}
+            <td><div class="runtime-actions">
+              <Show when={!error() && device.status !== "revoked" && device.profiles}>{(profiles) =>
+                <button class="review-action" type="button" aria-label={`Download NixOS module for ${device.id}`}
+                  onClick={() => downloadDeviceModule({ id: device.id, capacity: device.capacity, profiles: profiles() })}>
+                  Download NixOS module
+                </button>
+              }</Show>
+              <DeviceRevocation device={device}
               grantManager={props.canManageDeviceGrants ? props.client : undefined}
               onGrantChanged={() => { void refresh(); }}
               onRevoked={(id) => {
                 setRevoked(id);
                 devicesHeading.focus();
                 void refresh();
-              }} /></td>
+              }} />
+            </div></td>
           </tr>
         }</For>
       </DataTable>

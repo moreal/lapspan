@@ -11,7 +11,7 @@ const reviewProfiles = new Set(["orchestrator", "correctness", "tests"]);
 type DeviceGrant = Parameters<ReturnType<typeof centralClient>["registerDevice"]>[0];
 type RegisteredDevice = Omit<DeviceGrant, "enrollmentToken">;
 
-function downloadDeviceModule(grant: RegisteredDevice) {
+export function downloadDeviceModule(grant: Pick<RegisteredDevice, "id" | "capacity" | "profiles">) {
   const profiles = grant.profiles.filter((profile) => reviewProfiles.has(profile));
   const module = `{
   services.pika-pi.device = {
@@ -114,7 +114,7 @@ export function DeviceRegistration(props: {
         switch (device()?.status) {
           case "revoked": return "Grant revoked";
           case "online": return `${online()} ${online() === 1 ? "worker" : "workers"} online`;
-          case "disconnected": return "Enrolled, waiting for a worker to poll";
+          case "disconnected": return device()?.workers.length ? "No workers online" : "Enrolled, waiting for a worker to poll";
           default: return "Waiting for the Device to enroll";
         }
       };

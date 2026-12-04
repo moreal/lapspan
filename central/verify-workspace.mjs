@@ -788,6 +788,7 @@ try {
     await waitFor(bodyHas("Waiting for the Device to enroll"), "pending Device registration");
     const inventory = await central(`/v1/projects/${project}/devices`, undefined, token);
     assert.equal(inventory.devices[0].status, "pending");
+    assert.deepEqual(inventory.devices[0].profiles, ["correctness", "orchestrator", "tests"]);
     assert.deepEqual(inventory.devices[0].workers, []);
     await waitFor(bodyHas("services.pika-pi.device.enrollmentOnly = true"), "enrollment-only instructions");
     const enrollment = await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]').value");
@@ -802,7 +803,20 @@ try {
     await waitFor(bodyHas("1 worker online"), "first worker poll in registration view");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
     await waitFor(bodyHas("Configure review workers"), "Device registration provides a worker setup link");
+    await followPath(runtimePath);
+    const downloadDevice = `document.querySelector('button[aria-label="Download NixOS module for ${project}-device"]')`;
+    await waitFor(`Boolean(${downloadDevice})`, "Device configuration available after leaving registration");
+    await click(downloadDevice);
+    const deviceModule = await until(async () => {
+      try { return await readFile(join(directory, `pika-pi-device-${project}-device.nix`), "utf8"); }
+      catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    }, "existing Device module download");
+    assert.ok(deviceModule.includes(`deviceId = "${project}-device";`));
+    assert.ok(deviceModule.includes('piReviewProfiles = [ "correctness" "orchestrator" "tests" ];'));
+    assert.ok(deviceModule.includes("capacity = 1;"));
+    assert.ok(!deviceModule.includes(enrollment));
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
+    console.log("PASS: an operator recovered Device configuration from inventory after leaving registration");
   }
   await followPath(`/workspace/-/-/devices`);
   await click(`document.querySelector('nav a[href="/workspace/${project}"]')`);

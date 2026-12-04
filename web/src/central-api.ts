@@ -69,6 +69,7 @@ export interface Device {
   id: string;
   status: "online" | "disconnected" | "pending" | "revoked";
   grantVersion?: number;
+  profiles?: string[];
   capacity: number;
   activeSlots: number;
   availableSlots: number;
@@ -552,6 +553,7 @@ const isDevice = (value: unknown): value is Device =>
   record(value) && typeof value.id === "string" &&
   ["online", "disconnected", "pending", "revoked"].some((state) => state === value.status) &&
   (value.grantVersion === undefined || (isNatural(value.grantVersion) && value.grantVersion > 0)) &&
+  (value.profiles === undefined || (Array.isArray(value.profiles) && value.profiles.every((profile) => typeof profile === "string"))) &&
   isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
   Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
 
