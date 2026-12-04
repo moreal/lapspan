@@ -28,6 +28,7 @@ export function WorkInbox(props: {
   mode: "attention" | "all";
   client: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
+  onAnswered: () => void;
 }) {
   const [query, setQuery] = createSignal(queryFromUrl());
   const [answered, setAnswered] = createSignal("");
@@ -89,6 +90,7 @@ export function WorkInbox(props: {
               onAnswered={(hadFocus) => {
                 if (hadFocus) heading.focus();
                 setAnswered("Answer sent for “" + task.outcome + "”.");
+                props.onAnswered();
                 void refetch();
               }} /> : undefined} />
         </Show>

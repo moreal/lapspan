@@ -227,7 +227,11 @@ try {
     await signIn();
     const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
       link.querySelector('strong')?.textContent === ${JSON.stringify(outcome)})`;
+    const inboxLink = `document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`;
+    const inboxBadge = `(${inboxLink}).querySelector('.workspace-nav-count')`;
     await waitFor(`Boolean(${inboxEntry(title)})`, "review question in the work inbox");
+    await waitFor(`${inboxBadge}?.textContent === '1'`, "one pending task in the workspace menu");
+    assert.equal(await evaluate(`${inboxLink}.getAttribute('aria-label')`), "Work inbox, 1 task needs an answer");
     await click(inboxEntry(title));
     await waitFor(`location.pathname.endsWith(${JSON.stringify(`/review/${review.id}`)})`, "shareable review route");
     async function selectReview(outcome) {
@@ -242,10 +246,11 @@ try {
     const form = "form[aria-label='Answer review question']";
     await waitFor(`Boolean(document.querySelector(${JSON.stringify(form)}))`, "answer form");
     const otherTitle = "Review a separate request";
-    await post("/v1/tasks", { ...submission, requestId: questionProject + "-other", outcome: otherTitle }, token, [200, 201, 202]);
+    const otherReview = await post("/v1/tasks", { ...submission, requestId: questionProject + "-other", outcome: otherTitle }, token, [200, 201, 202]);
     const other = await until(claim, "another review planner");
     const otherQuestion = "Does this other request allow redirects?";
     await ask(other, otherQuestion);
+    await waitFor(`${inboxBadge}?.textContent === '2'`, "sidebar badge updates with a question from the worker without navigating");
     await fill(form + " [name=answer]", "Draft for the original review");
     await openIssueSection("Overview");
     const recentReview = `document.querySelector('.issue-recent-work a[href$="/review/${review.id}"]')`;
@@ -271,6 +276,7 @@ try {
     await answerInboxTask(review.id, question, reason, answer);
     assert.equal(await evaluate("document.documentElement.scrollWidth"), 320);
     await send("Emulation.clearDeviceMetricsOverride");
+    await waitFor(`${inboxBadge}?.textContent === '1'`, "answer reduces the sidebar count");
     await evaluate("history.back()");
     await selectReview(title);
     await waitFor(bodyHas("Answered questions (1)"), "answer accepted");
@@ -304,6 +310,9 @@ try {
     await until(async () => (await central(taskPath, undefined, token)).phase === "cancelled", "persisted cancellation");
     await waitFor(`document.querySelector('[aria-label="Central review details"] h3')?.textContent === "Cancelled"`, "cancelled status");
     assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
+    await post("/v1/tasks/" + otherReview.id + "/cancel", {}, token, [200, 202]);
+    await waitFor(`!(${inboxBadge})`, "sidebar badge disappears when no tasks need an answer");
+    console.log("PASS: Work inbox badge tracks outstanding questions from other clients, answers, and cancellation");
     console.log("PASS: patch review accepts an answer from the work inbox at 320px, resumes, and can be cancelled while waiting");
     await send("Page.navigate", { url: origin + "/workspace" });
   }

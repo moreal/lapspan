@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, For, Match, onC
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
-import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput } from "./central-api";
+import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type TaskPage, type WorkspaceTask } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -31,6 +31,7 @@ import { WorkspaceNotifications } from "./workspace-notifications";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
+const questionBadgeLimit = 9;
 
 function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
   event.preventDefault();
@@ -141,14 +142,31 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const personalAccount = () => profile()?.data?.kind === "account";
   const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
   const unreadCount = () => unread()?.data ?? 0;
-  const refreshNotifications = () => {
-    if (personalAccount() && !unread.loading && !document.hidden) void updateUnread();
+  const [questions, { refetch: updateQuestions }] = createResource<TaskPage<WorkspaceTask> | undefined>(async (_, { value }) => {
+    try {
+      return await props.client.workspaceTasks({ limit: questionBadgeLimit }, true);
+    } catch {
+      return value;
+    }
+  });
+  const questionCount = () => questions()?.tasks.length ?? 0;
+  const questionBadge = () => questions()?.nextCursor ? `${questionBadgeLimit}+` : String(questionCount());
+  const workInboxLabel = () => {
+    const count = questionCount();
+    if (!count) return undefined;
+    const waiting = questions()?.nextCursor ? `More than ${questionBadgeLimit}` : count;
+    return `Work inbox, ${waiting} ${count === 1 ? "task needs" : "tasks need"} an answer`;
   };
-  const notificationTimer = window.setInterval(refreshNotifications, 6_000);
-  document.addEventListener("visibilitychange", refreshNotifications);
+  const refreshWorkspaceCounts = () => {
+    if (document.hidden) return;
+    if (personalAccount() && !unread.loading) void updateUnread();
+    if (!questions.loading) void updateQuestions();
+  };
+  const workspaceCountsTimer = window.setInterval(refreshWorkspaceCounts, 6_000);
+  document.addEventListener("visibilitychange", refreshWorkspaceCounts);
   onCleanup(() => {
-    window.clearInterval(notificationTimer);
-    document.removeEventListener("visibilitychange", refreshNotifications);
+    window.clearInterval(workspaceCountsTimer);
+    document.removeEventListener("visibilitychange", refreshWorkspaceCounts);
   });
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
@@ -218,12 +236,14 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <div class="workspace-sidebar-links" id="workspace-sidebar-links">
         <nav class="workspace-nav" aria-label="Workspace">
           <div class="nav-group">
-            <a href={attentionLink} aria-current={route().work ? "page" : undefined}
-              onClick={(event) => follow(event, attentionLink)}>Work inbox</a>
+            <a href={attentionLink} aria-current={route().work ? "page" : undefined} aria-label={workInboxLabel()}
+              onClick={(event) => follow(event, attentionLink)}>Work inbox
+              <Show when={questionCount() > 0}><span class="workspace-nav-count" aria-hidden="true">{questionBadge()}</span></Show>
+            </a>
             <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
               onClick={(event) => follow(event, notificationsLink)}>Notifications
               <Show when={unreadCount() > 0}>
-                <span class="workspace-notification-count" aria-label={`${unreadCount()} unread notifications`}>
+                <span class="workspace-nav-count" aria-label={`${unreadCount()} unread notifications`}>
                   {unreadCount() > 99 ? "99+" : unreadCount()}
                 </span>
               </Show>
@@ -274,7 +294,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <MyIssues client={props.client} actor={profile()?.data} profileLoading={profile.loading} onFollow={follow} />
         </Match>
         <Match when={route().work}>
-          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} client={props.client} onFollow={follow} />}</Show>
+          <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} client={props.client} onFollow={follow}
+            onAnswered={() => void updateQuestions()} />}</Show>
         </Match>
         <Match when={route().taskGroups}>
           <Show when={route().taskGroup} keyed fallback={
