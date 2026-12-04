@@ -182,6 +182,13 @@ then use the Device's model broker. A standalone Device can set
 `PIKA_DEVICE_MODEL_CONFIG_FILE`, `PIKA_DEVICE_MODEL_TOKEN_FILE`, and
 `"modelBroker": true` on the selected profile.
 
+Use `sudo systemctl start pika-pi-device-model-check.service` to check the
+model connection before queuing a review. Read the result with
+`journalctl -u pika-pi-device-model-check.service`. For a standalone Device,
+run `pika-pi-device --check-model` with the same model configuration and
+token file. The check sends a short provider request, which may incur model
+charges. It uses no project context or budget reservation.
+
 Metered reviewers read the supplied diff and submit structured findings.
 The runtime checks each finding against the quoted line in the artifact.
 The [model observability setup](../observability/README.md) collects and

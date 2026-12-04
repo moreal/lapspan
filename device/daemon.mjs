@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
 import { attemptResourceLimits, attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities, validCapabilities, validSandboxTimeout } from "./sandbox.mjs";
-import { loadModelBroker } from "./model-broker.mjs";
+import { checkDeviceModel, loadModelBroker } from "./model-broker.mjs";
 import { reviewSessionCapability, reviewSessionClient, reviewTranscriptCapability, reviewTranscriptClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 
@@ -293,6 +293,11 @@ const shutdown = new AbortController();
 const stop = () => shutdown.abort();
 
 async function main() {
+  if (process.argv[2] === "--check-model") {
+    await checkDeviceModel(AbortSignal.any([shutdown.signal, AbortSignal.timeout(15_000)]));
+    console.log("Device model provider returned a response with usage.");
+    return;
+  }
   const config = settings(process.env, process.argv[2] === "--enroll-only");
   await mkdir(config.state, { recursive: true, mode: 0o700 });
   if (config.enrollmentOnly) {

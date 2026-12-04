@@ -37,6 +37,10 @@ let
   } // lib.optionalAttrs profile.reviewGroundedSynthesis {
     inherit (profile) reviewGroundedSynthesis;
   }) cfg.profiles));
+  modelEnvironment = lib.optionalAttrs (cfg.modelConfigFile != null) {
+    PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
+  };
+  modelCredentials = lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
 in
 {
   options.services.pika-pi.device = {
@@ -219,9 +223,7 @@ in
         PIKA_DEVICE_CAPACITY = toString cfg.capacity;
       } // lib.optionalAttrs (!cfg.enrollmentOnly) {
         PIKA_DEVICE_PROFILES_FILE = toString profilesFile;
-      } // lib.optionalAttrs (!cfg.enrollmentOnly && cfg.modelConfigFile != null) {
-        PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
-      };
+      } // lib.optionalAttrs (!cfg.enrollmentOnly) modelEnvironment;
 
       serviceConfig = {
         ExecStart = if cfg.enrollmentOnly then "${daemon} --enroll-only"
@@ -235,7 +237,7 @@ in
         StateDirectory = "pika-pi-device";
         StateDirectoryMode = "0700";
         LoadCredential = [ "enrollment-token:${cfg.enrollmentTokenFile}" ]
-          ++ lib.optional (!cfg.enrollmentOnly && cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
+          ++ lib.optionals (!cfg.enrollmentOnly) modelCredentials;
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
@@ -245,6 +247,23 @@ in
       } // lib.optionalAttrs (!cfg.enrollmentOnly && delegatedControllers != []) {
         Delegate = delegate;
         DelegateSubgroup = "daemon";
+      };
+    };
+
+    systemd.services.pika-pi-device-model-check = lib.mkIf (cfg.modelConfigFile != null) {
+      description = "Check the pika-pi Device model provider";
+      environment = { NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt"; } // modelEnvironment;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${daemon} --check-model";
+        User = "pika-pi-device";
+        Group = "pika-pi-device";
+        LoadCredential = modelCredentials;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        TimeoutStartSec = "20s";
       };
     };
   };

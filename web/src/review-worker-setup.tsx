@@ -63,6 +63,7 @@ export function ReviewWorkerSetup(props: {
       <li>On NixOS, set <code>modelConfigFile</code> to the downloaded JSON on the Device. The enrollment module reads <code>/etc/pika-pi/review-model.json</code> by default.</li>
       <li>Save the provider token in the Device’s secret store and set <code>modelTokenFile</code> to its runtime path. In homelab, use the Device host’s <code>model_token</code> SOPS field.</li>
       <li>Use <a href={budget()} onClick={(event) => props.onFollow(event, budget())}>Model settings</a> to register the matching provider, model and rate version and set the project’s budget.</li>
+      <li>Apply the model settings on the host, then run <code>sudo systemctl start pika-pi-device-model-check.service</code> to verify the provider connection.</li>
       <li>Set <code>enrollmentOnly</code> to <code>false</code> and apply the host configuration. Check <code>systemctl status pika-pi-device</code> and confirm the workers appear below.</li>
     </ol>
     <details>

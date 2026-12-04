@@ -78,6 +78,10 @@ class CancelGate:
 
 def next_call(payload):
     assert payload["model"] == "review-fixture" and payload["stream"] is True
+    if payload["messages"] == [{"role": "user", "content": "Reply with OK."}]:
+        assert payload["max_completion_tokens"] == 64 and payload["stream_options"] == {"include_usage": True}
+        assert "tools" not in payload
+        return "OK"
     tools = {tool["function"]["name"]: tool["function"] for tool in payload["tools"]}
     messages = payload["messages"]
     user_index = max(index for index, message in enumerate(messages) if message["role"] == "user")

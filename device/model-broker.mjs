@@ -260,13 +260,18 @@ function settlementPath(project, id) {
   return `projects/${project}/model-requests/${id}`;
 }
 
-export async function loadModelBroker(state, env = process.env) {
+async function loadModelProvider(env) {
   const path = env.PIKA_DEVICE_MODEL_CONFIG_FILE;
   if (!path) return;
-  const { endpoint, provider, id, version, contextWindow, maxTokens } = JSON.parse(await readFile(path, "utf8"));
-  const url = new URL(endpoint);
-  const loopback = ["127.0.0.1", "[::1]"].includes(url.hostname) && env.PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
-  if ((url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
+  const raw = await readFile(path, "utf8");
+  let config;
+  try { config = JSON.parse(raw); }
+  catch { throw new Error("Invalid Device model configuration JSON"); }
+  if (!object(config)) throw new Error("Invalid Device model configuration");
+  const { endpoint, provider, id, version, contextWindow, maxTokens } = config;
+  const url = typeof endpoint === "string" && URL.parse(endpoint);
+  const loopback = ["127.0.0.1", "[::1]"].includes(url?.hostname) && env.PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
+  if (!url || (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
       url.username || url.password || url.hash || url.search || !url.pathname.endsWith("/chat/completions") ||
       ![provider, version].every((value) => typeof value === "string" && identifier.test(value)) ||
       typeof id !== "string" || !/^[A-Za-z0-9_.:/@-]{1,256}$/.test(id) ||
@@ -279,6 +284,58 @@ export async function loadModelBroker(state, env = process.env) {
   if (!tokenPath) throw new Error("Device model token file is required");
   const token = (await readFile(tokenPath, "utf8")).trim();
   if (!/^[!-~]{1,4096}$/.test(token)) throw new Error("Invalid Device model token");
+  return {
+    url, provider, id, version, contextWindow, maxTokens,
+    containsCredential: (text) => text.includes(token),
+    request: (payload, signal) => fetch(url, { method: "POST", redirect: "error", signal,
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify(payload) }),
+  };
+}
+
+function isProviderStream(response) {
+  return response.ok && response.body && response.headers.get("content-type")?.includes("text/event-stream");
+}
+
+export async function checkDeviceModel(signal, env = process.env) {
+  const model = await loadModelProvider(env);
+  if (!model) throw new Error("Device model configuration is required");
+  const payload = options({
+    model: model.id, max_completion_tokens: Math.min(64, model.maxTokens),
+    messages: [{ role: "user", content: "Reply with OK." }],
+  }, model.id, model.maxTokens);
+
+  let response;
+  try { response = await model.request(payload, signal); }
+  catch {
+    signal.throwIfAborted();
+    throw new Error("Model provider is unavailable");
+  }
+  if (!isProviderStream(response)) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(`Model provider rejected authentication or access (HTTP ${response.status})`);
+    }
+    throw new Error(`Model provider did not return a stream (HTTP ${response.status})`);
+  }
+
+  const observer = inspectProviderStream();
+  try {
+    for await (const chunk of response.body) observer.observe(chunk, performance.now());
+  } catch {
+    signal.throwIfAborted();
+    throw new Error("Model provider stream was interrupted or invalid");
+  }
+  const { succeeded, usage, firstOutput } = observer.finish();
+  if (!succeeded) throw new Error("Model provider did not complete a response");
+  if (!usage) throw new Error("Model provider did not report usage");
+  if (firstOutput === undefined && usage.output === 0) throw new Error("Model provider did not generate output");
+}
+
+export async function loadModelBroker(state, env = process.env) {
+  const model = await loadModelProvider(env);
+  if (!model) return;
+  const { url, provider, id, version, contextWindow, maxTokens } = model;
   const journal = join(state, "model-settlements");
   await mkdir(journal, { recursive: true, mode: 0o700 });
   const exportMetrics = deviceModelMetricExporter(env);
@@ -315,7 +372,7 @@ export async function loadModelBroker(state, env = process.env) {
       let setupFailure;
       return {
         descriptor: { id, contextWindow, maxTokens },
-        containsProviderCredential(text) { return text.includes(token); },
+        containsProviderCredential: model.containsCredential,
         setupFailure: () => setupFailure,
         recovery() {
           if (replays) return {
@@ -391,14 +448,12 @@ export async function loadModelBroker(state, env = process.env) {
           };
           let response;
           try {
-            response = await fetch(url, { method: "POST", redirect: "error", signal,
-              headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-              body: JSON.stringify(payload) });
+            response = await model.request(payload, signal);
           } catch {
             await complete(signal.aborted ? "cancelled" : "failed", null);
             return brokerError(502, "Model provider is unavailable");
           }
-          if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+          if (!isProviderStream(response)) {
             await response.body?.cancel().catch(() => {});
             await complete(signal.aborted ? "cancelled" : "failed", null);
             if (response.status === 401 || response.status === 403) {

@@ -230,6 +230,11 @@
         assert set(controls.split()) == {"cpu", "memory", "pids"}, controls
 
   '' + (if cancellationOnly then "" else ''
+    with subtest("Check the configured provider through the Device's systemd credentials"):
+        device.succeed("systemctl start pika-pi-device-model-check.service")
+        device.succeed("journalctl -u pika-pi-device-model-check.service --no-pager | grep -F 'Device model provider returned a response with usage.'")
+        assert not json.loads(central.succeed(request("/v1/projects/fixture/budget")))["usage"]["reportedRequests"]
+
     with subtest("Rotate the Device credential without replacing its state directory"):
         identity = "/var/lib/pika-pi-device/identity.json"
         previous = "/run/pika-test-previous-identity.json"

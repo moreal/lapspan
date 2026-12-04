@@ -58,6 +58,67 @@ async function deviceFixture(context, statusFor) {
   return { start, state, origin, enrollment, requests };
 }
 
+test("checking the model uses the configured provider without enrolling or printing provider data", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pika-model-check-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const state = join(directory, "state");
+  const config = join(directory, "model.json");
+  const credential = join(directory, "model-token");
+  const requests = [];
+  let status = 200;
+  let frames = [];
+  const server = createServer(async (request, reply) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({ path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    reply.writeHead(status, { "content-type": "text/event-stream" }).end(frames.join(""));
+  });
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  await writeFile(credential, "fixture-provider-token", { mode: 0o600 });
+  await writeFile(config, JSON.stringify({
+    endpoint: `http://127.0.0.1:${server.address().port}/v1/chat/completions`, id: "fixture",
+    provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 40,
+  }));
+  const check = () => run(process.execPath, [daemon, "--check-model"], { timeout: 5_000, env: {
+    STATE_DIRECTORY: state, PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: credential,
+    PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+  } });
+  const output = 'data: {"choices":[{"delta":{"content":"fixture-private-output"}}]}\n\n';
+  const usage = 'data: {"usage":{"prompt_tokens":8,"completion_tokens":1}}\n\n';
+  const terminal = "data: [DONE]\n\n";
+  frames = [output, usage, terminal];
+  const { stdout } = await check();
+  assert.match(stdout, /returned a response with usage/);
+  assert.doesNotMatch(stdout, /fixture-private-output|fixture-provider-token/);
+  assert.deepEqual(requests, [{
+    path: "/v1/chat/completions", auth: "Bearer fixture-provider-token", body: {
+      model: "fixture", messages: [{ role: "user", content: "Reply with OK." }],
+      max_completion_tokens: 40, stream: true, stream_options: { include_usage: true },
+    },
+  }]);
+
+  status = 401;
+  frames = ["fixture-provider-token"];
+  await assert.rejects(check(), ({ stderr }) => {
+    assert.match(stderr, /rejected authentication or access \(HTTP 401\)/);
+    assert.doesNotMatch(stderr, /fixture-provider-token/);
+    return true;
+  });
+  status = 200;
+  frames = [usage, terminal];
+  assert.match((await check()).stdout, /returned a response with usage/);
+  frames = [output, terminal];
+  await assert.rejects(check(), /did not report usage/);
+  frames = [output, usage];
+  await assert.rejects(check(), /did not complete a response/);
+  await assert.rejects(readFile(join(state, "identity.json")), { code: "ENOENT" });
+});
+
 test("enrollment-only mode provisions and rotates credentials without polling for work", async context => {
   const { start, state, enrollment, requests } = await deviceFixture(context, ({ path }) =>
     path.endsWith("/enroll") ? 204 : 401);
