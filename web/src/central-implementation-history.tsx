@@ -277,6 +277,7 @@ function eventContent(event: ProgressEvent, executionAttempts: () => readonly Im
 export function ImplementationProgress<T extends ProgressEvent>(props: {
   loadPage: (cursor?: number) => Promise<{ events: T[]; finished: boolean }>;
   active?: boolean;
+  initiallyOpen?: boolean;
   subject?: (event: T) => string;
   attempts?: readonly ImplementationAttempt[];
   sessionLink?: SessionLink;
@@ -325,7 +326,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
     document.removeEventListener("visibilitychange", refresh);
   });
 
-  return <details open>
+  return <details open={props.initiallyOpen}>
     <summary>Progress timeline</summary>
     <Show when={!caughtUp() && !error()}>
       <p class="muted" role="status">Loading progress…</p>

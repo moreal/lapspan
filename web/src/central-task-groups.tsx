@@ -292,7 +292,7 @@ export function TaskGroupView(props: { client: CentralClient; id: string; onFoll
           </tr>;
         }}</For>
       </DataTable>
-      <ImplementationProgress loadPage={(cursor) => props.client.taskGroupEvents(props.id, cursor)} subject={(event) => event.project} />
+      <ImplementationProgress initiallyOpen loadPage={(cursor) => props.client.taskGroupEvents(props.id, cursor)} subject={(event) => event.project} />
     </section>}</Show>
   </>;
 }
