@@ -9,6 +9,7 @@ import { createTaskHistory } from "./central-task-history";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
+import type { ImplementationDraft, ImplementationDrafts } from "./implementation-draft";
 import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ResultDiff } from "./result-diff";
@@ -41,6 +42,7 @@ function status(task: ImplementationTask, hasQuestion = false) {
 export function IssueImplementationPanel(props: {
   active: boolean;
   client: CentralClient;
+  drafts: ImplementationDrafts;
   project: string;
   issue: Issue;
   taskId?: string;
@@ -59,6 +61,9 @@ export function IssueImplementationPanel(props: {
   const [error, setError] = createSignal("");
   const [followUpSource, setFollowUpSource] = createSignal<ImplementationTask>();
   const followUp = () => followUpSource()?.id === selected() ? followUpSource() : undefined;
+  const draftKey = (source?: string) => JSON.stringify([props.project, props.issue.id, source ?? null]);
+  const draft = () => props.drafts.get(draftKey(followUp()?.id));
+  const updateDraft = (change: ImplementationDraft) => props.drafts.set(draftKey(followUp()?.id), { ...draft(), ...change });
   let composer: HTMLDetailsElement | undefined;
   let outcomeInput: HTMLTextAreaElement | undefined;
   let disposed = false;
@@ -132,7 +137,9 @@ export function IssueImplementationPanel(props: {
         const { project, issue } = props;
         const issueId = issue.id;
         const source = followUp();
-        const files = data.getAll("inputArtifacts").filter((file): file is File => file instanceof File && file.name !== "");
+        const key = draftKey(source?.id);
+        const submittedDraft = draft();
+        const files = submittedDraft?.files ?? [];
         void apply(async () => {
           const inputArtifacts = await readInputArtifacts(files);
           const inputs = inputArtifacts.length ? { inputArtifacts } : {};
@@ -145,7 +152,7 @@ export function IssueImplementationPanel(props: {
           const request = await beginTaskRequest({ kind: "implementation", ...submission });
           const accepted = await props.client.submitImplementation({ requestId: request.requestId, ...submission });
           request.acknowledge();
-          form.reset();
+          if (props.drafts.get(key) === submittedDraft) props.drafts.set(key, undefined);
           setFollowUpSource(undefined);
           if (!disposed && props.active) props.onNavigate(taskLink(accepted.id));
           return accepted;
@@ -164,28 +171,48 @@ export function IssueImplementationPanel(props: {
             <button class="review-action" type="button" onClick={() => {
               setFollowUpSource(undefined);
               queueMicrotask(() => document.getElementById("start-implementation-follow-up")?.focus());
-            }}>Cancel follow-up</button>
+            }}>Close follow-up</button>
           </div>
         }</Show>
         <label class="field">Desired outcome
-          <textarea ref={outcomeInput} name="outcome" class="input" value={followUp() ? "" : props.issue.description}
+          <textarea ref={outcomeInput} name="outcome" class="input" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
+            onInput={(event) => updateDraft({ outcome: event.currentTarget.value })} disabled={busy()}
             placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={16_384} />
         </label>
-        <details>
+        <details open={Boolean(draft()?.constraints || draft()?.criteria)}>
           <summary>Task instructions</summary>
           <p class="field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
           <label class="field">Additional constraints
-            <textarea name="constraints" class="input" rows={3} maxlength={16_384} />
+            <textarea name="constraints" class="input" rows={3} maxlength={16_384} disabled={busy()} value={draft()?.constraints ?? ""}
+              onInput={(event) => updateDraft({ constraints: event.currentTarget.value })} />
           </label>
           <label class="field">Additional completion criteria
-            <textarea name="criteria" class="input" rows={3} maxlength={16_384} />
+            <textarea name="criteria" class="input" rows={3} maxlength={16_384} disabled={busy()} value={draft()?.criteria ?? ""}
+              onInput={(event) => updateDraft({ criteria: event.currentTarget.value })} />
           </label>
         </details>
         <label class="field">
           Input files
-          <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" />
+          <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" disabled={busy()}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              if (files.length) updateDraft({ files });
+              event.currentTarget.value = "";
+            }} />
         </label>
         <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
+        <Show when={draft()?.files?.length}>
+          <div class="implementation-draft-files">
+            <ul aria-label="Selected input files"><For each={draft()?.files}>{(file) => <li>{file.name}</li>}</For></ul>
+            <button type="button" disabled={busy()} onClick={() => updateDraft({ files: [] })}>Remove files</button>
+          </div>
+        </Show>
+        <Show when={draft()}>
+          <div class="implementation-draft-actions">
+            <p class="muted">Draft kept while you navigate in this tab.</p>
+            <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(followUp()?.id), undefined)}>Discard draft</button>
+          </div>
+        </Show>
         <button class="review-action" type="submit" disabled={busy() || executorMissing()}>
           {followUp() ? "Submit follow-up" : "Submit implementation"}
         </button>
@@ -235,7 +262,7 @@ export function IssueImplementationPanel(props: {
         </Show>
         <Show when={!active(current())}>
           <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
-            onClick={() => startFollowUp(current())}>Start follow-up</button>
+            onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</button>
         </Show>
         <Show when={current().followUp}>{(source) =>
           <p class="implementation-follow-up-original">Follows up on <a href={taskLink(source().taskId)}

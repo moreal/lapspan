@@ -380,6 +380,22 @@ try {
     await fill(implementationForm + " [name=outcome]", "Change the project settings");
     await fill(implementationForm + " [name=constraints]", "- Keep the **existing format**.");
     await fill(implementationForm + " [name=criteria]", "Confirm settings **reload**.");
+    const notes = join(directory, "task-notes.txt");
+    await writeFile(notes, "Settings fixture evidence.\n");
+    const { root: implementationDocument } = await send("DOM.getDocument");
+    const { nodeId: implementationUpload } = await send("DOM.querySelector", {
+      nodeId: implementationDocument.nodeId, selector: implementationForm + ' [name=inputArtifacts]',
+    });
+    await send("DOM.setFileInputFiles", { nodeId: implementationUpload, files: [notes] });
+    await waitFor(bodyHas("task-notes.txt"), "selected implementation file");
+    await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
+    await waitFor("location.pathname.endsWith('/work/attention') && !document.querySelector('#implementation-tasks-title')", "implementation editor unmounted");
+    await evaluate("history.back()");
+    const draftField = (name) => `document.querySelector(${JSON.stringify(implementationForm + ' [name=' + name + ']')})`;
+    await waitFor(`${draftField("outcome")}?.value === "Change the project settings"`, "implementation outcome after returning");
+    assert.equal(await evaluate(`${draftField("constraints")}.value`), "- Keep the **existing format**.");
+    assert.equal(await evaluate(`${draftField("criteria")}.value`), "Confirm settings **reload**.");
+    await waitFor(bodyHas("task-notes.txt"), "attachment restored without selecting it again");
     await waitFor(`!document.querySelector(${JSON.stringify(implementationForm + " button[type=submit]")})?.disabled`, "available implementation submission");
     await submit(implementationForm);
     await waitFor(`location.pathname.startsWith(${JSON.stringify(implementationPath + "/")})`, "individual task detail");
@@ -388,7 +404,12 @@ try {
       constraints: ["- Keep the **existing format**.", outcome],
       criteria: ["Confirm settings **reload**.", "Check the result."],
     };
-    assert.deepEqual((await central(`/v1/tasks/${implementationTask}`, undefined, token)).executionInstructions, executionInstructions);
+    const submittedImplementation = await central(`/v1/tasks/${implementationTask}`, undefined, token);
+    assert.deepEqual(submittedImplementation.executionInstructions, executionInstructions);
+    assert.equal(submittedImplementation.inputArtifacts[0].name, "task-notes.txt");
+    assert.equal(await evaluate(`${draftField("constraints")}.value`), "");
+    assert.equal(await evaluate("Boolean(document.querySelector('.implementation-draft-actions'))"), false);
+    console.log("PASS: implementation draft restored instructions and attachment across workspace navigation and cleared after submission");
     const issuePath = `${projectPath}/issues/${issue}`;
     const { version } = await central(issuePath, undefined, token);
     const edited = await fetch(origin + issuePath, {
@@ -527,12 +548,21 @@ try {
     assert.deepEqual(await prepNames(), ["Prepare checkout", "Apply patch for review"]);
     await click(`document.querySelector(${JSON.stringify(sessionPanel + " > a")})`);
     console.log("PASS: Chrome opened a shareable execution session and filtered its recorded tools");
+    const implementationComposer = "form[aria-label='Submit implementation']";
+    await fill(implementationComposer + " [name=outcome]", "Independent implementation draft");
     await click("document.querySelector('#start-implementation-follow-up')");
     await waitFor("document.activeElement.matches('form[aria-label=\"Submit follow-up\"] [name=outcome]')", "follow-up composer focus");
     assert.equal(await evaluate("document.activeElement.value"), "");
     await waitFor(`document.querySelector('.implementation-follow-up-context')?.innerText.includes(${JSON.stringify(artifactOutcome.split("\n")[0])})`, "previous implementation shown on the composer");
-    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Cancel follow-up')");
+    const followUpOutcome = "form[aria-label='Submit follow-up'] [name=outcome]";
+    await fill(followUpOutcome, "Follow-up draft");
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Close follow-up')");
     await waitFor("document.activeElement.id === 'start-implementation-follow-up'", "focus restored after closing the follow-up composer");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(implementationComposer + " [name=outcome]")}).value`), "Independent implementation draft");
+    await click("document.querySelector('#start-implementation-follow-up')");
+    await waitFor(`document.querySelector(${JSON.stringify(followUpOutcome)})?.value === 'Follow-up draft'`, "follow-up draft restored independently");
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard draft')");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(followUpOutcome)}).value`), "");
     await send("Page.navigate", { url: origin + "/workspace" });
   }
   await signIn();
