@@ -2,14 +2,20 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage } from "./api";
 import type { CentralClient, Device, Project } from "./central-api";
-import { deviceSetupLink, devicesLink, executorSetupLink, runtimeLink } from "./central-routes";
+import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceRegistration } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
+import { ReviewWorkerSetup } from "./review-worker-setup";
 
 type Follow = (event: MouseEvent, path: string) => void;
+const setupTitles: Record<RuntimeSetup, string> = {
+  register: "Register Device",
+  executor: "Connect project executor",
+  "review-workers": "Configure review workers",
+};
 
 export function RuntimeProjects(props: {
   projects?: Project[];
@@ -50,9 +56,11 @@ export function RuntimeProjects(props: {
 function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
   const register = () => deviceSetupLink(props.project);
   const executor = () => executorSetupLink(props.project);
+  const workers = () => reviewWorkerSetupLink(props.project);
   return <>
-    <a class="review-action" href={executor()} onClick={(event) => props.onFollow(event, executor())}>Connect project executor</a>
-    <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register Device</a>
+    <a class="review-action" href={executor()} onClick={(event) => props.onFollow(event, executor())}>{setupTitles.executor}</a>
+    <a href={register()} onClick={(event) => props.onFollow(event, register())}>{setupTitles.register}</a>
+    <a href={workers()} onClick={(event) => props.onFollow(event, workers())}>{setupTitles["review-workers"]}</a>
   </>;
 }
 
@@ -60,7 +68,7 @@ export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
   canManageDeviceGrants: boolean;
-  setup?: "register" | "executor";
+  setup?: RuntimeSetup;
   onFollow: Follow;
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
@@ -101,7 +109,7 @@ export function DeviceInventory(props: {
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
-      <h1 tabindex={-1}>{props.setup === "register" ? "Register Device" : props.setup === "executor" ? "Connect project executor" : "Devices and workers"}</h1>
+      <h1 tabindex={-1}>{props.setup ? setupTitles[props.setup] : "Devices and workers"}</h1>
       <p>{props.project}</p>
       <Show when={props.setup} fallback={
         <div class="runtime-actions">
@@ -117,8 +125,11 @@ export function DeviceInventory(props: {
           grantManager={props.canManageDeviceGrants ? props.client : undefined}
           device={(id) => snapshot.devices.find((device) => device.id === id)}
           inventoryUnavailable={Boolean(error())}
-          onRegistered={() => { void refresh(); }} />
+          onRegistered={() => { void refresh(); }} onFollow={props.onFollow} />
       </section>
+    </Show>
+    <Show when={props.setup === "review-workers"}>
+      <ReviewWorkerSetup project={props.project} onFollow={props.onFollow} />
     </Show>
     <section class="card issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
@@ -157,6 +168,11 @@ export function DeviceInventory(props: {
     </section>
     <section class="card issue-detail inventory" aria-labelledby="workers-heading">
       <h2 id="workers-heading">Workers</h2>
+      <Show when={props.setup !== "review-workers" && loaded() && !snapshot.devices.some((device) => device.workers.some((worker) => worker.status === "online"))}>
+        <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>
+          Configure review workers
+        </a>
+      </Show>
       <DataTable label="Worker availability" columns={["Worker", "Device", "Device state", "Worker contact", "Project lease", "Last seen", "Advertised profiles"]}>
         <Show when={snapshot.devices.some((device) => device.workers.length)}
           fallback={<tr><td colspan={7}>{empty("Workers appear when an enrolled Device starts polling Central.")}</td></tr>}>

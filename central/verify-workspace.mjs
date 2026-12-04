@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { loadModelBroker } from "../device/model-broker.mjs";
 
 const [origin, credentialFile, adminFile, ...fixtureArgs] = process.argv.slice(2);
 const taskGroupProjects = fixtureArgs[0] === "--task-group" ? fixtureArgs.slice(1) : [];
@@ -632,7 +633,7 @@ try {
   await click("document.querySelector('nav a[href=\"/workspace/-/-/devices\"]')");
   await waitFor(bodyHas("Connect a project executor to implement issues."), "workspace runtime picker");
   const setupGroup = 'main [aria-label="Setup for Browser verification"]';
-  for (const route of ["executor", "register"]) {
+  for (const route of ["executor", "register", "review-workers"]) {
     await waitFor(`document.querySelector(${JSON.stringify(setupGroup + ` a[href="${runtimePath}/${route}"]`)}) !== null`, `direct ${route} setup link`);
   }
   await followPath(runtimePath + "/executor");
@@ -686,6 +687,43 @@ try {
   assert.equal(await evaluate("document.querySelector('.executor-setup input[readonly]')"), null);
   await followPath(runtimePath);
   await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
+  await followPath(runtimePath + "/review-workers");
+  const reviewModelForm = 'form[aria-label="Review model configuration"]';
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(reviewModelForm)}))`, "review model setup");
+  assert.equal(await evaluate("location.pathname"), runtimePath + "/review-workers");
+  const expectedReviewModel = {
+    endpoint: "https://models.example.org/gateway/v1/chat/completions",
+    provider: "browser-provider", id: "browser/test-model", version: "rates-1", contextWindow: 4096, maxTokens: 1024,
+  };
+  for (const [name, value] of Object.entries({
+    endpoint: "https://models.example.org/v1/responses?token=fixture",
+    model: expectedReviewModel.id, provider: expectedReviewModel.provider,
+    version: expectedReviewModel.version, contextWindow: "4096", maxTokens: "8192",
+  })) await fill(reviewModelForm + ` [name="${name}"]`, value);
+  await submit(reviewModelForm);
+  await waitFor(bodyHas("Enter an HTTPS endpoint ending in /chat/completions"), "reject incompatible review endpoint");
+  await fill(reviewModelForm + " [name=endpoint]", expectedReviewModel.endpoint);
+  await submit(reviewModelForm);
+  await waitFor(bodyHas("Maximum output tokens must fit within the context window."), "reject oversized output limit");
+  await fill(reviewModelForm + " [name=maxTokens]", String(expectedReviewModel.maxTokens));
+  await submit(reviewModelForm);
+  const modelFile = join(directory, "review-model.json");
+  const reviewModel = await until(async () => {
+    try { return JSON.parse(await readFile(modelFile, "utf8")); }
+    catch (error) { if (error.code === "ENOENT") return null; throw error; }
+  }, "review model download");
+  assert.deepEqual(reviewModel, expectedReviewModel);
+  const modelTokenFile = join(directory, "fixture-provider-token");
+  await writeFile(modelTokenFile, randomBytes(32).toString("hex"), { mode: 0o600 });
+  const broker = await loadModelBroker(directory, {
+    PIKA_DEVICE_MODEL_CONFIG_FILE: modelFile, PIKA_DEVICE_MODEL_TOKEN_FILE: modelTokenFile,
+  });
+  assert.deepEqual(broker.forLease({ job: { id: "fixture" } }).descriptor,
+    { id: expectedReviewModel.id, contextWindow: 4096, maxTokens: 1024 });
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 760, deviceScaleFactor: 1, mobile: true });
+  assert.equal(await evaluate("document.documentElement.scrollWidth"), 320);
+  await send("Emulation.clearDeviceMetricsOverride");
+  console.log("PASS: Chrome exported a credential-free review model configuration accepted by the actual Device broker");
   await followPath("/workspace/-/-/devices");
   await followPath(runtimePath + "/register");
   await waitFor(bodyHas("Central admin token"), "Device enrollment form");
@@ -716,6 +754,7 @@ try {
     await post(device + "/claim", { worker: "browser-worker", profiles: ["orchestrator"], capacity: 1 }, credential, [204]);
     await waitFor(bodyHas("1 worker online"), "first worker poll in registration view");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
+    await waitFor(bodyHas("Configure review workers"), "Device registration provides a worker setup link");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
   }
   await followPath(`/workspace/-/-/devices`);

@@ -1,6 +1,6 @@
 import { createResource, For, onCleanup, Show } from "solid-js";
 import type { CentralClient } from "./central-api";
-import { devicesLink, deviceSetupLink } from "./central-routes";
+import { devicesLink, deviceSetupLink, reviewWorkerSetupLink } from "./central-routes";
 
 export function ReviewWorkerCoverage(props: {
   client: CentralClient;
@@ -36,6 +36,7 @@ export function ReviewWorkerCoverage(props: {
   };
   const register = () => deviceSetupLink(props.project);
   const inventory = () => devicesLink(props.project);
+  const setup = () => reviewWorkerSetupLink(props.project);
   return <div class="executor-status">
     <Show when={current()} fallback={<p class="muted">Checking review workers…</p>}>{(result) =>
       <Show when={result().data} fallback={<p class="muted" role="status">Review worker status unavailable.</p>}>{(data) =>
@@ -44,7 +45,10 @@ export function ReviewWorkerCoverage(props: {
         }>
           <Show when={data().onlineWorkers > 0} fallback={<>
             <p class="muted" role="status">No review workers online. A submitted review can queue until workers connect.</p>
-            <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register a Device</a>
+            <div class="runtime-actions">
+              <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register a Device</a>
+              <a href={setup()} onClick={(event) => props.onFollow(event, setup())}>Configure review workers</a>
+            </div>
           </>}>
             <Show when={data().missing.length > 0} fallback={
               <p class="muted" role="status">Connected workers support this workflow. Reviews may queue while slots are busy.</p>

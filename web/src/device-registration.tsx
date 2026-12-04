@@ -1,6 +1,7 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
+import { reviewWorkerSetupLink } from "./central-routes";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 
@@ -34,6 +35,7 @@ export function DeviceRegistration(props: {
   device: (id: string) => Device | undefined;
   inventoryUnavailable: boolean;
   onRegistered: () => void;
+  onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -130,7 +132,8 @@ export function DeviceRegistration(props: {
           <li>On NixOS, import <code>inputs.pika-pi.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
           <li>To enroll before configuring workers, set <code>services.pika-pi.device.enrollmentOnly = true</code>. Disable it when the worker profiles are ready.</li>
           <Show when={usesModel}>
-            <li>Configure the model provider JSON at <code>/etc/pika-pi/review-model.json</code> and its token at <code>/run/secrets/pika-pi-model-token</code>, or change the paths in the module.</li>
+            <li><a href={reviewWorkerSetupLink(props.project)}
+              onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>Configure review workers</a> after saving the enrollment token.</li>
           </Show>
           <Show when={customProfiles.length}>
             <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.pika-pi.device.profiles</code>.</li>
