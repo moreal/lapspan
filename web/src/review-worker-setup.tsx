@@ -1,24 +1,25 @@
 import { createSignal, Show } from "solid-js";
 import { budgetLink, deviceSetupLink } from "./central-routes";
+import type { CentralClient } from "./central-api";
+import { ModelRateFields } from "./model-rate-fields";
 import { downloadText } from "./text-download";
-
-const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
-const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
 
 export function ReviewWorkerSetup(props: {
   project: string;
+  modelManager?: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [error, setError] = createSignal("");
   const [exported, setExported] = createSignal(false);
   const enrollment = () => deviceSetupLink(props.project);
   const budget = () => budgetLink(props.project);
+  const clearResult = () => { setError(""); setExported(false); };
 
   return <section class="card issue-detail" aria-labelledby="review-model-heading">
     <h2 id="review-model-heading">Review model configuration</h2>
     <p>Choose a Chat Completions model for the Device’s bundled review profiles.</p>
     <p class="muted">For a new host, <a href={enrollment()} onClick={(event) => props.onFollow(event, enrollment())}>register a Device</a> first.</p>
-    <form aria-label="Review model configuration" onInput={() => { setError(""); setExported(false); }} onSubmit={(event) => {
+    <form aria-label="Review model configuration" onInput={clearResult} onSubmit={(event) => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       const field = (name: string) => String(fields.get(name) ?? "").trim();
@@ -47,9 +48,7 @@ export function ReviewWorkerSetup(props: {
     }}>
       <label class="field">Chat Completions endpoint<input class="input" name="endpoint" type="url" required
         placeholder="https://provider.example.org/v1/chat/completions" /></label>
-      <label class="field">Provider ID<input class="input" name="provider" required pattern={identifierPattern} /></label>
-      <label class="field">Model ID<input class="input" name="model" required pattern={modelPattern} /></label>
-      <label class="field">Rate version<input class="input" name="version" required pattern={identifierPattern} /></label>
+      <ModelRateFields client={props.modelManager} onRateSelected={clearResult} />
       <label class="field">Context window<input class="input" name="contextWindow" type="number" required min={1} max={1_000_000_000} /></label>
       <label class="field">Maximum output tokens<input class="input" name="maxTokens" type="number" required min={1} max={1_000_000_000} /></label>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>

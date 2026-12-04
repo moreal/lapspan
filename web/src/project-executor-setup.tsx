@@ -1,5 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { budgetLink } from "./central-routes";
+import type { CentralClient } from "./central-api";
+import { ModelRateFields } from "./model-rate-fields";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 
@@ -80,6 +82,7 @@ in
 export function ProjectExecutorSetup(props: {
   project: string;
   centralUrl: string;
+  modelManager?: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [executorId, setExecutorId] = createSignal("");
@@ -145,9 +148,7 @@ export function ProjectExecutorSetup(props: {
         <label class="field">Responses API endpoint
           <input class="input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
         </label>
-        <label class="field">Provider ID<input class="input" name="provider" required pattern={identifierPattern} /></label>
-        <label class="field">Model ID<input class="input" name="model" required pattern="[A-Za-z0-9\/:@_.\-]{1,256}" /></label>
-        <label class="field">Rate version<input class="input" name="version" required pattern={identifierPattern} /></label>
+        <ModelRateFields client={props.modelManager} onRateSelected={() => setFormError("")} />
         <label class="field">Context window<input class="input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
         <label class="field">Maximum output tokens<input class="input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
       </Show>

@@ -68,10 +68,12 @@ export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
   canManageDeviceGrants: boolean;
+  canManageModelSettings: boolean;
   setup?: RuntimeSetup;
   onFollow: Follow;
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
+  const modelManager = () => props.canManageModelSettings ? props.client : undefined;
   const [snapshot, setSnapshot] = createStore<{ devices: Device[] }>({ devices: [] });
   const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -129,14 +131,15 @@ export function DeviceInventory(props: {
       </section>
     </Show>
     <Show when={props.setup === "review-workers"}>
-      <ReviewWorkerSetup project={props.project} onFollow={props.onFollow} />
+      <ReviewWorkerSetup project={props.project} modelManager={modelManager()} onFollow={props.onFollow} />
     </Show>
     <section class="card issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
       <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
       <Show when={props.setup === "executor"}>
-        <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} onFollow={props.onFollow} />
+        <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin}
+          modelManager={modelManager()} onFollow={props.onFollow} />
       </Show>
     </section>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}

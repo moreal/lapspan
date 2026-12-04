@@ -310,7 +310,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
             <RuntimeProjects projects={projects()?.data} error={projects()?.error} paged={Boolean(projectPage())}
               onFirst={firstProjects} onNext={nextProjects} onFollow={follow} />
           }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
-            canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true} onFollow={follow} />}</Show>
+            canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true}
+            canManageModelSettings={profile()?.data?.canManageModelSettings === true} onFollow={follow} />}</Show>
         </Match>
         <Match when={route().budget}>
           <Show when={route().project} keyed>{(project) =>
