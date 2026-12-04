@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json as DbJson;
 
 use super::{
-    AssigneeFilter, IssuePriority, IssueStatus, due_dates::DueFilter, require_project, search_term,
+    AssigneeFilter, IssuePriority, IssueSort, IssueStatus, due_dates::DueFilter, require_project,
+    search_term,
 };
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
@@ -47,6 +48,8 @@ struct Filters {
     due: Option<DueFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     assignee: Option<AssigneeFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort: Option<IssueSort>,
 }
 
 #[derive(Deserialize)]

@@ -142,6 +142,28 @@ struct IssueListQuery {
     due: Option<due_dates::DueFilter>,
     on: Option<String>,
     assignee: Option<AssigneeFilter>,
+    sort: Option<IssueSort>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum IssueSort {
+    #[default]
+    Id,
+    Updated,
+    Priority,
+    DueDate,
+}
+
+impl IssueSort {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::Updated => "updated",
+            Self::Priority => "priority",
+            Self::DueDate => "due_date",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -489,13 +511,25 @@ async fn list_issues<Q: Queue + Clone>(
     require_project(pool, &project).await?;
     due_dates::validate(pool, query.on.as_deref()).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object(
+        "WITH ranked AS NOT MATERIALIZED (
+            SELECT issue.*, CASE $12::text
+                WHEN 'updated' THEN -extract(epoch FROM issue.updated_at)
+                WHEN 'priority' THEN CASE issue.priority
+                    WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END
+                WHEN 'due_date' THEN COALESCE(extract(julian FROM issue.due_date), 2147483647)
+                ELSE 0 END AS sort_key
+            FROM pika_issues issue WHERE issue.project_id=$1
+         ), cursor AS (
+            SELECT CASE WHEN $12='id' THEN 0 ELSE (SELECT sort_key FROM ranked WHERE id=$2) END AS sort_key
+         )
+         SELECT (to_jsonb(i)-'created_by'-'sort_key') || jsonb_build_object(
             'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
-         FROM pika_issues i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
+         FROM ranked i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
+         CROSS JOIN cursor
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          CROSS JOIN (SELECT COALESCE($9::text::date, (statement_timestamp() AT TIME ZONE 'UTC')::date) AS today) calendar
-         WHERE i.project_id = $1 AND i.id > $2
+         WHERE ($2='' OR (i.sort_key, i.id) > (cursor.sort_key, $2))
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
          AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
@@ -514,7 +548,7 @@ async fn list_issues<Q: Queue + Clone>(
              WHEN 'assigned' THEN a.account_key IS NOT NULL
              WHEN 'unassigned' THEN a.account_key IS NULL
              ELSE false END)
-         ORDER BY id LIMIT 100",
+         ORDER BY i.sort_key, i.id LIMIT 100",
     )
     .bind(project)
     .bind(after)
@@ -527,6 +561,7 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(query.on)
     .bind(query.assignee.as_ref().map(AssigneeFilter::as_str))
     .bind(account)
+    .bind(query.sort.unwrap_or_default().as_str())
     .fetch_all(pool)
     .await?;
     Ok((

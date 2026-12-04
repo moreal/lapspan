@@ -22,7 +22,7 @@ import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
-import { issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
+import { issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
@@ -413,6 +413,9 @@ function ProjectView(props: {
         <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
           <option value="">Any due date</option>
           <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+        </select></label>
+        <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
+          <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
         </select></label>
         <div class="issue-list-actions">
           <button class="review-action" type="submit">Apply filters</button>

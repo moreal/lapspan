@@ -27,10 +27,18 @@ export const issueAssigneeFilters = {
   unassigned: "Unassigned",
 };
 
+export const issueSorts = {
+  id: "Issue ID",
+  updated: "Recently updated",
+  priority: "Highest priority",
+  due_date: "Earliest due date",
+};
+
 export type IssueStatus = keyof typeof issueStatuses;
 export type IssuePriority = keyof typeof issuePriorities;
 export type IssueDueFilter = keyof typeof issueDueFilters;
 export type IssueAssigneeFilter = keyof typeof issueAssigneeFilters;
+export type IssueSort = keyof typeof issueSorts;
 
 export const isIssueStatus = (value: unknown): value is IssueStatus =>
   typeof value === "string" && Object.hasOwn(issueStatuses, value);
@@ -44,6 +52,9 @@ export const isIssueDueFilter = (value: unknown): value is IssueDueFilter =>
 export const isIssueAssigneeFilter = (value: unknown): value is IssueAssigneeFilter =>
   typeof value === "string" && Object.hasOwn(issueAssigneeFilters, value);
 
+export const isIssueSort = (value: unknown): value is IssueSort =>
+  typeof value === "string" && Object.hasOwn(issueSorts, value);
+
 export interface IssueTriage {
   status: IssueStatus;
   priority: IssuePriority;
@@ -55,6 +66,7 @@ export interface IssueFilters extends Partial<IssueTriage> {
   label?: string;
   due?: IssueDueFilter;
   assignee?: IssueAssigneeFilter;
+  sort?: IssueSort;
 }
 
 export function issueBlockedFilter(value: FormDataEntryValue | null) {
@@ -69,6 +81,7 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
   const label = params.get("label");
   const due = params.get("due");
   const assignee = params.get("assignee");
+  const sort = params.get("sort");
   return {
     status: isIssueStatus(status) ? status : undefined,
     priority: isIssuePriority(priority) ? priority : undefined,
@@ -77,6 +90,7 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
     label: typeof label === "string" ? label || undefined : undefined,
     due: isIssueDueFilter(due) ? due : undefined,
     assignee: isIssueAssigneeFilter(assignee) ? assignee : undefined,
+    sort: isIssueSort(sort) && sort !== "id" ? sort : undefined,
   };
 }
 
@@ -89,6 +103,7 @@ export function issueQuery(filters: IssueFilters, after?: string) {
   if (filters.label) query.set("label", filters.label);
   if (filters.due) query.set("due", filters.due);
   if (filters.assignee) query.set("assignee", filters.assignee);
+  if (filters.sort && filters.sort !== "id") query.set("sort", filters.sort);
   if (after) query.set("after", after);
   return query.size ? `?${query}` : "";
 }

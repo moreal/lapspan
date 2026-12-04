@@ -324,7 +324,52 @@ try {
       await central(path, { name: id }, token);
       await central(`${path}/issues/${issue}`, { title: "Settings work", description: outcome, criteria: "Check the result." }, token);
     }
+    const sortProject = taskGroupProjects[0] + "-sorting";
+    const sortApi = "/v1/projects/" + sortProject;
+    await central(sortApi, { name: "Its issue order" }, token);
+    const issueId = (index) => "issue-" + String(index).padStart(3, "0");
+    for (let start = 0; start < 105; start += 10) {
+      await Promise.all(Array.from({ length: Math.min(10, 105 - start) }, (_, offset) => {
+        const index = start + offset;
+        return central(sortApi + "/issues/" + issueId(index), {
+          title: "Sorting issue " + index, description: "Sorting fixture", criteria: "", status: "todo",
+          priority: index === 104 ? "urgent" : "normal",
+          ...(index >= 103 && { dueDate: index === 103 ? "2030-04-02" : "2030-04-03" }),
+        }, token);
+      }));
+    }
+    const lastEdit = sortApi + "/issues/" + issueId(0);
+    const sortingEdit = await fetch(origin + lastEdit, {
+      method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ title: "Recently edited", description: "Sorting fixture", criteria: "", version: 1 }),
+    });
+    assert.equal(sortingEdit.status, 200);
+    const sortPath = "/workspace/" + sortProject;
+    await send("Page.navigate", { url: origin + sortPath });
     await signIn();
+    const filters = "form[aria-label='Filter issues']";
+    const row = ".issue-row-link";
+    const listIds = () => evaluate(`[...document.querySelectorAll('${row}')].map(link => link.pathname.split('/').at(-1))`);
+    await waitFor(`document.querySelectorAll('${row}').length === 100`, "first issue page");
+    assert.equal((await listIds())[0], issueId(0));
+    await fill(filters + " [name=sort]", "priority");
+    await submit(filters);
+    await waitFor(`document.querySelector('${row}')?.pathname.endsWith('/issue-104')`, "priority sort changes list order");
+    const firstPage = await listIds();
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Next issues')");
+    await waitFor(`document.querySelectorAll('${row}').length === 5`, "next priority-sorted page");
+    assert.deepEqual([...firstPage, ...(await listIds())], [issueId(104), ...Array.from({ length: 104 }, (_, index) => issueId(index))]);
+    assert.match(await evaluate("location.search"), /sort=priority&after=/);
+    await fill(filters + " [name=sort]", "updated");
+    await submit(filters);
+    await waitFor(`document.querySelector('${row}')?.pathname.endsWith('/issue-000') && !location.search.includes('after=')`, "changing sort resets pagination");
+    await fill(filters + " [name=sort]", "due_date");
+    await submit(filters);
+    await waitFor(`document.querySelector('${row}')?.pathname.endsWith('/issue-103')`, "earliest due date sorts first");
+    assert.deepEqual((await listIds()).slice(0, 3), ["issue-103", "issue-104", "issue-000"]);
+    await click(`document.querySelector('a[href="${sortPath}/-/board?sort=due_date"]')`);
+    await waitFor(`document.querySelector('[data-board-status="todo"] .issue-board-card a')?.pathname.endsWith('/issue-103')`, "board preserves issue sort");
+    console.log("PASS: list and board sort by updated time, priority and due date, with no missing or duplicated issues across the priority page boundary");
     const link = "/workspace/-/-/task-groups";
     await waitFor(`Boolean(document.querySelector('nav a[href="${link}"]'))`, "task group navigation");
     await click(`document.querySelector('nav a[href="${link}"]')`);
