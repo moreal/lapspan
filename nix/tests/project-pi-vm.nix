@@ -427,6 +427,25 @@ assert !restartDuringReview || parallelReview;
         retry(bash_running, timeout_seconds=210)
         running = get(api + task_path)
         assert [turn["decision"] for turn in running["operatorTurns"]] == [ask_decision, delegate_decision], running
+
+        def live_implementation_session(_last):
+            for active in central(central_path)["activeSessions"]:
+                if active["role"] != "implementation":
+                    continue
+                session = central(central_path + "/sessions/" + active["sessionId"])["attempt"]
+                if len(session.get("toolSpans", [])) >= 4:
+                    return session
+            return False
+
+        retry(live_implementation_session, timeout_seconds=90)
+        live_session = live_implementation_session(None)
+        assert live_session["state"] == "running", live_session
+        assert [(span["name"], span["state"]) for span in live_session["toolSpans"]] == [
+            ("read", "succeeded"), ("edit", "succeeded"), ("webfetch", "succeeded"), ("webfetch", "failed"),
+        ], live_session
+        assert all(set(span) == {"name", "state", "startedAtMs", "finishedAtMs"} and
+                   live_session["startedAtMs"] <= span["startedAtMs"] <= span["finishedAtMs"]
+                   for span in live_session["toolSpans"]), live_session
         control = workspace.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
         cgroup_root = "/sys/fs/cgroup" + control
         [attempt_group] = workspace.succeed(shlex.join([
@@ -600,6 +619,16 @@ assert !restartDuringReview || parallelReview;
         completed = central(central_path)
         assert completed["traceId"] == trace_id and completed["commitSha"] == result["commitSha"], completed
         assert completed["patchSha256"] == result["patchSha256"] and completed["issueId"] == issue, completed
+        assert completed["resultSummary"] == {
+            "patchSha256": result["patchSha256"], "markdown": "Updated the selected color.",
+        }, completed
+        assert completed["activeSessions"] == [], completed
+        finished_session = central(central_path + "/sessions/" + live_session["sessionId"])["attempt"]
+        assert finished_session["state"] == "succeeded", finished_session
+        assert finished_session["toolSpans"][:4] == live_session["toolSpans"], finished_session
+        assert [(span["name"], span["state"]) for span in finished_session["toolSpans"][4:]] == [
+            ("command", "succeeded"),
+        ], finished_session
         assert completed.get("implementationReviewPlan") == review_plan, completed
         assert completed["implementationReviews"] == result["implementationReviews"], completed
         if review_recovery:
