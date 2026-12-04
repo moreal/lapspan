@@ -1039,7 +1039,9 @@ test("reports a cancellation only after the local worker finishes cleanup", asyn
       return { tasks: [{ id, after: 0, localRequest, action: { id: "cancel-1", kind: "cancel" } }] };
     }
     if (request.path === privatePath) {
-      return detail("cancelled", "cancelled", { finishedAtMs: 20, cleanupPending });
+      return detail("cancelled", "cancelled", {
+        startedAtMs: 10, finishedAtMs: 20, applicationStartedAtMs: 15, cleanupPending,
+      });
     }
     if (request.path === `${taskPath}/events?after=0`) {
       return { phase: "cancelled", state: "cancelled", events: [event(2, "cancelled", "cancelled")] };
@@ -1055,6 +1057,7 @@ test("reports a cancellation only after the local worker finishes cleanup", asyn
   assert.deepEqual(bridge.errors, []);
   assert.equal(synced.actionId, "cancel-1");
   assert.equal(synced.observation.state, "cancelled");
+  assert.equal(synced.observation.applicationStartedAtMs, 15);
   assert.equal(synced.observation.cleanupPending, undefined);
 });
 

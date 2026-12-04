@@ -329,6 +329,8 @@ interface ExecutionInstructions {
   criteria: string[];
 }
 
+type ImplementationReference = Pick<ImplementationTask, "id" | "outcome" | "state">;
+
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
@@ -336,7 +338,10 @@ export interface ImplementationDetail extends ImplementationTask {
   executionInstructions?: ExecutionInstructions;
   groupId?: string | null;
   followUp?: { taskId: string; outcome: string } | null;
-  followUps?: Pick<ImplementationTask, "id" | "outcome" | "state">[];
+  followUps?: ImplementationReference[];
+  canRetry?: boolean;
+  retryOfTaskId?: string | null;
+  retries?: ImplementationReference[];
   question?: TaskQuestion | null;
   clarifications?: ImplementationClarification[];
   answerPending?: boolean | null;
@@ -665,6 +670,10 @@ const isStringList = (value: unknown): value is string[] =>
 const isExecutionInstructions = (value: unknown): value is ExecutionInstructions =>
   record(value) && isStringList(value.constraints) && isStringList(value.criteria);
 
+const isImplementationReference = (value: unknown): value is ImplementationReference =>
+  record(value) && typeof value.id === "string" && typeof value.outcome === "string" &&
+  taskStates.some((state) => state === value.state);
+
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.dispatched === undefined || typeof value.dispatched === "boolean") &&
@@ -672,9 +681,10 @@ const isImplementationDetail = (value: unknown): value is ObservedImplementation
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.followUp == null || record(value.followUp) && typeof value.followUp.taskId === "string" &&
     typeof value.followUp.outcome === "string") &&
-  (value.followUps === undefined || Array.isArray(value.followUps) && value.followUps.every((child) =>
-    record(child) && typeof child.id === "string" && typeof child.outcome === "string" &&
-    taskStates.some((state) => state === child.state))) &&
+  (value.followUps === undefined || Array.isArray(value.followUps) && value.followUps.every(isImplementationReference)) &&
+  (value.canRetry === undefined || typeof value.canRetry === "boolean") &&
+  (value.retryOfTaskId == null || isReviewIdentifier(value.retryOfTaskId)) &&
+  (value.retries === undefined || Array.isArray(value.retries) && value.retries.every(isImplementationReference)) &&
   (value.question == null || isTaskQuestion(value.question)) &&
   (value.clarifications === undefined || Array.isArray(value.clarifications) && value.clarifications.every(isImplementationClarification)) &&
   (value.answerPending == null || typeof value.answerPending === "boolean") &&
@@ -981,6 +991,11 @@ export function centralClient(token?: string) {
     reviewTranscript,
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
+    retryImplementation: async (scope: { project: string; issueId: string; taskId: string }, requestId: string) => {
+      const path = issuePath(scope.project, scope.issueId) + "/implementations/" + encodeURIComponent(scope.taskId) + "/retry";
+      const value = decode(await request(path, "POST", { requestId }), record);
+      return decode(value.id, isReviewIdentifier);
+    },
     implementationInputArtifact: async (
       scope: { project: string; issueId: string; taskId: string }, artifact: InputArtifactReference, signal: AbortSignal,
     ) => {

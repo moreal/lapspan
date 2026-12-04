@@ -7,6 +7,7 @@ type TaskIdentity = { project: string; issueId: string; outcome: string } & (
 ) |
   { kind: "local-review"; issueId: string; outcome: string; sourceOnly: boolean; criteria: string[] } |
   { kind: "review-retry"; project: string; issueId: string; reviewId: string } |
+  { kind: "implementation-retry"; project: string; issueId: string; taskId: string } |
   { kind: "implementation-group"; outcome: string; targets: TaskGroupTargetRequest[]; planningProject?: string };
 
 const pendingRequests = new Map<string, string>();
@@ -14,6 +15,9 @@ const pendingRequests = new Map<string, string>();
 function requestFields(task: TaskIdentity) {
   if (task.kind === "review-retry") {
     return [task.kind, task.project, task.issueId, task.reviewId];
+  }
+  if (task.kind === "implementation-retry") {
+    return [task.kind, task.project, task.issueId, task.taskId];
   }
   if (task.kind === "implementation-group") {
     const targets = task.targets.map(({ project, issueId, outcome, constraints, criteria, dependsOn }) =>

@@ -568,6 +568,83 @@ try {
     assert.deepEqual(followUp.inputArtifacts, submittedImplementation.inputArtifacts);
     await waitFor(`document.querySelector(${JSON.stringify(implementationForm + ' [aria-label="Selected input files"]')})?.textContent === 'normal-draft.txt'`, "normal implementation draft still owns its independent file");
     console.log("PASS: scoped implementation inputs download byte-for-byte and can be reused in a follow-up");
+    if (admin) {
+      const retryProject = taskGroupProjects[0] + "-reruns";
+      const projectApi = `/v1/projects/${retryProject}`;
+      const retryIssue = "failed-implementation";
+      const retryIssueApi = `${projectApi}/issues/${retryIssue}`;
+      await central(projectApi, { name: "Implementation reruns" }, token);
+      await central(retryIssueApi, {
+        title: "Correct the settings", description: "Preserve the old format.", criteria: "Check the legacy reload.",
+      }, token);
+      const executorId = "rerun-fixture";
+      const executorToken = "pxe_" + randomBytes(32).toString("hex");
+      await central(projectApi + "/executor/grant", { executorId, token: executorToken }, admin);
+      const content = "\uFEFFOriginal operational notes\r\n";
+      const original = await post("/v1/tasks", {
+        requestId: "failed-" + randomBytes(6).toString("hex"), project: retryProject, issueId: retryIssue,
+        outcome: "Correct the settings", constraints: ["Keep unknown keys."], criteria: ["Exercise restart."],
+        inputArtifacts: [{ kind: "text", name: "notes.txt", content, sha256: createHash("sha256").update(content).digest("hex") }],
+      }, token, [202]);
+      const localInstance = randomBytes(16).toString("hex");
+      const executorApi = `/v1/project-executor/${retryProject}`;
+      const assignment = await post(executorApi + "/poll", { executorId, localInstance }, executorToken, [200]);
+      assert.equal(assignment.tasks[0].id, original.id);
+      const failure = { phase: "failed", state: "failed" };
+      await post(`${executorApi}/${original.id}/sync`, {
+        executorId, localInstance, after: 0, events: [{ cursor: 1, ...failure }], observation: failure,
+      }, executorToken, [204]);
+      const update = await fetch(origin + retryIssueApi, {
+        method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ title: "Correct settings", description: "Use the new format.", criteria: "Check the new reload.", version: 1 }),
+      });
+      assert.equal(update.status, 200);
+      const originalPath = `/workspace/${retryProject}/${retryIssue}/implementation/${original.id}`;
+      await send("Page.navigate", { url: origin + originalPath });
+      await signIn();
+      const retryButton = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Run implementation again')";
+      await waitFor(`Boolean(${retryButton})`, "failed implementation can be rerun");
+      const retryApi = `${retryIssueApi}/implementations/${original.id}/retry`;
+      await evaluate(`(() => {
+        const send = window.fetch;
+        window.fetch = async (url, options) => {
+          const response = await send(url, options);
+          if (url === ${JSON.stringify(retryApi)} && options?.method === "POST" && response.ok) {
+            window.fetch = send;
+            throw new TypeError("Implementation rerun acknowledgement lost");
+          }
+          return response;
+        };
+      })()`);
+      await click(retryButton);
+      await waitFor(bodyHas("Implementation rerun acknowledgement lost"), "implementation rerun response lost after creation");
+      assert.equal(await evaluate("location.pathname"), originalPath);
+      await send("Page.reload");
+      await signIn();
+      await waitFor(`Boolean(${retryButton})`, "rerun restored after reloading");
+      await click(retryButton);
+      const sourceLink = `document.querySelector('main a[href="${originalPath}"]:not(.implementation-task-link)')`;
+      await waitFor(`(${sourceLink})?.textContent === 'Original implementation'`, "rerun links to the failed implementation");
+      const rerunId = await evaluate("location.pathname.split('/').at(-1)");
+      assert.notEqual(rerunId, original.id);
+      const retried = await central(`/v1/tasks/${rerunId}`, undefined, token);
+      assert.deepEqual(retried.executionInstructions, original.executionInstructions);
+      assert.deepEqual(retried.inputArtifacts, original.inputArtifacts);
+      assert.equal(retried.retryOfTaskId, original.id);
+      assert.equal(retried.state, "queued");
+      const issueTasks = await central(`/v1/tasks?kind=implementation&project=${retryProject}&issue=${retryIssue}`, undefined, token);
+      assert.equal(issueTasks.tasks.length, 2);
+      const download = await fetch(origin + `${retryIssueApi}/implementations/${rerunId}/input-artifacts/notes.txt`, {
+        headers: { authorization: "Bearer " + token },
+      });
+      assert.equal(download.status, 200);
+      assert.deepEqual(Buffer.from(await download.arrayBuffer()), Buffer.from(content));
+      await click(sourceLink);
+      await waitFor(bodyHas("Reruns"), "original task lists linked reruns");
+      assert.equal(await evaluate(`document.querySelector('section[aria-label="Implementation task details"] a[href$="/${rerunId}"]')?.textContent`),
+        "Correct the settingsQueued");
+      console.log("PASS: failed implementation reruns once after a lost receipt and restores original instructions and attachment bytes");
+    }
     console.log("PASS: implementation submission and historical execution instructions");
     console.log("PASS: task group creation with leading-dot IDs, project timelines, child navigation, cancellation, and mobile layout");
     await send("Page.navigate", { url: origin + "/workspace" });

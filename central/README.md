@@ -391,6 +391,20 @@ Upgrade the Central service, project service, and project executor to use
 follow-ups. Central queues these requests until the executor advertises support
 for the reference context. Both tasks link to each other in the workspace.
 
+Choose **Run implementation again** to rerun a failed, standalone
+implementation from its issue. Central queues a separate task for the current
+executor using the original execution instructions, issue snapshot, input
+files, and execution settings. The workspace links the new task to the
+original attempt. If the attempt reached application, check its result before
+starting any new work.
+
+`POST /v1/projects/{project}/issues/{issue}/implementations/{task}/retry`
+accepts `{"requestId":"client-generated-id"}` and returns the task's `id`.
+Reusing the request ID returns the same task. If a retry in the same lineage
+is already queued, running, or waiting, the new request ID resolves to it.
+A successful retry or one that reached application blocks further reruns
+from earlier attempts in that lineage.
+
 The issue composer and **Devices and workers** show project executor status.
 `GET /v1/projects/{project}/executor` returns the status and last authenticated
 poll time to a workspace operator or admin. A successful poll marks the

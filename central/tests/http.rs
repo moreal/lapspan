@@ -7753,6 +7753,327 @@ async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_retry_replays_frozen_inputs_and_preserves_the_original() {
+    use sha2::{Digest, Sha256};
+
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-retry-web-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(
+        assets.join("central.html"),
+        "<title>Implementation retry</title>",
+    )
+    .unwrap();
+    let open = async |executor: &str| {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_workspace_ui(&assets, OTHER)
+            .unwrap()
+            .with_implementation_executors(
+                &json!({"retry-project":{"executorId":executor,"token":GRANT}}).to_string(),
+            )
+            .unwrap()
+            .router()
+    };
+    let app = open("original").await;
+    let project = "/v1/projects/retry-project";
+    let issue = "/v1/projects/retry-project/issues/spec";
+    call(
+        &app,
+        "PUT",
+        project,
+        ADMIN,
+        json!({"name":"Retry"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let issue_body = json!({"title":"Original title","description":"Original description","criteria":"Original criteria"});
+    let issue_at_submission =
+        call(&app, "PUT", issue, ADMIN, issue_body, StatusCode::CREATED).await;
+
+    let content = "\u{feff}original α\r\n";
+    let artifact = json!({"kind":"text","name":"fixture.txt","content":content,
+        "sha256":format!("{:x}",Sha256::digest(content.as_bytes()))});
+    let task = json!({"requestId":"initial","project":"retry-project","issueId":"spec","outcome":"Implement spec",
+        "constraints":["User constraint"],"criteria":["User criteria"],"inputArtifacts":[artifact],
+        "skills":{"operator":[]},"sandbox":{"implementation":{"tools":["read","edit"],"timeoutMs":10000}}});
+    let original = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        OTHER,
+        task.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let source = original["id"].as_str().unwrap();
+    let source_detail = format!("/v1/tasks/{source}");
+    let path = format!("{issue}/implementations/{source}/retry");
+    let claim = json!({"requestId":"rerun-a"});
+    call(
+        &app,
+        "POST",
+        &path,
+        OTHER,
+        claim.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+
+    let poll = async |app: &Router, executor: &str| {
+        call(app, "POST",
+            "/v1/project-executor/retry-project/poll?projectTaskSkills=true&projectTaskSandbox=true",
+            GRANT,json!({"executorId":executor,"localInstance":"a".repeat(32)}),StatusCode::OK).await
+    };
+    let finish = async |app: &Router, executor: &str, id: &str, state: &str| {
+        let mut observation = json!({"phase":state,"state":state,"error":"Fixture failure"});
+        if state == "cancelled" {
+            observation["startedAtMs"] = json!(100);
+            observation["applicationStartedAtMs"] = json!(200);
+            observation["finishedAtMs"] = json!(300);
+        }
+        call(
+            app,
+            "POST",
+            &format!("/v1/project-executor/retry-project/{id}/sync"),
+            GRANT,
+            json!({"executorId":executor,"localInstance":"a".repeat(32),"after":0,
+                "events":[{"cursor":1,"phase":state,"state":state}],"observation":observation}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    };
+    let original_assignment = poll(&app, "original").await["tasks"][0].clone();
+    assert_eq!(original_assignment["id"], source);
+    finish(&app, "original", source, "failed").await;
+    let failed = call(
+        &app,
+        "GET",
+        &source_detail,
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(failed["canRetry"], true);
+    call(&app, "PATCH", issue, ADMIN,
+        json!({"title":"New title","description":"New description","criteria":"New criteria","version":issue_at_submission["version"]}),
+        StatusCode::OK).await;
+    drop(app);
+    let app = open("replacement").await;
+
+    call(
+        &app,
+        "POST",
+        &path,
+        GRANT,
+        claim.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let wrong_scope = path.replace("/issues/spec/", "/issues/another/");
+    call(
+        &app,
+        "POST",
+        &wrong_scope,
+        OTHER,
+        claim.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(
+        &app,
+        "POST",
+        &path,
+        OTHER,
+        json!({"requestId":"initial"}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let rerun = call(
+        &app,
+        "POST",
+        &path,
+        OTHER,
+        claim.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let id = "implementation-rerun-a";
+    assert_eq!(rerun, json!({"id":id}));
+    let alias = json!({"requestId":"rerun-b"});
+    for replay in [claim.clone(), alias.clone()] {
+        assert_eq!(
+            call(&app, "POST", &path, OTHER, replay, StatusCode::OK).await,
+            rerun
+        );
+    }
+    for reserved in ["rerun-a", "rerun-b"] {
+        let mut ordinary = task.clone();
+        ordinary["requestId"] = json!(reserved);
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            OTHER,
+            ordinary,
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+
+    let rerun_detail = format!("/v1/tasks/{id}");
+    let detail = call(
+        &app,
+        "GET",
+        &rerun_detail,
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(detail["retryOfTaskId"], source);
+    assert_eq!(detail["canRetry"], false);
+    assert_eq!(detail["issueRequirements"], original["issueRequirements"]);
+    assert_eq!(
+        detail["executionInstructions"],
+        original["executionInstructions"]
+    );
+    assert_eq!(detail["inputArtifacts"], original["inputArtifacts"]);
+    assert_ne!(detail["traceId"], original["traceId"]);
+    assert!(!detail.to_string().contains("original α"));
+    let source_with_history = call(
+        &app,
+        "GET",
+        &source_detail,
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(source_with_history["state"], "failed");
+    assert_eq!(
+        source_with_history["retries"],
+        json!([{"id":id,"outcome":"Implement spec","state":"queued"}])
+    );
+    let rerun_assignment = poll(&app, "replacement").await["tasks"][0].clone();
+    assert_eq!(rerun_assignment["id"], id);
+    let mut rerun_request = rerun_assignment["localRequest"].clone();
+    let original_request = &original_assignment["localRequest"];
+    assert_ne!(rerun_request["requestId"], original_request["requestId"]);
+    rerun_request["requestId"] = original_request["requestId"].clone();
+    assert_eq!(rerun_request, *original_request);
+    finish(&app, "replacement", id, "failed").await;
+    assert_eq!(
+        call(&app, "POST", &path, OTHER, alias, StatusCode::OK).await,
+        rerun
+    );
+    let retry_of_retry = format!("{issue}/implementations/{id}/retry");
+    let ancestor_alias = json!({"requestId":"rerun-from-child"});
+    let parallel_retry = async |path: &str, payload: Value| {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("authorization", format!("Bearer {OTHER}"))
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice::<Value>(&body).unwrap())
+    };
+    let ((root_status, later), (child_status, child)) =
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                parallel_retry(&path, json!({"requestId":"rerun-c"})),
+                parallel_retry(&retry_of_retry, ancestor_alias.clone())
+            )
+        })
+        .await
+        .unwrap();
+    let mut statuses = [root_status, child_status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::ACCEPTED]);
+    assert_eq!(later, child);
+    let later_id = later["id"].as_str().unwrap();
+    let intermediate = call(
+        &app,
+        "GET",
+        &rerun_detail,
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        intermediate["retries"],
+        json!([{"id":later_id,"outcome":"Implement spec","state":"queued"}])
+    );
+    let history = call(
+        &app,
+        "GET",
+        &source_detail,
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(history["retries"].as_array().unwrap().len(), 2);
+    assert_eq!(poll(&app, "replacement").await["tasks"][0]["id"], later_id);
+    finish(&app, "replacement", later_id, "cancelled").await;
+    let done = call(
+        &app,
+        "GET",
+        &format!("/v1/tasks/{later_id}"),
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(done["applicationStartedAtMs"], 200);
+    for (retry_path, task_detail) in [(&path, &source_detail), (&retry_of_retry, &rerun_detail)] {
+        assert_eq!(
+            call(&app, "GET", task_detail, OTHER, Value::Null, StatusCode::OK).await["canRetry"],
+            false
+        );
+        call(
+            &app,
+            "POST",
+            retry_path,
+            OTHER,
+            json!({"requestId":"cannot-retry-application"}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &retry_of_retry,
+            OTHER,
+            ancestor_alias.clone(),
+            StatusCode::OK
+        )
+        .await,
+        later
+    );
+    call(
+        &app,
+        "POST",
+        &path,
+        OTHER,
+        ancestor_alias,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn task_group_submits_atomically_and_replays_scoped_child_events() {
     const COLLECTION: &str = "/v1/task-groups";
 

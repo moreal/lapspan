@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
-import { errorMessage } from "./api";
+import { errorMessage, RunRequestError } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
@@ -23,7 +23,7 @@ const labels: Record<ImplementationTask["state"], string> = {
   succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
 };
 
-function active(task: ImplementationTask) {
+function active(task: Pick<ImplementationTask, "state">) {
   return task.state === "queued" || task.state === "running" || task.state === "waiting";
 }
 
@@ -102,7 +102,8 @@ export function IssueImplementationPanel(props: {
   const timer = window.setInterval(() => {
     const task = detail.data();
     if (props.active && !document.hidden && !busy() && !detail.loading() &&
-        (detail.unavailable() || task && (active(task) || task.remoteReview && isReviewActive(task.remoteReview.phase)))) void detail.refetch();
+        (detail.unavailable() || task && (active(task) || task.retries?.some(active) ||
+          task.remoteReview && isReviewActive(task.remoteReview.phase)))) void detail.refetch();
   }, 2500);
   onCleanup(() => {
     disposed = true;
@@ -110,21 +111,42 @@ export function IssueImplementationPanel(props: {
     window.clearInterval(timer);
   });
 
-  async function apply(change: () => Promise<ImplementationDetail>) {
+  async function apply(change: () => Promise<ImplementationDetail | void>, fallback = "Could not update the implementation task.") {
     if (busy()) return;
     setBusy(true);
     setError("");
     try {
       const updated = await change();
       if (!disposed) {
-        detail.replace(updated);
+        if (updated) detail.replace(updated);
         void history.refetch();
       }
     } catch (cause) {
-      if (!disposed) setError(errorMessage(cause, "Could not update the implementation task."));
+      if (!disposed) setError(errorMessage(cause, fallback));
     } finally {
       setBusy(false);
     }
+  }
+
+  function retryImplementation(taskId: string) {
+    void apply(async () => {
+      const scope = { project: props.project, issueId: props.issue.id, taskId };
+      const request = await beginTaskRequest({ kind: "implementation-retry", ...scope });
+      let id: string;
+      try {
+        id = await props.client.retryImplementation(scope, request.requestId);
+      } catch (cause) {
+        if (!disposed && selected() === taskId && cause instanceof RunRequestError && cause.status === 409) {
+          void detail.refetch();
+        }
+        throw cause;
+      }
+      request.acknowledge();
+      if (!disposed && selected() === taskId) {
+        if (props.active && !props.sessionId) props.onNavigate(taskLink(id));
+        else void detail.refetch();
+      }
+    }, "Could not run the implementation again.");
   }
 
   function startFollowUp(task: ImplementationDetail) {
@@ -332,9 +354,20 @@ export function IssueImplementationPanel(props: {
         <Show when={waitingToStart() && executorDisconnected()}>
           <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
         </Show>
-        <Show when={!active(current())}>
-          <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
-            onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</button>
+        <Show when={!active(current()) || current().retryOfTaskId}>
+          <div class="runtime-actions">
+            <Show when={current().canRetry}>
+              <button class="review-action" type="button" disabled={busy()}
+                onClick={() => retryImplementation(current().id)}>Run implementation again</button>
+            </Show>
+            <Show when={!active(current())}>
+              <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
+                onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</button>
+            </Show>
+            <Show when={current().retryOfTaskId}>{(id) =>
+              <a href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Original implementation</a>
+            }</Show>
+          </div>
         </Show>
         <Show when={current().followUp}>{(source) =>
           <p class="implementation-follow-up-original">Follows up on <a href={taskLink(source().taskId)}
@@ -346,6 +379,16 @@ export function IssueImplementationPanel(props: {
             <For each={current().followUps}>{(child) =>
               <li><a class="implementation-task-link" href={taskLink(child.id)} onClick={(event) => props.onFollow(event, taskLink(child.id))}>
                 <span>{child.outcome}</span><span>{labels[child.state]}</span>
+              </a></li>
+            }</For>
+          </ul>
+        </Show>
+        <Show when={current().retries?.length}>
+          <h3>Reruns</h3>
+          <ul class="central-review-list">
+            <For each={current().retries}>{(retry) =>
+              <li><a class="implementation-task-link" href={taskLink(retry.id)} onClick={(event) => props.onFollow(event, taskLink(retry.id))}>
+                <span>{retry.outcome}</span><span>{labels[retry.state]}</span>
               </a></li>
             }</For>
           </ul>

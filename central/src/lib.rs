@@ -219,6 +219,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 get(implementation_tasks::input_artifact::<Q>),
             )
             .route(
+                "/v1/projects/{project}/issues/{issue}/implementations/{id}/retry",
+                post(implementation_tasks::retry::<Q>),
+            )
+            .route(
                 "/v1/projects/{project}/issues/{issue}/reviews/{id}/retry",
                 post(reviews::retry::<Q>),
             )

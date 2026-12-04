@@ -33,6 +33,8 @@ pub(crate) use executors::Executors;
 pub(crate) mod group_plan;
 pub(crate) mod groups;
 mod remote_reviews;
+mod retries;
+pub(super) use retries::retry;
 pub(super) mod trace;
 pub(crate) mod verification_artifacts;
 
@@ -265,32 +267,21 @@ async fn submit_in<Q>(
     if !request.sandbox.is_empty() {
         document["sandbox"] = json!(request.sandbox);
     }
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 317))")
-        .bind(&id)
-        .execute(&mut **tx)
-        .await?;
-    if let Some((DbJson(saved), saved_group)) =
-        sqlx::query_as::<_, (DbJson<Value>, Option<String>)>(
-            "SELECT request, group_id FROM pika_implementation_tasks WHERE id = $1",
+    lock_request_id(tx, &id).await?;
+    if let Some((DbJson(saved), saved_group, was_retry)) =
+        sqlx::query_as::<_, (DbJson<Value>, Option<String>, bool)>(
+            "SELECT request, group_id, retry_of_task_id IS NOT NULL FROM pika_implementation_tasks WHERE id = $1",
         )
         .bind(&id)
         .fetch_optional(&mut **tx)
         .await?
     {
-        if saved != document || saved_group.as_deref() != group.as_ref().map(|group| group.id) {
+        if was_retry || saved != document || saved_group.as_deref() != group.as_ref().map(|group| group.id) {
             return Err(ApiError::Conflict);
         }
         return Ok((id, StatusCode::OK));
     }
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM pika_review_workflows WHERE id = $1)",
-    )
-    .bind(&id)
-    .fetch_one(&mut **tx)
-    .await?
-    {
-        return Err(ApiError::Conflict);
-    }
+    require_available_request_id(tx, &id).await?;
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pika_projects WHERE id = $1)")
         .bind(&request.project)
         .fetch_one(&mut **tx)
@@ -361,6 +352,31 @@ async fn submit_in<Q>(
     Ok((id, StatusCode::ACCEPTED))
 }
 
+async fn lock_request_id(tx: &mut Transaction<'_, Postgres>, id: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 317))")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn require_available_request_id(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Result<(), ApiError> {
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pika_review_workflows WHERE id=$1)
+             OR EXISTS(SELECT 1 FROM pika_implementation_retry_requests WHERE requested_task_id=$1)",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?
+    {
+        return Err(ApiError::Conflict);
+    }
+    Ok(())
+}
+
 fn reply(status: StatusCode, document: Value) -> Reply {
     Ok((status, Json(document)).into_response())
 }
@@ -372,6 +388,12 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          'executionInstructions',jsonb_build_object('constraints',COALESCE(local_request->'constraints','[]'::jsonb),
          'criteria',COALESCE(local_request->'criteria','[]'::jsonb)),
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,'followUp',local_request->'followUp',
+         'canRetry',pika_implementation_can_retry(pika_implementation_tasks) AND NOT EXISTS (
+             SELECT 1 FROM pika_implementation_tasks rerun
+             WHERE rerun.retry_root_task_id=COALESCE(pika_implementation_tasks.retry_root_task_id,pika_implementation_tasks.id)
+               AND rerun.project=pika_implementation_tasks.project AND rerun.issue_id=pika_implementation_tasks.issue_id
+               AND pika_implementation_may_have_applied(rerun)
+         ),'retryOfTaskId',retry_of_task_id,
          'dispatched',dispatched,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
@@ -387,6 +409,19 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
                 WHERE follow_up_task_id=$1 AND project=pika_implementation_tasks.project
                   AND issue_id=pika_implementation_tasks.issue_id
                 ORDER BY created_at DESC,id DESC LIMIT 12) child
+         ),'[]'::jsonb))
+         || jsonb_build_object('retries',COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('id',child.id,'outcome',child.request->>'outcome','state',child.state)
+             ORDER BY child.created_at DESC, child.id DESC)
+          FROM (SELECT rerun.id,rerun.request,rerun.state,rerun.created_at
+                FROM pika_implementation_tasks rerun JOIN (
+                    SELECT id FROM pika_implementation_tasks WHERE retry_root_task_id=$1
+                    UNION SELECT id FROM pika_implementation_tasks WHERE retry_of_task_id=$1
+                    UNION SELECT retry_task_id FROM pika_implementation_retry_requests WHERE source_task_id=$1
+                ) lineage USING (id)
+                WHERE rerun.project=pika_implementation_tasks.project
+                  AND rerun.issue_id=pika_implementation_tasks.issue_id
+                ORDER BY rerun.created_at DESC,rerun.id DESC LIMIT 12) child
          ),'[]'::jsonb))
          || jsonb_build_object('clarifications', (
           SELECT COALESCE(jsonb_agg(jsonb_build_object('id',question_id,'question',question,
@@ -1445,7 +1480,7 @@ async fn sync<Q: Queue + Clone>(
             "finishedAtMs",
         ],
     );
-    if matches!(state, "succeeded" | "failed")
+    if terminal(state)
         && let Some((started, _)) = trace::application_times(&input.observation)
     {
         observation["applicationStartedAtMs"] = json!(started);

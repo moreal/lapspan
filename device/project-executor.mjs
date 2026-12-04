@@ -476,7 +476,7 @@ function observation(detail, includeVerificationArtifacts) {
     if (natural(detail[key])) result[key] = detail[key];
   }
   const application = detail.applicationStartedAtMs;
-  if ((result.state === "succeeded" || result.state === "failed") && natural(application) &&
+  if (terminal.has(result.state) && natural(application) &&
       result.startedAtMs <= application && application <= result.finishedAtMs) {
     result.applicationStartedAtMs = application;
   }
