@@ -88,10 +88,11 @@ pub(super) async fn stage<Q>(
         if !allowed {
             return Err(ApiError::NotFound);
         }
-        if !central
+        if central
             .implementation_executors
-            .0
-            .contains_key(&target.project)
+            .id(&mut **tx, &target.project)
+            .await?
+            .is_none()
         {
             return Err(ApiError::ImplementationExecutorUnavailable);
         }

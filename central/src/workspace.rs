@@ -233,7 +233,16 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         )
         .route(
             "/v1/projects/{project}/executor",
-            get(super::implementation_tasks::project_executor_presence::<Q>),
+            get(super::implementation_tasks::executors::presence::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/executor/grant",
+            get(super::implementation_tasks::executors::grant_status::<Q>)
+                .put(super::implementation_tasks::executors::register_grant::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/executor/grant/{version}/token",
+            put(super::implementation_tasks::executors::replace_token::<Q>),
         )
         .route(
             "/v1/projects/{project}/issues",

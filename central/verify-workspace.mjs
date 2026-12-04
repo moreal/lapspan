@@ -713,7 +713,6 @@ try {
     await waitFor(`document.querySelector(${JSON.stringify(setupGroup + ` a[href="${runtimePath}/${route}"]`)}) !== null`, `direct ${route} setup link`);
   }
   await followPath(runtimePath + "/executor");
-  await waitFor(bodyHas("implementationExecutorsFile"), "project executor setup");
   assert.equal(await evaluate("location.pathname"), runtimePath + "/executor");
   const executorForm = 'form[aria-label="NixOS executor configuration"]';
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
@@ -732,6 +731,9 @@ try {
   assert.ok(executorModule.includes('checkout = "/var/lib/pika/test \\${checkout}";'));
   assert.ok(executorModule.includes('user = "pika-builder";'));
   assert.ok(executorModule.includes("builtins.readFile ./pika-pi-model.json"));
+  await waitFor("Boolean(document.querySelector('details.executor-setup summary'))", "file-based executor setup");
+  await click("document.querySelector('details.executor-setup summary')");
+  await waitFor(bodyHas("implementationExecutorsFile"), "file-based executor settings");
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Generate executor token')");
   const generated = await evaluate("document.querySelector('.executor-setup input[readonly]').value");
   assert.match(generated, /^[a-f0-9]{64}$/);
@@ -761,6 +763,42 @@ try {
   assert.ok(!completeModule.includes("builtins.readFile") && !completeModule.includes("secrettest") && !completeModule.includes(generated));
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Clear generated token')");
   assert.equal(await evaluate("document.querySelector('.executor-setup input[readonly]')"), null);
+  if (admin) {
+    const registration = 'form[aria-label="Executor registration"]';
+    const registrationToken = registration + " [name=adminToken]";
+    if (admin !== token) {
+      await fill(registrationToken, token);
+      await submit(registration);
+      await waitFor(bodyHas("invalid credentials"), "an operator token cannot register an executor");
+    }
+    await fill(registrationToken, admin);
+    await submit(registration);
+    await waitFor(bodyHas("Executor credential saved."), "workspace executor registered");
+    const hostToken = () => evaluate("document.querySelector('[aria-label=\"Host token\"]').value");
+    const first = await hostToken();
+    assert.match(first, /^pxe_[a-f0-9]{64}$/);
+    await waitFor(bodyHas("Waiting for first poll"), "registered executor appears without restarting Central");
+    await send("Page.reload");
+    await signIn();
+    await waitFor(bodyHas("Replace pending executor token"), "pending executor token recovery");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(executorForm + ' [name=executorId]')}).value`), "browser-builder");
+    assert.equal(await evaluate("document.querySelector('[aria-label=\"Host token\"]')"), null);
+    await fill(registrationToken, admin);
+    await submit(registration);
+    await waitFor(bodyHas("Executor credential saved."), "pending executor token replaced");
+    const replacement = await hostToken();
+    assert.match(replacement, /^pxe_[a-f0-9]{64}$/);
+    assert.notEqual(replacement, first);
+    const poll = { executorId: "browser-builder", localInstance: randomBytes(16).toString("hex") };
+    const pollPath = `/v1/project-executor/${project}/poll`;
+    await post(pollPath, poll, first, [401]);
+    await post(pollPath, poll, replacement, [200]);
+    await waitFor("document.querySelector('[data-executor-state=online]')?.textContent === 'Connected'", "registered executor connects");
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide host token')");
+    assert.equal(await evaluate("document.querySelector('[aria-label=\"Host token\"]')"), null);
+    assert.ok(!await evaluate(bodyHas("Replace pending executor token")));
+    console.log("PASS: project executor registration, pending token recovery, and first poll from the workspace");
+  }
   await followPath(runtimePath);
   await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
   await followPath(runtimePath + "/review-workers");

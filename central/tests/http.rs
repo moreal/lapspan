@@ -1056,7 +1056,7 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
     let project = "executor-ledger";
     let foreign = "foreign-executor-ledger";
     let executor = "solver";
-    let token = "42".repeat(32);
+    let token = format!("pxe_{}", "42".repeat(32));
     let foreign_token = "43".repeat(32);
     let instance = "44".repeat(16);
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -1064,7 +1064,6 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
         .unwrap()
         .with_implementation_executors(
             &json!({
-                project: {"executorId":executor,"token":token},
                 foreign: {"executorId":executor,"token":foreign_token},
             })
             .to_string(),
@@ -1082,6 +1081,15 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
         )
         .await;
     }
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}/executor/grant"),
+        ADMIN,
+        json!({"executorId":executor,"token":token}),
+        StatusCode::CREATED,
+    )
+    .await;
     let budget_path = format!("/v1/projects/{project}/budget");
     call(
         &app,
@@ -8833,6 +8841,226 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["taskId"], group["targets"][0]["id"]);
     assert_eq!(events[1]["taskId"], group["targets"][1]["id"]);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let config = json!({"grant-static":{"executorId":"fixture","token":GRANT}}).to_string();
+    let open = || async {
+        Central::connect(&url, ADMIN, Duration::from_secs(30))
+            .await
+            .unwrap()
+            .with_implementation_executors(&config)
+            .unwrap()
+            .router()
+    };
+    let app = open().await;
+    for project in ["grant-primary", "grant-foreign", "grant-static"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let path = "/v1/projects/grant-primary/executor/grant";
+    let token = format!("pxe_{DEVICE}");
+    let grant = json!({"executorId":"fixture","token":token});
+    call(
+        &app,
+        "PUT",
+        path,
+        OTHER,
+        grant.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        path,
+        ADMIN,
+        json!({"executorId":"fixture","token":DEVICE}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    for suffix in [ADMIN, GRANT] {
+        call(
+            &app,
+            "PUT",
+            path,
+            ADMIN,
+            json!({"executorId":"fixture","token":format!("pxe_{suffix}")}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    call(&app, "PUT", path, ADMIN, grant.clone(), StatusCode::CREATED).await;
+    call(
+        &app,
+        "PUT",
+        path,
+        ADMIN,
+        grant.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for project in ["grant-foreign", "grant-static"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}/executor/grant"),
+            ADMIN,
+            grant.clone(),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "PUT",
+        path,
+        ADMIN,
+        json!({"executorId":"fixture","token":format!("pxe_{OTHER}")}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let replacement = format!("pxe_{OTHER}");
+    let replace = "/v1/projects/grant-primary/executor/grant/1/token";
+    let replacement_body = json!({"token":replacement});
+    for suffix in [ADMIN, GRANT] {
+        call(
+            &app,
+            "PUT",
+            replace,
+            ADMIN,
+            json!({"token":format!("pxe_{suffix}")}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    for (credential, expected) in [
+        (OTHER, StatusCode::UNAUTHORIZED),
+        (ADMIN, StatusCode::NO_CONTENT),
+        (ADMIN, StatusCode::NO_CONTENT),
+    ] {
+        call(
+            &app,
+            "PUT",
+            replace,
+            credential,
+            replacement_body.clone(),
+            expected,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/grant-foreign/executor/grant",
+        ADMIN,
+        grant,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    drop(app);
+    let app = open().await;
+    let presence = "/v1/projects/grant-primary/executor";
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"executorId":"fixture","version":2,"canReplaceToken":true})
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/projects/grant-static/executor/grant",
+            ADMIN,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        Value::Null
+    );
+    assert_eq!(
+        call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"state":"awaiting_connection","lastPollAtMs":null})
+    );
+    call(
+        &app,
+        "GET",
+        presence,
+        &token,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let implementation = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":"grant-primary","requestId":"grant-task","outcome":"Persist the task."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let poll = json!({"executorId":"fixture","localInstance":"a".repeat(32)});
+    for (project, credential) in [
+        ("grant-foreign", replacement.as_str()),
+        ("grant-primary", DEVICE),
+        ("grant-primary", token.as_str()),
+        ("grant-static", replacement.as_str()),
+    ] {
+        call(
+            &app,
+            "POST",
+            &format!("/v1/project-executor/{project}/poll"),
+            credential,
+            poll.clone(),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
+    let task = call(
+        &app,
+        "POST",
+        "/v1/project-executor/grant-primary/poll",
+        &replacement,
+        poll,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(task["tasks"][0]["id"], implementation["id"]);
+    let status = call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(status["state"], "online");
+    assert!(status["lastPollAtMs"].as_i64().is_some());
+    assert_eq!(
+        call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"executorId":"fixture","version":2,"canReplaceToken":false})
+    );
+    call(
+        &app,
+        "PUT",
+        "/v1/projects/grant-primary/executor/grant/2/token",
+        ADMIN,
+        json!({"token":format!("pxe_{REPLACEMENT}")}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        replace,
+        ADMIN,
+        replacement_body,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
 }
 
 #[tokio::test]

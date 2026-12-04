@@ -22,7 +22,7 @@ export function createExecutorPresence(client: CentralClient, project: () => str
     if (active() && !document.hidden && !result.loading) void refetch();
   }, 5_000);
   onCleanup(() => window.clearInterval(timer));
-  return { presence: () => result()?.presence, unavailable: () => result()?.unavailable ?? false };
+  return { presence: () => result()?.presence, unavailable: () => result()?.unavailable ?? false, refresh: refetch };
 }
 
 export function ExecutorStatus(props: {

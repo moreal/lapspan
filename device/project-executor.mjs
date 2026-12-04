@@ -78,7 +78,7 @@ export async function projectExecutorConfig(env) {
   } catch {
     throw new Error("Could not read the project executor credential.");
   }
-  if (!/^[0-9a-f]{64}$/i.test(token)) throw new Error("Invalid project executor credential.");
+  if (!/^(?:pxe_)?[0-9a-fA-F]{64}$/.test(token)) throw new Error("Invalid project executor credential.");
   return { project, executorId, central, local, token };
 }
 

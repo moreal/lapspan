@@ -14,7 +14,9 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{
     ApiError, Central, Reply, check_identifier, check_lease,
-    implementation_tasks::{attempts::session_role, bind_instance, trace as implementation_trace},
+    implementation_tasks::{
+        attempts::session_role, authenticate_executor, trace as implementation_trace,
+    },
     registry::DeviceAccess,
     reviews,
     telemetry::{Span, span_id},
@@ -672,10 +674,15 @@ impl ExecutorScope {
         project: &str,
         headers: &HeaderMap,
     ) -> Result<[u8; 32], ApiError> {
-        let credential =
-            central
-                .implementation_executors
-                .authorize(project, &self.executor_id, headers)?;
+        let credential = authenticate_executor(
+            central,
+            project,
+            &self.executor_id,
+            &self.local_instance,
+            headers,
+            false,
+        )
+        .await?;
         let valid_local_request =
             self.local_request_id
                 .strip_prefix("central-")
@@ -695,14 +702,6 @@ impl ExecutorScope {
         {
             return Err(ApiError::Invalid("invalid implementation model session ID"));
         }
-        bind_instance(
-            central.reviews.pool(),
-            project,
-            &self.executor_id,
-            &self.local_instance,
-            false,
-        )
-        .await?;
         Ok(credential)
     }
 

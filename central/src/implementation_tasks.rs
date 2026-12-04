@@ -19,16 +19,17 @@ use pika_pi_domain::{
 use pika_pi_queue::{ExecutionResources, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
-use subtle::ConstantTimeEq;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{
-    ApiError, Central, Reply, StartupError, WorkspaceAccess, bearer, check_identifier, digest,
-    execution_resources::fits, reviews::TraceParent,
+    ApiError, Central, Reply, WorkspaceAccess, check_identifier, execution_resources::fits,
+    reviews::TraceParent,
 };
 
 pub(super) mod attempts;
 mod dependencies;
+pub(crate) mod executors;
+pub(crate) use executors::Executors;
 pub(crate) mod group_plan;
 pub(crate) mod groups;
 mod remote_reviews;
@@ -37,122 +38,6 @@ pub(crate) mod verification_artifacts;
 
 pub(crate) const ID_PREFIX: &str = "implementation-";
 const MAX_INSTRUCTIONS: usize = 16_384;
-
-pub(super) async fn project_executor_presence<Q>(
-    State(central): State<Central<Q>>,
-    Path(project): Path<String>,
-    headers: HeaderMap,
-) -> Reply {
-    central.workspace_access(&headers)?;
-    check_identifier(&project)?;
-    let pool = central.reviews.pool();
-    crate::workspace::require_project(pool, &project).await?;
-    let (state, last_poll) = match central.implementation_executors.0.get(&project) {
-        None => ("unconfigured", None),
-        Some(executor) => {
-            let poll = sqlx::query_as::<_, (i64, bool)>(
-                "SELECT (extract(epoch FROM last_poll_at)*1000)::bigint,
-                        last_poll_at > clock_timestamp()-interval '120 seconds'
-                 FROM pika_implementation_executor_bindings
-                 WHERE project=$1 AND executor_id=$2 AND last_poll_at IS NOT NULL",
-            )
-            .bind(&project)
-            .bind(&executor.id)
-            .fetch_optional(pool)
-            .await?;
-            match poll {
-                None => ("awaiting_connection", None),
-                Some((time, true)) => ("online", Some(time)),
-                Some((time, false)) => ("stale", Some(time)),
-            }
-        }
-    };
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"state":state,"lastPollAtMs":last_poll})),
-    )
-        .into_response())
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct Executors(BTreeMap<String, Executor>);
-
-#[derive(Clone)]
-struct Executor {
-    id: String,
-    credential: [u8; 32],
-    remote_review_workflows: BTreeSet<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ConfiguredExecutor {
-    executor_id: String,
-    token: String,
-    #[serde(default)]
-    remote_review_workflows: BTreeSet<String>,
-}
-
-impl Executors {
-    pub(crate) fn contains(&self, credential: &[u8; 32]) -> bool {
-        self.0
-            .values()
-            .any(|entry| bool::from(entry.credential.ct_eq(credential)))
-    }
-    pub(crate) fn parse<Q>(config: &str, central: &Central<Q>) -> Result<Self, StartupError> {
-        let records: BTreeMap<String, ConfiguredExecutor> = serde_json::from_str(config)?;
-        let mut executors = BTreeMap::<String, Executor>::new();
-        for (project, record) in records {
-            if check_identifier(&project).is_err() || check_identifier(&record.executor_id).is_err()
-            {
-                return Err("Invalid implementation executor project or executor ID".into());
-            }
-            let credential =
-                digest(&record.token).ok_or("Invalid implementation executor token")?;
-            if !record
-                .remote_review_workflows
-                .iter()
-                .all(|name| reviewer_assignment_id(name))
-            {
-                return Err("Invalid implementation executor remote review workflow name".into());
-            }
-            if central.privileged(&credential)
-                || executors
-                    .values()
-                    .any(|other| bool::from(other.credential.ct_eq(&credential)))
-            {
-                return Err("Implementation executor tokens must be unique and distinct from workspace tokens".into());
-            }
-            executors.insert(
-                project,
-                Executor {
-                    id: record.executor_id,
-                    credential,
-                    remote_review_workflows: record.remote_review_workflows,
-                },
-            );
-        }
-        Ok(Self(executors))
-    }
-
-    pub(super) fn authorize(
-        &self,
-        project: &str,
-        id: &str,
-        headers: &HeaderMap,
-    ) -> Result<[u8; 32], ApiError> {
-        let credential = bearer(headers)?;
-        if self
-            .0
-            .get(project)
-            .is_some_and(|entry| entry.id == id && bool::from(entry.credential.ct_eq(&credential)))
-        {
-            Ok(credential)
-        } else {
-            Err(ApiError::Unauthorized)
-        }
-    }
-}
 
 pub(crate) struct ImplementationRequest {
     pub request_id: String,
@@ -421,10 +306,10 @@ async fn submit_in<Q>(
     } else {
         None
     };
-    let executor = central
+    let executor_id = central
         .implementation_executors
-        .0
-        .get(&request.project)
+        .id(&mut **tx, &request.project)
+        .await?
         .ok_or(ApiError::ImplementationExecutorUnavailable)?;
     let mut constraints = request.constraints;
     let mut criteria = request.criteria;
@@ -467,7 +352,7 @@ async fn submit_in<Q>(
         }
     }
     sqlx::query("INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,issue_requirements,trace_id,upstream_traceparent,group_id,group_position,follow_up_task_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
-        .bind(&id).bind(&request.project).bind(&request.issue_id).bind(&executor.id).bind(DbJson(document)).bind(DbJson(local))
+        .bind(&id).bind(&request.project).bind(&request.issue_id).bind(executor_id).bind(DbJson(document)).bind(DbJson(local))
         .bind(issue.map(DbJson)).bind(trace_id).bind(upstream.map(TraceParent::header))
         .bind(group.as_ref().map(|group| group.id)).bind(group.as_ref().map(|group| group.position))
         .bind(&request.follow_up_task_id)
@@ -663,10 +548,7 @@ async fn authorize_executor_headers<'a, Q>(
     };
     let executor = value("x-pika-executor-id")?;
     let instance = value("x-pika-project-instance")?;
-    central
-        .implementation_executors
-        .authorize(project, executor, headers)?;
-    bind_instance(central.reviews.pool(), project, executor, instance, false).await?;
+    authenticate_executor(central, project, executor, instance, headers, false).await?;
     Ok(executor)
 }
 
@@ -833,8 +715,26 @@ struct PollCapabilities {
     project_task_follow_up: bool,
 }
 
-pub(super) async fn bind_instance(
-    pool: &PgPool,
+pub(super) async fn authenticate_executor<Q>(
+    central: &Central<Q>,
+    project: &str,
+    executor: &str,
+    instance: &str,
+    headers: &HeaderMap,
+    create: bool,
+) -> Result<[u8; 32], ApiError> {
+    let mut tx = central.reviews.pool().begin().await?;
+    let credential = central
+        .implementation_executors
+        .authorize(&mut *tx, project, executor, headers)
+        .await?;
+    bind_instance(&mut tx, project, executor, instance, create).await?;
+    tx.commit().await?;
+    Ok(credential)
+}
+
+async fn bind_instance(
+    db: &mut PgConnection,
     project: &str,
     executor: &str,
     instance: &str,
@@ -855,11 +755,11 @@ pub(super) async fn bind_instance(
         .bind(project)
         .bind(executor)
         .bind(instance)
-        .execute(pool)
+        .execute(&mut *db)
         .await?;
     }
     let bound = sqlx::query_scalar::<_, String>("SELECT instance_id FROM pika_implementation_executor_bindings WHERE project=$1 AND executor_id=$2")
-        .bind(project).bind(executor).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?;
+        .bind(project).bind(executor).fetch_optional(db).await?.ok_or(ApiError::NotFound)?;
     if bound != instance {
         return Err(ApiError::Conflict);
     }
@@ -954,14 +854,12 @@ async fn poll<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(input): Json<Poll>,
 ) -> Reply {
-    central
-        .implementation_executors
-        .authorize(&project, &input.executor_id, &headers)?;
-    bind_instance(
-        central.reviews.pool(),
+    authenticate_executor(
+        &central,
         &project,
         &input.executor_id,
         &input.local_instance,
+        &headers,
         true,
     )
     .await?;
@@ -1379,14 +1277,12 @@ async fn sync<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(input): Json<Sync>,
 ) -> Reply {
-    central
-        .implementation_executors
-        .authorize(&project, &input.executor_id, &headers)?;
-    bind_instance(
-        central.reviews.pool(),
+    authenticate_executor(
+        &central,
         &project,
         &input.executor_id,
         &input.local_instance,
+        &headers,
         false,
     )
     .await?;

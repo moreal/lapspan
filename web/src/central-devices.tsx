@@ -178,8 +178,9 @@ export function DeviceInventory(props: {
       <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
       <Show when={props.setup === "executor"}>
-        <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin}
-          modelManager={modelManager()} onFollow={props.onFollow} />
+        <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} client={props.client}
+          presence={executor.presence()} canManageGrants={props.canManageDeviceGrants}
+          modelManager={modelManager()} onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
     </section>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}

@@ -820,6 +820,20 @@ export function centralClient(token?: string) {
       if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs };
       throw new Error("Central returned an unexpected executor status.");
     },
+    executorGrant: async (project: string, signal?: AbortSignal) => {
+      const result = await request(`${projectPath(project)}/executor/grant`, "GET", undefined, signal);
+      if (result === null) return null;
+      if (record(result) && typeof result.executorId === "string" && result.executorId &&
+        typeof result.version === "number" && Number.isSafeInteger(result.version) && result.version > 0 &&
+        typeof result.canReplaceToken === "boolean") {
+        return { executorId: result.executorId, version: result.version, canReplaceToken: result.canReplaceToken };
+      }
+      throw new Error("Central returned an unexpected executor grant.");
+    },
+    registerExecutor: (project: string, executorId: string, token: string, signal: AbortSignal) =>
+      request(`${projectPath(project)}/executor/grant`, "PUT", { executorId, token }, signal),
+    replaceExecutorToken: (project: string, version: number, token: string, signal: AbortSignal) =>
+      request(`${projectPath(project)}/executor/grant/${version}/token`, "PUT", { token }, signal),
     devices: async (project: string, signal: AbortSignal) => {
       const page = decode(await request(`${projectPath(project)}/devices`, "GET", undefined, signal), record);
       return list(page.devices, isDevice);

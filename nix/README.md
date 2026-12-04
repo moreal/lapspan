@@ -385,8 +385,9 @@ to show the same trace links in the local workspace.
 ## Project executor
 
 Run the local implementation service for the project on a loopback address.
-Configure Central's `services.pika-pi.central.implementationExecutorsFile` with
-the executor ID and token for each project. Set
+Register the executor from the project's workspace or configure the executor ID
+and token in Central's `services.pika-pi.central.implementationExecutorsFile`.
+Set
 `services.pika-pi.central.implementationConcurrency` to limit admitted tasks
 across all project executors. It defaults to 8 and accepts values from 1 to
 1024. Set `services.pika-pi.central.executionConcurrency` to cap implementation
@@ -417,10 +418,15 @@ checkout path, and checkout owner. The download includes the local project
 service and its connector with the project and Central origin filled in.
 Select **Include model settings in the module** to configure the Responses
 endpoint and its model in the download. Otherwise, supply
-`pika-pi-model.json` beside the module. **Generate executor token** displays
-the token for the checkout host and the matching project entry to merge into
-Central’s executor configuration. Store both provider and executor
-credentials in the runtime secret files shown on the setup page.
+`pika-pi-model.json` beside the module. **Register executor** saves the grant
+in Central and displays the host token. Sign in as a Device Manager or supply
+a Central administrator token to register the grant. Save the host token
+before leaving the page. If it is lost before the host first connects, use
+**Replace pending executor token** on the setup page. Store both provider and
+executor credentials in the runtime secret files shown there.
+
+For deployments that manage grants in NixOS, expand **File-based executor
+configuration** to generate a token and the matching Central configuration.
 
 For the homelab inventory, copy [the project executor role](examples/homelab/pika-pi-project-executor.nix)
 to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to

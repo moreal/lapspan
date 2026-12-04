@@ -756,6 +756,30 @@ mod tests {
                     );
                 }
             };
+        let executor_grant = "/v1/projects/identity/executor/grant";
+        let executor_request =
+            json!({"executorId":"workspace-executor","token":format!("pxe_{}", "9".repeat(64))});
+        for session in [&alice, &model_manager] {
+            assert_denied("PUT", executor_grant, session, ORIGIN, &executor_request).await;
+        }
+        assert_denied(
+            "PUT",
+            executor_grant,
+            &manager,
+            "https://another.example",
+            &executor_request,
+        )
+        .await;
+        assert_eq!(
+            request("PUT", executor_grant, &manager, executor_request)
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            request("GET", executor_grant, &alice, json!(null)).await.1,
+            json!({"executorId":"workspace-executor","version":1,"canReplaceToken":true})
+        );
         for (path, body) in [(budget, &limit), (model_rates, &rate)] {
             for session in [&alice, &manager] {
                 assert_denied("PUT", path, session, ORIGIN, body).await;

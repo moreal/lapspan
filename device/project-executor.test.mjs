@@ -1269,6 +1269,11 @@ test("validates configured trust origins before loading the executor credential"
       PIKA_PROJECT_EXECUTOR_LOCAL_URL: config.local,
     };
     assert.deepEqual(await projectExecutorConfig(env), config);
+    await writeFile(tokenFile, `pxe_${config.token}\n`);
+    assert.equal((await projectExecutorConfig(env)).token, `pxe_${config.token}`);
+    await writeFile(tokenFile, `device_${config.token}\n`);
+    await assert.rejects(projectExecutorConfig(env), /Invalid project executor credential/);
+    await writeFile(tokenFile, `${config.token}\n`);
     await assert.rejects(projectExecutorConfig({ ...env, PIKA_CENTRAL_URL: "http://127.0.0.1:3001" }), /Central origin/);
     await assert.rejects(projectExecutorConfig({ ...env, PIKA_PROJECT_EXECUTOR_LOCAL_URL: "http://localhost:3000" }), /local service origin/);
     await assert.rejects(projectExecutorConfig({ ...env, PIKA_PROJECT_EXECUTOR_LOCAL_URL: "http://127.1:3000" }), /local service origin/);

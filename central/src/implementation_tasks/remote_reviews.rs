@@ -140,9 +140,7 @@ pub(super) async fn submit<Q>(
         .ok_or(ApiError::Conflict)?;
     if !central
         .implementation_executors
-        .0
-        .get(&project)
-        .is_some_and(|grant| grant.remote_review_workflows.contains(workflow))
+        .permits_remote_review(&project, workflow)
     {
         return Err(ApiError::ReviewSwarmForbidden);
     }

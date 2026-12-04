@@ -1,11 +1,14 @@
-import { createSignal, Show } from "solid-js";
+import { createResource, createSignal, Show } from "solid-js";
+import { errorMessage } from "./api";
 import { budgetLink } from "./central-routes";
-import type { CentralClient } from "./central-api";
+import type { CentralClient, ProjectExecutorPresence } from "./central-api";
 import { ModelRateFields } from "./model-rate-fields";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
+import { ProjectExecutorCredential, type ExecutorCredentialAction } from "./project-executor-credential";
 
-const identifierPattern = "(?!(?:\\.|\\.)$)[A-Za-z0-9_.\\-]{1,128}";
+const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
+const validId = new RegExp(`^${identifierPattern}$`);
 
 interface ExecutorModel {
   upstreamUrl: string;
@@ -15,6 +18,11 @@ interface ExecutorModel {
   contextWindow: number;
   maxOutputTokens: number;
 }
+
+type GrantResult = {
+  grant?: Awaited<ReturnType<CentralClient["executorGrant"]>>;
+  error?: string;
+};
 
 function executorModule(settings: {
   project: string;
@@ -82,14 +90,36 @@ in
 export function ProjectExecutorSetup(props: {
   project: string;
   centralUrl: string;
+  client: CentralClient;
+  presence?: ProjectExecutorPresence;
+  canManageGrants: boolean;
   modelManager?: CentralClient;
+  onGrantChanged: () => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  const [executorId, setExecutorId] = createSignal("");
+  const [draftId, setDraftId] = createSignal("");
+  const [pendingId, setPendingId] = createSignal<string>();
   const [includeModel, setIncludeModel] = createSignal(false);
   const [token, setToken] = createSignal("");
   const [formError, setFormError] = createSignal("");
-  const validId = new RegExp(`^${identifierPattern}$`);
+  const [grantResult, { refetch: refreshGrant }] = createResource<GrantResult, string>(() => props.project, async (project, { value }) => {
+    try {
+      return { grant: await props.client.executorGrant(project) };
+    } catch (cause) {
+      return { grant: value?.grant, error: errorMessage(cause, "Could not load executor registration.") };
+    }
+  });
+  const grant = () => grantResult()?.grant;
+  const lockedId = () => grant()?.executorId ?? pendingId();
+  const executorId = () => lockedId() ?? draftId();
+  const registrationOpen = () => grant() === null && props.presence?.state === "unconfigured";
+  const credentialAction = (): ExecutorCredentialAction | undefined => {
+    const stored = grant();
+    if (stored?.canReplaceToken && props.presence?.state === "awaiting_connection") {
+      return { kind: "replace", version: stored.version };
+    }
+    if (registrationOpen()) return { kind: "register", executorId: executorId() };
+  };
   const centralGrant = () => JSON.stringify({ [props.project]: { executorId: executorId(), token: token() } }, null, 2);
 
   return <>
@@ -129,7 +159,7 @@ export function ProjectExecutorSetup(props: {
     }}>
       <label class="field">Executor ID
         <input class="input" name="executorId" required pattern={identifierPattern} value={executorId()}
-          onInput={(event) => setExecutorId(event.currentTarget.value)} />
+          readOnly={Boolean(lockedId())} onInput={(event) => setDraftId(event.currentTarget.value)} />
       </label>
       <label class="field">Git checkout path
         <input class="input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/pika-pi/workspace" />
@@ -155,30 +185,42 @@ export function ProjectExecutorSetup(props: {
       <Show when={formError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
       <div><button class="review-action" type="submit">Download executor NixOS module</button></div>
     </form>
-    <div class="executor-setup">
-      <h3>Executor credential</h3>
-      <p class="field-description">Save the same token in Central and on the checkout host. The module reads credentials from runtime secret files.</p>
-      <Show when={token()} fallback={
-        <button class="review-action" type="button" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
-          Generate executor token
-        </button>
-      }>
-        <label class="field">Host token
-          <input class="input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
-        </label>
-        <Show when={validId.test(executorId())}>
-          <label class="field">Central executor configuration
-            <textarea class="input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
+    <Show when={grantResult()?.error}>{(error) =>
+      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refreshGrant()}>Retry</button></p>
+    }</Show>
+    <ProjectExecutorCredential project={props.project} action={credentialAction()}
+      visible={registrationOpen() || Boolean(pendingId() || grant())}
+      grantManager={props.canManageGrants ? props.client : undefined} validExecutorId={validId.test(executorId())}
+      onRegistrationPending={setPendingId} onGrantChanged={() => {
+        props.onGrantChanged();
+        void refreshGrant();
+      }} />
+    <Show when={grant() === null && !pendingId()}>
+      <details class="executor-setup">
+        <summary>File-based executor configuration</summary>
+        <p class="field-description">Merge the project entry into Central’s <code>implementationExecutorsFile</code> and deploy Central before starting the checkout host.</p>
+        <Show when={token()} fallback={
+          <button class="review-action" type="button" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
+            Generate executor token
+          </button>
+        }>
+          <label class="field">Host token
+            <input class="input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
           </label>
+          <Show when={validId.test(executorId())}>
+            <label class="field">Central executor configuration
+              <textarea class="input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
+            </label>
+          </Show>
+          <button class="review-action" type="button" onClick={() => setToken("")}>Clear generated token</button>
         </Show>
-        <button class="review-action" type="button" onClick={() => setToken("")}>Clear generated token</button>
-      </Show>
-    </div>
+      </details>
+    </Show>
     <ol class="runtime-steps">
-      <li>Import the downloaded module on the NixOS host. Make the <code>pika-pi</code> flake input available through <code>specialArgs.inputs</code>. The checkout must already exist and be writable by its unprivileged owner.</li>
+      <li>Import the downloaded module on the NixOS host with a current <code>pika-pi</code> flake input in <code>specialArgs.inputs</code>. The checkout must already exist and be writable by its unprivileged owner.</li>
       <li>For modules downloaded without model settings, put <code>pika-pi-model.json</code> next to the module with <code>upstreamUrl</code>, <code>provider</code>, <code>model</code>, <code>version</code>, <code>contextWindow</code>, and <code>maxOutputTokens</code>.</li>
-      <li>Merge the project entry into Central’s <code>services.pika-pi.central.implementationExecutorsFile</code>. On the checkout host, provide the executor token at <code>/run/secrets/pika-pi-project-executor-token</code> and the model token at <code>/run/secrets/pika-pi-project-model-token</code>.</li>
-      <li>Deploy Central, then the checkout host. In <a href={budgetLink(props.project)}
+      <li>On the checkout host, provide the registered executor token at <code>/run/secrets/pika-pi-project-executor-token</code> and the model token at <code>/run/secrets/pika-pi-project-model-token</code>.</li>
+      <li>Deploy the checkout host. In <a href={budgetLink(props.project)}
         onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Model settings</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
     </ol>
   </>;

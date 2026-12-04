@@ -31,7 +31,7 @@ in
     tokenFile = lib.mkOption {
       type = lib.types.nonEmptyStr;
       example = "/run/secrets/pika-pi-project-executor-token";
-      description = "Absolute runtime path to the registered 64-character hexadecimal executor token.";
+      description = "Absolute runtime path to the registered project executor token.";
     };
     allowLoopbackHttp = lib.mkOption {
       type = lib.types.bool;

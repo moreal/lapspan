@@ -397,8 +397,21 @@ poll time to a workspace operator or admin. A successful poll marks the
 executor connected for two minutes. Configured executors can receive queued
 work when they connect or resume polling. [NixOS project executor setup](../nix/README.md#project-executor)
 
-Set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on Central to a private JSON file that
+On **Connect project executor**, an administrator or an Authentik Device
+Manager can register a project executor directly with Central. The API is
+`PUT /v1/projects/{project}/executor/grant` with
+`{ "executorId": "machine-id", "token": "pxe_<64 hexadecimal characters>" }`.
+Central stores the token digest. Repeating the same registration is safe.
+`GET /v1/projects/{project}/executor/grant` returns the executor ID, version,
+and whether the token can be replaced. An administrator or Device Manager can
+use `PUT /v1/projects/{project}/executor/grant/{version}/token` with
+`{ "token": "pxe_<64 hexadecimal characters>" }` before the executor binds
+to its local service. Once the executor binds, this replacement route closes.
+
+For file-managed executors, set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on
+Central to a private JSON file that
 maps project IDs to `{ "executorId": "machine-id", "token": "64 hexadecimal characters" }`.
+The file takes precedence for a project configured there.
 Use a different token for each project. The executor makes outbound requests to
 Central and talks to the project's local service over numeric loopback. Load
 the same executor token as a private runtime credential in the project's
@@ -423,7 +436,7 @@ the exact bytes against the digest and retains them across restarts. Task events
 and telemetry carry check metadata only. Upgrade Central, the project executor,
 and the project service to enable transfers for new tasks.
 
-To allow a project service to delegate a review to Central, add a
+To allow a file-managed project service to delegate a review to Central, add a
 `"remoteReviewWorkflows": ["review"]` array to the project's executor
 entry. Central also checks the named workflow's project grant in its review
 catalog. The implementation task links to the registered review in the issue
