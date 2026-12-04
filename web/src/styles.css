@@ -775,7 +775,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .review-criteria > li + li { border-top: 1px solid var(--line); margin-block-start: .65rem; padding-block-start: .65rem; }
 .review-criterion-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .35rem .75rem; }
 .review-criteria p { margin-block: .35rem; }
-.review-criterion-excerpt { display: block; margin-block: .25rem; }
+.review-citation-findings { padding-inline-start: 1.25rem; }
 .review-finding-evidence p, .review-finding-evidence ul { margin-block: .25rem; }
 .review-finding-evidence ul { padding-inline-start: 1.25rem; }
 

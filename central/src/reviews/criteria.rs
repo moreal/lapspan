@@ -131,17 +131,14 @@ pub(super) fn settle(
                 {
                     continue;
                 }
-                let votes = votes.entry(criterion_id).or_default();
-                if !votes.iter().any(|(accepted, _, _)| *accepted == status) {
-                    votes.push((
-                        status,
-                        reason,
-                        Evidence {
-                            slot: slot.clone(),
-                            citation,
-                        },
-                    ));
-                }
+                votes.entry(criterion_id).or_default().push((
+                    status,
+                    reason,
+                    Evidence {
+                        slot: slot.clone(),
+                        citation,
+                    },
+                ));
             }
         }
     }
@@ -149,30 +146,27 @@ pub(super) fn settle(
         .iter()
         .cloned()
         .map(|criterion| {
-            let mut votes = votes.remove(&criterion.id).unwrap_or_default();
-            let (status, reason, evidence) = match votes.len() {
-                0 => (
+            let votes = votes.remove(&criterion.id).unwrap_or_default();
+            let (status, reason) = match votes.first() {
+                None => (
                     Status::Unverified,
                     limitations.remove(&criterion.id).unwrap_or_else(|| {
                         "No accepted review evidence verifies this criterion.".into()
                     }),
-                    Vec::new(),
                 ),
-                1 => {
-                    let (status, reason, evidence) = votes.pop().expect("one accepted assessment");
-                    (status, reason, vec![evidence])
+                Some((status, reason, _)) if votes.iter().all(|(vote, _, _)| vote == status) => {
+                    (*status, reason.clone())
                 }
-                _ => (
+                Some(_) => (
                     Status::Unverified,
                     "Reviewers returned conflicting assessments of this criterion.".into(),
-                    votes.into_iter().map(|(_, _, evidence)| evidence).collect(),
                 ),
             };
             ResultEntry {
                 criterion,
                 status,
                 reason,
-                evidence,
+                evidence: votes.into_iter().map(|(_, _, evidence)| evidence).collect(),
             }
         })
         .collect()

@@ -1721,6 +1721,10 @@ try {
     const readValues = (selector) => evaluate(`[...document.querySelectorAll(${JSON.stringify(panel + " " + selector)})].map((item) => item.textContent)`);
     assert.deepEqual(await readValues("ol > li"), criteria);
     assert.deepEqual(await readValues(".status-label"), []);
+    const findings = [
+      { file: "settings", line: 2, evidence: "new", message: "Check the setting spelling.", severity: "warning" },
+      { file: "settings", line: 2, evidence: "new", message: "Exercise the new setting in tests.", severity: "info" },
+    ];
     for (const [index, { agent }] of workers.entries()) {
       const worker = await claim(agent);
       const workerCriteria = input(worker).criteria;
@@ -1729,13 +1733,21 @@ try {
         criterionId: workerCriteria[ordinal].id, status,
         reason: ordinal === 0 ? "The diff adds the new setting." : "The added setting has a different spelling.",
         evidence: { file: "settings", line: 2, excerpt: "new" },
-      })) : [];
-      await complete(worker, { report: { profile: agent, evidence: [], findings: [], assessments } });
+      })) : [{
+        criterionId: workerCriteria[0].id, status: "passed", reason: "The expected setting is present.",
+        evidence: { file: "settings", line: 2, excerpt: "new" },
+      }];
+      await complete(worker, { report: { profile: agent, evidence: [], findings: [findings[index]], assessments } });
     }
-    await complete(await claim("orchestrator"), { actions: [{ type: "finalize", findings: [] }] });
+    await complete(await claim("orchestrator"), { actions: [{ type: "finalize", findings }] });
     await waitFor(`document.querySelectorAll(${JSON.stringify(panel + " .status-label")}).length === ${criteria.length}`, "review acceptance results");
     assert.deepEqual(await readValues(".status-label"), ["Passed", "Failed", "Unverified"]);
-    assert.deepEqual(await readValues("ul[aria-label='Evidence'] code"), ["settings:2", "new", "settings:2", "new"]);
+    assert.deepEqual(await readValues("ul[aria-label='Evidence'] pre code"), ["new", "new"]);
+    assert.deepEqual(await readValues("ul[aria-label='Evidence'] .code-label"), ["settings:2", "settings:2"]);
+    assert.match((await readValues("ul[aria-label='Evidence'] li p"))[0], /Correctness.*Tests|Tests.*Correctness/);
+    const findingPanel = "document.querySelector('section[aria-label=Findings]')";
+    await waitFor(`${findingPanel}?.querySelectorAll('pre[aria-label="settings:2"]').length === 1`, "one excerpt for two findings at the same citation");
+    for (const { message } of findings) assert.equal(await evaluate(`${findingPanel}.innerText.includes(${JSON.stringify(message)})`), true);
     console.log("PASS: Chrome submitted ordered acceptance criteria and displayed all three result states and their review evidence");
   } else {
     await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");

@@ -1,6 +1,7 @@
-import { createResource, createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js";
+import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
+import { CodeBlock, languageForFile } from "./code-block";
 import { DataTable, StatusLabel } from "./data-table";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewConversationPanel, type LoadReviewConversation, type ReviewAttemptRef, type ReviewConversation } from "./review-conversation";
@@ -78,6 +79,7 @@ interface ReviewClarification extends TaskQuestion { answer: string }
 interface Finding {
   file: string;
   line: number;
+  evidence?: string;
   message: string;
   severity: string;
 }
@@ -235,6 +237,7 @@ function stage(value: unknown): value is ReviewStage {
 
 function finding(value: unknown): boolean {
   return record(value) && typeof value.file === "string" && Number.isSafeInteger(value.line) &&
+    (value.evidence === undefined || typeof value.evidence === "string") &&
     typeof value.message === "string" && typeof value.severity === "string";
 }
 
@@ -589,6 +592,31 @@ function ReviewAttemptHistory(props: { reviewId: string; review: ReviewDetail; l
   );
 }
 
+interface Citation {
+  file: string;
+  line: number;
+  excerpt?: string;
+}
+
+function groupCitations<T>(items: readonly T[], cite: (item: T) => Citation) {
+  const groups = new Map<string, { citation: Citation; items: T[] }>();
+  for (const item of items) {
+    const citation = cite(item);
+    const key = JSON.stringify([citation.file, citation.line, citation.excerpt]);
+    const group = groups.get(key);
+    if (group) group.items.push(item);
+    else groups.set(key, { citation, items: [item] });
+  }
+  return [...groups.values()];
+}
+
+function ReviewCitation(props: { citation: Citation }) {
+  const location = () => `${props.citation.file}:${props.citation.line}`;
+  return <Show when={props.citation.excerpt} fallback={<code class="wrap-path">{location()}</code>}>{(excerpt) =>
+    <CodeBlock source={excerpt()} label={location()} language={languageForFile(props.citation.file)} />
+  }</Show>;
+}
+
 function ReviewCriterionResults(props: { results: CriterionResult[] }) {
   return <ol class="review-criteria">
     <For each={props.results}>{(result) => <li>
@@ -599,10 +627,9 @@ function ReviewCriterionResults(props: { results: CriterionResult[] }) {
       <p class="central-copy">{result.reason}</p>
       <Show when={result.evidence.length}>
         <ul aria-label="Evidence">
-          <For each={result.evidence}>{(item) => <li>
-            <small>{reviewStageLabel(item.slot)}</small>{" "}
-            <code>{item.file}:{item.line}</code>
-            <code class="review-criterion-excerpt central-copy">{item.excerpt}</code>
+          <For each={groupCitations(result.evidence, (item) => item)}>{({ citation, items }) => <li>
+            <ReviewCitation citation={citation} />
+            <p class="muted">Cited by {[...new Set(items.map((item) => reviewStageLabel(item.slot)))].join(", ")}</p>
           </li>}</For>
         </ul>
       </Show>
@@ -611,22 +638,24 @@ function ReviewCriterionResults(props: { results: CriterionResult[] }) {
 }
 
 function ReviewFindingSource(props: { reference: ReviewFindingReference }) {
-  return <><code>{props.reference.slot}</code> · Finding #{props.reference.index + 1}</>;
+  return <>{reviewStageLabel(props.reference.slot)} · Finding #{props.reference.index + 1}</>;
 }
 
 function ReviewFindingEvidence(props: { group: ReviewEvidenceGroup }) {
   const related = () => props.group.evidence.filter((reference) => !sameReference(reference, props.group.canonical));
   return <div class="review-finding-evidence">
-    <p><span class="muted">Primary reviewer finding</span>{" "}<ReviewFindingSource reference={props.group.canonical} /></p>
-    <Show when={related().length}>
-      <p class="muted">Related reviewer findings</p>
-      <ul aria-label="Related reviewer findings">
-        <For each={related()}>{(reference) => <li><ReviewFindingSource reference={reference} /></li>}</For>
-      </ul>
-    </Show>
     <Show when={props.group.disagreementReason}>{(reason) =>
       <p class="central-copy"><strong>Reviewer disagreement</strong>{" "}{reason()}</p>
     }</Show>
+    <details>
+      <summary>Reviewer sources</summary>
+      <p><span class="muted">Primary reviewer finding</span>{" "}<ReviewFindingSource reference={props.group.canonical} /></p>
+      <Show when={related().length}>
+        <ul aria-label="Related reviewer findings">
+          <For each={related()}>{(reference) => <li><ReviewFindingSource reference={reference} /></li>}</For>
+        </ul>
+      </Show>
+    </details>
   </div>;
 }
 
@@ -640,6 +669,9 @@ export function ReviewDetails(props: {
   modelSetup?: (failure: ReviewModelFailure) => JSX.Element;
 }) {
   const current = () => props.review;
+  const findingCitations = createMemo(() => groupCitations((current().findings ?? []).map((finding, index) => ({
+    finding, group: current().synthesisSummary?.evidenceGroups[index],
+  })), ({ finding }) => ({ file: finding.file, line: finding.line, excerpt: finding.evidence })));
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
   const workerSetupState = (): WorkerSetupState | undefined => {
     const waiting = Object.values(current().stages).map((stage) => stage.workerWait?.state);
@@ -756,14 +788,16 @@ export function ReviewDetails(props: {
         <section aria-label="Findings">
           <h4>Findings</h4>
           <Show when={findings().length} fallback={<p>No findings.</p>}>
-            <ul>
-              <For each={findings()}>{(item, index) =>
-                <li><strong>{item.severity}</strong> <code>{item.file}:{item.line}</code><p>{item.message}</p>
-                  <Show when={current().synthesisSummary?.evidenceGroups[index()]}>{(group) =>
-                    <ReviewFindingEvidence group={group()} />
-                  }</Show>
-                </li>
-              }</For>
+            <ul class="review-criteria">
+              <For each={findingCitations()}>{({ citation, items }) => <li>
+                <ReviewCitation citation={citation} />
+                <ul class="review-citation-findings">
+                  <For each={items}>{({ finding, group }) => <li>
+                    <p><strong>{finding.severity}</strong>{" "}{finding.message}</p>
+                    <Show when={group}>{(evidence) => <ReviewFindingEvidence group={evidence()} />}</Show>
+                  </li>}</For>
+                </ul>
+              </li>}</For>
             </ul>
           </Show>
         </section>
