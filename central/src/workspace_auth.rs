@@ -43,6 +43,7 @@ struct Settings {
     client_id: String,
     operator_group: String,
     device_management_group: Option<String>,
+    model_management_group: Option<String>,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ pub struct WorkspaceAuth {
     client_secret: ClientSecret,
     operator_group: String,
     device_management_group: Option<String>,
+    model_management_group: Option<String>,
     http: reqwest::Client,
     state: Arc<Mutex<Sessions>>,
 }
@@ -73,6 +75,7 @@ pub(super) struct OperatorIdentity {
     pub key: String,
     pub name: String,
     pub can_manage_device_grants: bool,
+    pub can_manage_model_settings: bool,
 }
 
 struct Pending {
@@ -109,6 +112,18 @@ impl WorkspaceAuth {
         }) {
             return Err("OIDC device management requires a distinct, nonempty group".into());
         }
+        if settings
+            .model_management_group
+            .as_deref()
+            .is_some_and(|group| {
+                group.is_empty()
+                    || group.trim() != group
+                    || group == settings.operator_group.trim()
+                    || Some(group) == settings.device_management_group.as_deref()
+            })
+        {
+            return Err("OIDC model management requires a distinct, nonempty group".into());
+        }
         let redirect = RedirectUrl::from_url(origin.join(CALLBACK)?);
         Ok(Self {
             issuer: IssuerUrl::from_url(issuer),
@@ -118,6 +133,7 @@ impl WorkspaceAuth {
             client_secret: ClientSecret::new(secret.trim().to_owned()),
             operator_group: settings.operator_group,
             device_management_group: settings.device_management_group,
+            model_management_group: settings.model_management_group,
             http: reqwest::Client::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
@@ -234,6 +250,10 @@ impl WorkspaceAuth {
             name,
             can_manage_device_grants: self
                 .device_management_group
+                .as_ref()
+                .is_some_and(|group| groups.contains(group)),
+            can_manage_model_settings: self
+                .model_management_group
                 .as_ref()
                 .is_some_and(|group| groups.contains(group)),
         };
@@ -437,6 +457,8 @@ mod tests {
                         "Bearer no-group" => vec!["Visitors"],
                         "Bearer manager-without-operator" => vec!["Pika Pi Device Managers"],
                         "Bearer allowed-manager" => vec!["Pika Pi Operators", "Pika Pi Device Managers"],
+                        "Bearer allowed-model-manager" => vec!["Pika Pi Operators", "Pika Pi Model Managers"],
+                        "Bearer model-manager-without-operator" => vec!["Pika Pi Model Managers"],
                         _ => vec!["Pika Pi Operators"],
                     };
                     let mut user = json!({"sub":subject,"groups":groups,"preferred_username":"alice"});
@@ -449,7 +471,8 @@ mod tests {
         let mut auth = WorkspaceAuth::configure(
             &json!({
                 "issuer": "https://login.example", "origin": ORIGIN, "clientId": "pika",
-                "operatorGroup": "Pika Pi Operators", "deviceManagementGroup": "Pika Pi Device Managers"
+                "operatorGroup": "Pika Pi Operators", "deviceManagementGroup": "Pika Pi Device Managers",
+                "modelManagementGroup": "Pika Pi Model Managers"
             })
             .to_string(),
             SECRET,
@@ -463,8 +486,10 @@ mod tests {
             "allowed",
             "allowed-username",
             "allowed-manager",
+            "allowed-model-manager",
             "no-group",
             "manager-without-operator",
+            "model-manager-without-operator",
             "wrong-subject",
             "bad-signature",
             "wrong-nonce",
@@ -517,6 +542,10 @@ mod tests {
             };
             assert_eq!(actor.name, expected);
             assert_eq!(actor.can_manage_device_grants, case == "allowed-manager");
+            assert_eq!(
+                actor.can_manage_model_settings,
+                case == "allowed-model-manager"
+            );
             if let Some(key) = &account_key {
                 assert_eq!(&actor.key, key);
             } else {
@@ -574,6 +603,7 @@ mod tests {
                 name: "Alice Example".into(),
                 key: "alice-key".into(),
                 can_manage_device_grants: false,
+                can_manage_model_settings: false,
             })
             .unwrap();
         let bob = auth
@@ -581,6 +611,7 @@ mod tests {
                 name: "Bob Example".into(),
                 key: "bob-key".into(),
                 can_manage_device_grants: false,
+                can_manage_model_settings: false,
             })
             .unwrap();
         let issue = "/v1/projects/identity/issues/shared";
@@ -673,6 +704,7 @@ mod tests {
                 name: "Device Manager".into(),
                 key: "device-manager-key".into(),
                 can_manage_device_grants: true,
+                can_manage_model_settings: false,
             })
             .unwrap();
         let (_, profile) = request("GET", "/v1/operator/profile", &manager, json!(null)).await;
@@ -688,20 +720,57 @@ mod tests {
         let cookie_value = |cookie: &HeaderValue| {
             cookie.to_str().unwrap().split(';').next().unwrap().to_owned()
         };
-        for (session, origin) in [(&alice, ORIGIN), (&manager, "https://another.example")] {
-            let attempt = Request::builder()
-                .method("PUT")
-                .uri(device)
-                .header(header::COOKIE, cookie_value(session))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ORIGIN, origin)
-                .body(Body::from(grant.to_string()))
-                .unwrap();
+        let model_manager = auth
+            .new_session(OperatorIdentity {
+                name: "Model Manager".into(),
+                key: "model-manager-key".into(),
+                can_manage_device_grants: false,
+                can_manage_model_settings: true,
+            })
+            .unwrap();
+        let (_, profile) = request("GET", "/v1/operator/profile", &model_manager, json!(null)).await;
+        assert_eq!(
+            profile,
+            json!({"kind":"account","name":"Model Manager","canManageModelSettings":true})
+        );
+        let budget = "/v1/projects/identity/budget";
+        let model_rates = "/v1/admin/model-rates";
+        let rate = json!({"provider":"fixture","model":"model","version":"v1",
+            "nanoUsdPerToken":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}});
+        let limit = json!({"limitNanoUsd":1000000});
+        let assert_denied =
+            |path: &str, session: &HeaderValue, origin: &str, body: &serde_json::Value| {
+                let app = app.clone();
+                let request = Request::put(path)
+                    .header(header::COOKIE, cookie_value(session))
+                    .header(header::ORIGIN, origin)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                async move {
+                    assert_eq!(
+                        app.oneshot(request).await.unwrap().status(),
+                        StatusCode::UNAUTHORIZED
+                    );
+                }
+            };
+        for (path, body) in [(budget, &limit), (model_rates, &rate)] {
+            for session in [&alice, &manager] {
+                assert_denied(path, session, ORIGIN, body).await;
+            }
+            assert_denied(path, &model_manager, "https://another.example", body).await;
             assert_eq!(
-                app.clone().oneshot(attempt).await.unwrap().status(),
-                StatusCode::UNAUTHORIZED
+                request("PUT", path, &model_manager, body.clone()).await.0,
+                StatusCode::NO_CONTENT
             );
         }
+        let reservation = "/v1/projects/identity/model-requests/one/reservation";
+        let estimate = json!({"run":"one","provider":"fixture","model":"model","version":"v1",
+            "estimate":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}});
+        assert_denied(reservation, &model_manager, ORIGIN, &estimate).await;
+        assert_denied(device, &model_manager, ORIGIN, &grant).await;
+        assert_denied(device, &alice, ORIGIN, &grant).await;
+        assert_denied(device, &manager, "https://another.example", &grant).await;
         assert_eq!(request("PUT", device, &manager, grant).await.0, StatusCode::CREATED);
         let inventory_path = "/v1/projects/identity/devices";
         let (_, inventory) = request("GET", inventory_path, &alice, json!(null)).await;

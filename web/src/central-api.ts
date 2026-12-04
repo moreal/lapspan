@@ -114,7 +114,7 @@ export type WorkspaceActor =
   | { kind: "administrator_token" }
   | { kind: "operator_token" };
 
-type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean };
+type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean; canManageModelSettings?: boolean };
 
 export function workspaceActorLabel(actor: WorkspaceActor) {
   switch (actor.kind) {
@@ -418,6 +418,7 @@ const isWorkspaceActor = (value: unknown): value is WorkspaceActor =>
 
 const isWorkspaceProfile = (value: unknown): value is WorkspaceProfile =>
   record(value) && (value.canManageDeviceGrants === undefined || typeof value.canManageDeviceGrants === "boolean") &&
+  (value.canManageModelSettings === undefined || typeof value.canManageModelSettings === "boolean") &&
   isWorkspaceActor(value);
 
 function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {

@@ -111,6 +111,11 @@ Use a separate group from `operatorGroup` and give device managers membership
 in both groups. The Device screens use these members' same-origin sessions.
 The admin bearer token continues to work for automation.
 
+Set `modelManagementGroup` to a group distinct from `operatorGroup` and
+`deviceManagementGroup`. Members who can sign in to Pika Pi can register model
+rates and set project spending limits through their same-origin session.
+The admin bearer token also authorizes both settings.
+
 The browser accepts a Git revision and a UTF-8 patch for review. Use an
 operator credential with Chrome and a temporary Central database to run
 `node central/verify-workspace.mjs <origin> <operator-token-file>`.
@@ -614,8 +619,8 @@ token fields are independent categories. `input` counts only uncached input.
 
 | Method and path | Bearer | Request |
 | --- | --- | --- |
-| `PUT /v1/admin/model-rates` | Admin | `provider`, `model`, `version` and `nanoUsdPerToken` with `input`, `output`, `cacheRead`, `cacheWrite`. |
-| `PUT /v1/projects/{project}/budget` | Admin | `limitNanoUsd` as an integer or explicit `null` for an uncapped project. |
+| `PUT /v1/admin/model-rates` | Admin bearer or model manager session | `provider`, `model`, `version` and `nanoUsdPerToken` with `input`, `output`, `cacheRead`, `cacheWrite`. |
+| `PUT /v1/projects/{project}/budget` | Admin bearer or model manager session | `limitNanoUsd` as an integer or explicit `null` for an uncapped project. |
 | `PUT /v1/projects/{project}/model-requests/{id}/reservation` | Admin | `run`, `provider`, `model`, `version` and `estimate` with the four token fields. A request that exceeds the budget returns 402 with `requiredNanoUsd` as a decimal string. |
 | `PUT /v1/projects/{project}/model-requests/{id}/settlement` | Admin | `usage` with the four token fields, or explicit `null` when usage was unreported. |
 | `GET /v1/projects/{project}/budget?run={run}` | Admin or operator | Project-wide spent, reserved and available amounts. Omitting `run` also aggregates usage across the project. Monetary and token totals are decimal strings. |

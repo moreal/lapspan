@@ -436,7 +436,7 @@ async fn put_rate<Q>(
     headers: HeaderMap,
     Json(body): Json<Rate>,
 ) -> Reply {
-    central.admin(&headers)?;
+    central.require_model_manager(&headers)?;
     body.key.validate()?;
     body.units.validate()?;
     let rate = sqlx::query_scalar::<_, bool>(
@@ -467,7 +467,7 @@ async fn put_limit<Q>(
     headers: HeaderMap,
     Json(body): Json<Limit>,
 ) -> Reply {
-    central.admin(&headers)?;
+    central.require_model_manager(&headers)?;
     check_identifier(&project)?;
     let limit = body.limit_nano_usd.value();
     if limit.is_some_and(|n| n < 0) {

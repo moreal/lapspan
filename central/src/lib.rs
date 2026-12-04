@@ -305,6 +305,14 @@ impl<Q> Central<Q> {
         }
     }
 
+    fn require_model_manager(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        if self.workspace_principal(headers)?.can_manage_model_settings() {
+            Ok(())
+        } else {
+            Err(ApiError::Unauthorized)
+        }
+    }
+
     fn workspace_access(&self, headers: &HeaderMap) -> Result<WorkspaceAccess, ApiError> {
         self.workspace_principal(headers)
             .map(|principal| match principal {
@@ -393,6 +401,14 @@ enum WorkspacePrincipal {
 }
 
 impl WorkspacePrincipal {
+    fn can_manage_model_settings(&self) -> bool {
+        match self {
+            Self::AdministratorToken => true,
+            Self::OperatorToken => false,
+            Self::Account(identity) => identity.can_manage_model_settings,
+        }
+    }
+
     fn can_manage_device_grants(&self) -> bool {
         match self {
             Self::AdministratorToken => true,

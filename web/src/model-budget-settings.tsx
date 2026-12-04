@@ -6,7 +6,10 @@ import { centralClient, type CentralClient } from "./central-api";
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
 
-function budgetAction(save: (client: CentralClient, field: (name: string) => string, signal: AbortSignal) => Promise<string>) {
+function budgetAction(
+  modelManager: () => CentralClient | undefined,
+  save: (client: CentralClient, field: (name: string) => string, signal: AbortSignal) => Promise<string>,
+) {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
   const [busy, setBusy] = createSignal(false);
@@ -24,7 +27,7 @@ function budgetAction(save: (client: CentralClient, field: (name: string) => str
     setSaved("");
     setError("");
     try {
-      setSaved(await save(centralClient(field("adminToken")), field, controller.signal));
+      setSaved(await save(modelManager() ?? centralClient(field("adminToken")), field, controller.signal));
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause, "Could not save the model settings."));
     } finally {
@@ -40,15 +43,16 @@ function AdminToken(props: { disabled: boolean }) {
   </label>;
 }
 
-export function ModelBudgetSettings(props: { project: string; onBudgetSaved: () => void }) {
+export function ModelBudgetSettings(props: { project: string; modelManager?: CentralClient; onBudgetSaved: () => void }) {
+  const modelManager = () => props.modelManager;
   const [uncapped, setUncapped] = createSignal(false);
-  const budget = budgetAction(async (client, field, signal) => {
+  const budget = budgetAction(modelManager, async (client, field, signal) => {
     const limit = field("uncapped") ? null : usdToNanoUsd(field("budgetUsd"));
     await client.setModelBudget(props.project, limit, signal);
     props.onBudgetSaved();
     return "Project budget saved.";
   });
-  const rate = budgetAction(async (client, field, signal) => {
+  const rate = budgetAction(modelManager, async (client, field, signal) => {
     const provider = field("provider");
     const model = field("model");
     const version = field("version");
@@ -79,7 +83,7 @@ export function ModelBudgetSettings(props: { project: string; onBudgetSaved: () 
         </label>
         <label><input type="checkbox" name="uncapped" checked={uncapped()} disabled={budget.busy()}
           onChange={(event) => setUncapped(event.currentTarget.checked)} /> No spending limit</label>
-        <AdminToken disabled={budget.busy()} />
+        <Show when={!modelManager()}><AdminToken disabled={budget.busy()} /></Show>
         <Show when={budget.error()}><p class="error" role="alert">{budget.error()}</p></Show>
         <Show when={budget.saved()}><p role="status">{budget.saved()}</p></Show>
         <div><button type="submit" class="review-action" disabled={budget.busy()}>Save project budget</button></div>
@@ -96,7 +100,7 @@ export function ModelBudgetSettings(props: { project: string; onBudgetSaved: () 
         <label class="field">Output<input class="input" name="output" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
         <label class="field">Cache read<input class="input" name="cacheRead" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
         <label class="field">Cache write<input class="input" name="cacheWrite" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <AdminToken disabled={rate.busy()} />
+        <Show when={!modelManager()}><AdminToken disabled={rate.busy()} /></Show>
         <Show when={rate.error()}><p class="error" role="alert">{rate.error()}</p></Show>
         <Show when={rate.saved()}><p role="status">{rate.saved()}</p></Show>
         <div><button type="submit" class="review-action" disabled={rate.busy()}>Save model rate</button></div>

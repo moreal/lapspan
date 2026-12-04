@@ -314,7 +314,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().budget}>
           <Show when={route().project} keyed>{(project) =>
-            <ProjectModelBudget client={props.client} project={project} onFollow={follow} />
+            <ProjectModelBudget client={props.client} project={project} onFollow={follow}
+              canManageModelSettings={profile()?.data?.canManageModelSettings === true} />
           }</Show>
         </Match>
         <Match when={!route().project}>
@@ -453,7 +454,12 @@ function ProjectView(props: {
   </>;
 }
 
-function ProjectModelBudget(props: { client: CentralClient; project: string; onFollow: (event: MouseEvent, path: string) => void }) {
+function ProjectModelBudget(props: {
+  client: CentralClient;
+  project: string;
+  canManageModelSettings: boolean;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
   const [version, setVersion] = createSignal(0);
   const back = () => projectLink(props.project);
   return <>
@@ -463,7 +469,8 @@ function ProjectModelBudget(props: { client: CentralClient; project: string; onF
       <p>{props.project}</p>
     </header>
     <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} refreshVersion={version()} />
-    <ModelBudgetSettings project={props.project} onBudgetSaved={() => setVersion((current) => current + 1)} />
+    <ModelBudgetSettings project={props.project} modelManager={props.canManageModelSettings ? props.client : undefined}
+      onBudgetSaved={() => setVersion((current) => current + 1)} />
   </>;
 }
 

@@ -223,6 +223,9 @@ async fn profile<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: H
     if principal.can_manage_device_grants() {
         profile["canManageDeviceGrants"] = true.into();
     }
+    if principal.can_manage_model_settings() {
+        profile["canManageModelSettings"] = true.into();
+    }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(profile),
