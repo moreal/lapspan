@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
@@ -6,7 +6,7 @@ import { ImplementationAttempts, ImplementationProgress, ImplementationSession }
 import { budgetLink, executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
-import { readInputArtifacts } from "./input-artifacts";
+import { readInputArtifacts, type InputArtifactReference } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
 import type { ImplementationDraft, WorkspaceDrafts } from "./task-drafts";
@@ -14,6 +14,7 @@ import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ResultDiff } from "./result-diff";
 import { beginTaskRequest } from "./task-requests";
+import { downloadBlob } from "./text-download";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
 
@@ -59,14 +60,20 @@ export function IssueImplementationPanel(props: {
   };
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
-  const [followUpSource, setFollowUpSource] = createSignal<ImplementationTask>();
+  const [pendingInput, setPendingInput] = createSignal<"download" | "reuse">();
+  const [inputError, setInputError] = createSignal("");
+  const [followUpSource, setFollowUpSource] = createSignal<ImplementationDetail>();
   const followUp = () => followUpSource()?.id === selected() ? followUpSource() : undefined;
   const draftKey = (source?: string) => JSON.stringify([props.project, props.issue.id, source ?? null]);
   const draft = () => props.drafts.get(draftKey(followUp()?.id));
-  const updateDraft = (change: ImplementationDraft) => props.drafts.set(draftKey(followUp()?.id), { ...draft(), ...change });
+  function updateDraft(change: ImplementationDraft) {
+    if (followUp() && "files" in change) cancelCopy();
+    props.drafts.set(draftKey(followUp()?.id), { ...draft(), ...change });
+  }
   let composer: HTMLDetailsElement | undefined;
   let outcomeInput: HTMLTextAreaElement | undefined;
   let disposed = false;
+  let inputRequest: AbortController | undefined;
   const executor = createExecutorPresence(props.client, () => props.project, () => props.active);
   const executorState = () => executor.unavailable() ? undefined : executor.presence()?.state;
   const executorMissing = () => executorState() === "unconfigured";
@@ -85,6 +92,12 @@ export function IssueImplementationPanel(props: {
     const task = detail.data();
     return task?.state === "queued" && !cancelling(task);
   };
+  const copyingInputs = () => Boolean(followUp()) && pendingInput() === "reuse";
+  createEffect(on([selected, () => props.active, () => props.sessionId], () => {
+    inputRequest?.abort();
+    setPendingInput(undefined);
+    setInputError("");
+  }));
 
   const timer = window.setInterval(() => {
     const task = detail.data();
@@ -93,6 +106,7 @@ export function IssueImplementationPanel(props: {
   }, 2500);
   onCleanup(() => {
     disposed = true;
+    inputRequest?.abort();
     window.clearInterval(timer);
   });
 
@@ -102,31 +116,78 @@ export function IssueImplementationPanel(props: {
     setError("");
     try {
       const updated = await change();
-      detail.replace(updated);
-      void history.refetch();
+      if (!disposed) {
+        detail.replace(updated);
+        void history.refetch();
+      }
     } catch (cause) {
-      setError(errorMessage(cause, "Could not update the implementation task."));
+      if (!disposed) setError(errorMessage(cause, "Could not update the implementation task."));
     } finally {
       setBusy(false);
     }
   }
 
-  function startFollowUp(task: ImplementationTask) {
+  function startFollowUp(task: ImplementationDetail) {
     setFollowUpSource(task);
     setError("");
     if (composer) composer.open = true;
     queueMicrotask(() => outcomeInput?.focus());
   }
 
+  function loadInput(taskId: string, artifact: InputArtifactReference, signal: AbortSignal) {
+    return props.client.implementationInputArtifact(
+      { project: props.project, issueId: props.issue.id, taskId }, artifact, signal,
+    );
+  }
+
+  async function runInputAction(kind: "download" | "reuse", run: (signal: AbortSignal) => Promise<void>, fallback: string) {
+    if (pendingInput()) return;
+    const request = new AbortController();
+    inputRequest = request;
+    setPendingInput(kind);
+    setInputError("");
+    try { await run(request.signal); }
+    catch (cause) {
+      if (!request.signal.aborted) setInputError(errorMessage(cause, fallback));
+    } finally {
+      if (!request.signal.aborted) setPendingInput(undefined);
+    }
+  }
+
+  function cancelCopy() {
+    if (pendingInput() !== "reuse") return;
+    inputRequest?.abort();
+    setPendingInput(undefined);
+  }
+
+  function downloadInput(taskId: string, artifact: InputArtifactReference) {
+    void runInputAction("download", async (signal) => {
+      const file = await loadInput(taskId, artifact, signal);
+      if (!signal.aborted) downloadBlob(file.name, file);
+    }, "Could not download the input file.");
+  }
+
+  function reuseInputs(source: ImplementationDetail) {
+    const key = draftKey(source.id);
+    if (!source.inputArtifacts?.length || props.drafts.get(key)?.files?.length) return;
+    const artifacts = source.inputArtifacts;
+    void runInputAction("reuse", async (signal) => {
+      const files = await Promise.all(artifacts.map((artifact) => loadInput(source.id, artifact, signal)));
+      const current = props.drafts.get(key);
+      if (!signal.aborted && !current?.files?.length) props.drafts.set(key, { ...current, files });
+    }, "Could not reuse the original files.");
+  }
+
   return <>
   <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title" hidden={Boolean(props.sessionId)}>
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+    <Show when={inputError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <details ref={composer} open={!selected() || Boolean(followUp())}>
       <summary>{followUp() ? "New follow-up" : "New implementation"}</summary>
       <form aria-label={followUp() ? "Submit follow-up" : "Submit implementation"} onSubmit={(event) => {
         event.preventDefault();
-        if (executorMissing()) return;
+        if (executorMissing() || copyingInputs()) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         const value = data.get("outcome");
@@ -169,6 +230,7 @@ export function IssueImplementationPanel(props: {
             <strong>Previous implementation</strong>
             <p>{source().outcome}</p>
             <button class="review-action" type="button" onClick={() => {
+              cancelCopy();
               setFollowUpSource(undefined);
               queueMicrotask(() => document.getElementById("start-implementation-follow-up")?.focus());
             }}>Close follow-up</button>
@@ -201,6 +263,13 @@ export function IssueImplementationPanel(props: {
             }} />
         </label>
         <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
+        <Show when={followUp()}>{(source) =>
+          <Show when={source().inputArtifacts?.length && !draft()?.files?.length}>
+            <button class="review-action" type="button" disabled={busy() || Boolean(pendingInput())} onClick={() => reuseInputs(source())}>
+              {copyingInputs() ? "Loading original files…" : "Reuse original files"}
+            </button>
+          </Show>
+        }</Show>
         <Show when={draft()?.files?.length}>
           <div class="task-draft-files">
             <ul aria-label="Selected input files"><For each={draft()?.files}>{(file) => <li>{file.name}</li>}</For></ul>
@@ -210,10 +279,13 @@ export function IssueImplementationPanel(props: {
         <Show when={draft()}>
           <div class="task-draft-actions">
             <p class="muted">Draft kept while you navigate in this tab.</p>
-            <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(followUp()?.id), undefined)}>Discard draft</button>
+            <button type="button" disabled={busy()} onClick={() => {
+              if (followUp()) cancelCopy();
+              props.drafts.set(draftKey(followUp()?.id), undefined);
+            }}>Discard draft</button>
           </div>
         </Show>
-        <button class="review-action" type="submit" disabled={busy() || executorMissing()}>
+        <button class="review-action" type="submit" disabled={busy() || executorMissing() || copyingInputs()}>
           {followUp() ? "Submit follow-up" : "Submit implementation"}
         </button>
       </form>
@@ -332,7 +404,11 @@ export function IssueImplementationPanel(props: {
             <ul>
               <For each={current().inputArtifacts}>{(artifact) => (
                 <li>
-                  <strong>{artifact.name}</strong>
+                  <div class="runtime-actions">
+                    <strong class="wrap-path">{artifact.name}</strong>
+                    <button class="review-action" type="button" disabled={Boolean(pendingInput())} aria-label={`Download ${artifact.name}`}
+                      onClick={() => downloadInput(current().id, artifact)}>Download file</button>
+                  </div>
                   <dl class="metadata">
                     <dt>Size</dt><dd>{artifact.bytes.toLocaleString()} bytes</dd>
                     <dt>SHA-256</dt><dd><code>{artifact.sha256}</code></dd>

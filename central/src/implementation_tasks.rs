@@ -8,6 +8,7 @@ use axum::{
     routing::{post, put},
 };
 use pika_pi_domain::{
+    artifacts::InputArtifacts,
     implementation_follow_up::{
         Clarification, FinalState, ImplementationFollowUp, MAX_ANSWER_BYTES, MAX_ANSWERS,
         MAX_OUTCOME_BYTES, valid_commit,
@@ -161,7 +162,7 @@ pub(crate) struct ImplementationRequest {
     pub outcome: String,
     pub constraints: Vec<String>,
     pub criteria: Vec<String>,
-    pub input_artifacts: pika_pi_domain::artifacts::InputArtifacts,
+    pub input_artifacts: InputArtifacts,
     pub skills: ProjectSkills,
     pub sandbox: ProjectSandbox,
 }
@@ -525,6 +526,43 @@ pub(crate) async fn detail<Q>(central: &Central<Q>, headers: &HeaderMap, id: &st
         StatusCode::OK,
         load(central.reviews.pool(), access, id).await?,
     )
+}
+
+pub(super) async fn input_artifact<Q>(
+    State(central): State<Central<Q>>,
+    Path((project, issue, id, name)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    for identifier in [&project, &issue, &id] {
+        check_identifier(identifier)?;
+    }
+    let (DbJson(inputs), sha256, bytes) = sqlx::query_as::<_, (DbJson<InputArtifacts>, String, i64)>(
+        "SELECT COALESCE(local_request->'inputArtifacts','[]'::jsonb),
+                manifest->>'sha256', (manifest->>'bytes')::bigint
+         FROM pika_implementation_tasks
+         CROSS JOIN LATERAL jsonb_array_elements(COALESCE(request->'inputArtifacts','[]'::jsonb)) AS manifest
+         WHERE id=$1 AND project=$2 AND issue_id=$3 AND manifest->>'name'=$4",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(issue)
+    .bind(&name)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let bytes = usize::try_from(bytes).map_err(|_| ApiError::Storage)?;
+    let content = inputs.content(&name, &sha256, bytes).ok_or(ApiError::Storage)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        [(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))],
+        content.to_owned(),
+    )
+        .into_response())
 }
 
 async fn append_event(

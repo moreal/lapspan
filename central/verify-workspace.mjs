@@ -427,7 +427,7 @@ try {
     await fill(implementationForm + " [name=constraints]", "- Keep the **existing format**.");
     await fill(implementationForm + " [name=criteria]", "Confirm settings **reload**.");
     const notes = join(directory, "task-notes.txt");
-    await writeFile(notes, "Settings fixture evidence.\n");
+    await writeFile(notes, "\uFEFFSettings fixture evidence.\r\n");
     const { root: implementationDocument } = await send("DOM.getDocument");
     const { nodeId: implementationUpload } = await send("DOM.querySelector", {
       nodeId: implementationDocument.nodeId, selector: implementationForm + ' [name=inputArtifacts]',
@@ -494,6 +494,80 @@ try {
     }, token, [202]);
     await waitFor(`document.querySelector('${recentWork}[href$="/${background.id}"]') !== null`, "background task appears without refreshing the issue");
     assert.equal(await evaluate(`document.activeElement === ${existingLink}`), true);
+    await click(existingLink);
+    await waitFor(bodyHas("Input artifacts (1)"), "original task attachments");
+    const attachmentEndpoint = `${issuePath}/implementations/${implementationTask}/input-artifacts/task-notes.txt`;
+    assert.equal((await fetch(origin + attachmentEndpoint)).status, 401);
+    assert.equal((await fetch(origin + attachmentEndpoint.replace(`/issues/${issue}/`, "/issues/unrelated/"), {
+      headers: { authorization: "Bearer " + token },
+    })).status, 404);
+    const openInputs = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Input artifacts (1)')";
+    await click(openInputs);
+    const downloadInput = "document.querySelector('[aria-label=\"Download task-notes.txt\"]')";
+    await waitFor(`Boolean(${downloadInput})`, "input attachment download");
+    const downloadDirectory = join(directory, "input-downloads");
+    await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadDirectory });
+    const pauseInput = () => evaluate(`(() => {
+      const send = window.fetch;
+      window.resumeInputDownload = undefined;
+      window.fetch = async (url, options) => {
+        if (url === ${JSON.stringify(attachmentEndpoint)} && options?.method === "GET") {
+          await new Promise(resolve => { window.resumeInputDownload = resolve; });
+          window.fetch = send;
+        }
+        return send(url, options);
+      };
+    })()`);
+    await pauseInput();
+    await click(downloadInput);
+    await waitFor("typeof window.resumeInputDownload === 'function'", "attachment request delayed");
+    const cancelInputTask = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Cancel implementation')";
+    await waitFor(`Boolean(${cancelInputTask}) && !(${cancelInputTask}).disabled`, "fixture task can be cancelled during a download");
+    await click(cancelInputTask);
+    const followUpButton = "document.querySelector('#start-implementation-follow-up')";
+    await waitFor(`Boolean(${followUpButton})`, "follow-up available while the download is delayed");
+    await evaluate("window.resumeInputDownload()");
+    const originalBytes = await until(async () => {
+      try { return await readFile(join(downloadDirectory, "task-notes.txt")); }
+      catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    }, "downloaded original task attachment");
+    assert.deepEqual(originalBytes, await readFile(notes));
+    assert.equal(createHash("sha256").update(originalBytes).digest("hex"), submittedImplementation.inputArtifacts[0].sha256);
+    const selectInput = async (form, name) => {
+      const file = join(directory, name);
+      await writeFile(file, name);
+      const { root } = await send("DOM.getDocument");
+      const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector: form + " [name=inputArtifacts]" });
+      await send("DOM.setFileInputFiles", { nodeId, files: [file] });
+      await waitFor(`document.querySelector(${JSON.stringify(form + ' [aria-label="Selected input files"]')})?.textContent === ${JSON.stringify(name)}`, "local draft attachment");
+    };
+    await selectInput(implementationForm, "normal-draft.txt");
+    await click(followUpButton);
+    const followUpForm = 'form[aria-label="Submit follow-up"]';
+    await fill(followUpForm + " [name=outcome]", "Use the archived settings notes");
+    const reuse = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Reuse original files')";
+    await selectInput(followUpForm, "manual-follow-up.txt");
+    assert.equal(await evaluate(`Boolean(${reuse})`), false);
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Remove files')");
+    await waitFor(`Boolean(${reuse})`, "reuse original attachments in the follow-up");
+    await pauseInput();
+    await click(reuse);
+    await waitFor("typeof window.resumeInputDownload === 'function'", "reuse request delayed");
+    const discardFollowUp = `[...document.querySelector(${JSON.stringify(followUpForm)}).querySelectorAll('button')].find(button => button.textContent === 'Discard draft')`;
+    await click(discardFollowUp);
+    await evaluate("window.resumeInputDownload()");
+    await waitFor(`Boolean(${reuse}) && !(${reuse}).disabled && !(${discardFollowUp})`, "discarded draft stays empty after a delayed reuse");
+    await fill(followUpForm + " [name=outcome]", "Use the archived settings notes");
+    await click(reuse);
+    await waitFor(`document.querySelector(${JSON.stringify(followUpForm + ' [aria-label="Selected input files"]')})?.textContent === 'task-notes.txt'`, "original file in follow-up draft");
+    await submit(followUpForm);
+    await waitFor(`location.pathname.startsWith(${JSON.stringify(implementationPath + "/")}) && !location.pathname.endsWith(${JSON.stringify("/" + implementationTask)})`, "follow-up submitted with original attachment");
+    const followUpId = await evaluate("location.pathname.split('/').at(-1)");
+    const followUp = await central(`/v1/tasks/${followUpId}`, undefined, token);
+    assert.equal(followUp.followUp.taskId, implementationTask);
+    assert.deepEqual(followUp.inputArtifacts, submittedImplementation.inputArtifacts);
+    await waitFor(`document.querySelector(${JSON.stringify(implementationForm + ' [aria-label="Selected input files"]')})?.textContent === 'normal-draft.txt'`, "normal implementation draft still owns its independent file");
+    console.log("PASS: scoped implementation inputs download byte-for-byte and can be reused in a follow-up");
     console.log("PASS: implementation submission and historical execution instructions");
     console.log("PASS: task group creation with leading-dot IDs, project timelines, child navigation, cancellation, and mobile layout");
     await send("Page.navigate", { url: origin + "/workspace" });

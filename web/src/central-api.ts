@@ -4,7 +4,7 @@ import {
   type VerificationEvidence, type VerificationReport,
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
-import { isInputArtifactReference, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
+import { isInputArtifactReference, sha256Hex, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
 import { calendarToday, isCalendarDate } from "./issue-due-date";
@@ -967,6 +967,20 @@ export function centralClient(token?: string) {
     reviewTranscript,
     implementations: (project: string, issue: string, cursor?: string) =>
       taskPage("implementation", project, issue, isImplementationTask, cursor),
+    implementationInputArtifact: async (
+      scope: { project: string; issueId: string; taskId: string }, artifact: InputArtifactReference, signal: AbortSignal,
+    ) => {
+      const path = issuePath(scope.project, scope.issueId) + "/implementations/" + encodeURIComponent(scope.taskId) +
+        "/input-artifacts/" + encodeURIComponent(artifact.name);
+      const response = await fetchResponse(path, "GET", undefined, signal);
+      if (!response.ok) await readJson(response);
+      const bytes = await response.arrayBuffer();
+      if (response.headers.get("content-type")?.split(";")[0] !== "text/plain" ||
+        bytes.byteLength !== artifact.bytes || await sha256Hex(bytes) !== artifact.sha256) {
+        throw new Error("Central returned an input file that does not match the saved attachment.");
+      }
+      return new File([bytes], artifact.name, { type: "text/plain" });
+    },
     verificationArtifact: async (id: string, artifact: VerificationArtifactReference, signal: AbortSignal) => {
       const path = `${taskPath(id)}/verification-artifacts/${encodeURIComponent(artifact.sha256)}`;
       const response = await fetchResponse(path, "GET", undefined, signal);

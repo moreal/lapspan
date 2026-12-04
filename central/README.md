@@ -160,6 +160,7 @@ on the same project's runtime page.
 | `GET /v1/reviews/{id}` | Admin | Returns review phase, trace ID, findings and stage attempts. |
 | `POST /v1/reviews/{id}/cancel` | Admin | Returns 202 after recording cancellation. Central cancels active child jobs and advances the review to `cancelled`. |
 | `POST /v1/projects/{project}/issues/{issue}/reviews/{id}/retry` | Operator or admin | JSON `requestId`. Starts a new run from the original inputs of a failed or partial standalone review. Returns 201 with the new ID, or 200 with the same ID for an identical retry. The new run records `retryOf`. |
+| `GET /v1/projects/{project}/issues/{issue}/implementations/{id}/input-artifacts/{name}` | Operator or admin | Downloads the exact UTF-8 bytes of a saved implementation input in that issue. Returns 404 when the task or named file does not belong to the issue. |
 | `GET /v1/projects?after={id}` | Admin | Lists projects in ID order. The cursor is optional. |
 | `PUT /v1/projects/{project}` | Admin | Registers a project with JSON `name`. Repeating the same registration returns the existing project. |
 | `PUT /v1/projects/{project}/review-snapshots/{sha256}` | Admin | Registers an immutable source manifest from up to 32 MiB of raw JSON. The lowercase SHA-256 is computed over the exact request bytes. Returns 201 for a new snapshot or 200 for an identical replay. |

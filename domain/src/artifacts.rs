@@ -38,6 +38,15 @@ impl InputArtifacts {
         self.0.is_empty()
     }
 
+    pub fn content(&self, name: &str, sha256: &str, bytes: usize) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|artifact| {
+                artifact.name == name && artifact.sha256 == sha256 && artifact.content.len() == bytes
+            })
+            .map(|artifact| artifact.content.as_str())
+    }
+
     pub fn manifest(&self) -> Vec<ArtifactReference<'_>> {
         self.0
             .iter()
