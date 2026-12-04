@@ -1,5 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
-import { errorMessage, isTerminal, phases, type Evidence, type Run } from "./api";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { errorMessage, isTerminal, phases, type Evidence, type Finding, type Run } from "./api";
 import { budgetHoldMessage } from "./budget";
 import { CodeBlock, languageForFile } from "./code-block";
 import { StatusLabel } from "./data-table";
@@ -40,6 +40,47 @@ function CodeEvidence(props: { item: Evidence }) {
       <CodeBlock source={props.item.evidence} language={languageForFile(props.item.file)} label={`${props.item.file}:${props.item.line}`} />
     </div>
   );
+}
+
+interface EvidenceGroup {
+  item: Evidence;
+  findings: Finding[];
+  reviewers: Map<string, { label: string; session?: string }>;
+}
+
+function groupReviewEvidence(run: Run, findings: Finding[]) {
+  const groups = new Map<string, EvidenceGroup>();
+  function group(item: Evidence) {
+    const key = JSON.stringify([item.file, item.line, item.evidence]);
+    const existing = groups.get(key);
+    if (existing) return existing;
+    const created: EvidenceGroup = { item, findings: [], reviewers: new Map() };
+    groups.set(key, created);
+    return created;
+  }
+
+  for (const finding of findings) group(finding).findings.push(finding);
+  for (const { attemptId, result } of run.results ?? []) {
+    const reviewer = { label: profileLabel(result.report.profile), session: result.sessionId };
+    for (const item of result.report.evidence) group(item).reviewers.set(attemptId, reviewer);
+  }
+  return [...groups.values()];
+}
+
+function EvidenceCitation(props: { group: EvidenceGroup; run: string }) {
+  return <>
+    <CodeEvidence item={props.group.item} />
+    <Show when={props.group.reviewers.size}>
+      <div class="evidence-reviewers">
+        <span class="muted">Cited by</span>
+        <For each={[...props.group.reviewers.values()]}>{(reviewer) =>
+          <Show when={reviewer.session} fallback={<span>{reviewer.label}</span>}>
+            {(session) => <a href={sessionLink(props.run, session())}>{reviewer.label}</a>}
+          </Show>
+        }</For>
+      </div>
+    </Show>
+  </>;
 }
 
 function RunProgress(props: { run: Run }) {
@@ -113,12 +154,15 @@ function RunProgress(props: { run: Run }) {
 
 function ReviewReport(props: { run: Run }) {
   const findings = () => props.run.review?.findings ?? [];
+  const groups = createMemo(() => groupReviewEvidence(props.run, findings()));
+  const findingGroups = () => groups().filter((group) => group.findings.length > 0);
+  const otherCitations = () => groups().filter((group) => group.findings.length === 0);
   return (
     <section class="card report" aria-labelledby="report-title">
       <div class="card-header">
         <div>
           <h2 id="report-title">Review report</h2>
-          <p>Final findings and evidence from each reviewer.</p>
+          <p>Final findings with their cited source lines.</p>
         </div>
         <span class="count">{findings().length} {findings().length === 1 ? "finding" : "findings"}</span>
       </div>
@@ -131,27 +175,24 @@ function ReviewReport(props: { run: Run }) {
           <dt>Patch SHA-256</dt><dd>{props.run.patchSha256}</dd>
         </dl>
         <div class="findings">
-          <For each={findings()} fallback={<p class="muted">The reviewers returned no findings.</p>}>
-            {(finding) => (
+          <For each={findingGroups()} fallback={<p class="muted">The reviewers returned no findings.</p>}>
+            {(group) => (
               <article class="finding">
-                <h3>{finding.message}</h3>
-                <CodeEvidence item={finding} />
+                <For each={group.findings}>{(finding) => <h3>{finding.message}</h3>}</For>
+                <EvidenceCitation group={group} run={props.run.id} />
               </article>
             )}
           </For>
         </div>
-        <Show when={props.run.results?.length}>
-          <h3 class="evidence-title">Reviewer evidence</h3>
-          <div class="reviewer-evidence">
-            <For each={props.run.results}>{(worker) =>
-              <article>
-                <h4>{profileLabel(worker.result.report.profile)}</h4>
-                <For each={worker.result.report.evidence} fallback={<p class="muted">No changed lines to cite.</p>}>
-                  {(item) => <CodeEvidence item={item} />}
-                </For>
-              </article>
-            }</For>
-          </div>
+        <Show when={otherCitations().length}>
+          <details class="additional-citations">
+            <summary>Other reviewer citations ({otherCitations().length})</summary>
+            <ul>
+              <For each={otherCitations()}>{(group) =>
+                <li><EvidenceCitation group={group} run={props.run.id} /></li>
+              }</For>
+            </ul>
+          </details>
         </Show>
       </div>
     </section>

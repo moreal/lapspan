@@ -270,17 +270,18 @@ button:disabled { cursor: wait; opacity: .65; }
 .run-prompt { max-inline-size: 65ch; overflow-wrap: anywhere; }
 .back-link { display: inline-flex; align-items: center; min-block-size: var(--control-size); color: var(--accent); font-size: 13px; }
 .metadata { margin-top: 0; padding-bottom: 20px; }
-.findings, .reviewer-evidence { display: grid; gap: 12px; }
-.finding, .reviewer-evidence article { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 13px; min-width: 0; }
-.finding h3, .reviewer-evidence h4, .evidence-title { font-size: 14px; }
+.findings, .additional-citations ul { display: grid; gap: 12px; }
+.finding { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 13px; min-width: 0; }
+.finding h3 { font-size: 14px; }
 .evidence { display: grid; gap: 6px; margin-top: 8px; }
-.evidence-title { margin: 21px 0 9px; }
-.reviewer-evidence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.evidence-reviewers { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .7rem; margin-top: .65rem; font-size: .85rem; }
+.additional-citations { margin-top: 1rem; }
+.additional-citations ul { padding: 0; list-style: none; }
 .muted { color: var(--muted); font-size: 13px; }
 
 @media (max-width: 740px) {
   .page { width: calc(100% - 32px); padding-block: 33px 40px; }
-  .run-layout, .reviewer-evidence { grid-template-columns: minmax(0, 1fr); }
+  .run-layout { grid-template-columns: minmax(0, 1fr); }
   .card-header, form, .progress-content, .report-content { padding-inline: 16px; }
 }
 
