@@ -2,6 +2,7 @@ import { createMemo, createResource, createSignal, For, onCleanup, Show } from "
 import { errorMessage } from "./api";
 import { taskStates, type CentralClient, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
 import { attentionLink, workLink } from "./central-routes";
+import { InboxTaskQuestion } from "./inbox-task-question";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 
 function queryFromUrl(): WorkspaceTaskQuery {
@@ -29,6 +30,8 @@ export function WorkInbox(props: {
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [query, setQuery] = createSignal(queryFromUrl());
+  const [answered, setAnswered] = createSignal("");
+  let heading!: HTMLHeadingElement;
   const attention = () => props.mode === "attention";
   const key = createMemo(() => queryString(query()));
   const [result, { refetch }] = createResource<Loaded, string>(key, async (requested, { value }) => {
@@ -44,13 +47,14 @@ export function WorkInbox(props: {
   onCleanup(() => window.clearInterval(timer));
 
   function change(next: WorkspaceTaskQuery) {
+    setAnswered("");
     window.history.replaceState(window.history.state, "", (attention() ? attentionLink : workLink) + queryString(next));
     setQuery(next);
   }
 
   const alternate = (path: string) => path + queryString({ project: query().project });
   return <>
-    <header class="page-heading"><h1 tabindex={-1}>Work inbox</h1></header>
+    <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
     <nav class="work-inbox-nav" aria-label="Work views">
       <a href={alternate(attentionLink)} aria-current={attention() ? "page" : undefined}
         onClick={(event) => props.onFollow(event, alternate(attentionLink))}>Needs an answer</a>
@@ -76,10 +80,17 @@ export function WorkInbox(props: {
         <div><button class="review-action" type="submit">Apply filters</button></div>
       </form>
       <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+      <p class="work-inbox-feedback" role="status">{answered()}</p>
       <Show when={!current()?.page && result.loading}><p role="status" class="muted">Loading work…</p></Show>
       <Show when={current()?.page}>{(page) => <>
         <Show when={page().tasks.length > 0} fallback={<p class="muted">{attention() ? "No tasks need an answer." : "No tasks match these filters."}</p>}>
-          <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow} />
+          <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow}
+            renderQuestion={attention() ? (task) => <InboxTaskQuestion client={props.client} task={task}
+              onAnswered={(hadFocus) => {
+                if (hadFocus) heading.focus();
+                setAnswered("Answer sent for “" + task.outcome + "”.");
+                void refetch();
+              }} /> : undefined} />
         </Show>
         <div class="issue-list-actions">
           <Show when={query().after}><button type="button" onClick={() => change({ ...query(), after: undefined })}>First page</button></Show>

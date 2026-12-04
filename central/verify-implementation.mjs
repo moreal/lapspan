@@ -454,7 +454,16 @@ exec "$PIKA_TEST_GIT" "$@"
   await stop(bridge);
   await centralRequest(`${taskPath}/answer`, post({ questionId: "stale", answer: "Use teal" }, 409));
   const answer = { questionId: waiting.question.id, answer: "Use indigo" };
-  await centralRequest(`${taskPath}/answer`, post(answer, 202));
+  if (browserExecutable) {
+    const browser = await promisify(execFile)(process.execPath, [
+      fileURLToPath(new URL("central/verify-workspace.mjs", repository)), centralOrigin,
+      centralEnv.PIKA_OPERATOR_TOKEN_FILE, "",
+      "--implementation-question", accepted.id, waiting.question.question, waiting.question.reason, answer.answer,
+    ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 });
+    process.stdout.write(browser.stdout);
+  } else {
+    await centralRequest(`${taskPath}/answer`, post(answer, 202));
+  }
   await centralRequest(`${taskPath}/answer`, post(answer, 202));
   await centralRequest(`${taskPath}/answer`, post({ ...answer, answer: "Use teal" }, 409));
   await Promise.all([stop(central), stop(local)]);

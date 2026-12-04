@@ -1,4 +1,4 @@
-import { createEffect, For, Show } from "solid-js";
+import { createEffect, For, Show, type JSX } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import type { TaskState, WorkspaceTask } from "./central-api";
 import { implementationLink, reviewLink } from "./central-routes";
@@ -18,6 +18,7 @@ function taskStatus(task: WorkspaceTask) {
 export function WorkspaceTaskList(props: {
   tasks: WorkspaceTask[];
   showIssue?: boolean;
+  renderQuestion?: (task: WorkspaceTask) => JSX.Element;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [snapshot, setSnapshot] = createStore({ tasks: props.tasks });
@@ -33,6 +34,7 @@ export function WorkspaceTaskList(props: {
             <StatusLabel phase={task.needsAnswer ? "waiting" : task.state} label={taskStatus(task)} />
           </span>
         </a>
+        <Show when={task.needsAnswer}>{props.renderQuestion?.(task)}</Show>
       </li>;
     }}</For>
   </ul>;

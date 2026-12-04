@@ -18,7 +18,10 @@ if (reviewQuestionFixture || reviewCriteriaFixture) {
 }
 const liveSession = fixtureArgs[0] === "--live-session" ? fixtureArgs.slice(1) : [];
 if (liveSession.length) assert.equal(liveSession.length, 5);
-const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture || liveSession.length ? [] : fixtureArgs;
+const implementationQuestion = fixtureArgs[0] === "--implementation-question" ? fixtureArgs.slice(1) : [];
+if (implementationQuestion.length) assert.equal(implementationQuestion.length, 4);
+const attentionPath = "/workspace/-/-/work/attention";
+const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture || liveSession.length || implementationQuestion.length ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
@@ -28,7 +31,7 @@ const entryPath = liveSession.length
   ? "/workspace/" + liveSession.slice(0, 2).map(encodeURIComponent).join("/") + "/implementation/" + encodeURIComponent(liveSession[2])
   : artifactArgs.length
   ? `/workspace/${encodeURIComponent(artifactProject)}/${encodeURIComponent(artifactIssue)}`
-  : "/workspace";
+  : implementationQuestion.length ? attentionPath : "/workspace";
 const chrome = process.env.PIKA_CHROME_EXECUTABLE ??
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const token = (await readFile(credentialFile, "utf8")).trim();
@@ -135,7 +138,27 @@ try {
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
   }
-  if (liveSession.length) {
+  async function answerInboxTask(id, question, reason, answer) {
+    const entry = `document.querySelector('.work-inbox-entry[href$="/${id}"]')`;
+    const disclosure = `(${entry}).parentElement.querySelector('.inbox-task-question summary')`;
+    await waitFor(`Boolean(${entry}) && Boolean(${disclosure})`, "question disclosure");
+    await click(disclosure);
+    await waitFor(bodyHas(question), "inbox question");
+    await waitFor(bodyHas(reason), "inbox question reason");
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
+    const form = `.work-inbox-entry[href$="/${id}"] + details form[aria-label="Answer task question"]`;
+    await fill(form + " [name=answer]", answer);
+    await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).focus()`);
+    await submit(form);
+    await waitFor(bodyHas("Answer sent for"), "inbox answer accepted");
+    await waitFor(`!(${entry})`, "answered task leaves the inbox");
+    assert.equal(await evaluate("document.activeElement.textContent"), "Work inbox");
+  }
+  if (implementationQuestion.length) {
+    await signIn();
+    await answerInboxTask(...implementationQuestion);
+    console.log("PASS: Chrome answered an implementation question directly in the work inbox");
+  } else if (liveSession.length) {
     const [, , , id, ready] = liveSession;
     await signIn();
     const timeline = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Progress timeline')";
@@ -200,7 +223,6 @@ try {
     }
     const first = await until(claim, "initial planner");
     await ask(first, question);
-    const attentionPath = "/workspace/-/-/work/attention";
     await send("Page.navigate", { url: origin + attentionPath });
     await signIn();
     const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
@@ -244,8 +266,13 @@ try {
     await fill(form + " [name=answer]", "한".repeat(1400));
     await submit(form);
     await waitFor(bodyHas("answer up to 4 KiB"), "visible answer size error");
-    await fill(form + " [name=answer]", answer);
-    await submit(form);
+    await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+    await answerInboxTask(review.id, question, reason, answer);
+    assert.equal(await evaluate("document.documentElement.scrollWidth"), 320);
+    await send("Emulation.clearDeviceMetricsOverride");
+    await evaluate("history.back()");
+    await selectReview(title);
     await waitFor(bodyHas("Answered questions (1)"), "answer accepted");
     await click("[...document.querySelectorAll('summary')].find((item) => item.textContent === 'Answered questions (1)')");
     await waitFor(bodyHas(answer), "saved answer in history");
@@ -277,7 +304,7 @@ try {
     await until(async () => (await central(taskPath, undefined, token)).phase === "cancelled", "persisted cancellation");
     await waitFor(`document.querySelector('[aria-label="Central review details"] h3')?.textContent === "Cancelled"`, "cancelled status");
     assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
-    console.log("PASS: patch review waits for input, resumes with the answer, and can be cancelled while waiting");
+    console.log("PASS: patch review accepts an answer from the work inbox at 320px, resumes, and can be cancelled while waiting");
     await send("Page.navigate", { url: origin + "/workspace" });
   }
   if (taskGroupProjects.length) {

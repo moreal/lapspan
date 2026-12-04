@@ -651,6 +651,10 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .work-inbox-entry > span:first-child { flex: 1 1 18rem; }
 .work-inbox-entry small { display: block; color: var(--muted); margin-block-start: .15rem; }
 .work-inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .65rem; font-size: .8rem; color: var(--muted); }
+.work-inbox-feedback:empty { margin: 0; }
+.inbox-task-question { margin: 0 .5rem .65rem; }
+.central-workspace .inbox-task-question > summary { margin-block: .4rem; }
+.inbox-task-question-body { padding: .7rem 0; max-inline-size: 46rem; }
 .workspace-notification-count { margin-inline-start: auto; border-radius: 1rem; padding: .1rem .45rem; background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
 .notification-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; }
 .notification-row .work-inbox-entry { flex: 1 1 20rem; min-inline-size: 0; }
