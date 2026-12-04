@@ -19,6 +19,7 @@ mod issue_activity;
 mod issue_assignment;
 mod issue_labels;
 mod issue_relations;
+mod issue_templates;
 mod issue_triage;
 mod notifications;
 mod saved_views;
@@ -216,6 +217,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .merge(issue_relations::routes::<Q>())
         .merge(issue_duplicates::routes::<Q>())
         .merge(issue_labels::routes::<Q>())
+        .merge(issue_templates::routes::<Q>())
         .merge(saved_views::routes::<Q>())
         .merge(sub_issues::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))

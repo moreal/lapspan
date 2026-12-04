@@ -3,6 +3,7 @@ export const projectLink = (project: string) => `${workspaceRoot}/${encodeURICom
 export const issueLink = (project: string, issue: string) => `${projectLink(project)}/${encodeURIComponent(issue)}`;
 export const boardLink = (project: string) => `${projectLink(project)}/-/board`;
 export const budgetLink = (project: string) => `${projectLink(project)}/-/budget`;
+export const issueTemplatesLink = (project: string) => `${projectLink(project)}/-/templates`;
 export const newIssueLink = (project = "") => `${projectLink(project || "-")}/-/new-issue`;
 export const newSubIssueLink = (project: string, issue: string) => `${newIssueLink(project)}?${new URLSearchParams({ parent: issue })}`;
 export const devicesLink = (project: string) => `${projectLink(project)}/-/devices`;
@@ -35,6 +36,7 @@ interface WorkspaceRoute {
   devices: boolean;
   board?: true;
   budget?: true;
+  templates?: true;
   newIssue?: true;
   myIssues?: true;
   notifications?: "unread" | "all";
@@ -65,6 +67,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     }
     if (project && project !== "-" && issue === "-" && section === "budget" && parts.length === 5) {
       return { project, issue: "", devices: false, budget: true };
+    }
+    if (project && project !== "-" && issue === "-" && section === "templates" && parts.length === 5) {
+      return { project, issue: "", devices: false, templates: true };
     }
     if (project && issue === "-" && section === "new-issue" && parts.length === 5) {
       return { project: project === "-" ? "" : project, issue: "", devices: false, newIssue: true };

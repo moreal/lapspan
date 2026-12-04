@@ -957,6 +957,7 @@ enum ApiError {
     ModelRateMissing,
     IssueDependencyCycle,
     IssueDuplicateConflict(&'static str),
+    IssueTemplateNameConflict,
     CheckpointCapacity,
     BudgetExceeded(i64),
     Storage,
@@ -1002,6 +1003,10 @@ impl IntoResponse for ApiError {
                 "This link would create a circular issue dependency.",
             ),
             Self::IssueDuplicateConflict(message) => (StatusCode::CONFLICT, message),
+            Self::IssueTemplateNameConflict => (
+                StatusCode::CONFLICT,
+                "An issue template with this name already exists in the project.",
+            ),
             Self::DeviceGrantChanged => (
                 StatusCode::PRECONDITION_FAILED,
                 "Device grant changed. Refresh Devices and try again.",

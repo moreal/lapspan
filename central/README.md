@@ -26,6 +26,12 @@ states. Existing issues start
 in Backlog with no priority. Search and filters apply before pagination, and
 the project URL keeps the selected filters when opened again.
 
+Open **Issue templates** in a project to share defaults for recurring work.
+A template can contain a title, description, completion criteria, status, and
+priority. Apply it from the new issue or sub-issue form, then edit the draft
+before submitting. Changes to a template apply to future uses. Archived
+templates are hidden from the composer and can be restored in the project.
+
 Use **Link issue** in an issue's **Overview** to connect related issues or record
 which issue blocks another. Search across projects to find the target. Both issues
 show the relationship and the linked issue's current status.
@@ -179,6 +185,9 @@ on the same project's runtime page.
 | `GET /v1/projects/{project}/saved-views` | Authentik account | Lists that account's saved views for the project. |
 | `POST /v1/projects/{project}/saved-views` | Authentik account | Saves JSON `name`, `mode` (`list` or `board`), and `filters` with optional `q`, `status`, `priority`, `blocked`, `label`, and `due`. Returns 201 for a new view, 200 for an identical replay, or 409 if that name already has different settings. |
 | `DELETE /v1/projects/{project}/saved-views/{view}` | Authentik account | Removes the view from that account. Returns 204 for a deleted or absent view. |
+| `GET /v1/projects/{project}/issue-templates` | Operator or admin | Returns up to 100 project templates in ID order as `templates` and a nullable `nextCursor`. Pass `after={nextCursor}` for the next page or `includeArchived=true` to include archived templates. |
+| `PUT /v1/projects/{project}/issue-templates/{template}` | Operator or admin | Saves `name`, `title`, `description`, `criteria`, `status`, and `priority`. Omit `version` to create a template with a stable client-generated ID. Supply the current `version` to edit it. Returns the saved template, 201 for creation, 200 for edits or matching replays, and 409 for conflicts. Names are unique within the project, ignoring case. |
+| `PUT /v1/projects/{project}/issue-templates/{template}/archival` | Operator or admin | Sets `archived` using the supplied `version` and returns the template. Archived templates retain their names and fields. |
 | `PUT /v1/projects/{project}/issues/{issue}` | Admin | Creates an issue with JSON `title`, `description`, `criteria`, and optional `dueDate` in YYYY-MM-DD format. |
 | `GET /v1/projects/{project}/issues/{issue}/sub-issues?after={id}` | Operator or admin | Returns the parent, a page of children, and the total and completed child counts. |
 | `PUT /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Links an existing issue in the same project to the parent. Returns 204, or 409 if the issue already has another parent or the link would create a cycle. To create a linked issue atomically, include `parentIssueId` in the issue creation request. |

@@ -92,6 +92,12 @@ export interface Issue extends IssueTriage {
   due_date?: string | null;
 }
 export type IssueInput = Pick<Issue, "title" | "description" | "criteria" | "status" | "priority"> & { dueDate?: string | null };
+export type IssueTemplateInput = Omit<IssueInput, "dueDate"> & { name: string };
+export interface IssueTemplate extends IssueTemplateInput {
+  id: string;
+  version: number;
+  archived: boolean;
+}
 type HierarchyIssue = Pick<Issue, "id" | "title" | "status">;
 export interface IssueHierarchy {
   parent: HierarchyIssue | null;
@@ -410,6 +416,13 @@ const isIssueRelation = (value: unknown): value is IssueRelation =>
 
 const isIssueLabel = (value: unknown): value is IssueLabel =>
   record(value) && isReviewIdentifier(value.id) && typeof value.name === "string";
+
+const isIssueTemplate = (value: unknown): value is IssueTemplate =>
+  record(value) && isReviewIdentifier(value.id) && typeof value.name === "string" &&
+  typeof value.title === "string" && typeof value.description === "string" && typeof value.criteria === "string" &&
+  isIssueStatus(value.status) && isIssuePriority(value.priority) &&
+  typeof value.archived === "boolean" && typeof value.version === "number" &&
+  Number.isSafeInteger(value.version) && value.version > 0;
 
 const isSavedIssueView = (value: unknown): value is SavedIssueView => {
   if (!record(value) || !isReviewIdentifier(value.id) || typeof value.name !== "string" ||
@@ -960,6 +973,23 @@ export function centralClient(token?: string) {
     },
     saveIssue: async (project: string, id: string, issue: IssueInput, version?: number) =>
       decode(await request(issuePath(project, id), version === undefined ? "PUT" : "PATCH", { ...issue, version }), isIssue),
+    issueTemplates: async (project: string, options: { after?: string; includeArchived?: boolean } = {}) => {
+      const params = new URLSearchParams();
+      if (options.after !== undefined) params.set("after", options.after);
+      if (options.includeArchived) params.set("includeArchived", "true");
+      const path = `${projectPath(project)}/issue-templates`;
+      const page = decode(await request(params.size ? `${path}?${params}` : path), record);
+      if (page.nextCursor !== null && !isReviewIdentifier(page.nextCursor)) {
+        throw new Error("Central returned an unexpected template cursor.");
+      }
+      return { templates: list(page.templates, isIssueTemplate), nextCursor: page.nextCursor };
+    },
+    saveIssueTemplate: async (project: string, id: string, template: IssueTemplateInput, version?: number) =>
+      decode(await request(`${projectPath(project)}/issue-templates/${encodeURIComponent(id)}`, "PUT",
+        { ...template, version }), isIssueTemplate),
+    setIssueTemplateArchived: async (project: string, template: IssueTemplate, archived: boolean) =>
+      decode(await request(`${projectPath(project)}/issue-templates/${encodeURIComponent(template.id)}/archival`,
+        "PUT", { version: template.version, archived }), isIssueTemplate),
     updateIssueTriage: async (project: string, selection: Pick<Issue, "id" | "version">[], changes: Partial<IssueTriage>) => {
       const response = decode(await request(`${projectPath(project)}/issues`, "PATCH", { issues: selection, ...changes }), record);
       return decode(response.updated, isNatural);

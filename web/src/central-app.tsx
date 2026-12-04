@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, For, Match, onC
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
-import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type TaskPage, type WorkspaceTask } from "./central-api";
+import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type IssueTemplate, type TaskPage, type WorkspaceTask } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -16,6 +16,7 @@ import { IssueDueDate } from "./issue-due-date";
 import { IssueActivity } from "./issue-activity";
 import { IssueRecentWork } from "./issue-recent-work";
 import { IssueRelations } from "./issue-relations";
+import { IssueTemplatePicker, ProjectIssueTemplates, type TemplateApplyMode } from "./issue-templates";
 import { IssueLabelEditor } from "./issue-labels";
 import { createWorkspaceDrafts, type IssueDraft, type WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
@@ -24,7 +25,7 @@ import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -288,8 +289,14 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           </header>
           <Show when={route().project && JSON.stringify([route().project, newIssueParent()])} keyed fallback={
             <IssueProjectPicker client={props.client} projects={projects()?.data} onFollow={follow} onPick={navigate} />
-          }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()} drafts={drafts.issue}
+          }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()} drafts={drafts.issue} onFollow={follow}
             onCreated={(id) => navigate(issueLink(route().project, id), true)} />}</Show>
+        </Match>
+        <Match when={route().templates}>
+          <Show when={route().project} keyed>{(project) =>
+            <ProjectIssueTemplates client={props.client} project={project}
+              projectName={projects()?.data?.find(({ id }) => id === project)?.name} onFollow={follow} />
+          }</Show>
         </Match>
         <Match when={route().notifications}>
           <Show when={route().notifications} keyed>{(mode) =>
@@ -390,8 +397,12 @@ function ProjectView(props: {
   return <>
     <header class="page-heading issue-create-heading">
       <h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1>
-      <a class="review-action" href={devicesLink(props.project)}
-        onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
+      <div class="issue-list-actions">
+        <a class="review-action" href={issueTemplatesLink(props.project)}
+          onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</a>
+        <a class="review-action" href={devicesLink(props.project)}
+          onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
+      </div>
     </header>
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
@@ -495,6 +506,7 @@ function CreateIssue(props: {
   project: string;
   parentIssue?: string;
   drafts: WorkspaceDrafts["issue"];
+  onFollow: (event: MouseEvent, path: string) => void;
   onCreated: (id: string) => void;
 }) {
   const project = props.project;
@@ -502,6 +514,7 @@ function CreateIssue(props: {
   const key = JSON.stringify([project, parent ?? null]);
   const draft = () => props.drafts.get(key);
   let generatedId = draft()?.generatedId;
+  let panel: HTMLElement | undefined;
   const [context, { refetch }] = createResource(() => capture(async () => {
     const [target, parentIssue] = await Promise.all([
       props.client.project(project),
@@ -525,7 +538,23 @@ function CreateIssue(props: {
     props.drafts.set(key, undefined);
   }
 
-  return <section class="card issue-detail issue-create-panel" aria-label="Issue details">
+  function applyTemplate(template: IssueTemplate, mode: TemplateApplyMode) {
+    const previous = draft();
+    generatedId ??= crypto.randomUUID();
+    const field = (key: "title" | "description" | "criteria") => {
+      const current = previous?.[key] ?? "";
+      return mode === "fill" && current.trim() ? current : template[key];
+    };
+    props.drafts.set(key, {
+      generatedId, customId: previous?.customId ?? "", dueDate: previous?.dueDate,
+      title: field("title"), description: field("description"), criteria: field("criteria"),
+      status: mode === "fill" && previous ? previous.status : template.status,
+      priority: mode === "fill" && previous ? previous.priority : template.priority,
+    });
+    queueMicrotask(() => panel?.querySelector<HTMLInputElement>('input[name="title"]')?.focus());
+  }
+
+  return <section ref={panel} class="card issue-detail issue-create-panel" aria-label="Issue details">
     <Show when={context.loading}><p class="muted" role="status">Loading project…</p></Show>
     <Show when={context()?.error}>{(message) => <div class="issue-list-actions">
       <p class="error" role="alert">{message()}</p><button type="button" onClick={() => void refetch()}>Retry</button>
@@ -533,6 +562,8 @@ function CreateIssue(props: {
     <Show when={context()?.data}>{(selected) => <>
       <p class="issue-create-project">Project <strong>{selected().project.name}</strong></p>
       <Show when={selected().parent}>{(parent) => <p class="issue-create-project">Parent issue <strong>{parent().title}</strong></p>}</Show>
+      <IssueTemplatePicker client={props.client} project={project} hasDraft={Boolean(draft())}
+        disabled={save.busy()} onApply={applyTemplate} onFollow={props.onFollow} />
       <IssueFields mode={{ kind: "create", draft: draft(), child: Boolean(parent), remember, discard }}
         busy={save.busy()} error={save.error()} onSave={(form) => {
         if (save.busy()) return;

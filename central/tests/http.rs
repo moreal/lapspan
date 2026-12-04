@@ -1578,6 +1578,200 @@ async fn call(
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_templates_are_project_scoped_versioned_and_archivable() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-template-web-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("central.html"), "<title>Templates</title>").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_workspace_ui(&assets, OTHER)
+        .unwrap()
+        .router();
+    let base = "/v1/projects/alpha/issue-templates";
+    let path = format!("{base}/bug-report");
+    let state = format!("{path}/archival");
+    let other_base = "/v1/projects/beta/issue-templates";
+    for (project, name) in [("alpha", "Alpha"), ("beta", "Beta")] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":name}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    call(
+        &app,
+        "GET",
+        base,
+        GRANT,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "GET",
+        "/v1/projects/missing/issue-templates",
+        OTHER,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "GET", base, OTHER, Value::Null, StatusCode::OK).await,
+        json!({"templates":[],"nextCursor":null}),
+    );
+    let fields = json!({
+        "name":"Bug report", "title":"", "description":"## Steps\n\n## Expected",
+        "criteria":"Reproduce the bug with a test.", "status":"todo", "priority":"high",
+    });
+    let mut expected = fields.clone();
+    expected["id"] = json!("bug-report");
+    expected["version"] = json!(1);
+    expected["archived"] = json!(false);
+    let mut padded = fields.clone();
+    padded["name"] = json!("  Bug report  ");
+    for (payload, status) in [
+        (padded, StatusCode::CREATED),
+        (fields.clone(), StatusCode::OK),
+    ] {
+        assert_eq!(
+            call(&app, "PUT", &path, OTHER, payload, status).await,
+            expected
+        );
+    }
+    let mut different_case = fields.clone();
+    different_case["name"] = json!("BUG REPORT");
+    call(
+        &app,
+        "PUT",
+        &format!("{base}/name-collision"),
+        OTHER,
+        different_case,
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let mut edit = fields.clone();
+    edit["version"] = json!(1);
+    edit["description"] = json!("");
+    call(
+        &app,
+        "PUT",
+        &format!("{other_base}/bug-report"),
+        OTHER,
+        edit.clone(),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{other_base}/bug-report"),
+        OTHER,
+        fields.clone(),
+        StatusCode::CREATED,
+    )
+    .await;
+    expected["version"] = json!(2);
+    expected["description"] = json!("");
+    for _ in 0..2 {
+        assert_eq!(
+            call(&app, "PUT", &path, OTHER, edit.clone(), StatusCode::OK).await,
+            expected
+        );
+    }
+    let mut stale = edit.clone();
+    stale["description"] = json!("This stale edit cannot replace the last save.");
+    call(&app, "PUT", &path, OTHER, stale, StatusCode::CONFLICT).await;
+
+    expected["version"] = json!(3);
+    expected["archived"] = json!(true);
+    for _ in 0..2 {
+        assert_eq!(
+            call(
+                &app,
+                "PUT",
+                &state,
+                OTHER,
+                json!({"version":2,"archived":true}),
+                StatusCode::OK
+            )
+            .await,
+            expected,
+        );
+    }
+    assert_eq!(
+        call(&app, "GET", base, OTHER, Value::Null, StatusCode::OK).await,
+        json!({"templates":[],"nextCursor":null}),
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("{base}?includeArchived=true"),
+            OTHER,
+            Value::Null,
+            StatusCode::OK
+        )
+        .await,
+        json!({"templates":[expected],"nextCursor":null}),
+    );
+    edit["version"] = json!(2);
+    call(&app, "PUT", &path, OTHER, edit, StatusCode::CONFLICT).await;
+    expected["version"] = json!(4);
+    expected["archived"] = json!(false);
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &state,
+            OTHER,
+            json!({"version":3,"archived":false}),
+            StatusCode::OK
+        )
+        .await,
+        expected,
+    );
+
+    for index in 0..100 {
+        let mut payload = fields.clone();
+        payload["name"] = json!(format!("Fixture {index}"));
+        call(
+            &app,
+            "PUT",
+            &format!("{base}/page-{index:03}"),
+            ADMIN,
+            payload,
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let page = call(&app, "GET", base, OTHER, Value::Null, StatusCode::OK).await;
+    assert_eq!(page["templates"].as_array().unwrap().len(), 100);
+    assert_eq!(page["templates"][0], expected);
+    assert_eq!(page["nextCursor"], "page-098");
+    let next = call(
+        &app,
+        "GET",
+        &format!("{base}?after=page-098"),
+        OTHER,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next["templates"].as_array().unwrap().len(), 1);
+    assert_eq!(next["templates"][0]["id"], "page-099");
+    assert!(next["nextCursor"].is_null());
+    std::fs::remove_dir_all(assets).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn review_admission_rejects_display_only_diffs_without_reserving_a_task() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

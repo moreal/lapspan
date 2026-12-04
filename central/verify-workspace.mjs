@@ -1851,6 +1851,93 @@ try {
   assert.equal(await evaluate("document.querySelector('form[aria-label=\"Submit implementation\"]').closest('details').hidden"), false);
   console.log("PASS: a cross-project duplicate closes with both links and Activity, can change its original, and restores prior status");
 
+  const projectHome = `/workspace/${project}`;
+  const templatePath = projectHome + "/-/templates";
+  const templateApi = `/v1/projects/${project}/issue-templates`;
+  const templateName = "Incident follow-up";
+  await click(`document.querySelector('nav a[href="${projectHome}"]')`);
+  await followPath(templatePath);
+  const newTemplate = "[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'New template')";
+  await waitFor(`Boolean(${newTemplate})`, "template management route");
+  await click(newTemplate);
+  const templateForm = 'form[aria-label="New template"]';
+  const defaults = {
+    name: templateName, title: "Confirm incident recovery", description: "Record the mitigation.",
+    criteria: "Verify the service stays healthy.", status: "todo", priority: "high",
+  };
+  for (const [field, value] of Object.entries(defaults)) await fill(templateForm + ` [name="${field}"]`, value);
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await send(url, options);
+      if (typeof url === "string" && url.startsWith(${JSON.stringify(templateApi + "/")}) && options?.method === "PUT" && response.ok) {
+        window.fetch = send;
+        throw new TypeError("Template acknowledgement lost");
+      }
+      return response;
+    };
+  })()`);
+  await submit(templateForm);
+  await waitFor(bodyHas("Template acknowledgement lost"), "template create reply lost");
+  await submit(templateForm);
+  await waitFor(bodyHas("Saved " + templateName), "same template save retried");
+  const createdTemplates = await central(templateApi, undefined, token);
+  assert.equal(createdTemplates.templates.length, 1);
+  const savedTemplate = createdTemplates.templates[0];
+  assert.equal(savedTemplate.version, 1);
+  assert.equal(savedTemplate.description, defaults.description);
+  await click(`document.querySelector('button[aria-label="Edit ${templateName}"]')`);
+  const editTemplate = 'form[aria-label="Edit template"]';
+  await fill(editTemplate + " [name=title]", "Verify incident recovery");
+  await submit(editTemplate);
+  await waitFor(bodyHas("Saved " + templateName), "template edited");
+  await followPath(projectHome + "/-/new-issue");
+  const picker = ".issue-template-picker select";
+  await waitFor(`Boolean(document.querySelector('${picker} option[value="${savedTemplate.id}"]'))`, "shared template loaded in composer");
+  await fill(draftForm + " [name=title]", "Keep my title");
+  await fill(draftForm + " [name=description]", "Keep my notes.");
+  await fill(draftForm + " [name=id]", "from-project-template");
+  await fill(draftForm + " [name=dueDate]", "2031-04-03");
+  const chooseTemplate = () => fill(picker, savedTemplate.id);
+  await chooseTemplate();
+  await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Fill empty fields')");
+  const draftValue = (field) => evaluate(`document.querySelector(${JSON.stringify(draftForm + ' [name="' + field + '"]')}).value`);
+  assert.equal(await draftValue("title"), "Keep my title");
+  assert.equal(await draftValue("description"), "Keep my notes.");
+  assert.equal(await draftValue("criteria"), defaults.criteria);
+  assert.equal(await draftValue("status"), "backlog");
+  await chooseTemplate();
+  await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Replace draft fields')");
+  assert.equal(await draftValue("title"), "Verify incident recovery");
+  assert.equal(await draftValue("status"), defaults.status);
+  assert.equal(await draftValue("priority"), defaults.priority);
+  assert.equal(await draftValue("dueDate"), "2031-04-03");
+  assert.equal(await draftValue("id"), "from-project-template");
+  await followPath(templatePath);
+  const archive = `document.querySelector('button[aria-label="Archive ${templateName}"]')`;
+  await waitFor(`Boolean(${archive})`, "archive control after returning");
+  await click(archive);
+  await waitFor(bodyHas("Archived " + templateName), "template archived");
+  await evaluate("history.back()");
+  await waitFor(`document.querySelector(${JSON.stringify(draftForm + " [name=title]")})?.value === "Verify incident recovery"`, "existing draft survives template archival");
+  assert.equal(await draftValue("criteria"), defaults.criteria);
+  assert.equal((await central(templateApi, undefined, token)).templates.length, 0);
+  await submit(draftForm);
+  await waitFor(`location.pathname === ${JSON.stringify(projectHome + "/from-project-template")}`, "created issue from the template draft");
+  const issueFromTemplate = await central(`/v1/projects/${project}/issues/from-project-template`, undefined, token);
+  assert.equal(issueFromTemplate.title, "Verify incident recovery");
+  assert.equal(issueFromTemplate.description, defaults.description);
+  assert.equal(issueFromTemplate.criteria, defaults.criteria);
+  assert.equal(issueFromTemplate.status, defaults.status);
+  await click(`document.querySelector('nav a[href="${projectHome}"]')`);
+  await followPath(templatePath);
+  const restore = `document.querySelector('button[aria-label="Restore ${templateName}"]')`;
+  await waitFor(`Boolean(${restore})`, "restore control for archived template");
+  await click(restore);
+  await waitFor(bodyHas("Restored " + templateName), "template restored");
+  assert.equal((await central(templateApi, undefined, token)).templates[0].archived, false);
+  console.log("PASS: shared templates can be created after a lost receipt, edited, applied without losing draft fields, archived and restored");
+
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
   await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");
