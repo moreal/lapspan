@@ -739,9 +739,11 @@ mod tests {
             "nanoUsdPerToken":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}});
         let limit = json!({"limitNanoUsd":1000000});
         let assert_denied =
-            |path: &str, session: &HeaderValue, origin: &str, body: &serde_json::Value| {
+            |method: &str, path: &str, session: &HeaderValue, origin: &str, body: &serde_json::Value| {
                 let app = app.clone();
-                let request = Request::put(path)
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
                     .header(header::COOKIE, cookie_value(session))
                     .header(header::ORIGIN, origin)
                     .header(header::CONTENT_TYPE, "application/json")
@@ -756,21 +758,46 @@ mod tests {
             };
         for (path, body) in [(budget, &limit), (model_rates, &rate)] {
             for session in [&alice, &manager] {
-                assert_denied(path, session, ORIGIN, body).await;
+                assert_denied("PUT", path, session, ORIGIN, body).await;
             }
-            assert_denied(path, &model_manager, "https://another.example", body).await;
+            assert_denied("PUT", path, &model_manager, "https://another.example", body).await;
             assert_eq!(
                 request("PUT", path, &model_manager, body.clone()).await.0,
                 StatusCode::NO_CONTENT
             );
         }
+        for session in [&alice, &manager] {
+            assert_denied("GET", model_rates, session, ORIGIN, &json!(null)).await;
+        }
+        sqlx::query(
+            "INSERT INTO pika_model_rates (provider, model, version, rates)
+             SELECT 'catalog', 'model-' || lpad(n::text, 2, '0'), 'v1',
+                    '{\"input\":7,\"output\":9,\"cacheRead\":1,\"cacheWrite\":0}'::jsonb
+             FROM generate_series(0,50) n",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let page_url = format!("{model_rates}?q=CATALOG");
+        let (_, page) = request("GET", &page_url, &model_manager, json!(null)).await;
+        assert_eq!(page["rates"].as_array().unwrap().len(), 50);
+        assert_eq!(page["rates"][0]["model"], "model-00");
+        assert_eq!(page["rates"][0]["nanoUsdPerToken"]["input"], 7);
+        let mut next_url = Url::parse(&format!("{ORIGIN}{page_url}")).unwrap();
+        next_url.query_pairs_mut()
+            .append_pair("after", &page["nextCursor"].to_string());
+        let next_path = format!("{}?{}", next_url.path(), next_url.query().unwrap());
+        let (_, page) = request("GET", &next_path, &model_manager, json!(null)).await;
+        assert_eq!(page["rates"].as_array().unwrap().len(), 1);
+        assert_eq!(page["rates"][0]["model"], "model-50");
+        assert!(page["nextCursor"].is_null());
         let reservation = "/v1/projects/identity/model-requests/one/reservation";
         let estimate = json!({"run":"one","provider":"fixture","model":"model","version":"v1",
             "estimate":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}});
-        assert_denied(reservation, &model_manager, ORIGIN, &estimate).await;
-        assert_denied(device, &model_manager, ORIGIN, &grant).await;
-        assert_denied(device, &alice, ORIGIN, &grant).await;
-        assert_denied(device, &manager, "https://another.example", &grant).await;
+        assert_denied("PUT", reservation, &model_manager, ORIGIN, &estimate).await;
+        assert_denied("PUT", device, &model_manager, ORIGIN, &grant).await;
+        assert_denied("PUT", device, &alice, ORIGIN, &grant).await;
+        assert_denied("PUT", device, &manager, "https://another.example", &grant).await;
         assert_eq!(request("PUT", device, &manager, grant).await.0, StatusCode::CREATED);
         let inventory_path = "/v1/projects/identity/devices";
         let (_, inventory) = request("GET", inventory_path, &alice, json!(null)).await;

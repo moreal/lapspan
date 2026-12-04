@@ -619,6 +619,7 @@ token fields are independent categories. `input` counts only uncached input.
 
 | Method and path | Bearer | Request |
 | --- | --- | --- |
+| `GET /v1/admin/model-rates` | Admin bearer or model manager session | Lists registered versions with optional `q` and `after`. Pass the preceding page's `nextCursor` as URL-encoded JSON to continue. |
 | `PUT /v1/admin/model-rates` | Admin bearer or model manager session | `provider`, `model`, `version` and `nanoUsdPerToken` with `input`, `output`, `cacheRead`, `cacheWrite`. |
 | `PUT /v1/projects/{project}/budget` | Admin bearer or model manager session | `limitNanoUsd` as an integer or explicit `null` for an uncapped project. |
 | `PUT /v1/projects/{project}/model-requests/{id}/reservation` | Admin | `run`, `provider`, `model`, `version` and `estimate` with the four token fields. A request that exceeds the budget returns 402 with `requiredNanoUsd` as a decimal string. |

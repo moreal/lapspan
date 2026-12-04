@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { usdPerMillionToNanoUsdPerToken, usdToNanoUsd } from "./budget";
 import { centralClient, type CentralClient } from "./central-api";
+import { ModelRateCatalog } from "./model-rate-catalog";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
@@ -46,6 +47,7 @@ function AdminToken(props: { disabled: boolean }) {
 export function ModelBudgetSettings(props: { project: string; modelManager?: CentralClient; onBudgetSaved: () => void }) {
   const modelManager = () => props.modelManager;
   const [uncapped, setUncapped] = createSignal(false);
+  const [rateRevision, setRateRevision] = createSignal(0);
   const budget = budgetAction(modelManager, async (client, field, signal) => {
     const limit = field("uncapped") ? null : usdToNanoUsd(field("budgetUsd"));
     await client.setModelBudget(props.project, limit, signal);
@@ -69,6 +71,7 @@ export function ModelBudgetSettings(props: { project: string; modelManager?: Cen
       }
       throw cause;
     }
+    setRateRevision((revision) => revision + 1);
     return `Model rate saved for ${model} (${version}).`;
   });
 
@@ -89,6 +92,7 @@ export function ModelBudgetSettings(props: { project: string; modelManager?: Cen
         <div><button type="submit" class="review-action" disabled={budget.busy()}>Save project budget</button></div>
       </form>
     </section>
+    <Show when={modelManager()}>{(client) => <ModelRateCatalog client={client()} revision={rateRevision()} />}</Show>
     <section class="card issue-detail" aria-labelledby="model-rate-settings">
       <h2 id="model-rate-settings">Register a model rate</h2>
       <p class="muted">Use the provider, model and rate version configured on the Device or project executor. Set prices in USD per million tokens.</p>

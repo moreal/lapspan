@@ -17,6 +17,22 @@ export interface ModelRate {
   version: string;
   nanoUsdPerToken: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
+export type ModelRateCursor = Pick<ModelRate, "provider" | "model" | "version">;
+
+function isModelRateCursor(value: unknown): value is ModelRateCursor {
+  return record(value) && isReviewIdentifier(value.provider) && isReviewIdentifier(value.version) &&
+    typeof value.model === "string" && /^[A-Za-z0-9_.:/@-]{1,256}$/.test(value.model);
+}
+
+function isModelRate(value: unknown): value is ModelRate {
+  if (!record(value)) return false;
+  const rates = value.nanoUsdPerToken;
+  if (!record(rates) || !isModelRateCursor(value)) return false;
+  const { input, output, cacheRead, cacheWrite } = rates;
+  return [input, output, cacheRead, cacheWrite].every(
+    (price) => typeof price === "number" && Number.isInteger(price) && price >= 0 && price <= 1_000_000_000,
+  );
+}
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
   | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] }
@@ -814,6 +830,16 @@ export function centralClient(token?: string) {
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     registerModelRate: (rate: ModelRate, signal?: AbortSignal) =>
       request("/v1/admin/model-rates", "PUT", rate, signal),
+    modelRates: async (query: { q: string; after?: ModelRateCursor }) => {
+      const params = new URLSearchParams();
+      if (query.q) params.set("q", query.q);
+      if (query.after) params.set("after", JSON.stringify(query.after));
+      const page = decode(await request("/v1/admin/model-rates?" + params), record);
+      if (page.nextCursor !== null && !isModelRateCursor(page.nextCursor)) {
+        throw new Error("Central returned an unexpected model rate cursor.");
+      }
+      return { rates: list(page.rates, isModelRate), nextCursor: page.nextCursor };
+    },
     setModelBudget: async (project: string, limitNanoUsd: bigint | null, signal?: AbortSignal) => {
       const body = `{"limitNanoUsd":${limitNanoUsd ?? "null"}}`;
       return readJson(await fetchResponse(`${projectPath(project)}/budget`, "PUT", body, signal));

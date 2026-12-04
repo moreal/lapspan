@@ -3,7 +3,7 @@ use std::collections::{HashMap, hash_map::Entry};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, put},
 };
@@ -398,9 +398,19 @@ struct Scope {
     run: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RateCatalogQuery {
+    q: Option<String>,
+    after: Option<String>,
+}
+
 pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
-        .route("/v1/admin/model-rates", put(put_rate::<Q>))
+        .route(
+            "/v1/admin/model-rates",
+            get(list_rates::<Q>).put(put_rate::<Q>),
+        )
         .route(
             "/v1/projects/{project}/budget",
             get(summary::<Q>).put(put_limit::<Q>),
@@ -429,6 +439,64 @@ pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/project-executor/{project}/model-requests/{id}/settlement",
             put(executor_settle::<Q>),
         )
+}
+
+async fn list_rates<Q>(
+    State(central): State<Central<Q>>,
+    Query(query): Query<RateCatalogQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    central.require_model_manager(&headers)?;
+    let search = query.q.as_deref().map(str::trim).unwrap_or_default();
+    if search.chars().count() > 200 || search.chars().any(char::is_control) {
+        return Err(ApiError::Invalid(
+            "model rate search must contain at most 200 characters",
+        ));
+    }
+    let after = query
+        .after
+        .as_deref()
+        .map(|encoded| {
+            let key: RateKey = serde_json::from_str(encoded)
+                .map_err(|_| ApiError::Invalid("invalid model rate cursor"))?;
+            key.validate()?;
+            Ok::<_, ApiError>(key)
+        })
+        .transpose()?;
+    let mut rates = sqlx::query_scalar::<_, DbJson<Value>>(
+        "SELECT jsonb_build_object('provider', provider, 'model', model, 'version', version,
+                                  'nanoUsdPerToken', rates)
+         FROM pika_model_rates
+         WHERE ($1::text IS NULL OR (provider, model, version) > ($1, $2::text, $3::text))
+           AND ($4='' OR strpos(lower(provider || ' ' || model || ' ' || version), lower($4))>0)
+         ORDER BY provider, model, version LIMIT 51",
+    )
+    .bind(after.as_ref().map(|key| key.provider.as_str()))
+    .bind(after.as_ref().map(|key| key.model.as_str()))
+    .bind(after.as_ref().map(|key| key.version.as_str()))
+    .bind(search)
+    .fetch_all(central.reviews.pool())
+    .await?;
+    let next = if rates.len() > 50 {
+        rates.pop();
+        rates.last().map(|item| {
+            json!({
+                "provider": item.0["provider"],
+                "model": item.0["model"],
+                "version": item.0["version"],
+            })
+        })
+    } else {
+        None
+    };
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "rates": rates.into_iter().map(|item| item.0).collect::<Vec<_>>(),
+            "nextCursor": next,
+        })),
+    )
+        .into_response())
 }
 
 async fn put_rate<Q>(
