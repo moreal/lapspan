@@ -644,6 +644,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .implementation-messages > li > strong { display: block; margin-block-end: .25rem; font-size: .8rem; }
 .implementation-messages > li > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .implementation-messages .markdown-copy + p { margin-block-start: .3rem; }
+.implementation-result { display: grid; min-inline-size: 0; gap: .65rem; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: .8rem; }
 .work-inbox-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .85rem; }
 .work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--control-size); padding-inline: .75rem; border-radius: var(--radius-control); text-decoration: none; }
 .work-inbox-nav a[aria-current="page"] { background: var(--accent-soft); }

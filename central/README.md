@@ -436,6 +436,9 @@ timeline. The task detail API returns active session metadata in `activeSessions
 The session updates as calls finish and retains completed tool timings if the
 attempt is interrupted. A session records up to 16 calls with their tool names,
 status, and timing. Tool arguments and outputs stay on the executor.
+The **Implementation result** shows the candidate summary, diff, and required
+verification together. It shows **Applied** only when the task succeeds and
+Central has a commit. The summary shown is tied to the result patch SHA-256.
 `GET /v1/projects/{project}/executor` returns the status and last authenticated
 poll time to a workspace operator or admin. A successful poll marks the
 executor connected for two minutes. Configured executors can receive queued

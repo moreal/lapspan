@@ -292,7 +292,7 @@ elif [ "$mode" = read-only ]; then
 elif printf '%s' "$prompt" | grep -q 'Use indigo'; then
   printf 'body { color: indigo; }\\n' > theme.css
   printf 'Indigo fixture\\n' > 'café color.txt'
-  printf '%s\\n' '{"status":"ready","summary":"Updated the stylesheet.","question":"","reason":""}' > "$output"
+  printf '%s\\n' '{"status":"ready","summary":"Updated the **stylesheet**.","question":"","reason":""}' > "$output"
 else
   printf '%s\\n' '{"status":"waiting","summary":"A color choice is needed.","question":"Indigo or teal?","reason":"The answer changes the stylesheet."}' > "$output"
 fi
@@ -500,7 +500,10 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.equal(liveTool.name, "command");
   assert.equal(liveTool.state, "succeeded");
   assert.ok(liveTool.finishedAtMs >= liveTool.startedAtMs && liveTool.startedAtMs >= dropped.startedAtMs);
-  const { activeSessions } = await centralRequest(taskPath);
+  const { activeSessions, resultSummary: candidateSummary, patchSha256: candidatePatch, commitSha: candidateCommit } =
+    await centralRequest(taskPath);
+  assert.deepEqual(candidateSummary, { patchSha256: candidatePatch, markdown: "Updated the **stylesheet**." });
+  assert.equal(candidateCommit, undefined);
   assert.deepEqual(activeSessions.find(({ sessionId }) => sessionId === dropped.sessionId), dropped);
   assert.ok(activeSessions.every(({ role, state }) => role !== "correctness" && state === "running"));
   await centralRequest(sessionPath, { token: executorToken, expect: 401 });
@@ -565,6 +568,7 @@ exec "$PIKA_TEST_GIT" "$@"
   ), ["Assisted-by: Codex:" + modelRate.model]);
   assert.equal(completed.resultTree, git("rev-parse", appliedHead + "^{tree}"));
   assert.equal(completed.patchSha256, createHash("sha256").update(completed.resultDiff).digest("hex"));
+  assert.deepEqual(completed.resultSummary, { patchSha256: completed.patchSha256, markdown: "Updated the **stylesheet**." });
   assert.equal(git("show", "HEAD:theme.css"), "body { color: indigo; }");
   assert.equal(completed.question, undefined);
   assert.deepEqual(completed.implementationReviews.map(({ focus, approved, patchSha256 }) => [focus, approved, patchSha256]), [

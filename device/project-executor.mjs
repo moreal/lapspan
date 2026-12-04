@@ -511,6 +511,10 @@ function observation(detail, includeVerificationArtifacts) {
     result.operatorSessionId = detail.operatorSessionId;
   }
   if (text(detail.resultDiff, 512 * 1024)) result.resultDiff = detail.resultDiff;
+  const summary = typeof detail.implementationSummary === "string" ? detail.implementationSummary.trim() : "";
+  if (result.patchSha256 && summary && text(summary, 16_384) && !summary.includes("\0")) {
+    result.resultSummary = { patchSha256: result.patchSha256, markdown: summary };
+  }
   if (text(detail.error, 16_384)) result.error = detail.error;
   if (detail.budgetHold) {
     result.budgetHold = detail.budgetHold;

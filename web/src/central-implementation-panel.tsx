@@ -9,14 +9,13 @@ import { createTaskHistory } from "./central-task-history";
 import { readInputArtifacts, type InputArtifactReference } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
+import { ImplementationResult } from "./implementation-result";
 import type { ImplementationDraft, WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
-import { ResultDiff } from "./result-diff";
 import { beginTaskRequest } from "./task-requests";
 import { downloadBlob } from "./text-download";
 import { TraceReference } from "./trace-reference";
-import { VerificationResults } from "./verification-results";
 
 const labels: Record<ImplementationTask["state"], string> = {
   queued: "Queued", running: "Running", waiting: "Waiting",
@@ -401,6 +400,7 @@ export function IssueImplementationPanel(props: {
             const id = current().id;
             void apply(() => props.client.answerImplementation(id, questionId, answer));
           }} />
+        <ImplementationResult task={current()} client={props.client} />
         <Show when={current().executionInstructions}>{(instructions) =>
           <Show when={instructions().constraints.length || instructions().criteria.length}>
             <details>
@@ -427,7 +427,6 @@ export function IssueImplementationPanel(props: {
             <dd><a href={taskGroupLink(id())} onClick={(event) => props.onFollow(event, taskGroupLink(id()))}>Open task group</a></dd>
           </div>}</Show>
           <div><dt>Phase</dt><dd>{current().phase}</dd></div>
-          <Show when={current().commitSha}>{(commit) => <div><dt>Commit</dt><dd><code>{commit()}</code></dd></div>}</Show>
           <Show when={current().traceId}>{(trace) => <div><dt>Trace ID</dt><dd><TraceReference id={trace()} /></dd></div>}</Show>
           <Show when={current().operatorSessionId}>{(sessionId) => <div><dt>Project operator session</dt><dd><code>{sessionId()}</code></dd></div>}</Show>
           <Show when={current().remoteReview}>{(review) => {
@@ -465,21 +464,6 @@ export function IssueImplementationPanel(props: {
           </details>
         </Show>
         <Show when={errorMessage(current().error, "")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-        <Show when={current().implementationVerification}>{(verification) =>
-          <section aria-labelledby="central-implementation-verification">
-            <h3 id="central-implementation-verification">Required verification</h3>
-            <VerificationResults
-              verification={verification()}
-              finished={!active(current())}
-              heading="h4"
-              loadArtifact={(artifact, signal) => props.client.verificationArtifact(current().id, artifact, signal)}
-            />
-          </section>
-        }</Show>
-        <Show when={current().resultDiff} keyed>{(patch) => <details>
-          <summary>Result diff</summary>
-          <ResultDiff source={patch} filename={`${current().id}.patch`} checksum={current().patchSha256} />
-        </details>}</Show>
         <Show when={active(current()) && current().phase !== "reviewed" && !cancelling(current())}>
           <button type="button" disabled={busy()} onClick={() => {
             const id = current().id;

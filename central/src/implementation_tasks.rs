@@ -1512,6 +1512,21 @@ async fn sync<Q: Queue + Clone>(
     {
         observation["applicationStartedAtMs"] = json!(started);
     }
+    if let Some(summary) = input.observation.get("resultSummary") {
+        let digest = summary["patchSha256"]
+            .as_str()
+            .filter(|digest| lowercase_hex(digest, 64) && observation["patchSha256"] == *digest);
+        let markdown = summary["markdown"]
+            .as_str()
+            .map(str::trim)
+            .filter(|markdown| {
+                !markdown.is_empty() && markdown.len() <= 16_384 && !markdown.contains('\0')
+            });
+        let (Some(digest), Some(markdown)) = (digest, markdown) else {
+            return Err(ApiError::Invalid("invalid implementation result summary"));
+        };
+        observation["resultSummary"] = json!({"patchSha256":digest,"markdown":markdown});
+    }
     if let Some(requested) = input.observation.get("remoteReviewRequested") {
         if *requested != true || state != "running" || phase != "delegated" {
             return Err(ApiError::Invalid("invalid remote review request state"));

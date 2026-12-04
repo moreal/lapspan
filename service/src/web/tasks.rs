@@ -671,7 +671,12 @@ fn project_task_response(app: &App, mut run: Value, token: Option<&str>) -> Resp
     let Some(fields) = run.as_object_mut() else {
         return error_response(500, "Stored run is invalid.");
     };
-    fields.retain(|key, _| {
+    fields.retain(|key, value| {
+        if key == "implementationSummary" {
+            return value
+                .as_str()
+                .is_some_and(|summary| summary.len() <= 16_384 && !summary.contains('\0'));
+        }
         matches!(
             key.as_str(),
             "id" | "project"

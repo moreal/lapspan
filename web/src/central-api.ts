@@ -363,6 +363,7 @@ export interface ImplementationDetail extends ImplementationTask {
   operatorSessionId?: string | null;
   patchSha256?: string | null;
   resultDiff?: string | null;
+  resultSummary?: { patchSha256: string; markdown: string };
   inputArtifacts?: InputArtifactReference[] | null;
   implementationVerification?: VerificationReport | null;
   implementationSpans?: ImplementationAttempt[] | null;
@@ -724,6 +725,9 @@ const isImplementationDetail = (value: unknown): value is ObservedImplementation
   (value.operatorSessionId == null || isOperatorSessionId(value.operatorSessionId)) &&
   (value.patchSha256 == null || typeof value.patchSha256 === "string") &&
   (value.resultDiff == null || typeof value.resultDiff === "string") &&
+  (value.resultSummary === undefined || record(value.resultSummary) &&
+    typeof value.resultSummary.patchSha256 === "string" && /^[0-9a-f]{64}$/.test(value.resultSummary.patchSha256) &&
+    typeof value.resultSummary.markdown === "string") &&
   (value.inputArtifacts == null || Array.isArray(value.inputArtifacts) && value.inputArtifacts.every(isInputArtifactReference)) &&
   (value.implementationVerification == null || isTaskVerification(value.implementationVerification)) &&
   (value.implementationSpans == null || Array.isArray(value.implementationSpans) && value.implementationSpans.every(isImplementationAttempt)) &&

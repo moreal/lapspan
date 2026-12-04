@@ -165,6 +165,10 @@ try {
     const timeline = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Progress timeline')";
     const link = `document.querySelector('section[aria-labelledby=active-implementation-sessions] a[href$="/sessions/${id}"]')`;
     await waitFor(`Boolean(${link})`, "running session link above the conversation");
+    const candidate = "document.querySelector('section[aria-labelledby=implementation-result-title]')";
+    await waitFor(`${candidate}?.textContent.includes('Candidate') && ${candidate}?.textContent.includes('Updated the stylesheet.')`,
+      "candidate summary appears before application");
+    assert.equal(await evaluate(`${candidate}.textContent.includes('Applied')`), false);
     assert.match(await evaluate(`${link}.textContent`), /Test coverage review/);
     assert.equal(await evaluate(`(${timeline}).parentElement.open`), false);
     await click(link);
@@ -676,6 +680,11 @@ try {
     }
     await click(taskLink);
     await waitFor(bodyHas(artifactTask), "selected implementation task");
+    const result = "document.querySelector('section[aria-labelledby=implementation-result-title]')";
+    await waitFor(`${result}?.querySelector('.status-label')?.textContent === 'Applied'`, "applied result status");
+    assert.equal(await evaluate(`${result}.querySelector('.markdown-copy strong')?.textContent`), "stylesheet");
+    assert.equal(await evaluate(`${result}.querySelector('dl code')?.textContent`), commitSha);
+    assert.ok(await evaluate(`Boolean(${result}.querySelector('#central-implementation-verification'))`));
     const resultDiff = "[...document.querySelectorAll('details > summary')].find((summary) => summary.textContent === 'Result diff')";
     await waitFor(`Boolean(${resultDiff})`, "result diff after commit search");
     await click(resultDiff);

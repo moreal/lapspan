@@ -402,6 +402,7 @@ test("applies only the exact local request and reconciles an admission whose res
     if (request.path === privatePath) {
       return admitted ? detail("completed", "succeeded", {
         resultDiff: "diff --git a/test b/test\n",
+        implementationSummary: "  Updated the fixture.  ",
         commitSha, revision, resultTree, patchSha256,
         startedAtMs: 10,
         finishedAtMs: 20,
@@ -461,6 +462,7 @@ test("applies only the exact local request and reconciles an admission whose res
   assert.equal(bridge.errors.length, 1);
   assert.equal(published.observation.state, "succeeded");
   assert.equal(published.observation.commitSha, commitSha);
+  assert.deepEqual(published.observation.resultSummary, { patchSha256, markdown: "Updated the fixture." });
   assert.equal(published.observation.traceId, traceId);
   assert.equal(published.observation.resumeProtected, true);
   assert.equal(published.observation.operatorSessionId, `operator-${"d".repeat(64)}`);
