@@ -37,12 +37,31 @@ function eventTimestamp(event: ProgressEvent) {
   return Number.isFinite(new Date(instant).getTime()) ? instant : event.createdAtMs;
 }
 
-function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null }) {
+function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null; filterable?: boolean }) {
   const ordered = () => [...(props.spans ?? [])].sort((left, right) => left.startedAtMs - right.startedAtMs);
+  const [toolName, setToolName] = createSignal("");
+  const [failedOnly, setFailedOnly] = createSignal(false);
+  const visible = () => ordered().filter((tool) =>
+    (!toolName() || tool.name === toolName()) && (!failedOnly() || tool.state === "failed"));
   return <div class="central-tool-activity">
     <Show when={ordered().length} fallback={<p class="muted">No tool activity recorded.</p>}>
+      <Show when={props.filterable}>
+        <div class="issue-list-actions">
+          <label class="field">Tool
+            <select class="input" value={toolName()} onChange={(event) => setToolName(event.currentTarget.value)}>
+              <option value="">All tools</option>
+              <For each={Object.entries(toolLabels)}>{([name, label]) =>
+                <option value={name}>{label}</option>
+              }</For>
+            </select>
+          </label>
+          <label><input type="checkbox" checked={failedOnly()}
+            onChange={(event) => setFailedOnly(event.currentTarget.checked)} /> Failed calls only</label>
+        </div>
+      </Show>
+      <Show when={visible().length} fallback={<p class="muted">No tool calls match these filters.</p>}>
       <DataTable label="Tool activity" columns={["Tool", "Status", "Started", "Finished", "Duration"]} numeric={["Duration"]}>
-        <For each={ordered()}>{(tool) => <tr>
+        <For each={visible()}>{(tool) => <tr>
           <th scope="row">{toolLabels[tool.name]}</th>
           <td><StatusLabel {...attemptLabels[tool.state]} /></td>
           <td><Timestamp ms={tool.startedAtMs} /></td>
@@ -50,11 +69,30 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null 
           <td class="numeric">{(tool.finishedAtMs - tool.startedAtMs).toLocaleString()} ms</td>
         </tr>}</For>
       </DataTable>
+      </Show>
     </Show>
   </div>;
 }
 
-export function ImplementationAttempts(props: { task: ImplementationDetail }) {
+export function ImplementationSession(props: { attempt: ImplementationAttempt }) {
+  return <>
+    <dl class="metadata">
+      <dt>Role</dt><dd>{roleLabels[props.attempt.role]}</dd>
+      <dt>Session ID</dt><dd>{props.attempt.sessionId}</dd>
+      <dt>Status</dt><dd><StatusLabel {...attemptLabels[props.attempt.state]} /></dd>
+      <dt>Started</dt><dd><Timestamp ms={props.attempt.startedAtMs} /></dd>
+      <dt>Finished</dt><dd><Timestamp ms={props.attempt.finishedAtMs} /></dd>
+    </dl>
+    <h3>Recorded tool activity</h3>
+    <ToolActivity spans={props.attempt.toolSpans} filterable />
+  </>;
+}
+
+export function ImplementationAttempts(props: {
+  task: ImplementationDetail;
+  sessionLink: (id: string) => string;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
   return <>
     <Show when={props.task.implementationReviewPlan}>{(plan) =>
       <ImplementationReviewRoster plan={plan()} reviews={props.task.implementationReviews}
@@ -67,10 +105,9 @@ export function ImplementationAttempts(props: { task: ImplementationDetail }) {
           <For each={props.task.implementationSpans}>{(attempt) =>
             <tr>
               <th scope="row">{roleLabels[attempt.role]}</th>
-              <td><details>
-                <summary><code>{attempt.sessionId}</code></summary>
-                <ToolActivity spans={attempt.toolSpans} />
-              </details></td>
+              <td><a href={props.sessionLink(attempt.sessionId)} onClick={(event) => props.onFollow(event, props.sessionLink(attempt.sessionId))}>
+                <code>{attempt.sessionId}</code>
+              </a></td>
               <td><StatusLabel {...attemptLabels[attempt.state]} /></td>
               <td><Timestamp ms={attempt.startedAtMs} /></td>
               <td><Timestamp ms={attempt.finishedAtMs} /></td>

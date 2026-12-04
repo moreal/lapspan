@@ -20,6 +20,8 @@ export const issueSectionLink = (project: string, issue: string, section: IssueS
   section === "overview" ? issueLink(project, issue) : `${issueLink(project, issue)}/${section}`;
 export const implementationLink = (project: string, issue: string, id: string) =>
   `${issueSectionLink(project, issue, "implementation")}/${encodeURIComponent(id)}`;
+export const implementationSessionLink = (project: string, issue: string, task: string, session: string) =>
+  `${implementationLink(project, issue, task)}/sessions/${encodeURIComponent(session)}`;
 export const reviewLink = (project: string, issue: string, id: string) =>
   `${issueSectionLink(project, issue, "review")}/${encodeURIComponent(id)}`;
 
@@ -37,13 +39,14 @@ interface WorkspaceRoute {
   taskGroup?: string;
   issueSection?: IssueSection;
   implementation?: string;
+  implementationSession?: string;
   review?: string;
 }
 
 export function workspaceRoute(pathname: string): WorkspaceRoute {
   try {
     const parts = pathname.replace(/\/$/, "").split("/").map(decodeURIComponent);
-    const [, , project = "", issue = "", section, id] = parts;
+    const [, , project = "", issue = "", section, id, subsection, session] = parts;
     if (project === "-" && issue === "-" && section === "notifications") {
       if (parts.length === 5) return { project: "", issue: "", devices: false, notifications: "unread" };
       if (parts.length === 6 && id === "all") return { project: "", issue: "", devices: false, notifications: "all" };
@@ -76,6 +79,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
       }
       if (parts.length === 6 && id && (section === "implementation" || section === "review")) {
         return { project, issue, devices: false, issueSection: section, [section]: id };
+      }
+      if (parts.length === 8 && section === "implementation" && id && subsection === "sessions" && session) {
+        return { project, issue, devices: false, issueSection: section, implementation: id, implementationSession: session };
       }
     }
     return { project, issue, devices: false };

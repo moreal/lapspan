@@ -317,7 +317,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
             <IssueView client={props.client} project={route().project} id={route().issue} section={route().issueSection ?? "overview"} taskId={route().implementation}
-              reviewId={route().review} search={route().search} onFollow={follow} onNavigate={navigate} />
+              sessionId={route().implementationSession} reviewId={route().review} search={route().search} onFollow={follow} onNavigate={navigate} />
           }</Show>
         </Match>
       </Switch>
@@ -497,7 +497,7 @@ const issueSections = [
   { id: "review", label: "Reviews" },
 ] satisfies { id: IssueSection; label: string }[];
 
-function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; reviewId?: string; search: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; sessionId?: string; reviewId?: string; search: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const active = (section: IssueSection) => props.section === section;
   const [visited, markVisited] = createStore<Partial<Record<IssueSection, boolean>>>({ [props.section]: true });
@@ -609,7 +609,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={visited.implementation}>
         <div hidden={!active("implementation")}>
           <IssueImplementationPanel active={active("implementation")} client={props.client} project={props.project}
-            issue={current()} taskId={implementation()} onFollow={props.onFollow} onNavigate={props.onNavigate} />
+            issue={current()} taskId={implementation()} sessionId={props.sessionId}
+            onFollow={props.onFollow} onNavigate={props.onNavigate} />
         </div>
       </Show>
       <Show when={visited.review}>

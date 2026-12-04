@@ -602,6 +602,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 }
 
 .central-reviews, .central-reviews form, .central-reviews .field { grid-template-columns: minmax(0, 1fr); }
+.central-reviews[hidden] { display: none; }
 .central-reviews input[type="file"] { inline-size: 100%; min-inline-size: 0; }
 
 .central-review-list, .central-review-stages {

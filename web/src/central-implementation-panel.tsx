@@ -2,8 +2,8 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
-import { ImplementationAttempts, ImplementationProgress } from "./central-implementation-history";
-import { executorSetupLink, implementationLink, reviewLink, taskGroupLink } from "./central-routes";
+import { ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
+import { executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { CodeBlock } from "./code-block";
@@ -44,11 +44,13 @@ export function IssueImplementationPanel(props: {
   project: string;
   issue: Issue;
   taskId?: string;
+  sessionId?: string;
   onFollow: (event: MouseEvent, path: string) => void;
   onNavigate: (path: string) => void;
 }) {
   const selected = () => props.taskId;
   const taskLink = (id: string) => implementationLink(props.project, props.issue.id, id);
+  const sessionLink = (task: string, id: string) => implementationSessionLink(props.project, props.issue.id, task, id);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [followUpSource, setFollowUpSource] = createSignal<ImplementationTask>();
@@ -107,7 +109,8 @@ export function IssueImplementationPanel(props: {
     queueMicrotask(() => outcomeInput?.focus());
   }
 
-  return <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title">
+  return <>
+  <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title" hidden={Boolean(props.sessionId)}>
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <details ref={composer} open={!selected() || Boolean(followUp())}>
@@ -287,9 +290,9 @@ export function IssueImplementationPanel(props: {
         </dl>
         <Show when={current().id} keyed>{(taskId) =>
           <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)}
-            active={props.active} attempts={current().implementationSpans ?? []} />
+            active={props.active && !props.sessionId} attempts={current().implementationSpans ?? []} />
         }</Show>
-        <ImplementationAttempts task={current()} />
+        <ImplementationAttempts task={current()} sessionLink={(id) => sessionLink(current().id, id)} onFollow={props.onFollow} />
         <Show when={current().inputArtifacts?.length}>
           <details>
             <summary>Input artifacts ({current().inputArtifacts?.length})</summary>
@@ -330,5 +333,20 @@ export function IssueImplementationPanel(props: {
         </Show>
       </section>
     }</Show>
-  </section>;
+  </section>
+  <Show when={props.sessionId} keyed>{(session) => <section class="card issue-detail central-reviews" aria-labelledby="implementation-session">
+    <Show when={props.taskId}>{(id) =>
+      <a href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Back to implementation task</a>
+    }</Show>
+    <h2 id="implementation-session" tabindex={-1} ref={(heading) => queueMicrotask(() => heading.focus())}>Execution session</h2>
+    <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
+    <Show when={detail.loading() && !detail.data()}><p role="status">Loading execution session…</p></Show>
+    <Show when={detail.data()}>{(task) =>
+      <Show when={task().implementationSpans?.find((attempt) => attempt.sessionId === session)}
+        fallback={<p role="status">No execution session with this ID was recorded for this task.</p>}>
+        {(attempt) => <ImplementationSession attempt={attempt()} />}
+      </Show>
+    }</Show>
+  </section>}</Show>
+  </>;
 }
