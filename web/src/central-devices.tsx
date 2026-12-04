@@ -70,6 +70,21 @@ function deviceStatusLabel(device: Device) {
   return undefined;
 }
 
+function reviewConnectionStatus(device: Device): string {
+  if (device.status === "pending") return "Waiting for the host to enroll. Apply the Device configuration with its enrollment token.";
+  if (device.status === "revoked") return "Device access has been revoked.";
+  const expected = device.profiles?.filter((profile) => bundledReviewProfiles.has(profile)) ?? [];
+  if (expected.length === 0) return "This Device has no bundled review profiles.";
+  const online = device.workers.filter((worker) => worker.status === "online");
+  if (online.length === 0) {
+    return device.workers.length ? "Review workers are offline. Check the Device service on the host."
+      : "Device enrolled. Start the review workers on the host to connect them.";
+  }
+  const missing = expected.filter((profile) => !online.some((worker) => Object.hasOwn(worker.profileCapabilities, profile)));
+  if (missing.length) return `Waiting for online workers to advertise ${missing.join(", ")}.`;
+  return `All granted bundled review profiles are online. ${device.availableSlots} of ${device.capacity} Device slots available.`;
+}
+
 export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
@@ -83,6 +98,7 @@ export function DeviceInventory(props: {
   const modelManager = () => props.canManageModelSettings ? props.client : undefined;
   const { devices, loaded, error, refresh } = createProjectDevices(props.client, props.project);
   const [revoked, setRevoked] = createSignal("");
+  const [checking, setChecking] = createSignal(false);
   let devicesHeading!: HTMLHeadingElement;
 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
@@ -93,10 +109,25 @@ export function DeviceInventory(props: {
     return device && device.status !== "revoked" && device.profiles?.some((profile) => bundledReviewProfiles.has(profile));
   };
   const workerDevices = () => props.setupDevice ? devices().filter(({ id }) => id === props.setupDevice) : devices();
+  const connectionStatus = () => {
+    if (checking()) return "Checking connection with Central…";
+    if (error()) return "Could not check the Device connection.";
+    const device = selected();
+    if (device) return reviewConnectionStatus(device);
+    return loaded() ? "This Device is not registered for this project." : "Checking Device enrollment…";
+  };
   const newDevice = () => deviceSetupLink(props.project);
   const reviewSetup = (id?: string) => reviewWorkerSetupLink(props.project, id);
   const reviewQueue = () => queuedWorkFor(props.project, "review");
   const implementationQueue = () => queuedWorkFor(props.project, "implementation");
+  async function checkConnection() {
+    setChecking(true);
+    try {
+      await refresh();
+    } finally {
+      setChecking(false);
+    }
+  }
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
@@ -123,17 +154,11 @@ export function DeviceInventory(props: {
       <Show when={props.setupDevice}>
         <section class="card issue-detail" aria-labelledby="setup-device-heading">
           <h2 id="setup-device-heading">{props.setupDevice}</h2>
-          <Show when={selected()} fallback={<p role="status">{error() ? "Device inventory unavailable."
-            : loaded() ? "This Device is not registered for this project." : "Checking Device enrollment…"}</p>}>{(device) => <>
-            <p><StatusLabel phase={device().status} label={deviceStatusLabel(device())} /></p>
-            <Show when={device().status === "pending"}>
-              <p>Apply the Device configuration on the host using its enrollment token, then start the workers.</p>
-            </Show>
+          <p role="status">{connectionStatus()}</p>
+          <button class="review-action" type="button" disabled={checking()} onClick={checkConnection}>Check connection</button>
+          <Show when={selected()}>{(device) => <>
             <Show when={device().status === "revoked"}>
               <p><a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register a Device</a> to start workers.</p>
-            </Show>
-            <Show when={device().status !== "revoked" && !selectedIsUsable()}>
-              <p>This Device has no bundled review profiles. Configure its granted runners on the host.</p>
             </Show>
           </>}</Show>
         </section>
