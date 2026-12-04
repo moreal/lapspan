@@ -72,6 +72,8 @@ pub struct Request {
     criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task: Option<tasks::Instructions>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "retryOf")]
+    retry_of: Option<String>,
     #[serde(skip)]
     upstream: Option<TraceParent>,
 }
@@ -783,6 +785,7 @@ impl Request {
             prompt: "Review the linked implementation candidate.".into(),
             criteria: Vec::new(),
             task: Some(serde_json::from_value(instructions).map_err(|_| ApiError::Storage)?),
+            retry_of: None,
             upstream: Some(upstream),
         })
     }
@@ -1636,6 +1639,7 @@ pub(super) async fn submit<Q: Queue + Clone>(
     }
     let mut request = input.review;
     request.task = None;
+    request.retry_of = None;
     let created = submit_review(&central, &headers, &mut request).await?;
     Ok((
         if created {
@@ -1687,6 +1691,57 @@ pub async fn get<Q: Queue + Clone>(
     headers: HeaderMap,
 ) -> Reply {
     Ok(Json(review_detail(&central, &headers, &id, false).await?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RetryRequest {
+    request_id: String,
+}
+
+fn retryable_phase(phase: &str) -> bool {
+    matches!(phase, "failed" | "partial")
+}
+
+pub(super) async fn retry<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<RetryRequest>,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    for identifier in [&project, &issue, &id, &input.request_id] {
+        check_identifier(identifier)?;
+    }
+    if input.request_id.len() > 64 {
+        return Err(ApiError::Invalid("requestId must contain at most 64 characters"));
+    }
+    let (DbJson(mut request), phase, implementation_review) =
+        sqlx::query_as::<_, (DbJson<Request>, String, bool)>(
+            "SELECT request, phase, EXISTS (
+                SELECT 1 FROM pika_implementation_remote_reviews WHERE review_id = workflow.id
+             )
+             FROM pika_review_workflows workflow
+             WHERE id = $1 AND issue_project = $2 AND issue_id = $3",
+        )
+        .bind(&id)
+        .bind(&project)
+        .bind(&issue)
+        .fetch_optional(central.reviews.pool())
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if implementation_review || !retryable_phase(&phase) {
+        return Err(ApiError::Conflict);
+    }
+    request.id = format!("task-{}", input.request_id);
+    request.retry_of = Some(id);
+    let created = central.reviews.submit(&request).await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!({"id":request.id}))).into_response())
 }
 
 pub(super) async fn workflows<Q: Queue + Clone>(
@@ -1877,6 +1932,9 @@ async fn review_detail<Q: Queue>(
                 phase, findings, error, upstream_traceparent, swarm_schedule, request->'task',
                 request->>'sourceSnapshotSha256', report_verdicts, plan_round, wake_round, history.details,
                 jsonb_build_object('sourceOnly', NOT (request ? 'patch'), 'synthesisSummary', synthesis_summary,
+                    'retryOf', request->>'retryOf',
+                    'implementationReview', EXISTS (SELECT 1 FROM pika_implementation_remote_reviews
+                        WHERE review_id = workflow.id),
                     'authored', COALESCE(request->'task'->'criteria',request->'criteria','[]'::jsonb),
                     'effective', effective_criteria, 'results', criterion_results,
                     'waitingOn', (SELECT jsonb_build_object('stage', 'wake.r' || round, 'slot', slot,
@@ -1996,6 +2054,12 @@ async fn review_detail<Q: Queue>(
     }
     if source_only {
         result["sourceOnly"] = json!(true);
+    }
+    if let Some(original) = progress.0["retryOf"].as_str() {
+        result["retryOf"] = json!(original);
+    }
+    if issue.is_some() && retryable_phase(&phase) && progress.0["implementationReview"] == false {
+        result["canRetry"] = json!(true);
     }
     if !progress.0["synthesisSummary"].is_null() {
         result["synthesisSummary"] = progress.0["synthesisSummary"].clone();
@@ -2148,6 +2212,7 @@ mod transaction_tests {
             prompt: "Review the fixture.".into(),
             criteria: Vec::new(),
             task: None,
+            retry_of: None,
             upstream: None,
         };
         assert!(

@@ -157,6 +157,7 @@ impl TaskRequest {
             prompt: task.render(),
             criteria: Vec::new(),
             task: Some(task),
+            retry_of: None,
             upstream: None,
         })
     }

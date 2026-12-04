@@ -100,6 +100,17 @@ export function IssueReviewPanel(props: {
     });
   }
 
+  function retryReview(reviewId: string) {
+    void apply("detail", async () => {
+      const scope = { reviewId, project: props.project, issueId: props.issue };
+      const request = await beginTaskRequest({ kind: "review-retry", ...scope });
+      const id = await props.client.retryReview(scope, request.requestId);
+      request.acknowledge();
+      if (!disposed && props.active && selected() === reviewId) chooseReview(id);
+      void history.refetch();
+    });
+  }
+
   return <section class="card issue-detail central-reviews" aria-labelledby="central-review-title">
     <h2 id="central-review-title">Reviews</h2>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -126,6 +137,17 @@ export function IssueReviewPanel(props: {
       <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
       <Show when={review.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={review.data()}>{(current) => <>
+        <Show when={current().retryOf || current().canRetry}>
+          <div class="runtime-actions">
+            <Show when={current().retryOf}>{(id) => {
+              const path = () => reviewLink(props.project, props.issue, id());
+              return <a href={path()} onClick={(event) => props.onFollow(event, path())}>Original review</a>;
+            }}</Show>
+            <Show when={current().canRetry}>
+              <button class="review-action" disabled={busy()} type="button" onClick={() => retryReview(current().id)}>Run review again</button>
+            </Show>
+          </div>
+        </Show>
         <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript}
           onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
           onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))}

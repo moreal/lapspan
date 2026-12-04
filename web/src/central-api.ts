@@ -956,6 +956,11 @@ export function centralClient(token?: string) {
     reviews: (project: string, issue: string, cursor?: string) => taskPage("review", project, issue, summary, cursor),
     submitReview: async (submission: ReviewTaskRequest) =>
       decode(await request("/v1/tasks", "POST", submission), detail),
+    retryReview: async (scope: { project: string; issueId: string; reviewId: string }, requestId: string) => {
+      const path = issuePath(scope.project, scope.issueId) + "/reviews/" + encodeURIComponent(scope.reviewId) + "/retry";
+      const value = decode(await request(path, "POST", { requestId }), record);
+      return decode(value.id, isReviewIdentifier);
+    },
     answerReview: async (id: string, questionId: string, answer: string) =>
       decode(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer }), detail),
     cancelReview: async (id: string) => decode(await request(`${taskPath(id)}/cancel`, "POST"), detail),

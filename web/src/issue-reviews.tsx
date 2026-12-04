@@ -151,6 +151,8 @@ export interface ReviewDetail extends ReviewSummary {
   criterionResults?: CriterionResult[] | null;
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
   waitingOn?: ReviewWait | null;
+  canRetry?: true;
+  retryOf?: string;
   sourceOnly?: boolean;
   sourceSnapshotSha256?: string | null;
   synthesisSummary?: ReviewSynthesisSummary | null;
@@ -290,6 +292,8 @@ function isCriterionResult(value: unknown): value is CriterionResult {
 export function detail(value: unknown): value is ReviewDetail {
   return record(value) && typeof value.traceId === "string" &&
     (value.error === null || typeof value.error === "string") && record(value.stages) &&
+    (value.canRetry === undefined || value.canRetry === true) &&
+    (value.retryOf === undefined || isReviewIdentifier(value.retryOf)) &&
     (value.sourceOnly === undefined || typeof value.sourceOnly === "boolean") &&
     (value.sourceSnapshotSha256 == null || (typeof value.sourceSnapshotSha256 === "string" &&
       /^[a-f0-9]{64}$/.test(value.sourceSnapshotSha256))) &&

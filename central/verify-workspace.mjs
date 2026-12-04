@@ -1409,17 +1409,17 @@ try {
     const enrollment = randomBytes(32).toString("hex");
     const credential = randomBytes(32).toString("hex");
     await central(`/v1/admin/devices/${id}`, {
-      enrollment_token: enrollment, projects: [project], profiles: ["orchestrator"], capacity: 1,
+      enrollment_token: enrollment, projects: [project], profiles: ["orchestrator", "correctness"], capacity: 1,
     });
     await post(device + "/enroll", { credential }, enrollment, [204]);
-    const claim = () => until(() => post(device + "/claim", {
-      worker: "diagnostics", profiles: ["orchestrator"], capacity: 1,
+    const claim = (profile = "orchestrator") => until(() => post(device + "/claim", {
+      worker: "diagnostics", profiles: [profile], capacity: 1,
     }, credential, [200, 204]), "the review diagnostics attempt");
     await openIssueSection("Reviews");
     const submitDiagnostic = async (failure) => {
       const prompt = "Check model setup " + failure;
       await post("/v1/reviews", { id: failure.replaceAll("_", "-"), project, issueId: "file-stays-open", revision,
-        prompt, patch: await readFile(patch, "utf8") }, token, [201]);
+        prompt, patch: await readFile(patch, "utf8"), criteria: ["Preserve the review input."] }, token, [201]);
       const entry = `[...document.querySelectorAll('.central-review-list button')].find(button => button.textContent.includes(${JSON.stringify(prompt)}))`;
       await waitFor(`Boolean(${entry})`, "diagnostic review listed");
       await click(entry);
@@ -1451,6 +1451,61 @@ try {
     await waitFor(`${stages}?.innerText.includes('The model provider rejected authentication or access.')`, "provider access rejection shown in the review");
     assert.equal(await evaluate(`${stages}.querySelector('a[href$="/-/devices/review-workers"]')?.textContent`), "Configure review workers");
     console.log("PASS: review attempts show model setup diagnostics and the corresponding settings links");
+
+    const original = "model-provider-unauthorized";
+    const originalPath = `/workspace/${project}/file-stays-open/review/${original}`;
+    const originalReview = await central(`/v1/tasks/${original}`, undefined, token);
+    const retryPath = `/v1/projects/${project}/issues/file-stays-open/reviews/${original}/retry`;
+    await post(retryPath.replace("/issues/file-stays-open/", "/issues/missing-issue/"), {
+      requestId: "wrong-issue",
+    }, token, [404]);
+    const retryButton = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Run review again')";
+    await waitFor(`Boolean(${retryButton})`, "retry a failed review");
+    await evaluate(`(() => {
+      const send = window.fetch;
+      window.fetch = async (url, options) => {
+        const response = await send(url, options);
+        if (url === ${JSON.stringify(retryPath)} && options?.method === "POST" && response.ok) {
+          window.retryReviewId = (await response.clone().json()).id;
+          window.fetch = send;
+          throw new TypeError("Review retry acknowledgement lost");
+        }
+        return response;
+      };
+    })()`);
+    await click(retryButton);
+    await waitFor(bodyHas("Review retry acknowledgement lost"), "lost review retry acknowledgement");
+    const retryId = await evaluate("window.retryReviewId");
+    assert.ok(retryId && retryId !== original);
+    await click(retryButton);
+    await waitFor(`location.pathname.endsWith('/review/' + ${JSON.stringify(retryId)})`, "retry opens the existing new run");
+    const originalLink = `document.querySelector('main a[href="${originalPath}"]')`;
+    await waitFor(`${originalLink}?.textContent.trim() === 'Original review'`, "retry links to the original review");
+    const rerun = await central(`/v1/tasks/${retryId}`, undefined, token);
+    assert.equal(rerun.retryOf, original);
+    assert.equal(rerun.revision, originalReview.revision);
+    assert.equal(rerun.prompt, originalReview.prompt);
+    assert.deepEqual(rerun.criteria, originalReview.criteria);
+    assert.notEqual(rerun.traceId, originalReview.traceId);
+    await post(retryPath.replace(original, retryId), { requestId: "retry-an-active-run" }, token, [409]);
+    const plan = await claim();
+    const planInput = JSON.parse(Buffer.from(plan.job.input.artifact.content_base64, "base64").toString("utf8"));
+    assert.equal(planInput.traceId, rerun.traceId);
+    const slots = planInput.workers?.map(({ slot }) => slot) ?? rerun.stageOrder.slice(1, -1);
+    await post(device + "/complete", { key: plan.key, result: { state: "succeeded", output: {
+      revision, artifactSha256: plan.job.input.artifact.sha256, sessionId: "retry-diagnostics",
+      span: { spanId: "4444444444444444", traceId: rerun.traceId },
+      actions: [{ type: "swarm", workflow: planInput.workflow, workers: slots.map((slot) => ({
+        slot, scope: "Review the original input.", evidence: "Quote the changed line.", verification: "Read the diff.",
+      })) }],
+    } } }, credential, [204]);
+    const assigned = await claim("correctness");
+    const rerunInput = JSON.parse(Buffer.from(assigned.job.input.artifact.content_base64, "base64").toString("utf8"));
+    assert.equal(rerunInput.patch, await readFile(patch, "utf8"));
+    await click(originalLink);
+    await waitFor(`location.pathname === ${JSON.stringify(originalPath)}`, "original review available from retry");
+    await waitFor(bodyHas("The model provider rejected authentication or access."), "original failure history preserved");
+    console.log("PASS: rerunning a review survives a lost receipt, retains its input, and links back to the original failure");
   }
   await click("document.querySelector('.workspace-create-issue')");
   const draftForm = "form[aria-label='Create issue']";
