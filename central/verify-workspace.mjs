@@ -897,6 +897,13 @@ try {
   await fill("[name=description]", markdownIssue);
   await fill("[name=criteria]", "Keep the user's edits.");
   await fill('form[aria-label="Create issue"] [name=dueDate]', "2020-02-29");
+  await click(`document.querySelector('nav a[href="/workspace/${project}"]')`);
+  await waitFor(`location.pathname === ${JSON.stringify("/workspace/" + project)}`, "left the new issue composer");
+  await followPath(`/workspace/${project}/-/new-issue`);
+  await waitFor("document.querySelector('form[aria-label=\"Create issue\"] [name=title]')?.value === 'Keep the form open'", "issue title restored");
+  assert.equal(await evaluate("document.querySelector('[name=id]').value"), "file-stays-open");
+  assert.equal(await evaluate("document.querySelector('[name=description]').value"), markdownIssue);
+  assert.equal(await evaluate("document.querySelector('[name=dueDate]').value"), "2020-02-29");
   await submit("form[aria-label='Create issue']");
   await waitFor(bodyHas("Keep the user's edits."), "issue details");
   assert.equal(await evaluate("document.querySelector('.issue-properties .issue-due')?.dateTime"), "2020-02-29");
@@ -956,6 +963,17 @@ try {
   await fill(childForm + " [name=title]", "Draft validation checks");
   await fill(childForm + " [name=description]", "Validate a draft.");
   await fill(childForm + " [name=status]", "done");
+  await click("document.querySelector('.workspace-create-issue')");
+  const browseForm = 'form[aria-label="Create issue"]';
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(browseForm)}))`, "opened a top-level draft");
+  assert.equal(await evaluate("document.querySelector('[name=title]').value"), "");
+  await evaluate("history.back()");
+  await waitFor(`location.pathname === ${JSON.stringify(issuePath)}`, "returned to the parent issue");
+  const newSubIssue = `/workspace/${project}/-/new-issue?parent=file-stays-open`;
+  await waitFor(`Boolean(document.querySelector('main a[href="${newSubIssue}"]'))`, "sub-issue composer link available again");
+  await followPath(newSubIssue);
+  await waitFor("document.querySelector('form[aria-label=\"Create sub-issue\"] [name=title]')?.value === 'Draft validation checks'", "sub-issue draft restored independently");
+  assert.equal(await evaluate("document.querySelector('[name=status]').value"), "done");
   await submit(childForm);
   await waitFor(`location.pathname === ${JSON.stringify(childPath)} && document.querySelector(${JSON.stringify(hierarchy + " .runtime-actions a")})?.textContent === 'Keep the form open'`, "sub-issue points to parent");
   await followPath(issuePath);
@@ -1362,6 +1380,39 @@ try {
     await openIssueSection("Overview");
     await waitFor("document.querySelector('.issue-recent-work .status-label[data-phase=cancelled]') !== null", "cancelled review on the issue overview");
   }
+  await click("document.querySelector('.workspace-create-issue')");
+  const draftForm = "form[aria-label='Create issue']";
+  await waitFor("document.querySelector('form[aria-label=\"Create issue\"] [name=title]')?.value === ''", "saved issue draft cleared");
+  await fill(draftForm + " [name=title]", "An issue submitted once");
+  await fill(draftForm + " [name=description]", "Acknowledge the original issue after returning.");
+  await evaluate(`(() => {
+    const fetchIssue = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await fetchIssue(url, options);
+      if (typeof url === "string" && url.startsWith("/v1/projects/${project}/issues/") && options?.method === "PUT" && response.ok) {
+        window.createdIssueUrl = url;
+        window.fetch = fetchIssue;
+        throw new TypeError("Issue acknowledgement lost");
+      }
+      return response;
+    };
+  })()`);
+  await submit(draftForm);
+  await waitFor(bodyHas("Issue acknowledgement lost"), "lost issue acknowledgement");
+  const originalIssueUrl = await evaluate("window.createdIssueUrl");
+  assert.ok(originalIssueUrl);
+  await click(`document.querySelector('nav a[href="/workspace/${project}"]')`);
+  await waitFor(`location.pathname === ${JSON.stringify("/workspace/" + project)}`, "left after a lost issue acknowledgement");
+  await followPath(`/workspace/${project}/-/new-issue`);
+  await waitFor("document.querySelector('[name=title]')?.value === 'An issue submitted once'", "retried issue draft restored");
+  await submit(draftForm);
+  await waitFor(`location.pathname === ${JSON.stringify(originalIssueUrl.replace("/v1/projects/", "/workspace/").replace("/issues/", "/"))}`, "retry opens the original issue");
+  await click("document.querySelector('.workspace-create-issue')");
+  await waitFor("document.querySelector('[name=title]')?.value === ''", "retried draft cleared on success");
+  await fill(draftForm + " [name=title]", "Temporary draft");
+  await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard draft')");
+  await waitFor("document.querySelector('[name=title]')?.value === ''", "discard resets an unsaved issue");
+  console.log("PASS: issue and sub-issue drafts restore in the right context, submit once after a lost acknowledgement, and clear on save or discard");
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
   await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");

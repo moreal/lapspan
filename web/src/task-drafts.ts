@@ -1,4 +1,10 @@
 import { createSignal } from "solid-js";
+import type { IssueInput } from "./central-api";
+
+export interface IssueDraft extends IssueInput {
+  generatedId: string;
+  customId: string;
+}
 
 export interface ImplementationDraft {
   outcome?: string;
@@ -33,7 +39,7 @@ function createDraftStore<T>() {
 }
 
 export function createWorkspaceDrafts() {
-  return { implementation: createDraftStore<ImplementationDraft>(), review: createDraftStore<ReviewDraft>() };
+  return { issue: createDraftStore<IssueDraft>(), implementation: createDraftStore<ImplementationDraft>(), review: createDraftStore<ReviewDraft>() };
 }
 
 export type WorkspaceDrafts = ReturnType<typeof createWorkspaceDrafts>;

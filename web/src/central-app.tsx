@@ -17,7 +17,7 @@ import { IssueActivity } from "./issue-activity";
 import { IssueRecentWork } from "./issue-recent-work";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
-import { createWorkspaceDrafts, type WorkspaceDrafts } from "./task-drafts";
+import { createWorkspaceDrafts, type IssueDraft, type WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
@@ -40,9 +40,13 @@ function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
   return new FormData(event.currentTarget);
 }
 
-function field(form: FormData, key: string) {
+function rawField(form: FormData, key: string) {
   const value = form.get(key);
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" ? value : "";
+}
+
+function field(form: FormData, key: string) {
+  return rawField(form, key).trim();
 }
 
 async function capture<T>(load: () => Promise<T>): Promise<{ data: T; error?: never } | { data?: never; error: string }> {
@@ -284,7 +288,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           </header>
           <Show when={route().project && JSON.stringify([route().project, newIssueParent()])} keyed fallback={
             <IssueProjectPicker client={props.client} projects={projects()?.data} onFollow={follow} onPick={navigate} />
-          }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()}
+          }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()} drafts={drafts.issue}
             onCreated={(id) => navigate(issueLink(route().project, id), true)} />}</Show>
         </Match>
         <Match when={route().notifications}>
@@ -475,24 +479,46 @@ function ProjectModelBudget(props: {
   </>;
 }
 
-function issueFields(form: FormData): IssueInput {
+function issueFields(form: FormData, read = field): IssueInput {
   const triage = issueFilters(form);
-  return { title: field(form, "title"), description: field(form, "description"), criteria: field(form, "criteria"),
-    status: triage.status ?? "backlog", priority: triage.priority ?? "none", dueDate: field(form, "dueDate") || null };
+  return { title: read(form, "title"), description: read(form, "description"), criteria: read(form, "criteria"),
+    status: triage.status ?? "backlog", priority: triage.priority ?? "none", dueDate: read(form, "dueDate") || null };
 }
 
-function CreateIssue(props: { client: CentralClient; project: string; parentIssue?: string; onCreated: (id: string) => void }) {
+function CreateIssue(props: {
+  client: CentralClient;
+  project: string;
+  parentIssue?: string;
+  drafts: WorkspaceDrafts["issue"];
+  onCreated: (id: string) => void;
+}) {
+  const project = props.project;
+  const parent = props.parentIssue;
+  const key = JSON.stringify([project, parent ?? null]);
+  const draft = () => props.drafts.get(key);
+  let generatedId = draft()?.generatedId;
   const [context, { refetch }] = createResource(() => capture(async () => {
-    const [project, parent] = await Promise.all([
-      props.client.project(props.project),
-      props.parentIssue ? props.client.issue(props.project, props.parentIssue) : undefined,
+    const [target, parentIssue] = await Promise.all([
+      props.client.project(project),
+      parent ? props.client.issue(project, parent) : undefined,
     ]);
-    return { project, parent };
+    return { project: target, parent: parentIssue };
   }));
-  const id = crypto.randomUUID();
   const save = action();
   let disposed = false;
   onCleanup(() => { disposed = true; });
+
+  function remember(form: FormData) {
+    generatedId ??= crypto.randomUUID();
+    const next = { ...issueFields(form, rawField), generatedId, customId: rawField(form, "id") };
+    props.drafts.set(key, next);
+    return next;
+  }
+
+  function discard() {
+    generatedId = undefined;
+    props.drafts.set(key, undefined);
+  }
 
   return <section class="card issue-detail issue-create-panel" aria-label="Issue details">
     <Show when={context.loading}><p class="muted" role="status">Loading project…</p></Show>
@@ -502,14 +528,17 @@ function CreateIssue(props: { client: CentralClient; project: string; parentIssu
     <Show when={context()?.data}>{(selected) => <>
       <p class="issue-create-project">Project <strong>{selected().project.name}</strong></p>
       <Show when={selected().parent}>{(parent) => <p class="issue-create-project">Parent issue <strong>{parent().title}</strong></p>}</Show>
-      <IssueFields submitLabel={props.parentIssue ? "Create sub-issue" : undefined} busy={save.busy()} error={save.error()} onSave={(form) => {
+      <IssueFields mode={{ kind: "create", draft: draft(), child: Boolean(parent), remember, discard }}
+        busy={save.busy()} error={save.error()} onSave={(form) => {
         if (save.busy()) return;
+        const submitted = remember(form);
         void save.run(async () => {
-          const newId = field(form, "id") || id;
+          const newId = submitted.customId.trim() || submitted.generatedId;
           const details = issueFields(form);
-          const issue = props.parentIssue
-            ? await props.client.createSubIssue(props.project, newId, props.parentIssue, details)
-            : await props.client.saveIssue(props.project, newId, details);
+          const issue = parent
+            ? await props.client.createSubIssue(project, newId, parent, details)
+            : await props.client.saveIssue(project, newId, details);
+          if (draft() === submitted) discard();
           if (!disposed) props.onCreated(issue.id);
         });
       }} />
@@ -530,18 +559,37 @@ function TriageFields(props: { filters?: boolean; status?: Issue["status"]; prio
   </>;
 }
 
-function IssueFields(props: { initial?: Issue; submitLabel?: string; busy: boolean; error: string; onSave: (data: FormData) => void }) {
-  return <form aria-label={props.initial ? "Edit issue" : props.submitLabel ?? "Create issue"} onSubmit={(event) => props.onSave(formData(event))}>
-    <label class="field">Title<input class="input" name="title" value={props.initial?.title ?? ""} required maxlength={512} /></label>
-    <label class="field">Description<textarea class="input" name="description" value={props.initial?.description ?? ""} required rows={3} /></label>
-    <label class="field">Completion criteria<textarea class="input" name="criteria" value={props.initial?.criteria ?? ""} rows={3} /></label>
+type IssueFormMode =
+  | { kind: "edit"; issue: Issue }
+  | { kind: "create"; draft?: IssueDraft; child: boolean; remember: (data: FormData) => void; discard: () => void };
+
+function IssueFields(props: { mode: IssueFormMode; busy: boolean; error: string; onSave: (data: FormData) => void }) {
+  const creation = () => props.mode.kind === "create" ? props.mode : undefined;
+  const values = () => props.mode.kind === "edit"
+    ? { ...props.mode.issue, dueDate: props.mode.issue.due_date } : props.mode.draft;
+  const createLabel = () => creation()?.child ? "Create sub-issue" : "Create issue";
+  let title!: HTMLInputElement;
+  return <form aria-label={creation() ? createLabel() : "Edit issue"}
+    onInput={(event) => creation()?.remember(new FormData(event.currentTarget))}
+    onSubmit={(event) => props.onSave(formData(event))}>
+    <label class="field">Title<input class="input" name="title" ref={title} value={values()?.title ?? ""} required maxlength={512} /></label>
+    <label class="field">Description<textarea class="input" name="description" value={values()?.description ?? ""} required rows={3} /></label>
+    <label class="field">Completion criteria<textarea class="input" name="criteria" value={values()?.criteria ?? ""} rows={3} /></label>
     <div class="issue-triage-fields">
-      <TriageFields status={props.initial?.status} priority={props.initial?.priority} />
-      <label class="field">Due date<input class="input" type="date" name="dueDate" value={props.initial?.due_date ?? ""} max="9999-12-31" /></label>
+      <TriageFields status={values()?.status} priority={values()?.priority} />
+      <label class="field">Due date<input class="input" type="date" name="dueDate" value={values()?.dueDate ?? ""} max="9999-12-31" /></label>
     </div>
-    <Show when={!props.initial}><label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} /></label></Show>
+    <Show when={creation()}>{(mode) => <>
+      <label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""} /></label>
+      <Show when={mode().draft}>
+        <div class="task-draft-actions">
+          <p class="muted">Issue draft kept while you navigate in this tab.</p>
+          <button type="button" disabled={props.busy} onClick={() => { mode().discard(); title.focus(); }}>Discard draft</button>
+        </div>
+      </Show>
+    </>}</Show>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
-    <button class="review-action" type="submit" disabled={props.busy}>{props.initial ? "Save issue" : props.submitLabel ?? "Create issue"}</button>
+    <button class="review-action" type="submit" disabled={props.busy}>{creation() ? createLabel() : "Save issue"}</button>
   </form>;
 }
 
@@ -636,7 +684,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
             <Markdown source={current().description} />
             <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
             <details><summary>Edit issue</summary>
-              <IssueFields initial={current()} busy={save.busy()} error={save.error()} onSave={(form) => {
+              <IssueFields mode={{ kind: "edit", issue: current() }} busy={save.busy()} error={save.error()} onSave={(form) => {
                 void save.run(async () => {
                   await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);
                   refresh();
