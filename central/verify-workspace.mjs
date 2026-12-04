@@ -803,6 +803,14 @@ try {
   const issueTable = "document.querySelector('table[aria-label], .issue-collection table')";
   await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "issue in project list");
   const filters = "form[aria-label='Filter issues']";
+  const assigneeFilter = `document.querySelector(${JSON.stringify(filters + " select[name=assignee]")})`;
+  assert.equal(await evaluate(`${assigneeFilter}.querySelector('option[value=me]').disabled`), true);
+  await fill(`${filters} [name=assignee]`, "assigned");
+  await submit(filters);
+  await waitFor(bodyHas("No matching issues."), "no assigned issues in the fixture");
+  await fill(`${filters} [name=assignee]`, "unassigned");
+  await submit(filters);
+  await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "unassigned issues shown");
   await fill(`${filters} [name=q]`, "unknown phrase");
   await submit(filters);
   await waitFor(bodyHas("No matching issues."), "filtered empty state");
@@ -822,6 +830,7 @@ try {
   await evaluate("history.back()");
   await waitFor(`${issueTable}?.innerText.includes('Urgent')`, "browser Back restores filtered issue list");
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(`${filters} [name=priority]`)}).value`), "urgent");
+  assert.equal(await evaluate(`${assigneeFilter}.value`), "unassigned");
   const boardIssue = `/v1/projects/${project}/issues/board-fixture`;
   const boardTitle = "Verify board movement";
   const boardDraft = { title: boardTitle, description: "Verify that status changes preserve concurrent edits.", criteria: "Confirm both move controls.", status: "todo", priority: "normal", dueDate: "2030-08-09" };

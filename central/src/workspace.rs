@@ -141,6 +141,25 @@ struct IssueListQuery {
     label: Option<String>,
     due: Option<due_dates::DueFilter>,
     on: Option<String>,
+    assignee: Option<AssigneeFilter>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum AssigneeFilter {
+    Me,
+    Assigned,
+    Unassigned,
+}
+
+impl AssigneeFilter {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Me => "me",
+            Self::Assigned => "assigned",
+            Self::Unassigned => "unassigned",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -448,7 +467,18 @@ async fn list_issues<Q: Queue + Clone>(
     Query(query): Query<IssueListQuery>,
     headers: HeaderMap,
 ) -> Reply {
-    central.workspace_access(&headers)?;
+    let principal = central.workspace_principal(&headers)?;
+    let account = match (&query.assignee, &principal) {
+        (Some(AssigneeFilter::Me), WorkspacePrincipal::Account(account)) => {
+            Some(account.key.as_str())
+        }
+        (Some(AssigneeFilter::Me), _) => {
+            return Err(ApiError::Invalid(
+                "Sign in with Authentik to filter by your assignments.",
+            ));
+        }
+        _ => None,
+    };
     check_identifier(&project)?;
     let after = pagination(query.after)?;
     let search = search_term(query.q.as_deref())?;
@@ -479,6 +509,11 @@ async fn list_issues<Q: Queue + Clone>(
                   WHEN 'today' THEN i.due_date = calendar.today
                   WHEN 'upcoming' THEN i.due_date > calendar.today
                   ELSE false END))
+         AND ($10::text IS NULL OR CASE $10
+             WHEN 'me' THEN a.account_key = $11
+             WHEN 'assigned' THEN a.account_key IS NOT NULL
+             WHEN 'unassigned' THEN a.account_key IS NULL
+             ELSE false END)
          ORDER BY id LIMIT 100",
     )
     .bind(project)
@@ -490,9 +525,15 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(query.label)
     .bind(query.due.as_ref().map(due_dates::DueFilter::as_str))
     .bind(query.on)
+    .bind(query.assignee.as_ref().map(AssigneeFilter::as_str))
+    .bind(account)
     .fetch_all(pool)
     .await?;
-    Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()),
+    )
+        .into_response())
 }
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {

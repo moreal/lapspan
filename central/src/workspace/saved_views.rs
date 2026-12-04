@@ -9,7 +9,9 @@ use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json as DbJson;
 
-use super::{IssuePriority, IssueStatus, due_dates::DueFilter, require_project, search_term};
+use super::{
+    AssigneeFilter, IssuePriority, IssueStatus, due_dates::DueFilter, require_project, search_term,
+};
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -43,6 +45,8 @@ struct Filters {
     label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     due: Option<DueFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assignee: Option<AssigneeFilter>,
 }
 
 #[derive(Deserialize)]

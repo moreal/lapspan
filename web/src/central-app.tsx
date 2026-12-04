@@ -21,7 +21,7 @@ import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
-import { issueDueFilters, issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
+import { issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueStatuses } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
@@ -373,6 +373,12 @@ function ProjectView(props: {
         <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
         <IssueDependencyFilter blocked={view().filters.blocked} />
+        <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
+          <option value="">Any assignee</option>
+          <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
+            <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
+          }</For>
+        </select></label>
         <label class="field">Label<select class="input" name="label">
           <option value="" selected={!view().filters.label}>All labels</option>
           <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>

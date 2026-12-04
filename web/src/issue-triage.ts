@@ -21,9 +21,16 @@ export const issueDueFilters = {
   none: "No due date",
 };
 
+export const issueAssigneeFilters = {
+  me: "Assigned to me",
+  assigned: "Assigned",
+  unassigned: "Unassigned",
+};
+
 export type IssueStatus = keyof typeof issueStatuses;
 export type IssuePriority = keyof typeof issuePriorities;
 export type IssueDueFilter = keyof typeof issueDueFilters;
+export type IssueAssigneeFilter = keyof typeof issueAssigneeFilters;
 
 export const isIssueStatus = (value: unknown): value is IssueStatus =>
   typeof value === "string" && Object.hasOwn(issueStatuses, value);
@@ -33,6 +40,9 @@ export const isIssuePriority = (value: unknown): value is IssuePriority =>
 
 export const isIssueDueFilter = (value: unknown): value is IssueDueFilter =>
   typeof value === "string" && Object.hasOwn(issueDueFilters, value);
+
+export const isIssueAssigneeFilter = (value: unknown): value is IssueAssigneeFilter =>
+  typeof value === "string" && Object.hasOwn(issueAssigneeFilters, value);
 
 export interface IssueTriage {
   status: IssueStatus;
@@ -44,6 +54,7 @@ export interface IssueFilters extends Partial<IssueTriage> {
   blocked?: boolean;
   label?: string;
   due?: IssueDueFilter;
+  assignee?: IssueAssigneeFilter;
 }
 
 export function issueBlockedFilter(value: FormDataEntryValue | null) {
@@ -57,6 +68,7 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
   const blocked = params.get("blocked");
   const label = params.get("label");
   const due = params.get("due");
+  const assignee = params.get("assignee");
   return {
     status: isIssueStatus(status) ? status : undefined,
     priority: isIssuePriority(priority) ? priority : undefined,
@@ -64,6 +76,7 @@ export function issueFilters(params: URLSearchParams | FormData): IssueFilters {
     blocked: issueBlockedFilter(blocked),
     label: typeof label === "string" ? label || undefined : undefined,
     due: isIssueDueFilter(due) ? due : undefined,
+    assignee: isIssueAssigneeFilter(assignee) ? assignee : undefined,
   };
 }
 
@@ -75,6 +88,7 @@ export function issueQuery(filters: IssueFilters, after?: string) {
   if (filters.blocked !== undefined) query.set("blocked", String(filters.blocked));
   if (filters.label) query.set("label", filters.label);
   if (filters.due) query.set("due", filters.due);
+  if (filters.assignee) query.set("assignee", filters.assignee);
   if (after) query.set("after", after);
   return query.size ? `?${query}` : "";
 }

@@ -8,7 +8,7 @@ import { isInputArtifactReference, type InputArtifact, type InputArtifactReferen
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
 import { calendarToday, isCalendarDate } from "./issue-due-date";
-import { isIssueDueFilter, isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
+import { isIssueAssigneeFilter, isIssueDueFilter, isIssuePriority, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
 export type WorkspaceSearchHit =
@@ -368,10 +368,11 @@ const isIssueLabel = (value: unknown): value is IssueLabel =>
 const isSavedIssueView = (value: unknown): value is SavedIssueView => {
   if (!record(value) || !isReviewIdentifier(value.id) || typeof value.name !== "string" ||
       (value.mode !== "list" && value.mode !== "board") || !record(value.filters)) return false;
-  const { q, status, priority, blocked, label, due } = value.filters;
+  const { q, status, priority, blocked, label, due, assignee } = value.filters;
   return (q === undefined || typeof q === "string") && (status === undefined || isIssueStatus(status)) &&
     (priority === undefined || isIssuePriority(priority)) && (blocked === undefined || typeof blocked === "boolean") &&
-    (label === undefined || isReviewIdentifier(label)) && (due === undefined || isIssueDueFilter(due));
+    (label === undefined || isReviewIdentifier(label)) && (due === undefined || isIssueDueFilter(due)) &&
+    (assignee === undefined || isIssueAssigneeFilter(assignee));
 };
 
 const isIssue = (value: unknown): value is Issue =>

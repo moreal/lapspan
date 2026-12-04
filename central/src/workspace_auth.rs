@@ -625,13 +625,13 @@ mod tests {
         )
         .await;
         let views = "/v1/projects/identity/saved-views";
-        let input = json!({"name":" Needs triage ","mode":"board","filters":{"q":"  docs ","status":"todo","blocked":false,"due":"overdue"}});
+        let input = json!({"name":" Needs triage ","mode":"board","filters":{"q":"  docs ","status":"todo","blocked":false,"due":"overdue","assignee":"me"}});
         let (status, saved) = request("POST", views, &alice, input.clone()).await;
         assert_eq!(status, StatusCode::CREATED);
         assert_eq!(saved["name"], "Needs triage");
         assert_eq!(
             saved["filters"],
-            json!({"q":"docs","status":"todo","blocked":false,"due":"overdue"})
+            json!({"q":"docs","status":"todo","blocked":false,"due":"overdue","assignee":"me"})
         );
         assert_eq!(
             request("POST", views, &alice, input).await,
@@ -829,6 +829,25 @@ mod tests {
             request("GET", "/v1/projects/identity/issues", &bob, json!(null)).await;
         assert_eq!(project_issues[0]["assigneeName"], "Alice Example");
         assert!(!project_issues.to_string().contains("alice-key"));
+        let project_list = "/v1/projects/identity/issues";
+        for (filter, actor, expected) in [
+            ("me", &alice, true),
+            ("me", &bob, false),
+            ("assigned", &bob, true),
+            ("unassigned", &bob, false),
+        ] {
+            let (_, filtered) = request(
+                "GET", &format!("{project_list}?assignee={filter}"), actor, json!(null),
+            ).await;
+            assert_eq!(filtered, if expected { project_issues.clone() } else { json!([]) });
+        }
+        let token_filter = Request::get(format!("{project_list}?assignee=me"))
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .body(Body::empty()).unwrap();
+        assert_eq!(
+            app.clone().oneshot(token_filter).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
 
         request("PUT", "/v1/projects/other", &bob, json!({"name":"Other"})).await;
         let other = "/v1/projects/other/issues/shared";
@@ -864,6 +883,8 @@ mod tests {
 
         let (_, released) = request("DELETE", &assignee, &alice, json!(null)).await;
         assert!(released["assigneeName"].is_null());
+        let (_, unassigned) = request("GET", &format!("{project_list}?assignee=unassigned"), &bob, json!(null)).await;
+        assert_eq!(unassigned[0]["id"], "shared");
         assert_eq!(
             request("DELETE", &assignee, &alice, json!(null)).await.1,
             released
