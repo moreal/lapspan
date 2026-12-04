@@ -309,6 +309,8 @@ export type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "s
   | { state: (typeof finishedAttemptStates)[number]; finishedAtMs: number }
 );
 
+type ActiveImplementationSession = Extract<ImplementationAttemptEvent, { state: "running" }>;
+
 type ImplementationEvent = {
   cursor: number;
   createdAtMs: number;
@@ -364,6 +366,7 @@ export interface ImplementationDetail extends ImplementationTask {
   inputArtifacts?: InputArtifactReference[] | null;
   implementationVerification?: VerificationReport | null;
   implementationSpans?: ImplementationAttempt[] | null;
+  activeSessions?: ActiveImplementationSession[];
   implementationReviewPlan?: ImplementationReviewPlan | null;
   implementationReviews?: ImplementationReview[] | null;
   remoteReview?: RemoteReview | null;
@@ -631,6 +634,9 @@ const isImplementationAttemptEvent = (value: unknown): value is ImplementationAt
     finishedAttemptStates.some((state) => state === value.state) &&
     isNatural(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs);
 
+const isActiveImplementationSession = (value: unknown): value is ActiveImplementationSession =>
+  isImplementationAttemptEvent(value) && value.state === "running";
+
 function parseImplementationEvent(value: unknown): ImplementationEvent {
   if (!record(value) || !isNatural(value.cursor) || !isTimestamp(value.createdAtMs) ||
       typeof value.phase !== "string" || (value.kind !== undefined && typeof value.kind !== "string")) {
@@ -720,6 +726,8 @@ const isImplementationDetail = (value: unknown): value is ObservedImplementation
   (value.inputArtifacts == null || Array.isArray(value.inputArtifacts) && value.inputArtifacts.every(isInputArtifactReference)) &&
   (value.implementationVerification == null || isTaskVerification(value.implementationVerification)) &&
   (value.implementationSpans == null || Array.isArray(value.implementationSpans) && value.implementationSpans.every(isImplementationAttempt)) &&
+  (value.activeSessions === undefined || Array.isArray(value.activeSessions) &&
+    value.activeSessions.length <= 64 && value.activeSessions.every(isActiveImplementationSession)) &&
   (value.implementationReviewPlan == null || isImplementationReviewPlan(value.implementationReviewPlan)) &&
   (value.implementationReviews == null || Array.isArray(value.implementationReviews) && value.implementationReviews.every(isImplementationReview)) &&
   (value.remoteReview == null || isRemoteReview(value.remoteReview)) &&

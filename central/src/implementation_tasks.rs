@@ -403,6 +403,21 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          'dispatched',dispatched,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
+         || jsonb_build_object('activeSessions',CASE WHEN state='running' THEN COALESCE((
+          SELECT jsonb_agg(active.attempt ORDER BY active.cursor DESC)
+          FROM (
+            SELECT event->'attempt' AS attempt,cursor FROM pika_implementation_task_events started
+            WHERE task_id=$1 AND event->>'kind'='implementation_attempt'
+              AND event->'attempt'->>'state'='running'
+              AND NOT EXISTS (
+                SELECT 1 FROM pika_implementation_task_events later
+                WHERE later.task_id=started.task_id AND later.event->>'kind'='implementation_attempt'
+                  AND later.event->'attempt'->>'sessionId'=started.event->'attempt'->>'sessionId'
+                  AND later.cursor>started.cursor
+              )
+            ORDER BY cursor DESC LIMIT 64
+          ) active
+         ),'[]'::jsonb) ELSE '[]'::jsonb END)
          || COALESCE((SELECT jsonb_build_object('groupId',id)
          FROM pika_implementation_task_group_details WHERE id=pika_implementation_tasks.group_id AND (NOT $2 OR operator_visible)), '{}'::jsonb)
          || COALESCE((SELECT jsonb_build_object('remoteReview',jsonb_build_object('id', review.id, 'phase', review.phase))

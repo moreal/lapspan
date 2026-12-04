@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type {
   CentralClient, ImplementationAttempt, ImplementationAttemptEvent, ImplementationDetail, ImplementationPreparationSpan,
@@ -37,6 +37,26 @@ const preparationLabels: Record<ImplementationPreparationSpan["name"], string> =
 function Timestamp(props: { ms: number }) {
   const date = () => new Date(props.ms);
   return <time datetime={date().toISOString()}>{date().toLocaleString()}</time>;
+}
+
+export function ActiveImplementationSessions(props: {
+  sessions: NonNullable<ImplementationDetail["activeSessions"]>;
+  link: SessionLink;
+}) {
+  const sessions = createMemo(() => new Map(props.sessions.map((session) => [session.sessionId, session])));
+  return <section aria-labelledby="active-implementation-sessions">
+    <h3 id="active-implementation-sessions">Active execution sessions</h3>
+    <ul class="central-review-list">
+      <For each={[...sessions().keys()]}>{(id) =>
+        <Show when={sessions().get(id)}>{(session) => <li>
+          <a class="implementation-task-link" {...props.link(id)}>
+            <span>{roleLabels[session().role]}{session().slotId && ` · ${session().slotId}`}</span>
+            <Timestamp ms={session().startedAtMs} />
+          </a>
+        </li>}</Show>
+      }</For>
+    </ul>
+  </section>;
 }
 
 function eventTimestamp(event: ProgressEvent) {

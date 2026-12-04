@@ -488,6 +488,9 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.ok(alive(droppedPid));
   const sessionPath = `${taskPath}/sessions/${dropped.sessionId}`;
   assert.deepEqual(await centralRequest(sessionPath), { project, issueId: issue, attempt: dropped });
+  const { activeSessions } = await centralRequest(taskPath);
+  assert.deepEqual(activeSessions.find(({ sessionId }) => sessionId === dropped.sessionId), dropped);
+  assert.ok(activeSessions.every(({ role, state }) => role !== "correctness" && state === "running"));
   await centralRequest(sessionPath, { token: executorToken, expect: 401 });
   const browserReady = join(temporary, "live-session-open");
   const liveBrowser = browserExecutable && promisify(execFile)(process.execPath, [
@@ -532,6 +535,7 @@ exec "$PIKA_TEST_GIT" "$@"
     return task.state === "succeeded" && task;
   }, bridge);
   assert.equal((await centralRequest(sessionPath)).attempt.state, "interrupted");
+  assert.deepEqual(completed.activeSessions, []);
   if (liveBrowser) {
     const result = await liveBrowser;
     if (result.error) throw result.error;

@@ -163,11 +163,10 @@ try {
     const [, , , id, ready] = liveSession;
     await signIn();
     const timeline = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Progress timeline')";
-    await waitFor(`Boolean(${timeline})`, "implementation timeline");
-    await click(timeline);
-    const link = `document.querySelector('.central-progress a[href$="/sessions/${id}"]')`;
-    await waitFor(`Boolean(${link})`, "running session link");
-    await click(`(${link}).closest('details').querySelector('summary')`);
+    const link = `document.querySelector('section[aria-labelledby=active-implementation-sessions] a[href$="/sessions/${id}"]')`;
+    await waitFor(`Boolean(${link})`, "running session link above the conversation");
+    assert.match(await evaluate(`${link}.textContent`), /Test coverage review/);
+    assert.equal(await evaluate(`(${timeline}).parentElement.open`), false);
     await click(link);
     const status = "document.querySelector('[aria-labelledby=implementation-session] [data-phase]')";
     await waitFor(`${status}?.textContent === 'Running'`, "live session running");
@@ -175,7 +174,7 @@ try {
     await writeFile(ready, "ready");
     await waitFor(`${status}?.textContent === 'Interrupted'`, "running session reflects interruption without reload");
     assert.equal(await evaluate("location.pathname"), path);
-    console.log("PASS: Chrome opened a running attempt from the timeline and reflected interruption in place");
+    console.log("PASS: Chrome opened a running attempt directly from task details and reflected interruption in place");
   } else {
   if (reviewQuestionFixture) {
     const questionProject = "review-questions-" + randomBytes(6).toString("hex");

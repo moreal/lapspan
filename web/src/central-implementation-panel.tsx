@@ -2,7 +2,7 @@ import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
-import { ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
+import { ActiveImplementationSessions, ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
 import { budgetLink, executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
@@ -354,6 +354,9 @@ export function IssueImplementationPanel(props: {
         <Show when={waitingToStart() && executorDisconnected()}>
           <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
         </Show>
+        <Show when={current().activeSessions?.length ? current().activeSessions : undefined}>{(sessions) =>
+          <ActiveImplementationSessions sessions={sessions()} link={(id) => sessionAnchor(current().id, id)} />
+        }</Show>
         <Show when={(!active(current()) && !props.issue.duplicateOf) || current().retryOfTaskId}>
           <div class="runtime-actions">
             <Show when={current().canRetry && !props.issue.duplicateOf}>

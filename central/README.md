@@ -430,6 +430,9 @@ A successful retry or one that reached application blocks further reruns
 from earlier attempts in that lineage.
 
 The issue composer and **Devices and workers** show project executor status.
+An implementation task lists active execution sessions above its conversation.
+Open a session to follow its status. Closed sessions remain in the progress
+timeline. The task detail API returns active session metadata in `activeSessions`.
 `GET /v1/projects/{project}/executor` returns the status and last authenticated
 poll time to a workspace operator or admin. A successful poll marks the
 executor connected for two minutes. Configured executors can receive queued
