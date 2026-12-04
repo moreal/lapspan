@@ -244,6 +244,7 @@ printf '%s\\n' '{"type":"item.started","item":{"type":"command_execution","id":"
 case "$output" in
   */tests.json)
     if [ ! -f "$PIKA_TEST_INTERRUPTED_REVIEWER" ]; then
+      printf '%s\\n' '{"type":"item.completed","item":{"type":"command_execution","id":"command-1","status":"completed","command":"${privateTranscript}","aggregated_output":"${privateTranscript}","exit_code":0}}'
       printf '%s\\n' "$$" > "$PIKA_TEST_INTERRUPTED_REVIEWER"
       sleep 45
       exit 1
@@ -487,7 +488,18 @@ exec "$PIKA_TEST_GIT" "$@"
     }), local);
   assert.ok(alive(droppedPid));
   const sessionPath = `${taskPath}/sessions/${dropped.sessionId}`;
-  assert.deepEqual(await centralRequest(sessionPath), { project, issueId: issue, attempt: dropped });
+  const liveTool = await waitFor("persisted tool activity while the attempt is running", async () => {
+    const session = await centralRequest(sessionPath);
+    assert.equal(session.project, project);
+    assert.equal(session.issueId, issue);
+    const { toolSpans, ...attempt } = session.attempt;
+    assert.deepEqual(attempt, dropped);
+    return toolSpans?.[0];
+  }, bridge);
+  assert.deepEqual(Object.keys(liveTool).sort(), ["finishedAtMs", "name", "startedAtMs", "state"]);
+  assert.equal(liveTool.name, "command");
+  assert.equal(liveTool.state, "succeeded");
+  assert.ok(liveTool.finishedAtMs >= liveTool.startedAtMs && liveTool.startedAtMs >= dropped.startedAtMs);
   const { activeSessions } = await centralRequest(taskPath);
   assert.deepEqual(activeSessions.find(({ sessionId }) => sessionId === dropped.sessionId), dropped);
   assert.ok(activeSessions.every(({ role, state }) => role !== "correctness" && state === "running"));
@@ -534,7 +546,9 @@ exec "$PIKA_TEST_GIT" "$@"
     if (task.state === "failed") throw new Error(task.error);
     return task.state === "succeeded" && task;
   }, bridge);
-  assert.equal((await centralRequest(sessionPath)).attempt.state, "interrupted");
+  const interruptedSession = (await centralRequest(sessionPath)).attempt;
+  assert.equal(interruptedSession.state, "interrupted");
+  assert.deepEqual(interruptedSession.toolSpans, [liveTool]);
   assert.deepEqual(completed.activeSessions, []);
   if (liveBrowser) {
     const result = await liveBrowser;

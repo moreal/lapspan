@@ -4,7 +4,7 @@ import { get, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ResourceLoader, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import type { openModelPipe } from "./model-pipe.mjs";
+import { maxProjectToolObservations, type openModelPipe } from "./model-pipe.mjs";
 import { decodeReviewSession, encodeReviewSession, type ReviewSessionSnapshot } from "./review-session.ts";
 import { isRecord } from "./review.ts";
 import { loadPi } from "./runtime.ts";
@@ -39,6 +39,7 @@ type ToolObservation = { name: ProjectTool; startedAtMs: number; durationMs: num
 type ProjectModelPipe = Pick<Awaited<ReturnType<typeof openModelPipe>>, "model" | "fetch" | "close"> & {
   projectSession?: { sessionId: string; checkpoint: ReviewSessionSnapshot | null };
   saveProjectSession?(checkpoint: ReviewSessionSnapshot): Promise<void>;
+  recordProjectTool?(observation: ToolObservation): void;
 };
 
 function parseField(value: unknown): Field {
@@ -402,16 +403,19 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
     const observations: ToolObservation[] = [];
     const started = new Map<string, ToolTiming>();
     const unsubscribe = session.subscribe((event) => {
-      if (observations.length >= 16 || !("toolName" in event) || !isAllowedTool(event.toolName)) return;
+      if (observations.length >= maxProjectToolObservations || !("toolName" in event) || !isAllowedTool(event.toolName)) return;
       if (event.type === "tool_execution_start") {
-        if (started.size < 16) started.set(event.toolCallId, { startedAtMs: Date.now(), monotonicStart: performance.now() });
+        if (started.size < maxProjectToolObservations) started.set(event.toolCallId, { startedAtMs: Date.now(), monotonicStart: performance.now() });
       } else if (event.type === "tool_execution_end") {
         const start = started.get(event.toolCallId);
         started.delete(event.toolCallId);
-        if (start) observations.push({
+        if (!start) return;
+        const observation = {
           name: event.toolName, startedAtMs: start.startedAtMs,
           durationMs: Math.max(0, Math.floor(performance.now() - start.monotonicStart)), succeeded: !event.isError,
-        });
+        };
+        observations.push(observation);
+        pipe.recordProjectTool?.(observation);
       }
     });
     try {

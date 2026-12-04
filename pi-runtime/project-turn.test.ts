@@ -101,6 +101,7 @@ test("Pi project turns scope tool selection and return only one typed decision",
     implementation: ["bash", "complete_project_turn", "edit", "read", "write"] };
   for (const [role, tools] of Object.entries(allowed)) {
     let step = 0;
+    const observed: string[] = [];
     const pipe = modelPipe((raw) => {
       assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort(), tools);
       const current = step++;
@@ -108,19 +109,24 @@ test("Pi project turns scope tool selection and return only one typed decision",
         return [call(1, "read", { path: "fixture.txt" })];
       }
       if (role === "implementation" && current === 1) {
+        assert.deepEqual(observed, ["read"]);
         assert.match(raw, /private original contents/);
         return [call(2, "write", { path: "fixture.txt", content: "changed" })];
       }
       if (current === (role === "implementation" ? 2 : 0)) return [call(3, "complete_project_turn", result)];
       return [];
     });
-    const response = await runProjectTurn({ ...request, role }, role === "operator" ? operatorPipe(pipe, null) : pipe);
+    const response = await runProjectTurn({ ...request, role }, {
+      ...(role === "operator" ? operatorPipe(pipe, null) : pipe),
+      recordProjectTool: ({ name }) => { observed.push(name); },
+    });
     assert.deepEqual(response.result, result);
     assert.equal(response.role, role);
     assert.equal(response.revision, request.revision);
     assert.equal(response.sessionId, request.sessionId);
     assert.doesNotMatch(JSON.stringify(response.messages), /private original contents/);
     if (role === "implementation") {
+      assert.deepEqual(observed, ["read", "write"]);
       assert.equal(await readFile(fixture, "utf8"), "changed");
       assert.deepEqual(response.tools.map(({ name, succeeded }) => ({ name, succeeded })), [
         { name: "read", succeeded: true }, { name: "write", succeeded: true },

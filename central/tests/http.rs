@@ -11806,6 +11806,77 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     assert_eq!(preserved[1]["sessionId"], preserved[0]["sessionId"]);
     assert_eq!(preserved[2]["retryOf"], preserved[1]["sessionId"]);
     assert_ne!(preserved[2]["sessionId"], preserved[1]["sessionId"]);
+
+    let session = format!("{local}-tests-{}", "f".repeat(32));
+    let running = json!({
+        "cursor":105,"kind":"implementation_attempt","phase":"delegated","state":"running",
+        "attempt":{"sessionId":session,"role":"tests","slotId":"coverage","startedAtMs":2_000,
+                   "state":"running","finishedAtMs":null,"retryOf":null},
+    });
+    let tool = json!({"name":"read","state":"succeeded","startedAtMs":2_001,"finishedAtMs":2_002});
+    let tool_event = |cursor, session: &str| json!({
+        "cursor":cursor,"kind":"implementation_tool","phase":"delegated","state":"running",
+        "sessionId":session,"tool":tool,"prompt":"private input",
+    });
+    let mut first_tool = tool_event(106, &session);
+    first_tool["tool"]["path"] = json!("private path");
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 104, &[running.clone(), first_tool]),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for mut invalid in [tool_event(107, &foreign_session), tool_event(107, &session)] {
+        invalid["tool"]["startedAtMs"] = json!(1_999);
+        call(
+            &restarted,
+            "POST",
+            &sync,
+            GRANT,
+            submit(&instances[0], 106, &[invalid]),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+    let mut second_tool = tool_event(107, &session);
+    second_tool["tool"]["name"] = json!("write");
+    let session_path = format!("/v1/tasks/{id}/sessions/{session}");
+    let current = call(
+        &restarted, "GET", &session_path, ADMIN, Value::Null, StatusCode::OK,
+    )
+    .await;
+    assert_eq!(current["attempt"]["state"], "running");
+    assert_eq!(current["attempt"]["toolSpans"], json!([tool]));
+
+    let mut interrupted = running;
+    interrupted["cursor"] = json!(108);
+    interrupted["attempt"]["state"] = json!("interrupted");
+    interrupted["attempt"]["finishedAtMs"] = json!(2_003);
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 106, &[second_tool.clone(), interrupted]),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 108, &[tool_event(109, &session)]),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    drop(restarted);
+    let current = call(&open().await, "GET", &session_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(current["attempt"]["state"], "interrupted");
+    assert_eq!(current["attempt"]["toolSpans"], json!([tool, second_tool["tool"]]));
 }
 
 #[tokio::test]

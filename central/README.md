@@ -433,6 +433,9 @@ The issue composer and **Devices and workers** show project executor status.
 An implementation task lists active execution sessions above its conversation.
 Open a session to follow its status. Closed sessions remain in the progress
 timeline. The task detail API returns active session metadata in `activeSessions`.
+The session updates as calls finish and retains completed tool timings if the
+attempt is interrupted. A session records up to 16 calls with their tool names,
+status, and timing. Tool arguments and outputs stay on the executor.
 `GET /v1/projects/{project}/executor` returns the status and last authenticated
 poll time to a workspace operator or admin. A successful poll marks the
 executor connected for two minutes. Configured executors can receive queued

@@ -317,7 +317,7 @@ type ImplementationEvent = {
   phase: string;
   state: TaskState;
 } & (
-  | { kind: "phase" | "answer_accepted" | "cancellation_requested" }
+  | { kind: "phase" | "answer_accepted" | "cancellation_requested" | "implementation_tool" }
   | { kind: "review_progress"; resultsCompleted: number; resultsFailed: number }
   | { kind: "verification_progress"; verification: VerificationEvidence }
   | { kind: "implementation_attempt"; attempt: ImplementationAttemptEvent }
@@ -658,6 +658,7 @@ function parseImplementationEvent(value: unknown): ImplementationEvent {
       return { ...base, kind: value.kind, verification: decode(value.verification, isVerificationEvidence) };
     case "answer_accepted":
     case "cancellation_requested":
+    case "implementation_tool":
       return { ...base, kind: value.kind };
     default:
       return { ...base, kind: "phase" };
@@ -1092,7 +1093,11 @@ export function centralClient(token?: string) {
       if (value.attempt === null) return null;
       const attempt = decode(value.attempt, isImplementationAttemptEvent);
       if (attempt.sessionId !== session) throw new Error("Central returned an unexpected execution session.");
-      return attempt;
+      const toolSpans = record(value.attempt) ? projectTimedSteps(value.attempt.toolSpans, toolNames, maxToolSpans, {
+        startedAtMs: attempt.startedAtMs,
+        finishedAtMs: attempt.finishedAtMs ?? Number.MAX_SAFE_INTEGER,
+      }) : [];
+      return { ...attempt, toolSpans };
     },
     submitImplementation: async (submission: ImplementationTaskRequest) =>
       parseImplementationDetail(await request("/v1/tasks", "POST", submission)),

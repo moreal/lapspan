@@ -100,6 +100,7 @@ pub trait Store: Send + Sync {
         slot: Option<&str>,
         at_ms: u64,
     ) -> Outcome<()>;
+    fn record_implementation_tool(&self, session: &str, tool: &Value) -> Outcome<()>;
     fn finish_implementation_attempt(
         &self,
         id: &str,
@@ -369,6 +370,23 @@ impl Store for SqliteStore {
         Ok(())
     }
 
+    fn record_implementation_tool(&self, session: &str, tool: &Value) -> Outcome<()> {
+        let session = literal(session);
+        let tool = literal(&tool.to_string());
+        self.query(&format!(
+            "BEGIN IMMEDIATE;
+             INSERT INTO run_events(run_id,phase)
+             SELECT run_id,'delegated' FROM implementation_attempts attempt
+             WHERE session_id={session} AND state='running'
+               AND EXISTS (SELECT 1 FROM runs WHERE id=attempt.run_id
+                           AND json_extract(document,'$.phase')='delegated');
+             INSERT INTO run_event_implementation_tool(cursor,session_id,tool)
+             SELECT last_insert_rowid(),{session},{tool} WHERE changes()=1;
+             COMMIT;"
+        ))?;
+        Ok(())
+    }
+
     fn finish_implementation_attempt(
         &self,
         id: &str,
@@ -600,6 +618,8 @@ impl Store for SqliteStore {
                     json_object('cursor',events.cursor,'phase',phase,'commitSha',commit_sha,'error',error),
                     CASE WHEN verification.cursor IS NOT NULL THEN json_object(
                       'kind','verification_progress','verification',json(verification.evidence))
+                    WHEN tool.cursor IS NOT NULL THEN json_object(
+                      'kind','implementation_tool','sessionId',tool.session_id,'tool',json(tool.tool))
                     WHEN progress.cursor IS NOT NULL THEN json_object(
                       'kind','review_progress','resultsCompleted',results_completed,'resultsFailed',results_failed)
                     ELSE '{{}}' END) END AS event
@@ -607,6 +627,7 @@ impl Store for SqliteStore {
                 LEFT JOIN run_event_review_progress AS progress ON progress.cursor=events.cursor
                 LEFT JOIN run_event_verification_progress AS verification ON verification.cursor=events.cursor
                 LEFT JOIN run_event_implementation_attempt AS attempt_event ON attempt_event.cursor=events.cursor
+                LEFT JOIN run_event_implementation_tool AS tool ON tool.cursor=events.cursor
                 LEFT JOIN implementation_attempts AS attempt ON attempt.session_id=attempt_event.session_id
                 WHERE events.run_id={id} AND events.cursor>{after} ORDER BY events.cursor LIMIT 100))))
              FROM runs WHERE id={id};"
@@ -745,6 +766,11 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
              session_id TEXT NOT NULL REFERENCES implementation_attempts(session_id),
              state TEXT NOT NULL,
              finished_at_ms INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS run_event_implementation_tool(
+             cursor INTEGER PRIMARY KEY REFERENCES run_events(cursor) ON DELETE CASCADE,
+             session_id TEXT NOT NULL REFERENCES implementation_attempts(session_id),
+             tool TEXT NOT NULL CHECK(json_valid(tool))
          );
          CREATE TRIGGER IF NOT EXISTS record_implementation_attempt_start
          AFTER INSERT ON implementation_attempts BEGIN

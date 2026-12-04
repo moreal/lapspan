@@ -559,7 +559,15 @@ pub(crate) async fn session<Q>(
     }
     let DbJson(result) = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT jsonb_build_object('project',project,'issueId',issue_id,'attempt',(
-            SELECT event->'attempt'
+            SELECT (event->'attempt') || COALESCE((
+                SELECT jsonb_build_object('toolSpans',jsonb_agg(tool ORDER BY cursor))
+                FROM (
+                    SELECT event->'tool' AS tool,cursor FROM pika_implementation_task_events
+                    WHERE task_id=$1 AND event->>'kind'='implementation_tool' AND event->>'sessionId'=$2
+                    ORDER BY cursor LIMIT 16
+                ) tool_events
+                HAVING count(*)>0
+            ),'{}'::jsonb)
             FROM pika_implementation_task_events
             WHERE task_id=$1 AND event->>'kind'='implementation_attempt'
               AND event->'attempt'->>'sessionId'=$2
@@ -1369,14 +1377,16 @@ async fn sync<Q: Queue + Clone>(
             return Err(ApiError::Invalid("event follows terminal state"));
         }
         last = Some(phase_state(event)?);
-        if event["kind"] == "implementation_attempt" {
+        if let Some(kind @ ("implementation_attempt" | "implementation_tool")) =
+            event["kind"].as_str()
+        {
             if last != Some(("delegated", "running")) {
                 return Err(ApiError::Invalid(
-                    "implementation attempt must belong to delegated work",
+                    "implementation session event must belong to delegated work",
                 ));
             }
             page.push(json!({
-                "phase":"delegated","state":"running","kind":"implementation_attempt",
+                "phase":"delegated","state":"running","kind":kind,
             }));
             continue;
         }
@@ -1463,12 +1473,8 @@ async fn sync<Q: Queue + Clone>(
     if page.is_empty() && !input.rejected && (task["phase"] != phase || task["state"] != state) {
         return Err(ApiError::Invalid("state change requires an executor event"));
     }
-    for (event, projected) in input.events.iter().zip(&mut page) {
-        if projected["kind"] == "implementation_attempt" {
-            let request_id = task["localRequestId"].as_str().ok_or(ApiError::Storage)?;
-            projected["attempt"] = attempts::project(&event["attempt"], request_id)?;
-        }
-    }
+    let request_id = task["localRequestId"].as_str().ok_or(ApiError::Storage)?;
+    attempts::project_events(&mut tx, &id, request_id, &input.events, &mut page).await?;
     if terminal(state) {
         if state != "succeeded" {
             remote_reviews::cancel_in(&mut tx, &id).await?;

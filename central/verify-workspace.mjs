@@ -170,11 +170,15 @@ try {
     await click(link);
     const status = "document.querySelector('[aria-labelledby=implementation-session] [data-phase]')";
     await waitFor(`${status}?.textContent === 'Running'`, "live session running");
+    const command = "document.querySelector('[aria-labelledby=implementation-session] [aria-label=\"Tool activity\"] table')?.textContent.includes('Command')";
+    await waitFor(command, "completed command visible while the session is running");
+    assert.equal(await evaluate(bodyHas("fixture-private-transcript")), false);
     const path = await evaluate("location.pathname");
     await writeFile(ready, "ready");
     await waitFor(`${status}?.textContent === 'Interrupted'`, "running session reflects interruption without reload");
+    assert.equal(await evaluate(command), true);
     assert.equal(await evaluate("location.pathname"), path);
-    console.log("PASS: Chrome opened a running attempt directly from task details and reflected interruption in place");
+    console.log("PASS: Chrome showed completed tool activity before the attempt finished and retained it through interruption");
   } else {
   if (reviewQuestionFixture) {
     const questionProject = "review-questions-" + randomBytes(6).toString("hex");

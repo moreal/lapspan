@@ -333,7 +333,7 @@ impl PiProject {
             }
             None => Gateway::start_local(&self.config)?,
         };
-        let mut request = json!({"gateway":gateway.project_pi_access(),"request":{
+        let mut request = json!({"gateway":gateway.project_pi_access(),"liveToolActivity":true,"request":{
             "version":1,"sessionId":attempt.session_id,"revision":self.revision,"role":role,"prompt":prompt,"schema":schema,
         }});
         if let Some(session) = &attempt.project_session {
@@ -370,7 +370,14 @@ impl PiProject {
             &input,
             super::AGENT_OUTPUT_LIMIT,
             timeout,
-            None,
+            Some(&mut |line| {
+                if line.len() <= 1024
+                    && let Ok(event) = serde_json::from_slice::<Value>(line)
+                    && event["kind"] == "project_tool"
+                {
+                    attempt.observe_tool(|spans| spans.observe_pi_tool(&event["tool"]));
+                }
+            }),
         );
         cancellation.check()?;
         if let Some(required) = gateway.hold() {
@@ -384,8 +391,11 @@ impl PiProject {
                 "Project Pi sandbox could not finish its turn.".into()
             }
         })?;
-        let receipt: ProjectReceipt =
-            serde_json::from_str(&response).map_err(|_| "Invalid project Pi receipt.")?;
+        let receipt: ProjectReceipt = response
+            .lines()
+            .last()
+            .and_then(|line| serde_json::from_str(line).ok())
+            .ok_or("Invalid project Pi receipt.")?;
         let output = receipt.result;
         if output["version"] != 1
             || output["sessionId"] != attempt.session_id

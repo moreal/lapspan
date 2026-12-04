@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { withEgressSocket } from "../cli/foreground-egress.mjs";
 import { createWebFetch } from "../cli/foreground-webfetch.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
-import { readFrames, exchangeModelFrames } from "./model-pipe.mjs";
+import { readFrames, exchangeModelFrames, writeFrame } from "./model-pipe.mjs";
 
 async function execute([launcher, ...args], input, stopped) {
   const { endpoint, token, model } = input.gateway;
@@ -20,6 +20,9 @@ async function execute([launcher, ...args], input, stopped) {
       descriptor: model,
       projectRequest: input.request,
       projectSession: input.projectSession,
+      ...(input.liveToolActivity === true && {
+        onProjectTool: (tool) => writeFrame(process.stdout, { kind: "project_tool", tool }),
+      }),
       request: (body, signal) => fetch(endpoint, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

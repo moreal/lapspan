@@ -442,6 +442,10 @@ test("applies only the exact local request and reconciles an admission whose res
     if (request.path === `${taskPath}/events?after=0`) {
       return { phase: "completed", state: "succeeded", events: [
         event(1, "queued", "queued"),
+        {
+          ...event(2, "delegated", "running"), kind: "implementation_tool", sessionId: span.sessionId,
+          tool: { ...piTools[0], path: "never sent upstream", output: "never sent upstream" },
+        },
         { ...event(10, "completed", "succeeded"), commitSha },
       ] };
     }
@@ -469,7 +473,11 @@ test("applies only the exact local request and reconciles an admission whose res
   assert.equal(published.observation.implementationVerification.checks[0].status, "passed");
   assert.doesNotMatch(JSON.stringify(published), /never sent upstream|private|implementationSessions|operatorTurns/);
   assert.ok(!JSON.stringify(published).includes(resumeToken));
-  assert.deepEqual(published.events.map(event => event.cursor), [1, 10]);
+  assert.deepEqual(published.events.map(event => event.cursor), [1, 2, 10]);
+  assert.deepEqual(published.events[1], {
+    cursor: 2, phase: "delegated", state: "running", kind: "implementation_tool",
+    sessionId: span.sessionId, tool: piTools[0],
+  });
 });
 
 test("preserves review plan order before decisions and distinguishes a cleared plan from older detail", async () => {

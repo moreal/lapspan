@@ -1,7 +1,7 @@
 import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type {
-  CentralClient, ImplementationAttempt, ImplementationAttemptEvent, ImplementationDetail, ImplementationPreparationSpan,
+  CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationPreparationSpan,
   ImplementationToolSpan, TimedImplementationStep,
 } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
@@ -117,7 +117,8 @@ export function ImplementationSession(props: {
   sessionId: string;
   link: SessionLink;
 }) {
-  const [result, { refetch }] = createResource<{ attempt?: ImplementationAttemptEvent | null; error?: string }>(async (_, { value }) => {
+  type Session = Awaited<ReturnType<CentralClient["implementationSession"]>>;
+  const [result, { refetch }] = createResource<{ attempt?: Session; error?: string }>(async (_, { value }) => {
     try {
       const { id, project, issueId } = props.task;
       return { attempt: await props.client.implementationSession(id, props.sessionId, { project, issueId }) };
@@ -127,6 +128,10 @@ export function ImplementationSession(props: {
   });
   const recorded = () => props.task.implementationSpans?.find((attempt) => attempt.sessionId === props.sessionId);
   const attempt = () => result()?.attempt ?? recorded();
+  const tools = () => {
+    const final = recorded()?.toolSpans;
+    return final?.length ? final : result()?.attempt?.toolSpans;
+  };
   const refresh = () => {
     if (!document.hidden && !result.loading && attempt()?.state === "running") void refetch();
   };
@@ -161,8 +166,9 @@ export function ImplementationSession(props: {
       </Show>
     }</Show>
     <h3>Recorded tool activity</h3>
-    <Show when={current().state !== "running"} fallback={<p class="muted">Tool activity is available after the attempt finishes.</p>}>
-      <ToolActivity spans={recorded()?.toolSpans} filterable />
+    <Show when={current().state !== "running" || tools()?.length}
+      fallback={<p class="muted">Waiting for the first tool call to finish.</p>}>
+      <ToolActivity spans={tools()} filterable />
     </Show>
     </>}</Show>
   </>;
@@ -301,7 +307,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   return <details>
     <summary>Progress timeline</summary>
     <ol class="central-progress">
-      <For each={events()}>{(event) =>
+      <For each={events().filter((event) => event.kind !== "implementation_tool")}>{(event) =>
         <li>
           <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
           {eventContent(event, () => props.attempts, props.sessionLink)}

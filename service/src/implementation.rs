@@ -161,6 +161,7 @@ pub(crate) fn review_plan(run: &Value) -> Outcome<Value> {
 }
 
 struct AgentAttempt<'a> {
+    database: &'a dyn Store,
     role: &'a str,
     session_id: String,
     started_at_ms: u64,
@@ -176,7 +177,7 @@ struct ProjectSession {
 
 impl<'a> AgentAttempt<'a> {
     fn start(
-        database: &dyn Store,
+        database: &'a dyn Store,
         run_id: &str,
         role: &'a str,
         slot_id: Option<&str>,
@@ -186,12 +187,28 @@ impl<'a> AgentAttempt<'a> {
         let spans = attempt_spans::AttemptSpans::new(started_at_ms);
         database.begin_implementation_attempt(run_id, &session_id, role, slot_id, started_at_ms)?;
         Ok(Self {
+            database,
             role,
             session_id,
             started_at_ms,
             spans,
             project_session: None,
         })
+    }
+
+    fn observe_tool(&mut self, read: impl FnOnce(&mut attempt_spans::AttemptSpans)) {
+        let previous = self.spans.tools.len();
+        read(&mut self.spans);
+        if let Some(tool) = self.spans.tools.get(previous)
+            && let Err(error) = serde_json::to_value(tool)
+                .map_err(Into::into)
+                .and_then(|tool| {
+                    self.database
+                        .record_implementation_tool(&self.session_id, &tool)
+                })
+        {
+            eprintln!("Could not record implementation tool timing: {error}");
+        }
     }
 
     fn checkpoint(
@@ -486,7 +503,7 @@ fn agent(
             prompt.as_bytes(),
             AGENT_OUTPUT_LIMIT,
             timeout,
-            Some(&mut |line| attempt.spans.observe(line)),
+            Some(&mut |line| attempt.observe_tool(|spans| spans.observe(line))),
         )
         .map_err(|error| agent_command_error(error, timeout));
     cancellation.check()?;

@@ -81,31 +81,39 @@ impl AttemptSpans {
     }
 
     pub(super) fn observe_pi(&mut self, events: &Value) {
-        let now = self.now();
+        self.tools.clear();
         for event in events.as_array().into_iter().flatten().take(MAX_TOOLS) {
-            let name = match event["name"].as_str() {
-                Some("read") => "read",
-                Some("webfetch") => "webfetch",
-                Some("bash") => "command",
-                Some("write") => "write",
-                Some("edit") => "edit",
-                _ => continue,
-            };
-            let (Some(started), Some(duration), Some(succeeded)) = (
-                event["startedAtMs"].as_u64(),
-                event["durationMs"].as_u64(),
-                event["succeeded"].as_bool(),
-            ) else {
-                continue;
-            };
-            let started_at_ms = started.clamp(self.epoch_ms, now);
-            self.tools.push(TimedSpan {
-                name,
-                started_at_ms,
-                finished_at_ms: started_at_ms.saturating_add(duration).min(now),
-                state: if succeeded { "succeeded" } else { "failed" },
-            });
+            self.observe_pi_tool(event);
         }
+    }
+
+    pub(super) fn observe_pi_tool(&mut self, event: &Value) {
+        if self.tools.len() >= MAX_TOOLS {
+            return;
+        }
+        let now = self.now();
+        let name = match event["name"].as_str() {
+            Some("read") => "read",
+            Some("webfetch") => "webfetch",
+            Some("bash") => "command",
+            Some("write") => "write",
+            Some("edit") => "edit",
+            _ => return,
+        };
+        let (Some(started), Some(duration), Some(succeeded)) = (
+            event["startedAtMs"].as_u64(),
+            event["durationMs"].as_u64(),
+            event["succeeded"].as_bool(),
+        ) else {
+            return;
+        };
+        let started_at_ms = started.clamp(self.epoch_ms, now);
+        self.tools.push(TimedSpan {
+            name,
+            started_at_ms,
+            finished_at_ms: started_at_ms.saturating_add(duration).min(now),
+            state: if succeeded { "succeeded" } else { "failed" },
+        });
     }
 
     pub(super) fn measure<T>(

@@ -106,7 +106,7 @@ pub(super) fn application_times(observation: &Value) -> Option<(i64, i64)> {
 }
 
 const TIMED_SPANS: [(&str, usize, &[&str]); 2] = [
-    ("toolSpans", 16, &["command", "edit", "read", "webfetch", "write"]),
+    ("toolSpans", 16, super::attempts::TOOL_NAMES),
     ("preparationSpans", 2, &["checkout", "apply_review_patch"]),
 ];
 

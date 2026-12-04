@@ -43,6 +43,7 @@ const remoteReviewTerminal = new Set(["completed", "partial", "failed", "cancell
 const remoteReviewIdPattern = /^implementation-review-[a-f0-9]{32}$/;
 const remoteReviewDenied = [400, 403, 413];
 const maxImplementationSpans = 64;
+const implementationToolNames = ["command", "edit", "read", "webfetch", "write"];
 const pageSize = 100;
 
 function origin(value, label, loopbackOnly, allowHttp) {
@@ -384,7 +385,7 @@ function implementationSpan(value) {
   }
   const span = { role, sessionId, startedAtMs, finishedAtMs, state };
   for (const [field, maximum, names] of [
-    ["toolSpans", 16, ["command", "edit", "read", "webfetch", "write"]],
+    ["toolSpans", 16, implementationToolNames],
     ["preparationSpans", 2, ["checkout", "apply_review_patch"]],
   ]) {
     if (!Array.isArray(value[field]) || value[field].length > maximum) continue;
@@ -404,19 +405,37 @@ function implementationSessionId(value, runId, role) {
   return typeof value === "string" && value.startsWith(prefix) && instancePattern.test(value.slice(prefix.length));
 }
 
+function implementationTimestamp(time) {
+  return Number.isSafeInteger(time) && time > 0 && time < 10_000_000_000_000;
+}
+
 function implementationAttempt(value, runId) {
   const invalid = "Invalid local implementation attempt.";
   if (!object(value)) throw new Error(invalid);
   const { sessionId, role, slotId, startedAtMs, state, finishedAtMs, retryOf } = value;
-  const timestamp = time => Number.isSafeInteger(time) && time > 0 && time < 10_000_000_000_000;
   if (!implementationRoles.has(role) || !implementationSessionId(sessionId, runId, role) ||
       (slotId !== null && (typeof slotId !== "string" || !reviewerAssignmentPattern.test(slotId))) ||
-      !timestamp(startedAtMs) || (state !== "running" && state !== "interrupted" && !terminal.has(state)) ||
-      (state === "running" ? finishedAtMs !== null : !timestamp(finishedAtMs) || finishedAtMs < startedAtMs) ||
+      !implementationTimestamp(startedAtMs) || (state !== "running" && state !== "interrupted" && !terminal.has(state)) ||
+      (state === "running" ? finishedAtMs !== null : !implementationTimestamp(finishedAtMs) || finishedAtMs < startedAtMs) ||
       (retryOf !== null && (retryOf === sessionId || !implementationSessionId(retryOf, runId, role)))) {
     throw new Error(invalid);
   }
   return { sessionId, role, slotId, startedAtMs, state, finishedAtMs, retryOf };
+}
+
+function implementationToolEvent(value, runId) {
+  const invalid = "Invalid local implementation tool event.";
+  const { sessionId, tool } = value;
+  if (value.phase !== "delegated" || !object(tool) ||
+      ![...implementationRoles].some(role => implementationSessionId(sessionId, runId, role))) {
+    throw new Error(invalid);
+  }
+  const { name, state, startedAtMs, finishedAtMs } = tool;
+  if (!implementationToolNames.includes(name) || (state !== "succeeded" && state !== "failed") ||
+      !implementationTimestamp(startedAtMs) || !implementationTimestamp(finishedAtMs) || finishedAtMs < startedAtMs) {
+    throw new Error(invalid);
+  }
+  return { sessionId, tool: { name, state, startedAtMs, finishedAtMs } };
 }
 
 function implementationReview(review, runId) {
@@ -636,6 +655,9 @@ function eventPage(document, after, runId) {
     after = event.cursor = value.cursor;
     if (value.kind === "implementation_attempt") {
       return { ...event, commitSha: null, error: null, kind: value.kind, attempt: implementationAttempt(value.attempt, runId) };
+    }
+    if (value.kind === "implementation_tool") {
+      return { ...event, kind: value.kind, ...implementationToolEvent(value, runId) };
     }
     event.commitSha = typeof value.commitSha === "string" && shaPattern.test(value.commitSha) ? value.commitSha : null;
     event.error = text(value.error, 16_384) ? value.error : null;

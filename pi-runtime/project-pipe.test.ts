@@ -35,6 +35,26 @@ test("project model pipe stages the private session separately from the scoped r
   pipe.close();
 });
 
+test("project tool metadata reaches the broker before the final result", async () => {
+  const child = { stdin: new PassThrough(), stdout: new PassThrough() };
+  let received!: (value: unknown) => void;
+  const observation = new Promise<unknown>((resolve) => { received = resolve; });
+  const exchange = exchangeModelFrames(child, {
+    descriptor: { id: "fixture", contextWindow: 8192, maxTokens: 512 },
+    projectRequest: { role: "implementation", sessionId: "attempt" },
+    onProjectTool: received,
+  }, new AbortController().signal, 1024, () => {});
+  const pipe = await openModelPipe(child.stdin, child.stdout, { project: true });
+  const tool = { name: "write", startedAtMs: 100, durationMs: 5, succeeded: true };
+  assert.ok(pipe.recordProjectTool);
+  pipe.recordProjectTool({ ...tool, path: "/private.txt", output: "private contents" });
+  assert.deepEqual(await observation, tool);
+  await writeFrame(child.stdout, { version: 1, sessionId: "attempt", result: { status: "ready" } });
+  child.stdout.end();
+  assert.deepEqual(JSON.parse((await exchange).stdout).result, { status: "ready" });
+  pipe.close();
+});
+
 test("project model pipe rejects a different session, an unstaged result, and a receipt with embedded checkpoint data", async () => {
   for (const failure of ["different", "unstaged", "embedded"]) {
     const turn = begin();
