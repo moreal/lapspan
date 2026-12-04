@@ -7,6 +7,7 @@ import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
 import { ModelBudget } from "./central-budget";
+import { ModelBudgetSettings } from "./model-budget-settings";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { IssueBoard } from "./issue-board";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
@@ -311,6 +312,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
             canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true} onFollow={follow} />}</Show>
         </Match>
+        <Match when={route().budget}>
+          <Show when={route().project} keyed>{(project) =>
+            <ProjectModelBudget client={props.client} project={project} onFollow={follow} />
+          }</Show>
+        </Match>
         <Match when={!route().project}>
           <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>
           <Show when={projects()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
@@ -443,7 +449,21 @@ function ProjectView(props: {
         }</Show>
       </Show>
     </section>
-    <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} />
+    <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} onManage={props.onFollow} />
+  </>;
+}
+
+function ProjectModelBudget(props: { client: CentralClient; project: string; onFollow: (event: MouseEvent, path: string) => void }) {
+  const [version, setVersion] = createSignal(0);
+  const back = () => projectLink(props.project);
+  return <>
+    <header class="page-heading">
+      <a class="back-link" href={back()} onClick={(event) => props.onFollow(event, back())}>‹ Issues</a>
+      <h1 tabindex={-1}>Model settings</h1>
+      <p>{props.project}</p>
+    </header>
+    <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} refreshVersion={version()} />
+    <ModelBudgetSettings project={props.project} onBudgetSaved={() => setVersion((current) => current + 1)} />
   </>;
 }
 

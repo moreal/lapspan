@@ -1,5 +1,5 @@
 import { createSignal, Show } from "solid-js";
-import { deviceSetupLink } from "./central-routes";
+import { budgetLink, deviceSetupLink } from "./central-routes";
 import { downloadText } from "./text-download";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
@@ -12,6 +12,7 @@ export function ReviewWorkerSetup(props: {
   const [error, setError] = createSignal("");
   const [exported, setExported] = createSignal(false);
   const enrollment = () => deviceSetupLink(props.project);
+  const budget = () => budgetLink(props.project);
 
   return <section class="card issue-detail" aria-labelledby="review-model-heading">
     <h2 id="review-model-heading">Review model configuration</h2>
@@ -59,7 +60,7 @@ export function ReviewWorkerSetup(props: {
     <ol class="runtime-steps">
       <li>On NixOS, set <code>modelConfigFile</code> to the downloaded JSON on the Device. The enrollment module reads <code>/etc/pika-pi/review-model.json</code> by default.</li>
       <li>Save the provider token in the Device’s secret store and set <code>modelTokenFile</code> to its runtime path. In homelab, use the Device host’s <code>model_token</code> SOPS field.</li>
-      <li>Register the matching provider, model and rate version in Central and set the project’s model budget.</li>
+      <li>Use <a href={budget()} onClick={(event) => props.onFollow(event, budget())}>Model settings</a> to register the matching provider, model and rate version and set the project’s budget.</li>
       <li>Set <code>enrollmentOnly</code> to <code>false</code> and apply the host configuration. Check <code>systemctl status pika-pi-device</code> and confirm the workers appear below.</li>
     </ol>
     <details>

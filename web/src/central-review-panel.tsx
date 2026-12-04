@@ -138,7 +138,7 @@ export function IssueReviewPanel(props: {
           }} />
         <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <ModelBudget client={props.client} project={props.project}
-          view={{ kind: "review", id: current().id, phase: current().phase }} />
+          view={{ kind: "review", id: current().id, phase: current().phase }} onManage={props.onFollow} />
       </>}</Show>
     </section>
     <details open={composerOpen()} onToggle={(event) => setComposerOpen(event.currentTarget.open)}>

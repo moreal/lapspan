@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { formatNanoUsd } from "./budget";
 import type { BudgetSummary, CentralClient } from "./central-api";
+import { budgetLink } from "./central-routes";
 
 type View = { kind: "project" } | { kind: "review"; id: string; phase: string };
 type Measure = { label: string; value: string; negative?: boolean };
@@ -38,12 +39,18 @@ function Measures(props: { entries: Measure[] }) {
   </dl>;
 }
 
-export function ModelBudget(props: { client: CentralClient; project: string; view: View }) {
+export function ModelBudget(props: {
+  client: CentralClient;
+  project: string;
+  view: View;
+  refreshVersion?: number;
+  onManage?: (event: MouseEvent, path: string) => void;
+}) {
   const projectView = () => props.view.kind === "project";
   const [filter, setFilter] = createSignal("");
   const scope = () => props.view.kind === "review"
     ? { project: props.project, run: props.view.id, phase: props.view.phase }
-    : { project: props.project, run: filter() || undefined };
+    : { project: props.project, run: filter() || undefined, version: props.refreshVersion };
   const [report, { refetch }] = createResource(scope, async ({ project, run }) => {
     try { return { data: await props.client.budget(project, run) }; }
     catch (error) { return { error: errorMessage(error, "Could not load model usage.") }; }
@@ -65,9 +72,13 @@ export function ModelBudget(props: { client: CentralClient; project: string; vie
   >
     <header class="budget-heading">
       <Show when={projectView()} fallback={<h3>Run usage</h3>}><h2>Model budget</h2></Show>
-      <button class="budget-secondary" type="button" disabled={report.loading}
-        aria-label={projectView() ? "Refresh budget and usage" : "Refresh review usage"}
-        onClick={() => void refetch()}>Refresh</button>
+      <div class="runtime-actions">
+        <Show when={props.onManage}><a href={budgetLink(props.project)}
+          onClick={(event) => props.onManage?.(event, budgetLink(props.project))}>Manage model settings</a></Show>
+        <button class="budget-secondary" type="button" disabled={report.loading}
+          aria-label={projectView() ? "Refresh budget and usage" : "Refresh review usage"}
+          onClick={() => void refetch()}>Refresh</button>
+      </div>
     </header>
     <Show when={report()?.error}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={report.loading && !current()}><p role="status">Loading model usage…</p></Show>

@@ -11,6 +11,12 @@ import { calendarToday, isCalendarDate } from "./issue-due-date";
 import { isIssueAssigneeFilter, isIssueDueFilter, isIssuePriority, isIssueSort, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
 
 export interface Project { id: string; name: string }
+export interface ModelRate {
+  provider: string;
+  model: string;
+  version: string;
+  nanoUsdPerToken: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
   | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] }
@@ -702,13 +708,13 @@ function list<T>(value: unknown, check: (value: unknown) => value is T): T[] {
 export type CentralClient = ReturnType<typeof centralClient>;
 
 export function centralClient(token?: string) {
-  function fetchResponse(path: string, method = "GET", payload?: unknown, signal?: AbortSignal) {
+  function fetchResponse(path: string, method = "GET", body?: string, signal?: AbortSignal) {
     const timeout = AbortSignal.timeout(10_000);
     return fetch(path, {
       method, redirect: "error", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: token === undefined ? { "Content-Type": "application/json" }
         : { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: payload === undefined ? undefined : JSON.stringify(payload),
+      body,
     });
   }
 
@@ -725,7 +731,7 @@ export function centralClient(token?: string) {
   }
 
   async function request(path: string, method = "GET", payload?: unknown, signal?: AbortSignal) {
-    return readJson(await fetchResponse(path, method, payload, signal));
+    return readJson(await fetchResponse(path, method, JSON.stringify(payload), signal));
   }
 
   const projectPath = (project: string) => `/v1/projects/${encodeURIComponent(project)}`;
@@ -805,6 +811,12 @@ export function centralClient(token?: string) {
       request(`${adminDevicePath(device.id)}/grants/${device.grantVersion}`, "DELETE", undefined, signal),
     budget: async (project: string, run?: string) =>
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
+    registerModelRate: (rate: ModelRate, signal?: AbortSignal) =>
+      request("/v1/admin/model-rates", "PUT", rate, signal),
+    setModelBudget: async (project: string, limitNanoUsd: bigint | null, signal?: AbortSignal) => {
+      const body = `{"limitNanoUsd":${limitNanoUsd ?? "null"}}`;
+      return readJson(await fetchResponse(`${projectPath(project)}/budget`, "PUT", body, signal));
+    },
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
     issues: async (project: string, options?: { filters: IssueFilters; after?: string }) => {
       const query = new URLSearchParams(options ? issueQuery(options.filters, options.after) : "");

@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import { budgetLink } from "./central-routes";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 
@@ -76,7 +77,11 @@ in
 `;
 }
 
-export function ProjectExecutorSetup(props: { project: string; centralUrl: string }) {
+export function ProjectExecutorSetup(props: {
+  project: string;
+  centralUrl: string;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
   const [executorId, setExecutorId] = createSignal("");
   const [includeModel, setIncludeModel] = createSignal(false);
   const [token, setToken] = createSignal("");
@@ -172,7 +177,8 @@ export function ProjectExecutorSetup(props: { project: string; centralUrl: strin
       <li>Import the downloaded module on the NixOS host. Make the <code>pika-pi</code> flake input available through <code>specialArgs.inputs</code>. The checkout must already exist and be writable by its unprivileged owner.</li>
       <li>For modules downloaded without model settings, put <code>pika-pi-model.json</code> next to the module with <code>upstreamUrl</code>, <code>provider</code>, <code>model</code>, <code>version</code>, <code>contextWindow</code>, and <code>maxOutputTokens</code>.</li>
       <li>Merge the project entry into Central’s <code>services.pika-pi.central.implementationExecutorsFile</code>. On the checkout host, provide the executor token at <code>/run/secrets/pika-pi-project-executor-token</code> and the model token at <code>/run/secrets/pika-pi-project-model-token</code>.</li>
-      <li>Deploy Central, then the checkout host. Register the model rate and set the project budget in Central. The connection status above updates when Central receives a poll.</li>
+      <li>Deploy Central, then the checkout host. In <a href={budgetLink(props.project)}
+        onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Model settings</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
     </ol>
   </>;
 }

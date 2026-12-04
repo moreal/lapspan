@@ -3,7 +3,7 @@ import { errorMessage } from "./api";
 import { budgetHoldMessage } from "./budget";
 import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
-import { executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
+import { budgetLink, executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { readInputArtifacts } from "./input-artifacts";
@@ -299,7 +299,8 @@ export function IssueImplementationPanel(props: {
           </Show>
         }</Show>
         <Show when={!cancelling(current()) && current().budgetHold}>{(hold) =>
-          <p>{budgetHoldMessage(hold())}</p>
+          <p>{budgetHoldMessage(hold())} <a href={budgetLink(props.project)}
+            onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Manage model settings</a></p>
         }</Show>
         <dl class="issue-properties">
           <div><dt>Task</dt><dd><code>{current().id}</code></dd></div>

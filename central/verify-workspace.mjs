@@ -724,6 +724,53 @@ try {
   assert.equal(await evaluate("document.documentElement.scrollWidth"), 320);
   await send("Emulation.clearDeviceMetricsOverride");
   console.log("PASS: Chrome exported a credential-free review model configuration accepted by the actual Device broker");
+  const budgetPath = `/workspace/${project}/-/budget`;
+  await followPath(budgetPath);
+  const budgetForm = 'form[aria-label="Set project budget"]';
+  const rateForm = 'form[aria-label="Register a model rate"]';
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(budgetForm)}))`, "project model settings");
+  assert.equal(await evaluate("location.pathname"), budgetPath);
+  if (admin) {
+    const projectBudget = `/v1/projects/${project}/budget`;
+    const budgetToken = budgetForm + " [name=adminToken]";
+    await fill(budgetForm + " [name=budgetUsd]", "9223372036.854775807");
+    await fill(budgetToken, token);
+    await submit(budgetForm);
+    await waitFor(bodyHas("invalid credentials"), "operator cannot change project budget");
+    assert.equal((await central(projectBudget, undefined, token)).budget.limitNanoUsd, null);
+    await fill(budgetToken, admin);
+    await submit(budgetForm);
+    await waitFor(bodyHas("Project budget saved."), "exact budget saved");
+    assert.equal((await central(projectBudget, undefined, token)).budget.limitNanoUsd, "9223372036854775807");
+    await waitFor(bodyHas("$9,223,372,036.854775807"), "live budget summary refreshed");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(budgetToken)}).value`), "");
+    await click(`document.querySelector(${JSON.stringify(budgetForm + " [name=uncapped]")})`);
+    await fill(budgetToken, admin);
+    await submit(budgetForm);
+    await waitFor(bodyHas("No limit"), "explicit uncapped budget saved and refreshed");
+    assert.equal((await central(projectBudget, undefined, token)).budget.limitNanoUsd, null);
+
+    const rateToken = rateForm + " [name=adminToken]";
+    for (const [name, value] of Object.entries({
+      provider: expectedReviewModel.provider, model: expectedReviewModel.id, version: expectedReviewModel.version,
+      input: "1.234", output: "5", cacheRead: "0.001", cacheWrite: "0",
+    })) await fill(rateForm + ` [name="${name}"]`, value);
+    await fill(rateToken, admin);
+    await submit(rateForm);
+    await waitFor(bodyHas("Model rate saved for browser/test-model (rates-1)."), "versioned model rate saved");
+    await central("/v1/admin/model-rates", {
+      provider: expectedReviewModel.provider, model: expectedReviewModel.id, version: expectedReviewModel.version,
+      nanoUsdPerToken: { input: 1234, output: 5000, cacheRead: 1, cacheWrite: 0 },
+    });
+    await fill(rateForm + " [name=input]", "1.235");
+    await fill(rateToken, admin);
+    await submit(rateForm);
+    await waitFor(bodyHas("This rate version already has different prices."), "conflicting rate version rejected");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(rateToken)}).value`), "");
+    console.log("PASS: project model settings preserve administrator authorization, exact budget precision, and immutable model rate versions");
+  }
+  await evaluate("history.back()");
+  await waitFor(bodyHas("Review model configuration"), "return from model settings to worker setup");
   await followPath("/workspace/-/-/devices");
   await followPath(runtimePath + "/register");
   await waitFor(bodyHas("Central admin token"), "Device enrollment form");
