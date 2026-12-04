@@ -9,7 +9,8 @@ export const devicesLink = (project: string) => `${projectLink(project)}/-/devic
 export const runtimeLink = devicesLink("-");
 export const deviceSetupLink = (project: string) => `${devicesLink(project)}/register`;
 export const executorSetupLink = (project: string) => `${devicesLink(project)}/executor`;
-export const reviewWorkerSetupLink = (project: string) => `${devicesLink(project)}/review-workers`;
+export const reviewWorkerSetupLink = (project: string, device?: string) =>
+  `${devicesLink(project)}/review-workers${device ? `/${encodeURIComponent(device)}` : ""}`;
 export type RuntimeSetup = "register" | "executor" | "review-workers";
 export const taskGroupsLink = `${workspaceRoot}/-/-/task-groups`;
 export const myIssuesLink = `${workspaceRoot}/-/-/my-issues`;
@@ -38,6 +39,7 @@ interface WorkspaceRoute {
   myIssues?: true;
   notifications?: "unread" | "all";
   runtimeSetup?: RuntimeSetup;
+  runtimeDevice?: string;
   work?: "all" | "attention";
   taskGroups?: true;
   taskGroup?: string;
@@ -71,6 +73,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
       if (parts.length === 5) return { project: project === "-" ? "" : project, issue: "", devices: true };
       if (project !== "-" && parts.length === 6 && (id === "register" || id === "executor" || id === "review-workers")) {
         return { project, issue: "", devices: true, runtimeSetup: id };
+      }
+      if (project !== "-" && parts.length === 7 && id === "review-workers" && subsection) {
+        return { project, issue: "", devices: true, runtimeSetup: id, runtimeDevice: subsection };
       }
     }
     if (project === "-" && issue === "-" && section === "work") {

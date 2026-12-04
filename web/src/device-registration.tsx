@@ -1,18 +1,19 @@
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
-import { reviewWorkerSetupLink } from "./central-routes";
+import { executorSetupLink, reviewWorkerSetupLink } from "./central-routes";
+import { CodeBlock } from "./code-block";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 
-const idPattern = "(?!(?:\\.|\\.\\.)$)[A-Za-z0-9_.\\-]{1,128}";
+const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
 const profileId = new RegExp(`^${idPattern}$`);
-const reviewProfiles = new Set(["orchestrator", "correctness", "tests"]);
+export const bundledReviewProfiles: ReadonlySet<string> = new Set(["orchestrator", "correctness", "tests"]);
 type DeviceGrant = Parameters<ReturnType<typeof centralClient>["registerDevice"]>[0];
 type RegisteredDevice = Omit<DeviceGrant, "enrollmentToken">;
 
-export function downloadDeviceModule(grant: Pick<RegisteredDevice, "id" | "capacity" | "profiles">) {
-  const profiles = grant.profiles.filter((profile) => reviewProfiles.has(profile));
+export function downloadDeviceModule(grant: Pick<RegisteredDevice, "id" | "capacity" | "profiles">, enrollmentOnly = false) {
+  const profiles = grant.profiles.filter((profile) => bundledReviewProfiles.has(profile));
   const module = `{
   services.pika-pi.device = {
     enable = true;
@@ -20,13 +21,13 @@ export function downloadDeviceModule(grant: Pick<RegisteredDevice, "id" | "capac
     deviceId = ${nixString(grant.id)};
     capacity = ${grant.capacity};
     enrollmentTokenFile = "/run/secrets/pika-pi-enrollment-token";
-${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.stringify(profile)).join(" ")} ];
+${enrollmentOnly ? "    enrollmentOnly = true;\n" : ""}${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.stringify(profile)).join(" ")} ];
     modelConfigFile = "/etc/pika-pi/review-model.json";
     modelTokenFile = "/run/secrets/pika-pi-model-token";
 ` : ""}  };
 }
 `;
-  downloadNixModule(`pika-pi-device-${grant.id}.nix`, module);
+  downloadNixModule(`pika-pi-device-${grant.id}${enrollmentOnly ? "-enroll" : ""}.nix`, module);
 }
 
 export function DeviceRegistration(props: {
@@ -42,6 +43,7 @@ export function DeviceRegistration(props: {
   const [registered, setRegistered] = createSignal<RegisteredDevice>();
   const [token, setToken] = createSignal("");
   const controller = new AbortController();
+  const executor = () => executorSetupLink(props.project);
   let pending: { id: string; token: string } | undefined;
   onCleanup(() => controller.abort());
 
@@ -85,20 +87,21 @@ export function DeviceRegistration(props: {
   return <div class="device-registration">
     <Show when={registered()} keyed fallback={
       <form onSubmit={register} autocomplete="off">
-        <p class="muted">Register a trusted macOS or Linux host to run jobs for {props.project}. For implementation tasks, connect a project executor.</p>
+        <p class="muted">Register a trusted macOS or Linux host to run jobs for {props.project}. For implementation tasks, <a
+          href={executor()} onClick={(event) => props.onFollow(event, executor())}>connect a project executor</a>.</p>
         <label class="field">Device ID
           <input class="input" name="deviceId" required pattern={idPattern} />
           <span class="field-description">Use the ID configured on the host. NixOS uses its hostname by default.</span>
         </label>
         <label class="field">Profiles
-          <input class="input" name="profiles" required value={[...reviewProfiles].join(", ")} />
+          <input class="input" name="profiles" required value={[...bundledReviewProfiles].join(", ")} />
           <span class="field-description">Use the profiles installed on the Device, separated by commas.</span>
         </label>
         <label class="field">Concurrent slots<input class="input" name="capacity" type="number" required min={1} max={256} value={1} /></label>
         <Show when={!props.grantManager}>
           <label class="field">Central admin token
             <input class="input" name="adminToken" required type="password" />
-            <span class="field-description">Use the deployment administrator’s API token to authorize enrollment.</span>
+            <span class="field-description">Use the deployment administrator’s API token or sign in with an Authentik account in Pika Pi Device Managers.</span>
           </label>
         </Show>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -107,8 +110,9 @@ export function DeviceRegistration(props: {
     }>{(grant) => {
       const device = () => props.device(grant.id);
       const online = () => device()?.workers.filter((worker) => worker.status === "online").length ?? 0;
-      const customProfiles = grant.profiles.filter((profile) => !reviewProfiles.has(profile));
+      const customProfiles = grant.profiles.filter((profile) => !bundledReviewProfiles.has(profile));
       const usesModel = customProfiles.length < grant.profiles.length;
+      const workerSetup = reviewWorkerSetupLink(props.project, grant.id);
       const connection = () => {
         if (props.inventoryUnavailable) return "Connection status unavailable";
         switch (device()?.status) {
@@ -132,8 +136,8 @@ export function DeviceRegistration(props: {
           <li>On NixOS, import <code>inputs.pika-pi.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
           <li>To enroll before configuring workers, set <code>services.pika-pi.device.enrollmentOnly = true</code>. Disable it when the worker profiles are ready.</li>
           <Show when={usesModel}>
-            <li><a href={reviewWorkerSetupLink(props.project)}
-              onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>Configure review workers</a> after saving the enrollment token.</li>
+            <li><a href={workerSetup}
+              onClick={(event) => props.onFollow(event, workerSetup)}>Configure review workers</a> after saving the enrollment token.</li>
           </Show>
           <Show when={customProfiles.length}>
             <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.pika-pi.device.profiles</code>.</li>
@@ -142,10 +146,20 @@ export function DeviceRegistration(props: {
         </ol>
         <details>
           <summary>Using an existing Device daemon</summary>
-          <p>Set Central to <code>{window.location.origin}</code>, use Device ID <code>{grant.id}</code> and capacity {grant.capacity}, and install <code>{grant.profiles.join(", ")}</code>. Start the daemon with the saved enrollment token.</p>
+          <p>Install <code>pika-pi-device</code> from the flake’s <code>device</code> package. Save the token at the file path below and run the command as the account that will run the workers.</p>
+          <CodeBlock label="Enroll a standalone Device" source={[
+            `export PIKA_CENTRAL_URL='${window.location.origin}'`,
+            `export PIKA_DEVICE_ID='${grant.id}'`,
+            `export PIKA_DEVICE_CAPACITY=${grant.capacity}`,
+            'export STATE_DIRECTORY="$HOME/.local/state/pika-pi-device/$PIKA_DEVICE_ID"',
+            'export PIKA_ENROLLMENT_TOKEN_FILE="$HOME/.config/pika-pi/enrollment-token"',
+            "pika-pi-device --enroll-only",
+          ].join("\n")} />
+          <p>Keep the same state directory. Set <code>PIKA_DEVICE_PROFILES_FILE</code> to the absolute path to the configuration for <code>{grant.profiles.join(", ")}</code>, then run <code>pika-pi-device</code> without <code>--enroll-only</code>.</p>
         </details>
         <div class="runtime-actions">
           <button class="review-action" type="button" onClick={() => downloadDeviceModule(grant)}>Download NixOS module</button>
+          <button class="review-action" type="button" onClick={() => downloadDeviceModule(grant, true)}>Download enrollment-only module</button>
           <Show when={token()}><button class="review-action" type="button" onClick={() => setToken("")}>Hide token</button></Show>
           <button class="review-action" type="button" onClick={() => { setToken(""); setRegistered(undefined); }}>Register another Device</button>
         </div>

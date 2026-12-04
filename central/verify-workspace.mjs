@@ -703,6 +703,8 @@ try {
   await waitFor(`location.pathname === ${JSON.stringify("/workspace/" + project)}`, "registered project");
   const runtimePath = `/workspace/${project}/-/devices`;
   const followPath = (path) => click(`document.querySelector('main a[href="${path}"]')`);
+  await followPath(runtimePath);
+  await waitFor(bodyHas("Register your first Device"), "project link leads to the Device registration empty state");
   await click("document.querySelector('.brand')");
   await click("document.querySelector('nav a[href=\"/workspace/-/-/devices\"]')");
   await waitFor(bodyHas("Connect a project executor to implement issues."), "workspace runtime picker");
@@ -866,6 +868,19 @@ try {
     assert.deepEqual(inventory.devices[0].workers, []);
     await waitFor(bodyHas("services.pika-pi.device.enrollmentOnly = true"), "enrollment-only instructions");
     const enrollment = await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]').value");
+    await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Download enrollment-only module')");
+    const enrollModule = await until(async () => {
+      try { return await readFile(join(directory, `pika-pi-device-${project}-device-enroll.nix`), "utf8"); }
+      catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    }, "enrollment-only NixOS module download");
+    assert.ok(enrollModule.includes("enrollmentOnly = true;"));
+    assert.ok(!enrollModule.includes(enrollment));
+    const standalone = await evaluate("document.querySelector('pre[aria-label=\"Enroll a standalone Device\"]').textContent");
+    assert.ok(standalone.includes(`PIKA_DEVICE_ID='${project}-device'`));
+    assert.ok(standalone.endsWith("pika-pi-device --enroll-only") && !standalone.includes(enrollment));
+    const deviceSetup = runtimePath + "/review-workers/" + project + "-device";
+    const registrationLink = `[aria-label="Device registration"] a[href="${deviceSetup}"]`;
+    assert.ok(await evaluate(`Boolean(document.querySelector(${JSON.stringify(registrationLink)}))`));
     const device = `/v1/devices/${project}-device`;
     const credential = randomBytes(32).toString("hex");
     await post(device + "/enroll", { credential }, enrollment, [204]);
@@ -890,7 +905,16 @@ try {
     assert.ok(deviceModule.includes("capacity = 1;"));
     assert.ok(!deviceModule.includes(enrollment));
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]') === null"), true);
-    console.log("PASS: an operator recovered Device configuration from inventory after leaving registration");
+    await followPath(deviceSetup);
+    await waitFor(bodyHas("Review model configuration"), "Device-specific worker setup from inventory");
+    assert.equal(await evaluate("document.querySelector('#setup-device-heading').textContent"), project + "-device");
+    await waitFor("document.querySelector('[aria-label=\"Worker availability\"]')?.textContent.includes('browser-worker')", "selected Device worker visible");
+    assert.equal(await evaluate("location.pathname"), deviceSetup);
+    await send("Page.reload");
+    await signIn();
+    await waitFor(bodyHas("Review model configuration"), "Device worker setup opens by direct URL");
+    await followPath(runtimePath);
+    console.log("PASS: project runtime setup offers secret-free enrollment and can be resumed for a registered Device");
 
     const pendingId = project + "-pending-token";
     const lostToken = randomBytes(32).toString("hex");

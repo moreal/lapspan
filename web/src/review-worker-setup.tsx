@@ -6,6 +6,7 @@ import { downloadText } from "./text-download";
 
 export function ReviewWorkerSetup(props: {
   project: string;
+  device?: string;
   modelManager?: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
@@ -17,8 +18,10 @@ export function ReviewWorkerSetup(props: {
 
   return <section class="card issue-detail" aria-labelledby="review-model-heading">
     <h2 id="review-model-heading">Review model configuration</h2>
-    <p>Choose a Chat Completions model for the Device’s bundled review profiles.</p>
-    <p class="muted">For a new host, <a href={enrollment()} onClick={(event) => props.onFollow(event, enrollment())}>register a Device</a> first.</p>
+    <p>Choose a Chat Completions model for the bundled review profiles{props.device && <> on <code>{props.device}</code></>}.</p>
+    <Show when={!props.device}>
+      <p class="muted">For a new host, <a href={enrollment()} onClick={(event) => props.onFollow(event, enrollment())}>register a Device</a> first.</p>
+    </Show>
     <form aria-label="Review model configuration" onInput={clearResult} onSubmit={(event) => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);

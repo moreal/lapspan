@@ -314,6 +314,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
             <RuntimeProjects projects={projects()?.data} error={projects()?.error} paged={Boolean(projectPage())}
               onFirst={firstProjects} onNext={nextProjects} onFollow={follow} />
           }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
+            setupDevice={route().runtimeDevice}
             canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true}
             canManageModelSettings={profile()?.data?.canManageModelSettings === true} onFollow={follow} />}</Show>
         </Match>
@@ -387,7 +388,11 @@ function ProjectView(props: {
     updateView({});
   };
   return <>
-    <header class="page-heading"><h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1></header>
+    <header class="page-heading issue-create-heading">
+      <h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1>
+      <a class="review-action" href={devicesLink(props.project)}
+        onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
+    </header>
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
       <div class="issue-create-heading">

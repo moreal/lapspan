@@ -5,7 +5,7 @@ import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, workLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
-import { DeviceRegistration, downloadDeviceModule } from "./device-registration";
+import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
@@ -65,12 +65,19 @@ function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
   </>;
 }
 
+function deviceStatusLabel(device: Device) {
+  if (device.status === "pending") return "Awaiting enrollment";
+  if (device.status === "disconnected" && !device.workers.length) return "Enrolled · awaiting first worker";
+  return undefined;
+}
+
 export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
   canManageDeviceGrants: boolean;
   canManageModelSettings: boolean;
   setup?: RuntimeSetup;
+  setupDevice?: string;
   onFollow: Follow;
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
@@ -109,6 +116,14 @@ export function DeviceInventory(props: {
 
   const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   const inventory = () => devicesLink(props.project);
+  const selected = () => snapshot.devices.find(({ id }) => id === props.setupDevice);
+  const selectedIsUsable = () => {
+    const device = selected();
+    return device && device.status !== "revoked" && device.profiles?.some((profile) => bundledReviewProfiles.has(profile));
+  };
+  const workerDevices = () => props.setupDevice ? snapshot.devices.filter(({ id }) => id === props.setupDevice) : snapshot.devices;
+  const newDevice = () => deviceSetupLink(props.project);
+  const reviewSetup = (id?: string) => reviewWorkerSetupLink(props.project, id);
   const reviewQueue = () => workLink + "?" + new URLSearchParams({ project: props.project, state: "queued", kind: "review" });
   return <>
     <header class="page-heading runtime-heading">
@@ -133,7 +148,30 @@ export function DeviceInventory(props: {
       </section>
     </Show>
     <Show when={props.setup === "review-workers"}>
-      <ReviewWorkerSetup project={props.project} modelManager={modelManager()} onFollow={props.onFollow} />
+      <Show when={props.setupDevice}>
+        <section class="card issue-detail" aria-labelledby="setup-device-heading">
+          <h2 id="setup-device-heading">{props.setupDevice}</h2>
+          <Show when={selected()} fallback={<p role="status">{error() ? "Device inventory unavailable."
+            : loaded() ? "This Device is not registered for this project." : "Checking Device enrollment…"}</p>}>{(device) => <>
+            <p><StatusLabel phase={device().status} label={deviceStatusLabel(device())} /></p>
+            <Show when={device().status === "pending"}>
+              <p>Apply the Device configuration on the host using its enrollment token, then start the workers.</p>
+            </Show>
+            <Show when={device().status === "revoked"}>
+              <p><a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register a Device</a> to start workers.</p>
+            </Show>
+            <Show when={device().status !== "revoked" && !selectedIsUsable()}>
+              <p>This Device has no bundled review profiles. Configure its granted runners on the host.</p>
+            </Show>
+          </>}</Show>
+        </section>
+      </Show>
+      <Show when={props.setupDevice ?? true} keyed>{(target) =>
+        <Show when={target === true || selectedIsUsable()}>
+          <ReviewWorkerSetup project={props.project} device={target === true ? undefined : target}
+            modelManager={modelManager()} onFollow={props.onFollow} />
+        </Show>
+      }</Show>
     </Show>
     <section class="card issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
@@ -153,23 +191,29 @@ export function DeviceInventory(props: {
       <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
       <DataTable label="Device capacity" columns={["Device", "State", "Granted profiles", "Used slots", "Available slots", "Capacity", "Actions"]}
         numeric={["Used slots", "Available slots", "Capacity"]}>
-        <For each={snapshot.devices} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}</td></tr>}>{(device) =>
+        <For each={snapshot.devices} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}
+          <Show when={loaded() && !error() && props.setup !== "register"}>
+            {" "}<a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register your first Device</a>
+          </Show>
+        </td></tr>}>{(device) =>
           <tr><th class="mono wrap-path" scope="row">{device.id}</th>
-            <td><StatusLabel phase={device.status} label={
-              device.status === "pending" ? "Awaiting enrollment" :
-              device.status === "disconnected" && !device.workers.length ? "Enrolled · awaiting first worker" : undefined
-            } /></td>
+            <td><StatusLabel phase={device.status} label={deviceStatusLabel(device)} /></td>
             <td class="wrap-path">{device.profiles?.join(", ") || "—"}</td>
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
             <td class="numeric">{device.capacity}</td>
             <td><div class="runtime-actions">
+              <Show when={!error() && device.status !== "revoked" && device.id !== props.setupDevice
+                && device.profiles?.some((profile) => bundledReviewProfiles.has(profile))}>
+                <a href={reviewSetup(device.id)} aria-label={`Configure review workers on ${device.id}`}
+                  onClick={(event) => props.onFollow(event, reviewSetup(device.id))}>Configure review workers</a>
+              </Show>
               <Show when={!error() && device.status !== "revoked" && device.profiles}>{(profiles) =>
                 <button class="review-action" type="button" aria-label={`Download NixOS module for ${device.id}`}
                   onClick={() => downloadDeviceModule({ id: device.id, capacity: device.capacity, profiles: profiles() })}>
                   Download NixOS module
                 </button>
               }</Show>
-              <Show when={!props.setup}>
+              <Show when={props.setup !== "register"}>
                 <DeviceEnrollmentToken device={device}
                   grantManager={props.canManageDeviceGrants ? props.client : undefined}
                   onGrantChanged={() => { void refresh(); }} />
@@ -198,9 +242,9 @@ export function DeviceInventory(props: {
         <a href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</a>
       </div>
       <DataTable label="Worker availability" columns={["Worker", "Device", "Device state", "Worker contact", "Project lease", "Last seen", "Advertised profiles"]}>
-        <Show when={snapshot.devices.some((device) => device.workers.length)}
+        <Show when={workerDevices().some((device) => device.workers.length)}
           fallback={<tr><td colspan={7}>{empty("Workers appear when an enrolled Device starts polling Central.")}</td></tr>}>
-          <For each={snapshot.devices}>{(device) => <For each={device.workers}>{(worker) =>
+          <For each={workerDevices()}>{(device) => <For each={device.workers}>{(worker) =>
             <tr><th class="mono wrap-path" scope="row">{worker.id}</th><td class="mono">{device.id}</td>
               <td><StatusLabel phase={device.status} /></td><td><StatusLabel phase={worker.status} /></td>
               <td>{worker.active ? "Running for this project" : "No project lease"}</td>
