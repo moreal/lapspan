@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage } from "./api";
 import type { CentralClient, Device, Project } from "./central-api";
-import { deviceSetupLink, devicesLink, executorSetupLink, reviewWorkerSetupLink, runtimeLink, workLink, type RuntimeSetup } from "./central-routes";
+import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
 import { DataTable, StatusLabel } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
@@ -124,7 +124,8 @@ export function DeviceInventory(props: {
   const workerDevices = () => props.setupDevice ? snapshot.devices.filter(({ id }) => id === props.setupDevice) : snapshot.devices;
   const newDevice = () => deviceSetupLink(props.project);
   const reviewSetup = (id?: string) => reviewWorkerSetupLink(props.project, id);
-  const reviewQueue = () => workLink + "?" + new URLSearchParams({ project: props.project, state: "queued", kind: "review" });
+  const reviewQueue = () => queuedWorkFor(props.project, "review");
+  const implementationQueue = () => queuedWorkFor(props.project, "implementation");
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
@@ -177,6 +178,7 @@ export function DeviceInventory(props: {
       <h2 id="executor-heading">Project executor</h2>
       <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
+      <a href={implementationQueue()} onClick={(event) => props.onFollow(event, implementationQueue())}>View queued implementations</a>
       <Show when={props.setup === "executor"}>
         <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} client={props.client}
           presence={executor.presence()} canManageGrants={props.canManageDeviceGrants}

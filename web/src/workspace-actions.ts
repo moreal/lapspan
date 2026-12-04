@@ -1,6 +1,6 @@
 import {
   attentionLink, boardLink, budgetLink, deviceSetupLink, devicesLink, executorSetupLink, issueSectionLink,
-  issueTemplatesLink, myIssuesLink, newIssueLink, newSubIssueLink, notificationsLink, projectLink,
+  issueTemplatesLink, myIssuesLink, newIssueLink, newSubIssueLink, notificationsLink, projectLink, queuedWorkLink,
   reviewWorkerSetupLink, runtimeLink, taskGroupsLink, workspaceRoot,
 } from "./central-routes";
 
@@ -31,6 +31,7 @@ export function workspaceActions({ project, issue }: { project: string; issue: s
       { label: "Configure review workers", path: reviewWorkerSetupLink(project), scope: "Project", keywords: "connect setup runtime model" },
     ] satisfies WorkspaceAction[] : []),
     { label: "Work inbox", path: attentionLink, scope: "Workspace", keywords: "attention questions queued tasks" },
+    { label: "Queued tasks", path: queuedWorkLink, scope: "Workspace", keywords: "work inbox pending queue" },
     { label: "My issues", path: myIssuesLink, scope: "Workspace", keywords: "assigned to me" },
     { label: "Notifications", path: notificationsLink, scope: "Workspace", keywords: "unread updates" },
     { label: "Task groups", path: taskGroupsLink, scope: "Workspace", keywords: "batch multi project tasks" },

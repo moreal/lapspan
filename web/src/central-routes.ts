@@ -19,6 +19,11 @@ export const notificationsLink = `${workspaceRoot}/-/-/notifications`;
 export const allNotificationsLink = `${notificationsLink}/all`;
 export const workLink = `${workspaceRoot}/-/-/work`;
 export const attentionLink = `${workLink}/attention`;
+export const queuedWorkLink = `${workLink}/queued`;
+export const queuedWorkFor = (project: string, kind: "implementation" | "review") =>
+  queuedWorkLink + "?" + new URLSearchParams({ project, kind });
+export const workViews = { attention: attentionLink, queued: queuedWorkLink, all: workLink };
+export type WorkView = keyof typeof workViews;
 export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURIComponent(id)}`;
 export type IssueSection = "overview" | "activity" | "implementation" | "review";
 export const issueSectionLink = (project: string, issue: string, section: IssueSection) =>
@@ -42,7 +47,7 @@ interface WorkspaceRoute {
   notifications?: "unread" | "all";
   runtimeSetup?: RuntimeSetup;
   runtimeDevice?: string;
-  work?: "all" | "attention";
+  work?: WorkView;
   taskGroups?: true;
   taskGroup?: string;
   issueSection?: IssueSection;
@@ -85,7 +90,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     }
     if (project === "-" && issue === "-" && section === "work") {
       if (parts.length === 5) return { project: "", issue: "", devices: false, work: "all" };
-      if (parts.length === 6 && id === "attention") return { project: "", issue: "", devices: false, work: "attention" };
+      if (parts.length === 6 && (id === "attention" || id === "queued")) {
+        return { project: "", issue: "", devices: false, work: id };
+      }
     }
     if (project === "-" && issue === "-" && section === "task-groups" && (parts.length === 5 || parts.length === 6 && id)) {
       return { project: "", issue: "", devices: false, taskGroups: true, taskGroup: id };
