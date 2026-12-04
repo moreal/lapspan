@@ -11788,6 +11788,13 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_restart() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("pika-attempt-journal-web-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(
+        assets.join("central.html"),
+        "<title>Attempt journal</title>",
+    )
+    .unwrap();
     let config = json!({
         "attempts-project":{"executorId":"attempts","token":GRANT},
         "attempts-foreign":{"executorId":"attempts","token":OTHER},
@@ -11796,6 +11803,8 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     let open = || async {
         Central::connect(&url, ADMIN, Duration::from_secs(30))
             .await
+            .unwrap()
+            .with_workspace_ui(&assets, DEVICE)
             .unwrap()
             .with_implementation_executors(&config)
             .unwrap()
@@ -11817,12 +11826,26 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
             StatusCode::CREATED,
         )
         .await;
+        let mut request =
+            json!({"project":project,"requestId":project,"outcome":"Observe execution attempts."});
+        if project == "attempts-project" {
+            call(
+                &app,
+                "PUT",
+                "/v1/projects/attempts-project/issues/attempt-history",
+                ADMIN,
+                json!({"title":"Attempt history","description":"Inspect tool runs.","criteria":""}),
+                StatusCode::CREATED,
+            )
+            .await;
+            request["issueId"] = json!("attempt-history");
+        }
         let task = call(
             &app,
             "POST",
             "/v1/tasks",
             ADMIN,
-            json!({"project":project,"requestId":project,"outcome":"Observe execution attempts."}),
+            request,
             StatusCode::ACCEPTED,
         )
         .await;
@@ -12028,6 +12051,7 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     .await;
     assert_eq!(current["attempt"]["state"], "running");
     assert_eq!(current["attempt"]["toolSpans"], json!([tool]));
+    assert!(current.get("toolEvents").is_none() && current.get("nextToolCursor").is_none());
 
     let raw_tail = format!("{path}?after={}", second.last().unwrap()["cursor"]);
     let tail = call(&restarted, "GET", &raw_tail, ADMIN, Value::Null, StatusCode::OK).await;
@@ -12036,6 +12060,9 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
 
     let mut tool_page = vec![second_tool.clone()];
     tool_page.extend((108..=206).map(|cursor| tool_event(cursor, &session)));
+    let last_tool =
+        json!({"name":"write","state":"failed","startedAtMs":2_001,"finishedAtMs":2_002});
+    tool_page.last_mut().unwrap()["tool"] = last_tool.clone();
     call(
         &restarted,
         "POST",
@@ -12046,7 +12073,81 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     )
     .await;
 
-    let mut interrupted = running;
+    let journal_path = format!("{session_path}?tool_after=0");
+    let journal = call(
+        &restarted,
+        "GET",
+        &journal_path,
+        DEVICE,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(journal["attempt"]["state"], "running");
+    assert_eq!(
+        journal["attempt"]["toolSpans"].as_array().unwrap().len(),
+        16
+    );
+    let journal_events = journal["toolEvents"].as_array().unwrap();
+    assert_eq!(journal_events.len(), 100);
+    assert!(
+        journal_events
+            .windows(2)
+            .all(|pair| pair[0]["cursor"].as_i64().unwrap() < pair[1]["cursor"].as_i64().unwrap())
+    );
+    let mut first_tool = tool.clone();
+    first_tool["cursor"] = journal_events[0]["cursor"].clone();
+    assert_eq!(journal_events[0], first_tool);
+    assert_eq!(journal["nextToolCursor"], journal_events[99]["cursor"]);
+    call(
+        &restarted,
+        "GET",
+        &journal_path,
+        OTHER,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &restarted,
+        "GET",
+        &format!("{session_path}?tool_after=-1"),
+        ADMIN,
+        Value::Null,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let foreign_path = format!(
+        "/v1/tasks/{}/sessions/{foreign_session}?tool_after=0",
+        tasks[1]["id"].as_str().unwrap()
+    );
+    call(
+        &restarted,
+        "GET",
+        &foreign_path,
+        DEVICE,
+        Value::Null,
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let missing = call(
+        &restarted,
+        "GET",
+        &format!("/v1/tasks/{id}/sessions/{foreign_session}?tool_after=0"),
+        DEVICE,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        missing,
+        json!({
+            "project":"attempts-project","issueId":"attempt-history","attempt":null,
+            "toolEvents":[],"nextToolCursor":null
+        })
+    );
+
+    let mut interrupted = running.clone();
     interrupted["cursor"] = json!(207);
     interrupted["attempt"]["state"] = json!("interrupted");
     interrupted["attempt"]["finishedAtMs"] = json!(2_003);
@@ -12082,12 +12183,101 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     assert_eq!(milestones[0]["attempt"]["state"], "interrupted");
 
     drop(restarted);
-    let current = call(&open().await, "GET", &session_path, ADMIN, Value::Null, StatusCode::OK).await;
+    let restarted = open().await;
+    let current = call(
+        &restarted,
+        "GET",
+        &session_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(current["attempt"]["state"], "interrupted");
     assert_eq!(
         current["attempt"]["toolSpans"].as_array().unwrap()[..2],
-        [tool, second_tool["tool"].clone()],
+        [tool.clone(), second_tool["tool"].clone()],
     );
+    let page = call(
+        &restarted,
+        "GET",
+        &format!("{session_path}?tool_after={}", journal["nextToolCursor"]),
+        DEVICE,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(page["attempt"]["state"], "interrupted");
+    assert!(page["nextToolCursor"].is_null());
+    let mut last_tool = last_tool;
+    last_tool["cursor"] = page["toolEvents"][0]["cursor"].clone();
+    assert_eq!(page["toolEvents"], json!([last_tool]));
+    let empty = call(
+        &restarted,
+        "GET",
+        &format!("{session_path}?tool_after={}", last_tool["cursor"]),
+        DEVICE,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty["toolEvents"], json!([]));
+    assert!(empty["nextToolCursor"].is_null());
+
+    let cancelled_session = format!("{local}-tests-{}", "e".repeat(32));
+    let mut started = running;
+    started["cursor"] = json!(208);
+    started["attempt"]["sessionId"] = json!(cancelled_session);
+    started["attempt"]["retryOf"] = json!(session);
+    let observed = tool_event(209, &cancelled_session);
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 207, &[started.clone(), observed]),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &restarted,
+        "POST",
+        &format!("/v1/tasks/{id}/cancel"),
+        ADMIN,
+        json!({}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    started["cursor"] = json!(210);
+    started["attempt"]["state"] = json!("cancelled");
+    started["attempt"]["finishedAtMs"] = json!(2_003);
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        json!({
+            "executorId":"attempts","localInstance":instances[0],"after":209,
+            "events":[started,{"cursor":211,"phase":"cancelled","state":"cancelled"}],
+            "observation":{"phase":"cancelled","state":"cancelled"},
+        }),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let cancelled = call(
+        &restarted,
+        "GET",
+        &format!("/v1/tasks/{id}/sessions/{cancelled_session}?tool_after=0"),
+        DEVICE,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(cancelled["attempt"]["state"], "cancelled");
+    assert_eq!(cancelled["toolEvents"].as_array().unwrap().len(), 1);
+    assert_eq!(cancelled["toolEvents"][0]["name"], "read");
+    assert!(cancelled["nextToolCursor"].is_null());
+    std::fs::remove_dir_all(assets).unwrap();
 }
 
 #[tokio::test]

@@ -196,19 +196,23 @@ impl<'a> AgentAttempt<'a> {
         })
     }
 
-    fn observe_tool(&mut self, read: impl FnOnce(&mut attempt_spans::AttemptSpans)) {
-        let previous = self.spans.tools.len();
-        read(&mut self.spans);
-        if let Some(tool) = self.spans.tools.get(previous)
-            && let Err(error) = serde_json::to_value(tool)
-                .map_err(Into::into)
-                .and_then(|tool| {
-                    self.database
-                        .record_implementation_tool(&self.session_id, &tool)
-                })
+    fn observe_tool(
+        &mut self,
+        read: impl FnOnce(&mut attempt_spans::AttemptSpans) -> Option<attempt_spans::TimedSpan>,
+    ) {
+        let Some(tool) = read(&mut self.spans) else {
+            return;
+        };
+        if let Err(error) = serde_json::to_value(&tool)
+            .map_err(Into::into)
+            .and_then(|tool| {
+                self.database
+                    .record_implementation_tool(&self.session_id, &tool)
+            })
         {
             eprintln!("Could not record implementation tool timing: {error}");
         }
+        self.spans.summarize_tool(tool);
     }
 
     fn checkpoint(
@@ -1515,6 +1519,77 @@ mod tests {
 
     const MODEL: &str = "gpt-6.2-sol";
     const RUN: &str = "test-run";
+
+    #[test]
+    fn completed_tools_survive_replay_beyond_the_attempt_summary() {
+        use crate::storage::SqliteStore;
+
+        let path = env::temp_dir().join(format!("pika-tool-history-{}.sqlite", std::process::id()));
+        let database = SqliteStore::open(path.clone()).unwrap();
+        for (id, session) in [("pi", "pi-attempt"), ("codex", "codex-attempt")] {
+            database
+                .insert_run(
+                    id,
+                    &json!({"id":id,"kind":"implementation","phase":"delegated"}),
+                )
+                .unwrap();
+            let mut attempt =
+                AgentAttempt::start(&database, id, "implementation", None, session.into()).unwrap();
+            for index in 0..17 {
+                if id == "pi" {
+                    let name = if index < 16 { "read" } else { "write" };
+                    let event = json!({
+                        "name":name,"startedAtMs":attempt.started_at_ms,"durationMs":0,
+                        "succeeded":true,"path":"private path"
+                    });
+                    attempt.observe_tool(|spans| spans.observe_pi_tool(&event));
+                } else {
+                    let kind = if index < 16 {
+                        "command_execution"
+                    } else {
+                        "file_change"
+                    };
+                    let status = if index < 16 { "completed" } else { "failed" };
+                    let start =
+                        json!({"type":"item.started","item":{"type":kind,"id":index.to_string()}});
+                    let end = json!({"type":"item.completed","item":{
+                        "type":kind,"id":index.to_string(),"status":status,"output":"private output"
+                    }});
+                    attempt.observe_tool(|spans| spans.observe(start.to_string().as_bytes()));
+                    attempt.observe_tool(|spans| spans.observe(end.to_string().as_bytes()));
+                }
+            }
+            let mut run = database.load_run(id).unwrap();
+            attempt
+                .checkpoint(&database, &mut run, unix_ms().unwrap(), true)
+                .unwrap();
+            assert_eq!(
+                run["implementationSpans"][0]["toolSpans"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                16
+            );
+        }
+        drop(database);
+
+        let database = SqliteStore::open(path.clone()).unwrap();
+        for (id, name, state) in [("pi", "write", "succeeded"), ("codex", "edit", "failed")] {
+            let replay = database.run_events(id, 0).unwrap().unwrap();
+            let tools: Vec<_> = replay["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|event| event.get("tool"))
+                .collect();
+            assert_eq!(tools.len(), 17);
+            let last = tools.last().unwrap();
+            assert_eq!(last["name"], name);
+            assert_eq!(last["state"], state);
+            assert_eq!(last.as_object().unwrap().len(), 4);
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn implementation_agent_timeout_defaults_and_rejects_out_of_range_configuration() {

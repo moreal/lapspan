@@ -35,23 +35,25 @@ test("project model pipe stages the private session separately from the scoped r
   pipe.close();
 });
 
-test("project tool metadata reaches the broker before the final result", async () => {
+test("project tool metadata continues reaching the broker after sixteen calls", async () => {
   const child = { stdin: new PassThrough(), stdout: new PassThrough() };
-  let received!: (value: unknown) => void;
-  const observation = new Promise<unknown>((resolve) => { received = resolve; });
+  const observations: unknown[] = [];
   const exchange = exchangeModelFrames(child, {
     descriptor: { id: "fixture", contextWindow: 8192, maxTokens: 512 },
     projectRequest: { role: "implementation", sessionId: "attempt" },
-    onProjectTool: received,
+    onProjectTool: (observation) => { observations.push(observation); },
   }, new AbortController().signal, 1024, () => {});
   const pipe = await openModelPipe(child.stdin, child.stdout, { project: true });
   const tool = { name: "write", startedAtMs: 100, durationMs: 5, succeeded: true };
   assert.ok(pipe.recordProjectTool);
+  const read = { ...tool, name: "read" };
+  for (let index = 0; index < 16; index++) pipe.recordProjectTool(read);
   pipe.recordProjectTool({ ...tool, path: "/private.txt", output: "private contents" });
-  assert.deepEqual(await observation, tool);
   await writeFrame(child.stdout, { version: 1, sessionId: "attempt", result: { status: "ready" } });
   child.stdout.end();
   assert.deepEqual(JSON.parse((await exchange).stdout).result, { status: "ready" });
+  assert.equal(observations.length, 17);
+  assert.deepEqual(observations.at(-1), tool);
   pipe.close();
 });
 

@@ -245,6 +245,14 @@ case "$output" in
   */tests.json)
     if [ ! -f "$PIKA_TEST_INTERRUPTED_REVIEWER" ]; then
       printf '%s\\n' '{"type":"item.completed","item":{"type":"command_execution","id":"command-1","status":"completed","command":"${privateTranscript}","aggregated_output":"${privateTranscript}","exit_code":0}}'
+      call=2
+      while [ "$call" -le 16 ]; do
+        printf '{"type":"item.started","item":{"type":"command_execution","id":"command-%s"}}\\n' "$call"
+        printf '{"type":"item.completed","item":{"type":"command_execution","id":"command-%s","status":"completed"}}\\n' "$call"
+        call=$((call + 1))
+      done
+      printf '%s\\n' '{"type":"item.started","item":{"type":"file_change","id":"edit-17"}}'
+      printf '%s\\n' '{"type":"item.completed","item":{"type":"file_change","id":"edit-17","status":"completed","changes":"${privateTranscript}"}}'
       printf '%s\\n' "$$" > "$PIKA_TEST_INTERRUPTED_REVIEWER"
       sleep 45
       exit 1
@@ -500,6 +508,14 @@ exec "$PIKA_TEST_GIT" "$@"
   assert.equal(liveTool.name, "command");
   assert.equal(liveTool.state, "succeeded");
   assert.ok(liveTool.finishedAtMs >= liveTool.startedAtMs && liveTool.startedAtMs >= dropped.startedAtMs);
+  const journalPath = sessionPath + "?tool_after=0";
+  const liveJournal = await waitFor("the tool journal keeps the seventeenth call while running", async () => {
+    const { toolEvents } = await centralRequest(journalPath);
+    return toolEvents?.length === 17 && toolEvents;
+  }, bridge);
+  assert.equal(liveJournal.at(-1).name, "edit");
+  assert.equal(liveJournal.at(-1).state, "succeeded");
+  assert.deepEqual(Object.keys(liveJournal.at(-1)).sort(), ["cursor", "finishedAtMs", "name", "startedAtMs", "state"]);
   const { activeSessions, resultSummary: candidateSummary, patchSha256: candidatePatch, commitSha: candidateCommit } =
     await centralRequest(taskPath);
   assert.deepEqual(candidateSummary, { patchSha256: candidatePatch, markdown: "Updated the **stylesheet**." });
@@ -551,7 +567,9 @@ exec "$PIKA_TEST_GIT" "$@"
   }, bridge);
   const interruptedSession = (await centralRequest(sessionPath)).attempt;
   assert.equal(interruptedSession.state, "interrupted");
-  assert.deepEqual(interruptedSession.toolSpans, [liveTool]);
+  assert.equal(interruptedSession.toolSpans.length, 16);
+  assert.deepEqual(interruptedSession.toolSpans[0], liveTool);
+  assert.deepEqual((await centralRequest(journalPath)).toolEvents, liveJournal);
   assert.deepEqual(completed.activeSessions, []);
   if (liveBrowser) {
     const result = await liveBrowser;

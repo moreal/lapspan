@@ -10,7 +10,6 @@ export const maxReviewTranscriptBytes = 128 * 1024;
 export const maxReviewTranscriptMessages = 256;
 export const maxReviewTranscriptTextBytes = 24 * 1024;
 const sessionIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export const maxProjectToolObservations = 16;
 const projectToolNames = new Set(["read", "bash", "write", "edit", "webfetch"]);
 
 function projectToolObservation(value) {
@@ -271,11 +270,10 @@ export async function exchangeModelFrames(child, model, signal, outputLimit, onB
   let failureCapture = false;
   let failureSessionId;
   let projectCheckpoint;
-  let toolCount = 0;
   for await (const frame of readFrames(child.stdout)) {
     if (!object(frame) || result !== undefined) throw new Error("Invalid model pipe frame");
     if (frame.kind === "project_tool") {
-      if (!model.projectRequest || !model.onProjectTool || projectCheckpoint || ++toolCount > maxProjectToolObservations) {
+      if (!model.projectRequest || !model.onProjectTool || projectCheckpoint) {
         throw new Error("Unexpected project tool observation");
       }
       signal.throwIfAborted();

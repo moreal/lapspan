@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, For, on, onClea
 import { errorMessage } from "./api";
 import type {
   CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationPreparationSpan,
-  ImplementationToolSpan, TimedImplementationStep,
+  ImplementationToolEvent, ImplementationToolSpan, TimedImplementationStep,
 } from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
@@ -85,17 +85,23 @@ function StepTable<Name extends string>(props: {
 }
 
 function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null; filterable?: boolean }) {
-  const ordered = () => [...(props.spans ?? [])].sort((left, right) => left.startedAtMs - right.startedAtMs);
+  const visibleBatch = 20;
+  const ordered = createMemo(() => {
+    const spans = [...(props.spans ?? [])];
+    return props.filterable ? spans.reverse() : spans.sort((left, right) => left.startedAtMs - right.startedAtMs);
+  });
   const [toolName, setToolName] = createSignal("");
   const [failedOnly, setFailedOnly] = createSignal(false);
-  const visible = () => ordered().filter((tool) =>
-    (!toolName() || tool.name === toolName()) && (!failedOnly() || tool.state === "failed"));
+  const [limit, setLimit] = createSignal(visibleBatch);
+  const matching = createMemo(() => ordered().filter((tool) =>
+    (!toolName() || tool.name === toolName()) && (!failedOnly() || tool.state === "failed")));
+  const visible = () => props.filterable ? matching().slice(0, limit()) : matching();
   return <div class="central-tool-activity">
     <Show when={ordered().length} fallback={<p class="muted">No tool activity recorded.</p>}>
       <Show when={props.filterable}>
         <div class="issue-list-actions">
           <label class="field">Tool
-            <select class="input" value={toolName()} onChange={(event) => setToolName(event.currentTarget.value)}>
+            <select class="input" value={toolName()} onChange={(event) => { setToolName(event.currentTarget.value); setLimit(visibleBatch); }}>
               <option value="">All tools</option>
               <For each={Object.entries(toolLabels)}>{([name, label]) =>
                 <option value={name}>{label}</option>
@@ -103,11 +109,14 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
             </select>
           </label>
           <label><input type="checkbox" checked={failedOnly()}
-            onChange={(event) => setFailedOnly(event.currentTarget.checked)} /> Failed calls only</label>
+            onChange={(event) => { setFailedOnly(event.currentTarget.checked); setLimit(visibleBatch); }} /> Failed calls only</label>
         </div>
       </Show>
       <Show when={visible().length} fallback={<p class="muted">No tool calls match these filters.</p>}>
         <StepTable label="Tool activity" firstColumn="Tool" steps={visible()} names={toolLabels} />
+        <Show when={props.filterable && matching().length > limit()}>
+          <button type="button" onClick={() => setLimit((current) => current + visibleBatch)}>Show earlier tool calls</button>
+        </Show>
       </Show>
     </Show>
   </div>;
@@ -119,26 +128,39 @@ export function ImplementationSession(props: {
   sessionId: string;
   link: SessionLink;
 }) {
-  type Session = Awaited<ReturnType<CentralClient["implementationSession"]>>;
+  type Page = Awaited<ReturnType<CentralClient["implementationSession"]>>;
+  type Session = { attempt: Page["attempt"]; tools: ImplementationToolEvent[]; more: boolean; error?: string };
   const sessionMayStart = () => props.task.state === "queued" || props.task.state === "running" || props.task.state === "waiting";
   const taskState = () => sessionMayStart() ? "active" : "terminal";
-  const [result, { refetch }] = createResource<{ attempt?: Session; error?: string }, ReturnType<typeof taskState>>(taskState, async (_, { value }) => {
+  const [result, { refetch }] = createResource<Session, ReturnType<typeof taskState>>(taskState, async (stage, { value }) => {
+    let attempt = value?.attempt ?? null;
+    let tools = value?.tools ?? [];
+    let more = value?.more ?? false;
+    const { id, project, issueId } = props.task;
     try {
-      const { id, project, issueId } = props.task;
-      return { attempt: await props.client.implementationSession(id, props.sessionId, { project, issueId }) };
+      for (let index = 0; index < pagesPerRefresh; index++) {
+        const page = await props.client.implementationSession(id, props.sessionId, { project, issueId }, tools.at(-1)?.cursor ?? 0);
+        attempt = page.attempt;
+        if (page.toolEvents.length) tools = [...tools, ...page.toolEvents];
+        more = page.nextToolCursor !== null;
+        if (!more || taskState() !== stage || document.hidden) break;
+      }
+      return { attempt, tools, more };
     } catch (cause) {
-      return { attempt: value?.attempt, error: errorMessage(cause, "Could not load execution session.") };
+      return { attempt, tools, more, error: errorMessage(cause, "Could not load execution session.") };
     }
   });
   const recorded = () => props.task.implementationSpans?.find((attempt) => attempt.sessionId === props.sessionId);
   const attempt = () => result()?.attempt ?? recorded();
   const tools = () => {
+    const durable = result()?.tools;
+    if (durable?.length) return durable;
     const final = recorded()?.toolSpans;
     return final?.length ? final : result()?.attempt?.toolSpans;
   };
   const refresh = () => {
     const current = attempt();
-    if (!document.hidden && !result.loading && (current ? current.state === "running" : sessionMayStart())) void refetch();
+    if (!document.hidden && !result.loading && (result()?.more || (current ? current.state === "running" : sessionMayStart()))) void refetch();
   };
   const timer = window.setInterval(refresh, 2_500);
   document.addEventListener("visibilitychange", refresh);
@@ -176,6 +198,7 @@ export function ImplementationSession(props: {
       </Show>
     }</Show>
     <h3>Recorded tool activity</h3>
+    <Show when={result()?.more && !result()?.error}><p class="muted" role="status">Loading remaining tool calls…</p></Show>
     <Show when={current().state !== "running" || tools()?.length}
       fallback={<p class="muted">Waiting for the first tool call to finish.</p>}>
       <ToolActivity spans={tools()} filterable />

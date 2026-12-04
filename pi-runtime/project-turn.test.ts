@@ -105,15 +105,16 @@ test("Pi project turns scope tool selection and return only one typed decision",
     const pipe = modelPipe((raw) => {
       assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort(), tools);
       const current = step++;
-      if (role === "implementation" && current === 0) {
-        return [call(1, "read", { path: "fixture.txt" })];
+      if (role === "implementation" && current < 16) {
+        return [call(current + 1, "read", { path: "fixture.txt" })];
       }
-      if (role === "implementation" && current === 1) {
-        assert.deepEqual(observed, ["read"]);
+      if (role === "implementation" && current === 16) {
+        assert.equal(observed.length, 16);
+        assert.ok(observed.every((name) => name === "read"));
         assert.match(raw, /private original contents/);
-        return [call(2, "write", { path: "fixture.txt", content: "changed" })];
+        return [call(current + 1, "write", { path: "fixture.txt", content: "changed" })];
       }
-      if (current === (role === "implementation" ? 2 : 0)) return [call(3, "complete_project_turn", result)];
+      if (current === (role === "implementation" ? 17 : 0)) return [call(current + 1, "complete_project_turn", result)];
       return [];
     });
     const response = await runProjectTurn({ ...request, role }, {
@@ -126,11 +127,11 @@ test("Pi project turns scope tool selection and return only one typed decision",
     assert.equal(response.sessionId, request.sessionId);
     assert.doesNotMatch(JSON.stringify(response.messages), /private original contents/);
     if (role === "implementation") {
-      assert.deepEqual(observed, ["read", "write"]);
+      assert.equal(observed.length, 17);
+      assert.equal(observed.at(-1), "write");
       assert.equal(await readFile(fixture, "utf8"), "changed");
-      assert.deepEqual(response.tools.map(({ name, succeeded }) => ({ name, succeeded })), [
-        { name: "read", succeeded: true }, { name: "write", succeeded: true },
-      ]);
+      assert.equal(response.tools.length, 16);
+      assert.ok(response.tools.every(({ name, succeeded }) => name === "read" && succeeded));
     }
   }
 

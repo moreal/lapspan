@@ -550,9 +550,15 @@ pub(crate) async fn events<Q>(
     reply(StatusCode::OK, result)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct SessionQuery {
+    tool_after: Option<i64>,
+}
+
 pub(crate) async fn session<Q>(
     State(central): State<Central<Q>>,
     Path((task, session)): Path<(String, String)>,
+    Query(query): Query<SessionQuery>,
     headers: HeaderMap,
 ) -> Reply {
     let access = central.workspace_access(&headers)?;
@@ -560,8 +566,17 @@ pub(crate) async fn session<Q>(
     if !local_identifier(&session, 160) {
         return Err(ApiError::Invalid("invalid execution session ID"));
     }
+    if query.tool_after.is_some_and(|cursor| cursor < 0) {
+        return Err(ApiError::Invalid("expected a non-negative tool cursor"));
+    }
     let DbJson(result) = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT jsonb_build_object('project',project,'issueId',issue_id,'attempt',(
+        "WITH journal AS MATERIALIZED (
+            SELECT cursor,event->'tool' AS tool FROM pika_implementation_task_events
+            WHERE task_id=$1 AND event->>'kind'='implementation_tool' AND event->>'sessionId'=$2
+              AND cursor>$4::bigint
+            ORDER BY cursor LIMIT 101
+         )
+         SELECT jsonb_build_object('project',project,'issueId',issue_id,'attempt',(
             SELECT (event->'attempt') || COALESCE((
                 SELECT jsonb_build_object('toolSpans',jsonb_agg(tool ORDER BY cursor))
                 FROM (
@@ -575,12 +590,21 @@ pub(crate) async fn session<Q>(
             WHERE task_id=$1 AND event->>'kind'='implementation_attempt'
               AND event->'attempt'->>'sessionId'=$2
             ORDER BY cursor DESC LIMIT 1
-         ))
+         )) || CASE WHEN $4::bigint IS NOT NULL THEN jsonb_build_object(
+            'toolEvents',COALESCE((
+                SELECT jsonb_agg(tool || jsonb_build_object('cursor',cursor) ORDER BY cursor)
+                FROM (SELECT cursor,tool FROM journal ORDER BY cursor LIMIT 100) page
+            ),'[]'::jsonb),
+            'nextToolCursor',CASE WHEN (SELECT count(*) FROM journal)>100 THEN (
+                SELECT cursor FROM journal ORDER BY cursor LIMIT 1 OFFSET 99
+            ) END
+         ) ELSE '{}'::jsonb END
          FROM pika_implementation_tasks WHERE id=$1 AND (NOT $3 OR issue_id IS NOT NULL)",
     )
     .bind(task)
     .bind(session)
     .bind(access == WorkspaceAccess::Operator)
+    .bind(query.tool_after)
     .fetch_optional(central.reviews.pool())
     .await?
     .ok_or(ApiError::NotFound)?;

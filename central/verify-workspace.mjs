@@ -193,11 +193,14 @@ try {
     await waitFor(`${status}?.textContent === 'Running'`, "live session running");
     const command = "document.querySelector('[aria-labelledby=implementation-session] [aria-label=\"Tool activity\"] table')?.textContent.includes('Command')";
     await waitFor(command, "completed command visible while the session is running");
+    const lateEdit = "document.querySelector('[aria-labelledby=implementation-session] [aria-label=\"Tool activity\"] table')?.textContent.includes('Edit')";
+    await waitFor(lateEdit, "seventeenth tool call visible while the session is running");
     assert.equal(await evaluate(bodyHas("fixture-private-transcript")), false);
     const path = await evaluate("location.pathname");
     await writeFile(ready, "ready");
     await waitFor(`${status}?.textContent === 'Interrupted'`, "running session reflects interruption without reload");
     assert.equal(await evaluate(command), true);
+    assert.equal(await evaluate(lateEdit), true);
     assert.equal(await evaluate("location.pathname"), path);
     console.log("PASS: Chrome showed completed tool activity before the attempt finished and retained it through interruption");
   } else {

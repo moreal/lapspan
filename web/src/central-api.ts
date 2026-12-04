@@ -291,6 +291,7 @@ export interface TimedImplementationStep<Name extends string> {
 }
 
 export type ImplementationToolSpan = TimedImplementationStep<(typeof toolNames)[number]>;
+export type ImplementationToolEvent = ImplementationToolSpan & { cursor: number };
 export type ImplementationPreparationSpan = TimedImplementationStep<(typeof preparationNames)[number]>;
 
 export interface ImplementationAttempt {
@@ -650,6 +651,24 @@ function projectAttempt(attempt: ObservedImplementationAttempt): ImplementationA
     toolSpans: projectTimedSteps(attempt.toolSpans, toolNames, maxToolSpans, attempt),
     preparationSpans: projectTimedSteps(attempt.preparationSpans, preparationNames, preparationNames.length, attempt),
   };
+}
+
+function parseSessionToolPage(value: Record<string, unknown>, after: number, startedAtMs?: number) {
+  if (value.toolEvents === undefined && value.nextToolCursor === undefined) {
+    return { toolEvents: [], nextToolCursor: null };
+  }
+  const invalid = () => new Error("Central returned an unexpected tool activity page.");
+  if (!Array.isArray(value.toolEvents) || value.toolEvents.length > 100) throw invalid();
+  const toolEvents = value.toolEvents.map((event): ImplementationToolEvent => {
+    if (!record(event) || !isNatural(event.cursor) || event.cursor <= after || startedAtMs === undefined) throw invalid();
+    const [span] = projectTimedSteps([event], toolNames, 1, { startedAtMs, finishedAtMs: Number.MAX_SAFE_INTEGER });
+    if (!span) throw invalid();
+    after = event.cursor;
+    return { ...span, cursor: event.cursor };
+  });
+  const { nextToolCursor } = value;
+  if (nextToolCursor !== null && (nextToolCursor !== after || toolEvents.length !== 100)) throw invalid();
+  return { toolEvents, nextToolCursor };
 }
 
 const isAttemptSessionId = (value: unknown): value is string =>
@@ -1127,19 +1146,20 @@ export function centralClient(token?: string) {
     },
     implementationEvents: async (id: string, cursor?: number) =>
       parseEventPage(await request(`${taskPath(id)}/events?progress_only=true&after=${cursor ?? 0}`), parseImplementationEvent, cursor),
-    implementationSession: async (id: string, session: string, scope: { project: string; issueId: string }) => {
-      const value = decode(await request(`${taskPath(id)}/sessions/${encodeURIComponent(session)}`), record);
+    implementationSession: async (id: string, session: string, scope: { project: string; issueId: string }, after: number) => {
+      const path = `${taskPath(id)}/sessions/${encodeURIComponent(session)}?tool_after=${after}`;
+      const value = decode(await request(path), record);
       if (value.project !== scope.project || value.issueId !== scope.issueId) {
         throw new Error("This execution session does not belong to the current issue.");
       }
-      if (value.attempt === null) return null;
+      if (value.attempt === null) return { attempt: null, ...parseSessionToolPage(value, after) };
       const attempt = decode(value.attempt, isImplementationAttemptEvent);
       if (attempt.sessionId !== session) throw new Error("Central returned an unexpected execution session.");
       const toolSpans = record(value.attempt) ? projectTimedSteps(value.attempt.toolSpans, toolNames, maxToolSpans, {
         startedAtMs: attempt.startedAtMs,
         finishedAtMs: attempt.finishedAtMs ?? Number.MAX_SAFE_INTEGER,
       }) : [];
-      return { ...attempt, toolSpans };
+      return { attempt: { ...attempt, toolSpans }, ...parseSessionToolPage(value, after, attempt.startedAtMs) };
     },
     submitImplementation: async (submission: ImplementationTaskRequest) =>
       parseImplementationDetail(await request("/v1/tasks", "POST", submission)),

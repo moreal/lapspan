@@ -415,7 +415,7 @@ impl PiProject {
             (None, None) => {}
             _ => return Err("Invalid project Pi checkpoint receipt.".into()),
         }
-        attempt.spans.observe_pi(&output["tools"]);
+        attempt.spans.replace_pi_tool_summary(&output["tools"]);
         let messages = output["messages"]
             .as_array()
             .ok_or("Invalid project Pi messages")?

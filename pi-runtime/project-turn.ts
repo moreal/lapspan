@@ -4,7 +4,7 @@ import { get, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ResourceLoader, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { maxProjectToolObservations, type openModelPipe } from "./model-pipe.mjs";
+import type { openModelPipe } from "./model-pipe.mjs";
 import { decodeReviewSession, encodeReviewSession, type ReviewSessionSnapshot } from "./review-session.ts";
 import { isRecord } from "./review.ts";
 import { loadPi } from "./runtime.ts";
@@ -17,6 +17,8 @@ const maxCheckpointBytes = 512 * 1024;
 const maxWebUrlBytes = 2_048;
 const maxWebBodyBytes = 48 * 1024;
 const maxWebPayloadBytes = 512 * 1024;
+const maxToolSummary = 16;
+const maxPendingToolCalls = 128;
 const skillPrefix = "/pika-project-skills/";
 type ProjectTool = "read" | "bash" | "write" | "edit" | "webfetch";
 const projectTools = {
@@ -403,9 +405,9 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
     const observations: ToolObservation[] = [];
     const started = new Map<string, ToolTiming>();
     const unsubscribe = session.subscribe((event) => {
-      if (observations.length >= maxProjectToolObservations || !("toolName" in event) || !isAllowedTool(event.toolName)) return;
+      if (!("toolName" in event) || !isAllowedTool(event.toolName)) return;
       if (event.type === "tool_execution_start") {
-        if (started.size < maxProjectToolObservations) started.set(event.toolCallId, { startedAtMs: Date.now(), monotonicStart: performance.now() });
+        if (started.size < maxPendingToolCalls) started.set(event.toolCallId, { startedAtMs: Date.now(), monotonicStart: performance.now() });
       } else if (event.type === "tool_execution_end") {
         const start = started.get(event.toolCallId);
         started.delete(event.toolCallId);
@@ -414,7 +416,7 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
           name: event.toolName, startedAtMs: start.startedAtMs,
           durationMs: Math.max(0, Math.floor(performance.now() - start.monotonicStart)), succeeded: !event.isError,
         };
-        observations.push(observation);
+        if (observations.length < maxToolSummary) observations.push(observation);
         pipe.recordProjectTool?.(observation);
       }
     });
