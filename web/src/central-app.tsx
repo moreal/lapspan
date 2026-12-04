@@ -20,10 +20,10 @@ import { IssueLabelEditor } from "./issue-labels";
 import { createWorkspaceDrafts, type IssueDraft, type WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
-import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
+import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
-import { issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses } from "./issue-triage";
+import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
 import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
@@ -617,9 +617,28 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
     return issueSectionLink(props.project, props.id, section);
   }
   const save = action();
+  const triageSave = action();
+  const [editingIssue, setEditingIssue] = createSignal(false);
+  const triageDisabled = () => triageSave.busy() || save.busy() || editingIssue();
   const assignmentSave = action();
   const followSave = action();
   const refresh = () => { void refetch(); };
+  function updateTriage(change: Partial<IssueTriage>) {
+    const current = issue()?.data;
+    if (!current || triageDisabled()) return;
+    void triageSave.run(async () => {
+      try {
+        await props.client.updateIssueTriage(props.project, [{ id: current.id, version: current.version }], change);
+      } catch (cause) {
+        if (cause instanceof RunRequestError && cause.status === 409) {
+          await refetch();
+          throw new Error("The issue changed. Check the current values and try again.");
+        }
+        throw cause;
+      }
+      await refetch();
+    });
+  }
   function changeFollowing(follow: boolean) {
     void followSave.run(async () => {
       const following = await props.client.followIssue(props.project, props.id, follow);
@@ -645,11 +664,29 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
       <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
     </header>
-    <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
+    <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={refresh}>Retry</button></p>}</Show>
     <Show when={issue()?.data}>{(current) => <>
       <dl class="issue-properties issue-triage-summary">
-        <div><dt>Status</dt><dd><IssueStatusLabel issue={current()} /></dd></div>
-        <div><dt>Priority</dt><dd><IssuePriorityLabel issue={current()} /></dd></div>
+        <div><dt>Status</dt><dd>
+          <select class="input issue-triage-control" aria-label="Change issue status" data-status={current().status}
+            value={current().status} disabled={triageDisabled()} onChange={(event) => {
+              const status = event.currentTarget.value;
+              event.currentTarget.value = current().status;
+              if (isIssueStatus(status) && status !== current().status) updateTriage({ status });
+            }}>
+            <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+          </select>
+        </dd></div>
+        <div><dt>Priority</dt><dd>
+          <select class="input issue-triage-control" aria-label="Change issue priority" data-priority={current().priority}
+            value={current().priority} disabled={triageDisabled()} onChange={(event) => {
+              const priority = event.currentTarget.value;
+              event.currentTarget.value = current().priority;
+              if (isIssuePriority(priority) && priority !== current().priority) updateTriage({ priority });
+            }}>
+            <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+          </select>
+        </dd></div>
         <div><dt>Due date</dt><dd><Show when={current().due_date} fallback={<span class="muted">No due date</span>}>
           <IssueDueDate issue={current()} />
         </Show></dd></div>
@@ -662,6 +699,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           </Show>
         </dd></div>
       </dl>
+      <Show when={triageSave.busy()}><p class="muted" role="status">Updating issue…</p></Show>
+      <Show when={triageSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={current().following !== null}>
         <button class="review-action issue-follow" type="button" disabled={followSave.busy()}
           onClick={() => changeFollowing(!current().following)}>
@@ -683,7 +722,9 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
             <h2 id="description">Description</h2>
             <Markdown source={current().description} />
             <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
-            <details><summary>Edit issue</summary>
+            <details open={editingIssue()} onToggle={(event) => setEditingIssue(event.currentTarget.open)}>
+              <summary aria-disabled={triageSave.busy() || undefined}
+                onClick={(event) => { if (triageSave.busy()) event.preventDefault(); }}>Edit issue</summary>
               <IssueFields mode={{ kind: "edit", issue: current() }} busy={save.busy()} error={save.error()} onSave={(form) => {
                 void save.run(async () => {
                   await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);

@@ -930,6 +930,9 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
   .issue-row-mobile-triage { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .75rem; font-weight: 400; }
 }
 .issue-triage-summary { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; margin: 0; }
+.issue-triage-control[data-status="in_progress"] { color: var(--active-text); }
+.issue-triage-control[data-status="done"] { color: var(--success-text); }
+.issue-triage-control[data-priority="urgent"] { color: var(--on-danger); background: var(--danger-bg); }
 .issue-status { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .issue-status::before { content: ""; border: 1.5px solid currentColor; border-radius: 50%; inline-size: .6rem; block-size: .6rem; }
 .issue-status[data-status="in_progress"] { color: var(--active-text); }

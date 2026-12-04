@@ -1044,10 +1044,33 @@ try {
   await waitFor(`Boolean(${relationList("Blocked by")}?.querySelector('a'))`, "predecessor link reopened from board");
   await click(`${relationList("Blocked by")}.querySelector("a")`);
   await waitFor(`${relationList("Blocks")}?.innerText.includes("Keep the form open")`, "reciprocal dependency on linked issue");
-  await click("document.querySelector('section[aria-labelledby=description] summary')");
-  await fill("form[aria-label='Edit issue'] [name=status]", "done");
-  await submit("form[aria-label='Edit issue']");
+  const statusControl = 'select[aria-label="Change issue status"]';
+  const priorityControl = 'select[aria-label="Change issue priority"]';
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(statusControl)}))`, "status control on issue detail");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320", "320px detail triage layout");
+  await send("Emulation.clearDeviceMetricsOverride");
+  const predecessorApi = `/v1/projects/${searchProject}/issues/${remoteIssue}`;
+  const predecessor = await central(predecessorApi, undefined, token);
+  const concurrentCriteria = "Preserve the concurrent edit.";
+  const concurrentPredecessorEdit = await fetch(origin + predecessorApi, {
+    method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ title: predecessor.title, description: predecessor.description,
+      criteria: concurrentCriteria, version: predecessor.version }),
+  });
+  assert.ok(concurrentPredecessorEdit.ok);
+  await fill(statusControl, "done");
+  await waitFor(bodyHas("The issue changed. Check the current values and try again."), "stale detail triage refreshed");
+  await waitFor(bodyHas(concurrentCriteria), "concurrent issue edit shown");
+  await fill(priorityControl, "high");
+  await waitFor("document.querySelector('.issue-properties [data-priority=high]') !== null", "priority updated from issue detail");
+  await fill(statusControl, "done");
   await waitFor("document.querySelector('.issue-properties [data-status=done]') !== null", "predecessor marked Done");
+  const triagedPredecessor = await central(predecessorApi, undefined, token);
+  assert.equal(triagedPredecessor.criteria, concurrentCriteria);
+  assert.equal(triagedPredecessor.priority, "high");
+  assert.equal(triagedPredecessor.status, "done");
+  console.log("PASS: issue detail triage preserves concurrent edits, updates priority, and moves a dependency to Done");
   await evaluate("history.go(-2)");
   await waitFor("location.pathname.endsWith('/-/board') && document.querySelector('.issue-board') !== null", "return to blocked board");
   await waitFor(`!${blockedCard} && [...document.querySelectorAll('.issue-board-column')].every(column => column.getAttribute('aria-busy') === 'false')`, "completed predecessor clears blocked result");
