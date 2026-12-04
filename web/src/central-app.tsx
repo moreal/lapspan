@@ -404,15 +404,46 @@ function ProjectView(props: {
     event.currentTarget.form?.reset();
     updateView({});
   };
+  const filterForm = () => <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
+    <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or issue key" /></label>
+    <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
+    <IssueDependencyFilter blocked={view().filters.blocked} />
+    <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
+      <option value="">Any assignee</option>
+      <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
+        <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
+      }</For>
+    </select></label>
+    <label class="field">Label<select class="input" name="label">
+      <option value="" selected={!view().filters.label}>All labels</option>
+      <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
+        <option value={label()} selected>Selected label</option>}
+      </Show>
+      <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
+    </select></label>
+    <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
+      <option value="">Any due date</option>
+      <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+    </select></label>
+    <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
+      <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+    </select></label>
+    <div class="issue-list-actions">
+      <button class="review-action" type="submit">Apply filters</button>
+      <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
+    </div>
+  </form>;
   return <>
     <header class="page-heading issue-create-heading">
       <h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1>
-      <div class="issue-list-actions">
-        <a class="review-action" href={issueTemplatesLink(props.project)}
-          onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</a>
-        <a class="review-action" href={devicesLink(props.project)}
-          onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
-      </div>
+      <Show when={!archived()}>
+        <div class="issue-list-actions">
+          <a class="review-action" href={issueTemplatesLink(props.project)}
+            onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</a>
+          <a class="review-action" href={devicesLink(props.project)}
+            onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
+        </div>
+      </Show>
     </header>
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
@@ -434,35 +465,12 @@ function ProjectView(props: {
         <SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
           filters={view().filters} onFollow={props.onFollow} />
       </Show>
-      <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
-        <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or issue key" /></label>
-        <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
-        <IssueDependencyFilter blocked={view().filters.blocked} />
-        <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
-          <option value="">Any assignee</option>
-          <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
-            <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
-          }</For>
-        </select></label>
-        <label class="field">Label<select class="input" name="label">
-          <option value="" selected={!view().filters.label}>All labels</option>
-          <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
-            <option value={label()} selected>Selected label</option>}
-          </Show>
-          <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
-        </select></label>
-        <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
-          <option value="">Any due date</option>
-          <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-        </select></label>
-        <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
-          <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-        </select></label>
-        <div class="issue-list-actions">
-          <button class="review-action" type="submit">Apply filters</button>
-          <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
-        </div>
-      </form>
+      <Show when={archived()} fallback={filterForm()}>
+        <details>
+          <summary>{tabs() ? "Filters applied" : "Filters"}</summary>
+          {filterForm()}
+        </details>
+      </Show>
       <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
         <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
       <Show when={board()} fallback={<>
