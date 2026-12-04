@@ -814,7 +814,7 @@ async fn reserve_locked(
     .bind(&version)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or(ApiError::NotFound)?;
+    .ok_or(ApiError::ModelRateMissing)?;
     let amount = terms.estimate.cost_at(rate);
     let allowed = sqlx::query_scalar::<_, bool>(
         "SELECT budget_nano_usd IS NULL OR budget_nano_usd >= $2::bigint + (

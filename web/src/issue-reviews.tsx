@@ -30,6 +30,13 @@ const reportVerdicts = {
 
 type ReportVerdict = keyof typeof reportVerdicts;
 
+const modelFailureLabels = {
+  model_rate_missing: "No rate is registered for the configured model version.",
+  model_provider_unauthorized: "The model provider rejected authentication or access.",
+};
+
+type ReviewModelFailure = keyof typeof modelFailureLabels;
+
 const criterionVerdicts = {
   passed: "Passed", failed: "Failed", unverified: "Unverified",
 };
@@ -106,6 +113,7 @@ interface ReviewAttempt {
   resumed_at_ms?: number | null;
   cleanup_confirmed_at_ms?: number | null;
   transcriptAvailable?: true;
+  modelFailure?: ReviewModelFailure;
 }
 
 interface ReviewStage {
@@ -192,6 +200,8 @@ function reviewAttempt(value: unknown): value is ReviewAttempt {
     (value.transcriptAvailable === undefined ||
       (value.transcriptAvailable === true && value.key.generation !== undefined)) &&
     (value.state === undefined || typeof value.state === "string") &&
+    (value.modelFailure === undefined ||
+      (typeof value.modelFailure === "string" && Object.hasOwn(modelFailureLabels, value.modelFailure))) &&
     timestamp(value.started_at_ms) && timestamp(value.finished_at_ms) && timestamp(value.expires_at_ms) &&
     timestamp(value.resumed_at_ms) && timestamp(value.cleanup_confirmed_at_ms);
 }
@@ -543,7 +553,9 @@ function ReviewAttemptHistory(props: { reviewId: string; review: ReviewDetail; l
               </th>
               <td><Show when={attempt.state} fallback="—">{(state) =>
                 <StatusLabel phase={state()} label={reviewStateLabel(state())} />
-              }</Show></td>
+              }</Show>
+                <Show when={attempt.modelFailure}>{(failure) => <div>{modelFailureLabels[failure()]}</div>}</Show>
+              </td>
               <td><code>{attempt.key.device}</code></td>
               <td><code>{attempt.key.worker}</code></td>
               <td><Show when={times.length} fallback="—">
@@ -621,6 +633,7 @@ export function ReviewDetails(props: {
   onAnswer: (id: string, questionId: string, answer: string) => void;
   loadTranscript?: LoadReviewConversation;
   workerSetup?: (state: WorkerSetupState) => JSX.Element;
+  modelSetup?: (failure: ReviewModelFailure) => JSX.Element;
 }) {
   const current = () => props.review;
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
@@ -659,6 +672,7 @@ export function ReviewDetails(props: {
         <For each={current().stageOrder ?? defaultStageOrder}>{(id) => {
           const entry = () => reviewStage(current(), id);
           const worker = () => entry()?.attempts.at(-1)?.key;
+          const modelFailure = () => entry()?.attempts.at(-1)?.modelFailure;
           const verdict = () => entry()?.reportVerdict;
           const waiting = () => current().waitingOn?.stage === id ? current().waitingOn : undefined;
           return <li><strong class="implementation-summary">{reviewStageLabel(id)}</strong>
@@ -680,6 +694,9 @@ export function ReviewDetails(props: {
             <Show when={worker()}>{(key) => <small class="wrap-path">
               {entry()?.state === "queued" ? "Previous attempt on " : ""}{key().device} / {key().worker}
             </small>}</Show>
+            <Show when={modelFailure()}>{(failure) =>
+              <small class="wrap-path">{modelFailureLabels[failure()]} {props.modelSetup?.(failure())}</small>
+            }</Show>
           </li>;
         }}</For>
       </ul>

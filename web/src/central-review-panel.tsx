@@ -9,7 +9,7 @@ import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewWorkerCoverage } from "./review-worker-coverage";
 import type { ReviewDraft, WorkspaceDrafts } from "./task-drafts";
 import { beginTaskRequest } from "./task-requests";
-import { devicesLink, deviceSetupLink, reviewLink } from "./central-routes";
+import { budgetLink, devicesLink, deviceSetupLink, reviewLink, reviewWorkerSetupLink } from "./central-routes";
 
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
@@ -129,6 +129,13 @@ export function IssueReviewPanel(props: {
         <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript}
           onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
           onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))}
+          modelSetup={(failure) => {
+            const missingRate = failure === "model_rate_missing";
+            const path = missingRate ? budgetLink(props.project) : reviewWorkerSetupLink(props.project);
+            return <a href={path} onClick={(event) => props.onFollow(event, path)}>
+              {missingRate ? "Model settings" : "Configure review workers"}
+            </a>;
+          }}
           workerSetup={(state) => {
             const needsDevice = state === "no_online_workers";
             const path = needsDevice ? registerDevice() : devicesLink(props.project);

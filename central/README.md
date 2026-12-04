@@ -645,6 +645,9 @@ If a client sends `run`, it must match that ID.
 New reservations require an active lease. The same Device credential and
 attempt key can settle its reservation after the lease ends. An administrator
 can reconcile reservations through the project settlement endpoint.
+If the exact provider, model, and rate version is missing, Central returns
+HTTP 404 with `code: "model_rate_missing"`. Review attempt history displays
+this error and provider authentication rejections as fixed messages.
 
 ### Implementation model gateway
 

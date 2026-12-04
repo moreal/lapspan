@@ -88,7 +88,7 @@ async function request(base, endpoint, token, command, body, signal, readStatus,
       authorization: "Bearer " + token, "content-type": "application/json",
     }, body: JSON.stringify(body), signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
   });
-  if (response.status === 402 && readStatus === 402) {
+  if (Array.isArray(readStatus) && readStatus.includes(response.status)) {
     return { status: response.status, body: await response.json().catch(() => undefined) };
   }
   if (response.status === readStatus) {
@@ -196,9 +196,9 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
   };
   const api = (command, body, lifetime, readStatus) =>
     request(config.url, endpoint, token, command, body, lifetime, readStatus);
-  const put = async (command, body, lifetime, readBudgetDenial = false) => {
-    const result = await request(config.url, endpoint, token, command, body, lifetime, readBudgetDenial ? 402 : undefined, "PUT");
-    return readBudgetDenial ? result : result.status;
+  const put = async (command, body, lifetime, readModelRejection = false) => {
+    const result = await request(config.url, endpoint, token, command, body, lifetime, readModelRejection ? [402, 404] : undefined, "PUT");
+    return readModelRejection ? result : result.status;
   };
   while (!signal.aborted) {
     const sentAt = performance.now();

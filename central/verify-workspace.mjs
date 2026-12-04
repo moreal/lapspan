@@ -1403,6 +1403,55 @@ try {
     await openIssueSection("Overview");
     await waitFor("document.querySelector('.issue-recent-work .status-label[data-phase=cancelled]') !== null", "cancelled review on the issue overview");
   }
+  if (admin && !reviewCriteriaFixture) {
+    const id = project + "-model-diagnostics";
+    const device = `/v1/devices/${id}`;
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    await central(`/v1/admin/devices/${id}`, {
+      enrollment_token: enrollment, projects: [project], profiles: ["orchestrator"], capacity: 1,
+    });
+    await post(device + "/enroll", { credential }, enrollment, [204]);
+    const claim = () => until(() => post(device + "/claim", {
+      worker: "diagnostics", profiles: ["orchestrator"], capacity: 1,
+    }, credential, [200, 204]), "the review diagnostics attempt");
+    await openIssueSection("Reviews");
+    const submitDiagnostic = async (failure) => {
+      const prompt = "Check model setup " + failure;
+      await post("/v1/reviews", { id: failure.replaceAll("_", "-"), project, issueId: "file-stays-open", revision,
+        prompt, patch: await readFile(patch, "utf8") }, token, [201]);
+      const entry = `[...document.querySelectorAll('.central-review-list button')].find(button => button.textContent.includes(${JSON.stringify(prompt)}))`;
+      await waitFor(`Boolean(${entry})`, "diagnostic review listed");
+      await click(entry);
+      return claim();
+    };
+    const fail = (assignment, modelFailure) => post(device + "/complete", {
+      key: assignment.key, result: { state: "failed", output: {
+        reason: "sandbox_command_failed", modelFailure, privateDetails: "fixture-only provider response",
+      } },
+    }, credential, [204]);
+    const first = await submitDiagnostic("model_rate_missing");
+    const reserve = await fetch(origin + device + `/projects/${project}/model-requests/diagnostic-rate/reservation`, {
+      method: "PUT", headers: { authorization: "Bearer " + credential, "content-type": "application/json" },
+      body: JSON.stringify({ key: first.key, provider: "fixture", model: "unregistered-model", version: "v1",
+        estimate: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }),
+    });
+    assert.equal(reserve.status, 404);
+    const { code } = await reserve.json();
+    assert.equal(code, "model_rate_missing");
+    await fail(first, code);
+    const stages = "document.querySelector('.central-review-stages')";
+    await waitFor(`${stages}?.innerText.includes('No rate is registered for the configured model version.')`, "missing model rate shown in the review");
+    assert.equal(await evaluate(`${stages}.querySelector('a[href$="/-/budget"]')?.textContent`), "Model settings");
+    await click("document.querySelector('details:has([aria-label=\"Review attempt history\"]) > summary')");
+    const attempts = "document.querySelector('[aria-label=\"Review attempt history\"]')";
+    await waitFor(`${attempts}?.innerText.includes('No rate is registered for the configured model version.')`, "failure kept in attempt history");
+    assert.equal(await evaluate(bodyHas("fixture-only provider response")), false);
+    await fail(await submitDiagnostic("model_provider_unauthorized"), "model_provider_unauthorized");
+    await waitFor(`${stages}?.innerText.includes('The model provider rejected authentication or access.')`, "provider access rejection shown in the review");
+    assert.equal(await evaluate(`${stages}.querySelector('a[href$="/-/devices/review-workers"]')?.textContent`), "Configure review workers");
+    console.log("PASS: review attempts show model setup diagnostics and the corresponding settings links");
+  }
   await click("document.querySelector('.workspace-create-issue')");
   const draftForm = "form[aria-label='Create issue']";
   await waitFor("document.querySelector('form[aria-label=\"Create issue\"] [name=title]')?.value === ''", "saved issue draft cleared");

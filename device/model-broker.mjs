@@ -312,9 +312,11 @@ export async function loadModelBroker(state, env = process.env) {
       let recoveryStartedAtMs;
       let recoveryStarted;
       let recoveryDuration = 0;
+      let setupFailure;
       return {
         descriptor: { id, contextWindow, maxTokens },
         containsProviderCredential(text) { return text.includes(token); },
+        setupFailure: () => setupFailure,
         recovery() {
           if (replays) return {
             generations: [...generations].sort((left, right) => left - right), replays,
@@ -322,6 +324,7 @@ export async function loadModelBroker(state, env = process.env) {
           };
         },
         async request(body, signal) {
+          setupFailure = undefined;
           const payload = options(body, id, maxTokens);
           if (!payload) return brokerError(400, "Invalid Device model request");
           const output = payload.max_completion_tokens ?? payload.max_tokens;
@@ -354,6 +357,10 @@ export async function loadModelBroker(state, env = process.env) {
           }, signal, true);
           const status = result?.status ?? result;
           if (status === 402) return budgetError(result.body);
+          if (status === 404 && result.body?.code === "model_rate_missing") {
+            setupFailure = "model_rate_missing";
+            return brokerError(503, "No rate is registered for the configured model version");
+          }
           if (status !== 204) return brokerError(503, "Central did not authorize the model request");
           const filename = join(journal, requestId + ".json");
           const settle = async (usage, telemetry) => {
@@ -394,6 +401,10 @@ export async function loadModelBroker(state, env = process.env) {
           if (!response.ok || !response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
             await response.body?.cancel().catch(() => {});
             await complete(signal.aborted ? "cancelled" : "failed", null);
+            if (response.status === 401 || response.status === 403) {
+              setupFailure = "model_provider_unauthorized";
+              return brokerError(502, "The model provider rejected authentication or access");
+            }
             return brokerError(502, "Model provider did not return a stream");
           }
           const stream = Readable.toWeb(Readable.from(async function* () {

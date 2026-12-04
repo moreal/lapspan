@@ -8,7 +8,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use pika_pi_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
-use pika_pi_queue::{Attempt, AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
+use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1789,32 +1789,39 @@ pub(super) async fn workflow_coverage<Q: Queue + Clone>(
         .into_response())
 }
 
-fn public_review_attempts(job: &JobSnapshot, verdict: Option<&ReportVerdict>) -> Vec<Attempt> {
+fn public_review_attempts(
+    job: &JobSnapshot,
+    verdict: Option<&ReportVerdict>,
+    redact_output: bool,
+) -> Vec<Value> {
     let accepted = matches!(verdict, Some(ReportVerdict::Accepted));
     job.attempts
         .iter()
         .enumerate()
         .map(|(index, attempt)| {
-            let output = (accepted && index + 1 == job.attempts.len())
-                .then(|| {
+            let mut public = json!(attempt);
+            if redact_output {
+                public["output"] = (accepted && index + 1 == job.attempts.len())
+                    .then(|| {
+                        attempt
+                            .output
+                            .as_ref()?
+                            .get("report")
+                            .and_then(SourceReport::parse)
+                    })
+                    .flatten()
+                    .map_or(Value::Null, |report| json!({"report":report}));
+            }
+            if attempt.state == AttemptState::Failed
+                && let Some(failure @ ("model_rate_missing" | "model_provider_unauthorized")) =
                     attempt
                         .output
-                        .as_ref()?
-                        .get("report")
-                        .and_then(SourceReport::parse)
-                })
-                .flatten()
-                .map(|report| json!({"report":report}));
-            Attempt {
-                key: attempt.key.clone(),
-                state: attempt.state,
-                output,
-                started_at_ms: attempt.started_at_ms,
-                expires_at_ms: attempt.expires_at_ms,
-                finished_at_ms: attempt.finished_at_ms,
-                resumed_at_ms: attempt.resumed_at_ms,
-                cleanup_confirmed_at_ms: attempt.cleanup_confirmed_at_ms,
+                        .as_ref()
+                        .and_then(|output| output["modelFailure"].as_str())
+            {
+                public["modelFailure"] = json!(failure);
             }
+            public
         })
         .collect()
 }
@@ -1926,11 +1933,8 @@ async fn review_detail<Q: Queue>(
             let verdict = report_verdicts
                 .as_ref()
                 .and_then(|verdicts| verdicts.0.get(stage));
-            let attempts = if source_only || schedule.grounded_synthesis {
-                json!(public_review_attempts(&job, verdict))
-            } else {
-                json!(job.attempts)
-            };
+            let attempts =
+                public_review_attempts(&job, verdict, source_only || schedule.grounded_synthesis);
             let mut detail = json!({"id":job.job.id,"profile":job.job.profile,"state":job.state,"attempts":attempts});
             if job.state == JobState::Queued
                 && matches!(phase.as_str(), "planning" | "reviewing" | "synthesizing")

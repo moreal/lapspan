@@ -942,6 +942,7 @@ enum ApiError {
     Conflict,
     DeviceGrantChanged,
     DeviceEnrollmentClosed,
+    ModelRateMissing,
     IssueDependencyCycle,
     CheckpointCapacity,
     BudgetExceeded(i64),
@@ -995,6 +996,16 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "Only Devices awaiting enrollment can receive a replacement token.",
             ),
+            Self::ModelRateMissing => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({
+                        "code": "model_rate_missing",
+                        "error": "No rate is registered for the configured model version.",
+                    })),
+                )
+                    .into_response();
+            }
             Self::CheckpointCapacity => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "review job reached its model checkpoint capacity",

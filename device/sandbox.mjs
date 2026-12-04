@@ -269,9 +269,11 @@ export async function createSandbox(state, env = process.env, signal = new Abort
           state: "blocked", output: { reason: "model_budget_exceeded", requiredNanoUsd },
         });
       }
-      if (result.reason) return resultWithTimings(failed(result.reason));
-      if (result.status !== 0 || result.commandFailed) {
-        return resultWithTimings(failed("sandbox_command_failed", result.failureSessionId));
+      if (result.reason || result.status !== 0 || result.commandFailed) {
+        const failure = result.reason ? failed(result.reason) : failed("sandbox_command_failed", result.failureSessionId);
+        const modelFailure = model?.setupFailure?.();
+        if (modelFailure) failure.output.modelFailure = modelFailure;
+        return resultWithTimings(failure);
       }
       let output;
       try { output = JSON.parse(result.stdout); }

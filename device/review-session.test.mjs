@@ -406,7 +406,7 @@ test("the isolated Device returns the lead result without the private checkpoint
   assert.deepEqual(result, { state: "succeeded", output });
 });
 
-test("the isolated Device publishes only the failed review code and archived session ID", {
+test("the isolated Device preserves a setup diagnostic without the private failure transcript", {
   skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
 }, async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "pika-review-failure-"));
@@ -425,9 +425,11 @@ test("the isolated Device publishes only the failed review code and archived ses
   const artifact = checkpoint("review artifact");
   const input = { artifact: { content_base64: artifact.bodyBase64, sha256: artifact.sha256 } };
   const result = await sandbox(profile, input, AbortSignal.timeout(5_000), {
-    descriptor, reviewTranscript: {
+    descriptor, setupFailure: () => "model_provider_unauthorized", reviewTranscript: {
       async save(value) { assert.deepEqual(value, { sessionId, transcript }); },
     },
   });
-  assert.deepEqual(result, { state: "failed", output: { reason: "sandbox_command_failed", sessionId } });
+  assert.deepEqual(result, {
+    state: "failed", output: { reason: "sandbox_command_failed", sessionId, modelFailure: "model_provider_unauthorized" },
+  });
 });

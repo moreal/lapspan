@@ -47,6 +47,44 @@ test("the Device broker exposes only canonical Central budget quotes", async (t)
   assert.deepEqual(await readdir(join(directory, "model-settlements")), []);
 });
 
+test("the Device broker identifies model setup failures without returning provider details", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pika-device-model-failure-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = join(directory, "config.json");
+  const token = join(directory, "provider-token");
+  await writeFile(config, JSON.stringify({ endpoint: "https://fixture.invalid/v1/chat/completions", id: "model",
+    provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
+  await writeFile(token, "fixture-private-token");
+  const broker = await loadModelBroker(directory, {
+    PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token,
+  });
+  const key = { job: "job", generation: 1, device: "device", worker: "worker" };
+  const payload = { model: "model", messages: [{ role: "user", content: "Review." }] };
+  let upstreamStatus = 401;
+  const upstream = t.mock.method(globalThis, "fetch", async () => new Response("fixture-private-token", { status: upstreamStatus }));
+  let reservation = { status: 404, body: { code: "model_rate_missing" } };
+  const lease = broker.forLease({ job: { project: "pika" }, key }, async (path) =>
+    path.endsWith("/reservation") ? reservation : 204);
+
+  await lease.request(payload, AbortSignal.timeout(1_000));
+  assert.equal(lease.setupFailure(), "model_rate_missing");
+  assert.equal(upstream.mock.callCount(), 0);
+
+  reservation = { status: 404, body: { error: "record not found" } };
+  await lease.request(payload, AbortSignal.timeout(1_000));
+  assert.equal(lease.setupFailure(), undefined);
+  assert.equal(upstream.mock.callCount(), 0);
+
+  reservation = 204;
+  for (const status of [401, 403, 503]) {
+    upstreamStatus = status;
+    const response = await lease.request(payload, AbortSignal.timeout(1_000));
+    assert.equal(response.status, 502);
+    assert.ok(!(await response.text()).includes("fixture-private-token"));
+    assert.equal(lease.setupFailure(), status === 503 ? undefined : "model_provider_unauthorized");
+  }
+});
+
 test("Device host reserves before the provider and durably settles streamed usage", async (t) => {
   const events = [];
   const remote = createServer(async (request, response) => {
