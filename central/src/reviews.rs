@@ -291,6 +291,7 @@ impl Reviews {
             (54, include_str!("../migrations/054_workspace_executor_grants.sql")),
             (55, include_str!("../migrations/055_executor_billing_owner.sql")),
             (56, include_str!("../migrations/056_implementation_retries.sql")),
+            (57, include_str!("../migrations/057_duplicate_issues.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -405,6 +406,18 @@ impl Reviews {
         let valid_criteria = !validate_review_criteria
             || (criteria::valid(request.authored_criteria())
                 && request.review_prompt().len() <= 8192);
+        let can_insert = schedule.is_some() && valid_patch && valid_criteria && valid_capabilities;
+        let duplicate_conflict = if can_insert && validate_review_criteria
+            && let Some(issue) = &request.issue_id
+        {
+            match crate::workspace::lock_issue_for_new_work(&mut *db, &request.project, issue).await {
+                Ok(()) => None,
+                Err(error @ ApiError::IssueDuplicateConflict(_)) => Some(error),
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         let inserted = sqlx::query(
             "INSERT INTO pika_review_workflows (id, request, upstream_traceparent, swarm_schedule)
              SELECT $1, $2, $3, $4 WHERE $5 ON CONFLICT DO NOTHING",
@@ -413,7 +426,7 @@ impl Reviews {
         .bind(DbJson(request))
         .bind(request.upstream.as_ref().map(TraceParent::header))
         .bind(schedule.map(DbJson))
-        .bind(schedule.is_some() && valid_patch && valid_criteria && valid_capabilities)
+        .bind(can_insert && duplicate_conflict.is_none())
         .execute(&mut *db)
         .await
         .map_err(|error| {
@@ -454,7 +467,7 @@ impl Reviews {
                         "source-only review exceeds the workflow's 32 capability limit",
                     ));
                 }
-                None => return Err(ApiError::ReviewSwarmForbidden),
+                None => return Err(duplicate_conflict.unwrap_or(ApiError::ReviewSwarmForbidden)),
             }
         }
         Ok(inserted)

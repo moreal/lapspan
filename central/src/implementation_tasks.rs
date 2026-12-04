@@ -290,10 +290,13 @@ async fn submit_in<Q>(
         return Err(ApiError::NotFound);
     }
     let issue = if let Some(issue) = &request.issue_id {
-        Some(sqlx::query_scalar::<_, DbJson<Value>>(
-            "SELECT jsonb_build_object('title',title,'description',description,'criteria',criteria,'version',version)
-             FROM pika_issues WHERE project_id = $1 AND id = $2")
-            .bind(&request.project).bind(issue).fetch_optional(&mut **tx).await?.ok_or(ApiError::NotFound)?.0)
+        let (DbJson(requirements), is_duplicate) = sqlx::query_as::<_, (DbJson<Value>, bool)>(
+            "SELECT jsonb_build_object('title',title,'description',description,'criteria',criteria,'version',version),
+                    duplicate_of_issue_id IS NOT NULL
+             FROM pika_issues WHERE project_id = $1 AND id = $2 FOR SHARE")
+            .bind(&request.project).bind(issue).fetch_optional(&mut **tx).await?.ok_or(ApiError::NotFound)?;
+        crate::workspace::ensure_issue_accepts_new_work(is_duplicate)?;
+        Some(requirements)
     } else {
         None
     };
@@ -389,6 +392,9 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          'criteria',COALESCE(local_request->'criteria','[]'::jsonb)),
          'issueRequirements',issue_requirements,'cancelRequested',cancel_requested,'followUp',local_request->'followUp',
          'canRetry',pika_implementation_can_retry(pika_implementation_tasks) AND NOT EXISTS (
+             SELECT 1 FROM pika_issues issue WHERE issue.project_id=pika_implementation_tasks.project
+               AND issue.id=pika_implementation_tasks.issue_id AND issue.duplicate_of_issue_id IS NOT NULL
+         ) AND NOT EXISTS (
              SELECT 1 FROM pika_implementation_tasks rerun
              WHERE rerun.retry_root_task_id=COALESCE(pika_implementation_tasks.retry_root_task_id,pika_implementation_tasks.id)
                AND rerun.project=pika_implementation_tasks.project AND rerun.issue_id=pika_implementation_tasks.issue_id

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::types::Json as DbJson;
 
-use super::{IssuePriority, IssueStatus, issue_relations, require_project};
+use super::{IssuePriority, IssueStatus, issue_duplicates, issue_relations, require_project};
 use crate::{ApiError, Central, Reply, check_identifier};
 
 #[derive(Deserialize)]
@@ -68,12 +68,12 @@ pub(super) async fn edit<Q: Queue + Clone>(
         .bind(DbJson(principal.activity_actor()))
         .execute(&mut *tx)
         .await?;
-    let (matched, updated): (i64, i64) = sqlx::query_as(
+    let (matched, has_duplicate, updated): (i64, bool, i64) = sqlx::query_as(
         "WITH selected AS MATERIALIZED (
-           SELECT i.id
+           SELECT i.id, i.duplicate_of_issue_id IS NOT NULL AS duplicate
            FROM pika_issues i JOIN unnest($2::text[], $3::bigint[]) AS input(id,version)
              ON i.id=input.id AND i.version=input.version
-           WHERE i.project_id=$1 ORDER BY i.id FOR UPDATE OF i
+           WHERE i.project_id=$1 ORDER BY i.id FOR NO KEY UPDATE OF i
          ), changed AS (
            UPDATE pika_issues i
            SET status=COALESCE($4, i.status), priority=COALESCE($5, i.priority),
@@ -81,9 +81,11 @@ pub(super) async fn edit<Q: Queue + Clone>(
            FROM selected
            WHERE i.project_id=$1 AND i.id=selected.id
              AND (SELECT count(*) FROM selected)=cardinality($2::text[])
+             AND ($4::text IS NULL OR $4='canceled' OR NOT EXISTS (SELECT 1 FROM selected WHERE duplicate))
              AND (i.status, i.priority) IS DISTINCT FROM (COALESCE($4, i.status), COALESCE($5, i.priority))
            RETURNING i.id
-         ) SELECT (SELECT count(*) FROM selected), (SELECT count(*) FROM changed)",
+         ) SELECT (SELECT count(*) FROM selected), EXISTS(SELECT 1 FROM selected WHERE duplicate),
+                  (SELECT count(*) FROM changed)",
     )
     .bind(project)
     .bind(ids)
@@ -94,6 +96,9 @@ pub(super) async fn edit<Q: Queue + Clone>(
     .await?;
     if matched != batch.issues.len() as i64 {
         return Err(ApiError::Conflict);
+    }
+    if has_duplicate && batch.status.is_some_and(|status| status != IssueStatus::Canceled) {
+        return Err(ApiError::IssueDuplicateConflict(issue_duplicates::STATUS_MESSAGE));
     }
     tx.commit().await?;
     Ok(Json(json!({"updated":updated})).into_response())

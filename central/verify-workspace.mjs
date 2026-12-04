@@ -1766,6 +1766,91 @@ try {
   await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard draft')");
   await waitFor("document.querySelector('[name=title]')?.value === ''", "discard resets an unsaved issue");
   console.log("PASS: issue and sub-issue drafts restore in the right context, submit once after a lost acknowledgement, and clear on save or discard");
+
+  const originalProject = project + "-originals";
+  const originalIssue = "canonical-duplicate";
+  const duplicateIssue = "duplicate-source";
+  const originalIssueTitle = "Canonical settings request";
+  const originalIssuePath = `/workspace/${originalProject}/${originalIssue}`;
+  const duplicatePath = `/workspace/${project}/${duplicateIssue}`;
+  const duplicateApi = `/v1/projects/${project}/issues/${duplicateIssue}`;
+  await central(`/v1/projects/${originalProject}`, { name: "Canonical issues" }, token);
+  await central(`/v1/projects/${originalProject}/issues/${originalIssue}`, {
+    title: originalIssueTitle, description: "The original settings request.", criteria: "", status: "todo",
+  }, token);
+  const otherOriginalTitle = "Alternative original request";
+  await central(`/v1/projects/${originalProject}/issues/alternative-original`, {
+    title: otherOriginalTitle, description: "A second possible original.", criteria: "", status: "todo",
+  }, token);
+  await central(duplicateApi, {
+    title: "Repeated settings request", description: "Duplicate fixture description.", criteria: "",
+    status: "in_progress", priority: "high",
+  }, token);
+  const before = admin ? await post("/v1/tasks", {
+    project, issueId: duplicateIssue, requestId: "before-dup-" + randomBytes(6).toString("hex"), outcome: "Keep this queued implementation",
+  }, token, [202]) : undefined;
+  await send("Page.navigate", { url: origin + duplicatePath });
+  await signIn();
+  const markDuplicate = "[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Mark as duplicate')";
+  await waitFor(`Boolean(${markDuplicate})`, "duplicate action");
+  await click(markDuplicate);
+  await waitFor("document.activeElement.matches('.issue-relation-picker input[type=search]')", "duplicate picker focuses issue search");
+  await fill(".issue-relation-picker input[type=search]", originalIssueTitle);
+  const pickOriginal = `document.querySelector('[aria-label="Mark as duplicate of ${originalIssueTitle}"]')`;
+  await waitFor(`Boolean(${pickOriginal})`, "matching original across projects");
+  await click(pickOriginal);
+  const notice = `document.querySelector('.issue-duplicate-notice a[href="${originalIssuePath}"]')`;
+  await waitFor(`(${notice})?.textContent === ${JSON.stringify(originalIssueTitle)}`, "duplicate points to canonical issue");
+  const marked = await central(duplicateApi, undefined, token);
+  assert.equal(marked.status, "canceled");
+  assert.equal(marked.priority, "high");
+  assert.equal(marked.duplicateOf.project, originalProject);
+  assert.equal(marked.duplicateOf.issue, originalIssue);
+  assert.equal(await evaluate("document.querySelector('[aria-label=\"Change issue status\"]').disabled"), true);
+  await openIssueSection("Implementation");
+  assert.equal(await evaluate("document.querySelector('form[aria-label=\"Submit implementation\"]').closest('details').hidden"), true);
+  if (before) {
+    await waitFor(bodyHas("Keep this queued implementation"), "existing work visible on duplicate");
+    assert.equal((await central(`/v1/tasks/${before.id}`, undefined, token)).state, "queued");
+    await post("/v1/tasks", {
+      project, issueId: duplicateIssue, requestId: "on-dup-" + randomBytes(6).toString("hex"), outcome: "A new implementation",
+    }, token, [409]);
+  }
+  await openIssueSection("Reviews");
+  assert.equal(await evaluate("document.querySelector('form[aria-label=\"Submit review\"]').closest('details').hidden"), true);
+  await openIssueSection("Activity");
+  await waitFor("document.querySelector('.issue-activity-list')?.innerText.includes('Duplicate of')", "duplicate event in Activity");
+  await click(notice);
+  await waitFor(`location.pathname === ${JSON.stringify(originalIssuePath)}`, "canonical issue opened from duplicate banner");
+  const linkBack = `document.querySelector('ul[aria-label="Duplicates"] a[href="${duplicatePath}"]')`;
+  await waitFor(`Boolean(${linkBack})`, "canonical issue shows reciprocal link");
+  await click(linkBack);
+  const changeOriginal = "[...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Change original')";
+  await waitFor(`Boolean(${changeOriginal})`, "can change the original directly");
+  await click(changeOriginal);
+  await fill(".issue-relation-picker input[type=search]", otherOriginalTitle);
+  const pickAlternative = `document.querySelector('[aria-label="Change original to ${otherOriginalTitle}"]')`;
+  await waitFor(`Boolean(${pickAlternative})`, "matching alternative original");
+  await click(pickAlternative);
+  await waitFor(bodyHas("Original changed to " + otherOriginalTitle), "original changed atomically");
+  assert.equal((await central(duplicateApi, undefined, token)).duplicateOf.issue, "alternative-original");
+  await followPath(`/workspace/${project}`);
+  const duplicateRow = `document.querySelector('.issue-row-link[href="${duplicatePath}"]')?.closest('tr')`;
+  await waitFor(`(${duplicateRow})?.innerText.includes('Duplicate')`, "duplicate badge in issues list");
+  await followPath(`/workspace/${project}/-/board`);
+  const duplicateCard = `document.querySelector('[data-board-status="canceled"] a[href="${duplicatePath}"]')?.closest('li')`;
+  await waitFor(`(${duplicateCard})?.querySelector('.issue-status')?.textContent === 'Duplicate'`, "duplicate badge on the board");
+  assert.equal(await evaluate(`(${duplicateCard}).draggable`), false);
+  await click(`(${duplicateCard}).querySelector('a')`);
+  const undo = "document.querySelector('button[aria-label=\"Remove duplicate status\"]')";
+  await waitFor(`Boolean(${undo})`, "duplicate can be reopened");
+  await click(undo);
+  await waitFor("document.querySelector('[aria-label=\"Change issue status\"]')?.value === 'in_progress'", "prior status restored after unlink");
+  assert.equal((await central(duplicateApi, undefined, token)).duplicateOf, null);
+  await openIssueSection("Implementation");
+  assert.equal(await evaluate("document.querySelector('form[aria-label=\"Submit implementation\"]').closest('details').hidden"), false);
+  console.log("PASS: a cross-project duplicate closes with both links and Activity, can change its original, and restores prior status");
+
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
   await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");

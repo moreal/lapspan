@@ -88,6 +88,9 @@ pub(super) async fn stage<Q>(
         if !allowed {
             return Err(ApiError::NotFound);
         }
+        if let Some(issue) = &target.issue_id {
+            crate::workspace::lock_issue_for_new_work(&mut **tx, &target.project, issue).await?;
+        }
         if central
             .implementation_executors
             .id(&mut **tx, &target.project)
@@ -249,7 +252,8 @@ async fn activate<Q>(
             Ok(true)
         }
         Err(
-            ApiError::Invalid(_) | ApiError::NotFound | ApiError::ImplementationExecutorUnavailable,
+            ApiError::Invalid(_) | ApiError::NotFound | ApiError::ImplementationExecutorUnavailable
+            | ApiError::IssueDuplicateConflict(_),
         ) => {
             activation.rollback().await?;
             Ok(false)

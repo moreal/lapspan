@@ -20,6 +20,7 @@ export function IssueReviewPanel(props: {
   drafts: WorkspaceDrafts["review"];
   project: string;
   issue: string;
+  duplicate: boolean;
   reviewId?: string;
   onNavigate: (path: string) => void;
   onFollow: (event: MouseEvent, path: string) => void;
@@ -35,7 +36,7 @@ export function IssueReviewPanel(props: {
   const registerDevice = () => deviceSetupLink(props.project);
   let disposed = false;
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews", () => props.active);
-  const [workflows, { refetch: refreshWorkflows }] = createResource(() => props.project, async (project) => {
+  const [workflows, { refetch: refreshWorkflows }] = createResource(() => !props.duplicate && props.project, async (project) => {
     try {
       const names = await props.client.reviewWorkflows(project);
       return { names: names.includes(defaultWorkflow) ? [defaultWorkflow, ...names.filter((name) => name !== defaultWorkflow)] : names };
@@ -143,7 +144,7 @@ export function IssueReviewPanel(props: {
               const path = () => reviewLink(props.project, props.issue, id());
               return <a href={path()} onClick={(event) => props.onFollow(event, path())}>Original review</a>;
             }}</Show>
-            <Show when={current().canRetry}>
+            <Show when={current().canRetry && !props.duplicate}>
               <button class="review-action" disabled={busy()} type="button" onClick={() => retryReview(current().id)}>Run review again</button>
             </Show>
           </div>
@@ -170,10 +171,11 @@ export function IssueReviewPanel(props: {
           view={{ kind: "review", id: current().id, phase: current().phase }} onManage={props.onFollow} />
       </>}</Show>
     </section>
-    <details open={composerOpen()} onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
+    <details hidden={props.duplicate} open={composerOpen()} onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
       <summary>New review</summary>
       <form aria-label="Submit review" onSubmit={(event) => {
         event.preventDefault();
+        if (props.duplicate) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         const key = draftKey();

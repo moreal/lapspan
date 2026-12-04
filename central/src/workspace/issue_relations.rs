@@ -53,14 +53,14 @@ struct Relation {
 
 type IssueRef<'a> = (&'a str, &'a str);
 
-struct Edge<'a> {
-    kind: &'static str,
-    source: IssueRef<'a>,
-    target: IssueRef<'a>,
+pub(super) struct Edge<'a> {
+    pub(super) kind: &'static str,
+    pub(super) source: IssueRef<'a>,
+    pub(super) target: IssueRef<'a>,
 }
 
 impl Edge<'_> {
-    async fn record(
+    pub(super) async fn record(
         &self,
         db: &mut PgConnection,
         added: bool,
@@ -68,20 +68,22 @@ impl Edge<'_> {
     ) -> Result<(), ApiError> {
         let (source_project, source_issue) = self.source;
         let (target_project, target_issue) = self.target;
+        let is_duplicate = self.kind == "duplicate_of";
         sqlx::query(
             "INSERT INTO pika_issue_relation_events
-                (kind, source_project, source_issue, source_title, target_project, target_issue, target_title, added, author)
-             SELECT $1, source.project_id, source.id, source.title, target.project_id, target.id, target.title, $6, $7
+                (kind, source_project, source_issue, source_title, target_project, target_issue, target_title, added, author, is_duplicate)
+             SELECT $1, source.project_id, source.id, source.title, target.project_id, target.id, target.title, $6, $7, $8
              FROM pika_issues source CROSS JOIN pika_issues target
              WHERE source.project_id = $2 AND source.id = $3 AND target.project_id = $4 AND target.id = $5",
         )
-        .bind(self.kind)
+        .bind(if is_duplicate { "related" } else { self.kind })
         .bind(source_project)
         .bind(source_issue)
         .bind(target_project)
         .bind(target_issue)
         .bind(added)
         .bind(DbJson(actor.activity_actor()))
+        .bind(is_duplicate)
         .execute(db)
         .await?;
         Ok(())
@@ -145,6 +147,12 @@ async fn list<Q: Queue>(
             UNION ALL
             SELECT CASE kind WHEN 'blocks' THEN 'blocked_by' ELSE kind END, source_project, source_issue
             FROM pika_issue_relations WHERE target_project = $1 AND target_issue = $2
+            UNION ALL
+            SELECT 'duplicate_of', duplicate_of_project_id, duplicate_of_issue_id
+            FROM pika_issues WHERE project_id = $1 AND id = $2 AND duplicate_of_issue_id IS NOT NULL
+            UNION ALL
+            SELECT 'has_duplicate', project_id, id
+            FROM pika_issues WHERE duplicate_of_project_id = $1 AND duplicate_of_issue_id = $2
         )
         SELECT jsonb_build_object('kind', l.kind, 'project', l.project, 'issue', l.issue,
             'title', i.title, 'status', i.status)

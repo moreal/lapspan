@@ -956,6 +956,7 @@ enum ApiError {
     DeviceEnrollmentClosed,
     ModelRateMissing,
     IssueDependencyCycle,
+    IssueDuplicateConflict(&'static str),
     CheckpointCapacity,
     BudgetExceeded(i64),
     Storage,
@@ -1000,6 +1001,7 @@ impl IntoResponse for ApiError {
                 StatusCode::CONFLICT,
                 "This link would create a circular issue dependency.",
             ),
+            Self::IssueDuplicateConflict(message) => (StatusCode::CONFLICT, message),
             Self::DeviceGrantChanged => (
                 StatusCode::PRECONDITION_FAILED,
                 "Device grant changed. Refresh Devices and try again.",

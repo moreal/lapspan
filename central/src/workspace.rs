@@ -14,6 +14,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
 mod due_dates;
+mod issue_duplicates;
 mod issue_activity;
 mod issue_assignment;
 mod issue_labels;
@@ -213,6 +214,7 @@ impl SearchKind {
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .merge(issue_relations::routes::<Q>())
+        .merge(issue_duplicates::routes::<Q>())
         .merge(issue_labels::routes::<Q>())
         .merge(saved_views::routes::<Q>())
         .merge(sub_issues::routes::<Q>())
@@ -427,6 +429,32 @@ pub async fn require_issue(pool: &PgPool, project: &str, issue: &str) -> Result<
     }
 }
 
+pub(crate) fn ensure_issue_accepts_new_work(is_duplicate: bool) -> Result<(), ApiError> {
+    if is_duplicate {
+        return Err(ApiError::IssueDuplicateConflict(
+            "Start new work from the original issue.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn lock_issue_for_new_work(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    issue: &str,
+) -> Result<(), ApiError> {
+    let is_duplicate = sqlx::query_scalar(
+        "SELECT duplicate_of_issue_id IS NOT NULL FROM pika_issues
+         WHERE project_id=$1 AND id=$2 FOR SHARE",
+    )
+    .bind(project)
+    .bind(issue)
+    .fetch_optional(db)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    ensure_issue_accepts_new_work(is_duplicate)
+}
+
 async fn list_projects<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Query(position): Query<Position<String>>,
@@ -531,7 +559,7 @@ async fn list_issues<Q: Queue + Clone>(
          ), cursor AS (
             SELECT CASE WHEN $12='id' THEN 0 ELSE (SELECT sort_key FROM ranked WHERE id=$2) END AS sort_key
          )
-         SELECT (to_jsonb(i)-'created_by'-'sort_key') || jsonb_build_object(
+         SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status') || jsonb_build_object(
             'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM ranked i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
@@ -582,8 +610,14 @@ async fn list_issues<Q: Queue + Clone>(
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT (to_jsonb(i)-'created_by') || jsonb_build_object('labels', pika_labels_for_issue(i.project_id, i.id))
-         FROM pika_issues i WHERE project_id = $1 AND id = $2",
+        "SELECT (to_jsonb(i)-'created_by'-'duplicate_previous_status') || jsonb_build_object(
+            'labels', pika_labels_for_issue(i.project_id, i.id),
+            'duplicateOf', CASE WHEN original.id IS NOT NULL THEN jsonb_build_object(
+                'project',original.project_id,'issue',original.id,'title',original.title,'status',original.status
+            ) END)
+         FROM pika_issues i LEFT JOIN pika_issues original
+           ON (original.project_id,original.id)=(i.duplicate_of_project_id,i.duplicate_of_issue_id)
+         WHERE i.project_id=$1 AND i.id=$2",
     )
     .bind(project)
     .bind(issue)
@@ -637,7 +671,8 @@ async fn put_issue<Q: Queue + Clone>(
     }
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id, due_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT DO NOTHING RETURNING to_jsonb(i)-'created_by'",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT DO NOTHING
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'",
     )
     .bind(&project)
     .bind(&issue)
@@ -703,7 +738,9 @@ async fn edit_issue<Q: Queue + Clone>(
          status = COALESCE($7, status), priority = COALESCE($8, priority),
          due_date = CASE WHEN $9 THEN $10::text::date ELSE due_date END,
          version = version + 1, updated_at = clock_timestamp()
-         WHERE project_id = $1 AND id = $2 AND version = $3 RETURNING to_jsonb(i)-'created_by'",
+         WHERE project_id = $1 AND id = $2 AND version = $3
+           AND (duplicate_of_issue_id IS NULL OR $7::text IS NULL OR $7='canceled')
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'",
     )
     .bind(&project)
     .bind(&issue)
@@ -721,7 +758,12 @@ async fn edit_issue<Q: Queue + Clone>(
     if let Some(row) = row {
         return Ok(Json(row.0).into_response());
     }
-    require_issue(pool, &project, &issue).await?;
+    let current = read_issue(pool, &project, &issue).await?;
+    if body.issue.status.is_some_and(|status| status != IssueStatus::Canceled)
+        && !current["duplicate_of_issue_id"].is_null()
+    {
+        return Err(ApiError::IssueDuplicateConflict(issue_duplicates::STATUS_MESSAGE));
+    }
     Err(ApiError::Conflict)
 }
 

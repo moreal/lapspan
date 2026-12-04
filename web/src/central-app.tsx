@@ -551,12 +551,14 @@ function CreateIssue(props: {
   </section>;
 }
 
-function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"] }) {
+function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"]; lockStatus?: boolean }) {
   return <>
-    <label class="field">Status<select class="input" name="status" value={props.status ?? (props.filters ? "" : "backlog")}>
+    <label class="field">Status<select class="input" name="status" disabled={props.lockStatus}
+      value={props.status ?? (props.filters ? "" : "backlog")}>
       <Show when={props.filters}><option value="">All statuses</option></Show>
       <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
+    <Show when={props.lockStatus}><input type="hidden" name="status" value={props.status} /></Show>
     <label class="field">Priority<select class="input" name="priority" value={props.priority ?? (props.filters ? "" : "none")}>
       <Show when={props.filters}><option value="">All priorities</option></Show>
       <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
@@ -581,7 +583,8 @@ function IssueFields(props: { mode: IssueFormMode; busy: boolean; error: string;
     <label class="field">Description<textarea class="input" name="description" value={values()?.description ?? ""} required rows={3} /></label>
     <label class="field">Completion criteria<textarea class="input" name="criteria" value={values()?.criteria ?? ""} rows={3} /></label>
     <div class="issue-triage-fields">
-      <TriageFields status={values()?.status} priority={values()?.priority} />
+      <TriageFields status={values()?.status} priority={values()?.priority}
+        lockStatus={props.mode.kind === "edit" && Boolean(props.mode.issue.duplicateOf)} />
       <label class="field">Due date<input class="input" type="date" name="dueDate" value={values()?.dueDate ?? ""} max="9999-12-31" /></label>
     </div>
     <Show when={creation()}>{(mode) => <>
@@ -671,10 +674,15 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
     </header>
     <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={refresh}>Retry</button></p>}</Show>
     <Show when={issue()?.data}>{(current) => <>
+      <Show when={current().duplicateOf}>{(original) => {
+        const path = () => issueLink(original().project, original().issue);
+        return <p class="issue-duplicate-notice">Duplicate of <a href={path()}
+          onClick={(event) => props.onFollow(event, path())}>{original().title}</a></p>;
+      }}</Show>
       <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd>
           <select class="input issue-triage-control" aria-label="Change issue status" data-status={current().status}
-            value={current().status} disabled={triageDisabled()} onChange={(event) => {
+            value={current().status} disabled={triageDisabled() || Boolean(current().duplicateOf)} onChange={(event) => {
               const status = event.currentTarget.value;
               event.currentTarget.value = current().status;
               if (isIssueStatus(status) && status !== current().status) updateTriage({ status });
@@ -745,7 +753,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}
             attached={current().labels} onChanged={async () => { await refetch(); }} />
           <IssueRelations active={active("overview")} client={props.client}
-            source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
+            source={{ project: props.project, issue: props.id }} version={current().version}
+            duplicate={Boolean(current().duplicateOf)} onDuplicateChanged={async () => { await refetch(); }} onFollow={props.onFollow} />
         </div>
       </Show>
       <Show when={visited.activity}>
@@ -765,6 +774,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={visited.review}>
         <div hidden={!active("review")}>
           <IssueReviewPanel active={active("review")} client={props.client} project={props.project} issue={props.id}
+            duplicate={Boolean(current().duplicateOf)}
             reviewId={review()} drafts={props.drafts.review} onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>

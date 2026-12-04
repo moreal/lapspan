@@ -98,13 +98,15 @@ pub(super) async fn list<Q: Queue + Clone>(
             FROM pika_issue_assignment_events WHERE project_id=$1 AND issue_id=$2 AND $3 IS NULL
             UNION ALL
             SELECT created_at, 'relation', cursor, jsonb_build_object(
-                'relationship', kind, 'added', added, 'author', author-'accountKey',
+                'relationship', CASE WHEN is_duplicate THEN 'duplicate_of' ELSE kind END,
+                'added', added, 'author', author-'accountKey',
                 'target', jsonb_build_object('project', target_project, 'issue', target_issue, 'title', target_title))
             FROM pika_issue_relation_events
             WHERE source_project=$1 AND source_issue=$2 AND ($3 IS NULL OR $3='relation')
             UNION ALL
             SELECT created_at, 'relation', cursor, jsonb_build_object(
-                'relationship', CASE kind WHEN 'blocks' THEN 'blocked_by' ELSE kind END,
+                'relationship', CASE WHEN is_duplicate THEN 'has_duplicate'
+                                     WHEN kind='blocks' THEN 'blocked_by' ELSE kind END,
                 'added', added, 'author', author-'accountKey',
                 'target', jsonb_build_object('project', source_project, 'issue', source_issue, 'title', source_title))
             FROM pika_issue_relation_events

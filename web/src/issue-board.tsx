@@ -31,7 +31,7 @@ export function IssueBoard(props: {
   }
 
   async function move(issue: Issue, status: IssueStatus) {
-    if (saving() || issue.status === status) return;
+    if (saving() || issue.status === status || issue.duplicate_of_issue_id) return;
     setSaving(issue.id);
     setFailure("");
     setAnnouncement("");
@@ -125,7 +125,7 @@ function BoardColumn(props: {
         <ul class="issue-board-cards">
           <For each={page()?.issues}>{(issue) => {
             const path = issueLink(props.project, issue.id);
-            return <li class="issue-board-card" draggable={props.saving === undefined}
+            return <li class="issue-board-card" draggable={props.saving === undefined && !issue.duplicate_of_issue_id}
               onDragStart={(event) => {
                 if (event.dataTransfer) {
                   event.dataTransfer.effectAllowed = "move";
@@ -142,14 +142,18 @@ function BoardColumn(props: {
               <IssueLabelBadges labels={issue.labels} />
               <IssueDueDate issue={issue} />
               <Show when={issue.assigneeName}>{(name) => <bdi class="issue-board-assignee">{name()}</bdi>}</Show>
-              <select aria-label={`Change status for ${issue.title}`} class="input" value={issue.status} disabled={Boolean(props.saving)}
-                onChange={(event) => {
-                  const status = event.currentTarget.value;
-                  event.currentTarget.value = issue.status;
-                  if (isIssueStatus(status)) void props.onMove(issue, status);
-                }}>
-                <For each={statuses}>{(status) => <option value={status}>{issueStatuses[status]}</option>}</For>
-              </select>
+              <Show when={issue.duplicate_of_issue_id} fallback={
+                <select aria-label={`Change status for ${issue.title}`} class="input" value={issue.status} disabled={Boolean(props.saving)}
+                  onChange={(event) => {
+                    const status = event.currentTarget.value;
+                    event.currentTarget.value = issue.status;
+                    if (isIssueStatus(status)) void props.onMove(issue, status);
+                  }}>
+                  <For each={statuses}>{(status) => <option value={status}>{issueStatuses[status]}</option>}</For>
+                </select>
+              }>
+                <span class="issue-status" data-status={issue.status}>Duplicate</span>
+              </Show>
             </li>;
           }}</For>
         </ul>

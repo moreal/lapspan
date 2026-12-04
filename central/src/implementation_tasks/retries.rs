@@ -106,6 +106,7 @@ pub(crate) async fn retry<Q>(
         return reply(StatusCode::OK, json!({"id":retry_id}));
     }
 
+    crate::workspace::lock_issue_for_new_work(&mut tx, &project, &issue).await?;
     let executor_id = central
         .implementation_executors
         .id(&mut *tx, &project)

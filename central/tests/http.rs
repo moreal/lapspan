@@ -4966,6 +4966,398 @@ async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications()
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn duplicate_issues_close_and_restore_across_projects_without_moving_work() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({"duplicate-a":{"executorId":"solver","token":GRANT}}).to_string(),
+        )
+        .unwrap()
+        .router();
+    let source = "/v1/projects/duplicate-a/issues/report";
+    let original = "/v1/projects/duplicate-b/issues/canonical";
+    let mark = format!("{source}/duplicate");
+    for project in ["duplicate-a", "duplicate-b"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    for (path, title) in [
+        (source, "Duplicate report"),
+        (original, "Original report"),
+        ("/v1/projects/duplicate-a/issues/other", "Another report"),
+    ] {
+        call(&app, "PUT", path, ADMIN, json!({"title":title,"description":"Work request","criteria":"","status":"in_progress"}), StatusCode::CREATED).await;
+    }
+    let task = json!({"requestId":"old-work","project":"duplicate-a","issueId":"report","outcome":"Resolve report"});
+    let previous_task = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        task.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let review = json!({
+        "requestId":"old-review","project":"duplicate-a","issueId":"report","outcome":"Review",
+        "review":{"revision":"a".repeat(40),"patch":"diff --git a/settings b/settings\n--- a/settings\n+++ b/settings\n@@ -1 +1 @@\n-old\n+new\n"}
+    });
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        review.clone(),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+
+    let designation = json!({"version":1,"targetProject":"duplicate-b","targetIssue":"canonical"});
+    call(
+        &app,
+        "PUT",
+        &mark,
+        OTHER,
+        designation.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &mark,
+        ADMIN,
+        json!({"version":1,"targetProject":"duplicate-a","targetIssue":"report"}),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    let source_block = format!("{source}/relations/blocks/duplicate-a/other");
+    call(
+        &app,
+        "PUT",
+        &source_block,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let conflict = call(
+        &app,
+        "PUT",
+        &mark,
+        ADMIN,
+        designation.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        conflict["error"],
+        "Link the original issue as a blocker of this issue's open dependents before marking it as a duplicate."
+    );
+    let original_block = format!("{source}/relations/blocks/duplicate-b/canonical");
+    call(
+        &app,
+        "PUT",
+        &original_block,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let conflict = call(
+        &app,
+        "PUT",
+        &mark,
+        ADMIN,
+        designation.clone(),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(
+        conflict["error"],
+        "Remove this issue's block on the original issue before marking it as a duplicate."
+    );
+    call(
+        &app,
+        "DELETE",
+        &original_block,
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &format!("{original}/relations/blocks/duplicate-a/other"),
+        ADMIN,
+        Value::Null,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    for _ in 0..2 {
+        call(
+            &app,
+            "PUT",
+            &mark,
+            ADMIN,
+            designation.clone(),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let duplicate = call(&app, "GET", source, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(duplicate["version"], 2);
+    assert_eq!(duplicate["status"], "canceled");
+    assert_eq!(
+        duplicate["duplicateOf"],
+        json!({"project":"duplicate-b","issue":"canonical","title":"Original report","status":"in_progress"})
+    );
+    assert_eq!(duplicate["duplicate_of_issue_id"], "canonical");
+    let incoming = call(
+        &app,
+        "GET",
+        &format!("{original}/relations"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        incoming["relations"],
+        json!([
+            {"kind":"blocks","project":"duplicate-a","issue":"other","title":"Another report","status":"in_progress"},
+            {"kind":"has_duplicate","project":"duplicate-a","issue":"report","title":"Duplicate report","status":"canceled"}
+        ])
+    );
+    let blocked = call(
+        &app,
+        "GET",
+        "/v1/projects/duplicate-a/issues?blocked=true",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(blocked[0]["id"], "other");
+    assert_eq!(blocked[0]["openBlockerCount"], 1);
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    let stored: String = sqlx::query_scalar(
+        "SELECT kind FROM pika_issue_relation_events WHERE is_duplicate AND added",
+    )
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    assert_eq!(stored, "related");
+    for (path, relationship) in [(source, "duplicate_of"), (original, "has_duplicate")] {
+        let activity = call(
+            &app,
+            "GET",
+            &format!("{path}/activity"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            activity["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["relationship"] == relationship && event["added"] == true)
+                .count(),
+            1
+        );
+    }
+    for (path, target) in [
+        (format!("{original}/duplicate"), "other"),
+        (
+            "/v1/projects/duplicate-a/issues/other/duplicate".to_owned(),
+            "report",
+        ),
+    ] {
+        call(
+            &app,
+            "PUT",
+            &path,
+            ADMIN,
+            json!({"version":1,"targetProject":"duplicate-a","targetIssue":target}),
+            StatusCode::CONFLICT,
+        )
+        .await;
+    }
+    call(&app, "PATCH", source, ADMIN,
+        json!({"version":2,"title":"Duplicate report","description":"Work request","criteria":"","status":"todo"}),
+        StatusCode::CONFLICT).await;
+    let issues = "/v1/projects/duplicate-a/issues";
+    call(&app, "PATCH", issues, ADMIN,
+        json!({"issues":[{"id":"report","version":2},{"id":"other","version":1}],"status":"todo","priority":"high"}),
+        StatusCode::CONFLICT).await;
+    let other = call(
+        &app,
+        "GET",
+        "/v1/projects/duplicate-a/issues/other",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(other["version"], 1);
+    let results = call(
+        &app,
+        "GET",
+        &format!("{issues}?status=canceled"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(results[0]["duplicate_of_issue_id"], "canonical");
+    call(
+        &app,
+        "PATCH",
+        issues,
+        ADMIN,
+        json!({"issues":[{"id":"report","version":2}],"priority":"high"}),
+        StatusCode::OK,
+    )
+    .await;
+
+    let replay = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        task.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(replay["id"], previous_task["id"]);
+    assert_eq!(replay["state"], "queued");
+    call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        review.clone(),
+        StatusCode::OK,
+    )
+    .await;
+    for (mut payload, id) in [(task, "new-work"), (review, "new-review")] {
+        payload["requestId"] = json!(id);
+        let error = call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            payload,
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(error["error"], "Start new work from the original issue.");
+    }
+    for planning in [false, true] {
+        let mut group = json!({
+            "requestId": format!("duplicate-group-{planning}"),
+            "outcome": "Finish related work",
+            "targets": [
+                {"project":"duplicate-a","issueId":"report"},
+                {"project":"duplicate-b","issueId":"canonical"}
+            ]
+        });
+        if planning {
+            group["planningProject"] = json!("duplicate-a");
+        }
+        let error = call(
+            &app,
+            "POST",
+            "/v1/task-groups",
+            ADMIN,
+            group,
+            StatusCode::CONFLICT,
+        )
+        .await;
+        assert_eq!(error["error"], "Start new work from the original issue.");
+    }
+
+    call(
+        &app,
+        "DELETE",
+        &mark,
+        ADMIN,
+        json!({"version":2}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    for _ in 0..2 {
+        call(
+            &app,
+            "DELETE",
+            &mark,
+            ADMIN,
+            json!({"version":3}),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
+    }
+    let restored = call(&app, "GET", source, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(restored["version"], 4);
+    assert_eq!(restored["status"], "in_progress");
+    assert_eq!(restored["priority"], "high");
+    assert_eq!(restored["duplicateOf"], Value::Null);
+    let activity = call(
+        &app,
+        "GET",
+        &format!("{source}/activity"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        activity["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["relationship"] == "duplicate_of" && event["added"] == false)
+            .count(),
+        1
+    );
+
+    let race = async |path: String, version: i64, target_project: &str, target_issue: &str| {
+        let request = Request::builder()
+            .method("PUT")
+            .uri(path)
+            .header("authorization", format!("Bearer {ADMIN}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "version":version,"targetProject":target_project,"targetIssue":target_issue,
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        app.clone().oneshot(request).await.unwrap().status()
+    };
+    let (forward, reverse) = tokio::join!(
+        race(mark, 4, "duplicate-b", "canonical"),
+        race(format!("{original}/duplicate"), 1, "duplicate-a", "report"),
+    );
+    assert!([forward, reverse].contains(&StatusCode::NO_CONTENT));
+    assert!([forward, reverse].contains(&StatusCode::CONFLICT));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

@@ -205,11 +205,11 @@ export function IssueImplementationPanel(props: {
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={inputError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-    <details ref={composer} open={!selected() || Boolean(followUp())}>
+    <details ref={composer} hidden={Boolean(props.issue.duplicateOf)} open={!selected() || Boolean(followUp())}>
       <summary>{followUp() ? "New follow-up" : "New implementation"}</summary>
       <form aria-label={followUp() ? "Submit follow-up" : "Submit implementation"} onSubmit={(event) => {
         event.preventDefault();
-        if (executorMissing() || copyingInputs()) return;
+        if (props.issue.duplicateOf || executorMissing() || copyingInputs()) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         const value = data.get("outcome");
@@ -354,13 +354,13 @@ export function IssueImplementationPanel(props: {
         <Show when={waitingToStart() && executorDisconnected()}>
           <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
         </Show>
-        <Show when={!active(current()) || current().retryOfTaskId}>
+        <Show when={(!active(current()) && !props.issue.duplicateOf) || current().retryOfTaskId}>
           <div class="runtime-actions">
-            <Show when={current().canRetry}>
+            <Show when={current().canRetry && !props.issue.duplicateOf}>
               <button class="review-action" type="button" disabled={busy()}
                 onClick={() => retryImplementation(current().id)}>Run implementation again</button>
             </Show>
-            <Show when={!active(current())}>
+            <Show when={!active(current()) && !props.issue.duplicateOf}>
               <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
                 onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</button>
             </Show>

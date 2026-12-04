@@ -9,7 +9,9 @@ import { IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 
 export function IssueStatusLabel(props: { issue: Issue }) {
-  return <span class="issue-status" data-status={props.issue.status}>{issueStatuses[props.issue.status]}</span>;
+  return <span class="issue-status" data-status={props.issue.status}>
+    {props.issue.duplicate_of_issue_id ? "Duplicate" : issueStatuses[props.issue.status]}
+  </span>;
 }
 
 export function IssuePriorityLabel(props: { issue: Issue }) {
@@ -26,7 +28,7 @@ export function ProjectIssueList(props: {
   reload: () => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  const [selected, setSelected] = createSignal(new Map<string, number>());
+  const [selected, setSelected] = createSignal(new Map<string, Pick<Issue, "version" | "duplicate_of_issue_id">>());
   const [status, setStatus] = createSignal<Issue["status"]>();
   const [priority, setPriority] = createSignal<Issue["priority"]>();
   const [saving, setSaving] = createSignal(false);
@@ -35,6 +37,7 @@ export function ProjectIssueList(props: {
   const [selectAll, setSelectAll] = createSignal<HTMLInputElement>();
   const issues = () => props.loading ? [] : props.issues ?? [];
   const allSelected = () => issues().length > 0 && issues().every((issue) => selected().has(issue.id));
+  const duplicateSelected = () => Array.from(selected().values()).some((issue) => issue.duplicate_of_issue_id);
   createEffect(() => {
     const input = selectAll();
     if (input) input.indeterminate = selected().size > 0 && !allSelected();
@@ -44,19 +47,20 @@ export function ProjectIssueList(props: {
 
   function select(issue: Issue, checked: boolean) {
     const next = new Map(selected());
-    if (checked) next.set(issue.id, issue.version);
+    if (checked) next.set(issue.id, issue);
     else next.delete(issue.id);
     setSelected(next);
     setNotice("");
   }
 
   async function apply() {
-    if (saving() || props.loading || !selected().size || (!status() && !priority())) return;
+    const nextStatus = duplicateSelected() ? undefined : status();
+    if (saving() || props.loading || !selected().size || (!nextStatus && !priority())) return;
     setSaving(true);
     setError("");
-    const targets = Array.from(selected(), ([id, version]) => ({ id, version }));
+    const targets = Array.from(selected(), ([id, { version }]) => ({ id, version }));
     try {
-      const updated = await props.client.updateIssueTriage(props.project, targets, { status: status(), priority: priority() });
+      const updated = await props.client.updateIssueTriage(props.project, targets, { status: nextStatus, priority: priority() });
       if (disposed) return;
       setSelected(new Map());
       setStatus(undefined);
@@ -82,7 +86,7 @@ export function ProjectIssueList(props: {
         <label class="issue-select-toggle"><input type="checkbox" checked={allSelected()}
           ref={(input) => setSelectAll(input)} disabled={saving()}
           onChange={(event) => {
-            setSelected(new Map(event.currentTarget.checked ? issues().map(({ id, version }) => [id, version]) : []));
+            setSelected(new Map(event.currentTarget.checked ? issues().map((issue) => [issue.id, issue]) : []));
             setNotice("");
           }} />Select visible issues</label>
         <Show when={selected().size}>
@@ -95,14 +99,17 @@ export function ProjectIssueList(props: {
           event.preventDefault();
           void apply();
         }}>
-          <label class="field">Set status<select class="input" name="status" value={status() ?? ""} disabled={saving()}
+          <label class="field">Set status<select class="input" name="status" value={duplicateSelected() ? "" : status() ?? ""}
+            disabled={saving() || duplicateSelected()}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setStatus(isIssueStatus(value) ? value : undefined);
             }}>
             <option value="">Keep status</option>
             <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select></label>
+          </select>
+            <Show when={duplicateSelected()}><small class="field-description">Deselect duplicate issues to change status.</small></Show>
+          </label>
           <label class="field">Set priority<select class="input" name="priority" value={priority() ?? ""} disabled={saving()}
             onChange={(event) => {
               const value = event.currentTarget.value;
@@ -111,7 +118,7 @@ export function ProjectIssueList(props: {
             <option value="">Keep priority</option>
             <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
           </select></label>
-          <div><button class="review-action" type="submit" disabled={saving() || (!status() && !priority())}>
+          <div><button class="review-action" type="submit" disabled={saving() || ((!status() || duplicateSelected()) && !priority())}>
             {saving() ? "Updating…" : "Apply to selected"}
           </button></div>
         </form>

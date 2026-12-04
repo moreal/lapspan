@@ -32,6 +32,13 @@ show the relationship and the linked issue's current status.
 The **Dependencies** filter narrows both the issue list and board. Open issues
 show a blocker count while at least one predecessor is still open.
 
+Use **Mark as duplicate** to close an issue and link it to an original issue
+in the workspace. New work starts from the original. Existing tasks and
+discussion remain on the duplicate, and both issues record the relationship
+in Activity. Removing the designation restores the previous issue status.
+When both issues have open work, link the original as a blocker of the
+duplicate's open dependents before marking it.
+
 Each issue's **Activity** shows comments, issue edits, relationship changes, and
 recorded review and implementation progress in reverse chronological order.
 Use **Comments** to read the discussion and **Links** to inspect relationship
@@ -176,12 +183,14 @@ on the same project's runtime page.
 | `GET /v1/projects/{project}/issues/{issue}/sub-issues?after={id}` | Operator or admin | Returns the parent, a page of children, and the total and completed child counts. |
 | `PUT /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Links an existing issue in the same project to the parent. Returns 204, or 409 if the issue already has another parent or the link would create a cycle. To create a linked issue atomically, include `parentIssueId` in the issue creation request. |
 | `DELETE /v1/projects/{project}/issues/{parent}/sub-issues/{child}` | Operator or admin | Removes the link from that parent and preserves the child issue. Returns 204. |
-| `GET /v1/projects/{project}/issues/{issue}` | Admin | Returns the issue, current `version` and associated reviews. |
+| `GET /v1/projects/{project}/issues/{issue}` | Operator or admin | Returns the issue, current `version`, associated reviews, and `duplicateOf` when linked to an original. |
 | `PATCH /v1/projects/{project}/issues/{issue}` | Admin | Updates issue fields when the supplied `version` still matches. Pass `dueDate` as a date to set it or `null` to clear it. Omitting the field preserves the current date. Returns 409 on a concurrent edit. |
 | `GET /v1/projects/{project}/issues/{issue}/activity` | Operator or admin | Returns recent activity with an optional `before` cursor. Use `kind=comment` or `kind=relation` to filter the timeline. |
 | `GET /v1/projects/{project}/issues/{issue}/relations` | Operator or admin | Returns linked issues with relationship kind, project, issue, title, and status. |
 | `PUT /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Adds a `related`, `blocks`, or `blocked_by` relationship. Returns 204 for success and 409 for a circular dependency. |
 | `DELETE /v1/projects/{project}/issues/{issue}/relations/{kind}/{target_project}/{target_issue}` | Operator or admin | Removes the relationship from both issues. Returns 204. |
+| `PUT /v1/projects/{project}/issues/{issue}/duplicate` | Operator or admin | Uses JSON `version`, `targetProject`, and `targetIssue` to mark the issue as a duplicate. The original must have no original of its own. Returns 204 or 409 if the issue changed or the relationship would create a duplicate chain. |
+| `DELETE /v1/projects/{project}/issues/{issue}/duplicate` | Operator or admin | Uses JSON `version` to clear the designation and restore the prior status. Returns 204 or 409 if the issue changed. |
 | `GET /v1/projects/{project}/issues/{issue}/comments?after={cursor}` | Admin | Returns discussion entries in cursor order. |
 | `POST /v1/projects/{project}/issues/{issue}/comments` | Admin | JSON `id` and `body`. Replaying the same entry returns it without duplicating it. |
 | `GET /v1/projects/{project}/devices` | Operator or admin | Lists Devices granted to the project, worker presence, profile capabilities, and slot availability. |

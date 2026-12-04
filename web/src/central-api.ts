@@ -38,12 +38,15 @@ export type WorkspaceSearchHit =
   | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] }
   | { kind: "task"; id: string; title: string; projectId: string; projectName: string; issueId: string;
       taskKind: "implementation" | "review"; commitSha: string | null };
-export type IssueRelationKind = "related" | "blocks" | "blocked_by";
+export type EditableIssueRelationKind = "related" | "blocks" | "blocked_by";
+export type IssueRelationKind = EditableIssueRelationKind | "duplicate_of" | "has_duplicate";
 export interface IssueLocation { project: string; issue: string }
-export interface IssueRelation extends IssueLocation {
-  kind: IssueRelationKind;
+export interface IssueReference extends IssueLocation {
   title: string;
   status: IssueTriage["status"];
+}
+export interface IssueRelation extends IssueReference {
+  kind: IssueRelationKind;
 }
 export type ProjectExecutorPresence =
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
@@ -84,6 +87,8 @@ export interface Issue extends IssueTriage {
   assigneeName?: string | null;
   labels?: IssueLabel[];
   parent_issue_id?: string | null;
+  duplicate_of_issue_id?: string | null;
+  duplicateOf?: IssueReference | null;
   due_date?: string | null;
 }
 export type IssueInput = Pick<Issue, "title" | "description" | "criteria" | "status" | "priority"> & { dueDate?: string | null };
@@ -392,12 +397,16 @@ const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
       (value.commitSha === null || typeof value.commitSha === "string")));
 
 const isIssueRelationKind = (value: unknown): value is IssueRelationKind =>
-  value === "related" || value === "blocks" || value === "blocked_by";
+  value === "related" || value === "blocks" || value === "blocked_by" ||
+  value === "duplicate_of" || value === "has_duplicate";
 
-const isIssueRelation = (value: unknown): value is IssueRelation =>
-  record(value) && isIssueRelationKind(value.kind) &&
+const isIssueReference = (value: unknown): value is IssueReference =>
+  record(value) &&
   isReviewIdentifier(value.project) && isReviewIdentifier(value.issue) &&
   typeof value.title === "string" && isIssueStatus(value.status);
+
+const isIssueRelation = (value: unknown): value is IssueRelation =>
+  record(value) && isIssueRelationKind(value.kind) && isIssueReference(value);
 
 const isIssueLabel = (value: unknown): value is IssueLabel =>
   record(value) && isReviewIdentifier(value.id) && typeof value.name === "string";
@@ -417,6 +426,8 @@ const isIssue = (value: unknown): value is Issue =>
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
   (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
+  (value.duplicate_of_issue_id == null || isReviewIdentifier(value.duplicate_of_issue_id)) &&
+  (value.duplicateOf == null || isIssueReference(value.duplicateOf)) &&
   (value.due_date == null || isCalendarDate(value.due_date)) &&
   (value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(isIssueLabel))) &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) &&
@@ -903,8 +914,14 @@ export function centralClient(token?: string) {
       request(`${issuePath(source.project, source.issue)}/labels/${encodeURIComponent(label)}`, attach ? "PUT" : "DELETE"),
     issueRelations: async (source: IssueLocation) =>
       list(decode(await request(relationPath(source)), record).relations, isIssueRelation),
-    updateIssueRelation: (options: { source: IssueLocation; target: IssueLocation; kind: IssueRelationKind; method: "PUT" | "DELETE" }) =>
+    updateIssueRelation: (options: { source: IssueLocation; target: IssueLocation; kind: EditableIssueRelationKind; method: "PUT" | "DELETE" }) =>
       request(`${relationPath(options.source)}/${options.kind}/${encodeURIComponent(options.target.project)}/${encodeURIComponent(options.target.issue)}`, options.method),
+    markIssueDuplicate: (source: IssueLocation, target: IssueLocation, version: number) =>
+      request(`${issuePath(source.project, source.issue)}/duplicate`, "PUT", {
+        version, targetProject: target.project, targetIssue: target.issue,
+      }),
+    clearIssueDuplicate: (source: IssueLocation, version: number) =>
+      request(`${issuePath(source.project, source.issue)}/duplicate`, "DELETE", { version }),
     assignIssue: async (project: string, id: string, assign: boolean) =>
       decode(await request(`${issuePath(project, id)}/assignee`, assign ? "PUT" : "DELETE"), isIssueAssignment),
     followIssue: async (project: string, id: string, follow: boolean) => {
