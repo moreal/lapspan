@@ -39,6 +39,8 @@ let
   }) cfg.profiles));
   modelEnvironment = lib.optionalAttrs (cfg.modelConfigFile != null) {
     PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
+  } // lib.optionalAttrs cfg.modelSubscription {
+    PIKA_DEVICE_SUBSCRIPTION_DIR = "/var/lib/pika-pi-device/subscription";
   };
   modelCredentials = lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
 in
@@ -80,6 +82,7 @@ in
       default = null;
       description = "Absolute runtime path to the Device model provider token.";
     };
+    modelSubscription = lib.mkEnableOption "the Device's private Pi ChatGPT subscription sign-in for review models";
     profiles = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
         options = {
@@ -166,10 +169,11 @@ in
         message = "services.pika-pi.device.profiles must define at least one sandbox profile.";
       }
       {
-        assertion = (cfg.modelConfigFile == null) == (cfg.modelTokenFile == null)
+        assertion = (cfg.modelConfigFile == null && cfg.modelTokenFile == null && !cfg.modelSubscription
+          || cfg.modelConfigFile != null && ((cfg.modelTokenFile != null) != cfg.modelSubscription))
           && (cfg.modelConfigFile == null || lib.hasPrefix "/" cfg.modelConfigFile)
           && (cfg.modelTokenFile == null || (lib.hasPrefix "/" cfg.modelTokenFile && !(lib.hasPrefix "/nix/store/" cfg.modelTokenFile)));
-        message = "Device model configuration and a runtime token file must be configured together.";
+        message = "Device model configuration requires exactly one of modelTokenFile or modelSubscription.";
       }
       {
         assertion = cfg.enrollmentOnly || cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
@@ -264,6 +268,8 @@ in
         ProtectHome = true;
         PrivateTmp = true;
         TimeoutStartSec = "20s";
+      } // lib.optionalAttrs cfg.modelSubscription {
+        ReadWritePaths = [ "/var/lib/pika-pi-device/subscription" ];
       };
     };
   };

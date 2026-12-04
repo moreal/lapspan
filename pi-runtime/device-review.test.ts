@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { runDeviceReview, runDeviceReviewLead } from "./device-review.ts";
 import { projectReviewTranscript, type ReviewSessionSnapshot, type ReviewTranscriptArchive } from "./review-session.ts";
 import { parseRequest } from "./runtime.ts";
 import { loadSourceSnapshot } from "./source-snapshot.ts";
+import { loadModelBroker } from "../device/model-broker.mjs";
+import { exchangeModelFrames, openModelPipe, writeFrame } from "./model-pipe.mjs";
 
 const revision = "a".repeat(40);
 const patch = [
@@ -125,6 +128,123 @@ test("the Device provider reads the declared diff and authors the findings", asy
     evidence: [{ file: finding.file, line: finding.line, evidence: finding.evidence }],
     findings: [finding],
   });
+});
+
+for (const auth of ["api-key", "pi-codex"]) test(`a ${auth} Responses review runs Pi tools, settles usage, and replays across lease generations`, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pika-responses-review-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = join(directory, "model.json");
+  const token = join(directory, "token");
+  const subscription = auth === "pi-codex";
+  const endpoint = subscription ? "https://chatgpt.com/backend-api/codex/responses" : "https://fixture.invalid/v1/responses";
+  await writeFile(config, JSON.stringify({ endpoint, auth, provider: subscription ? "openai-codex" : "fixture",
+    id: "responses-fixture", version: "v1", contextWindow: 65_536, maxTokens: 512,
+    ...(subscription ? { allowedProjects: ["fixture"] } : {}) }));
+  const claims = Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "fixture-account" } })).toString("base64url");
+  const bearer = subscription ? `fixture.${claims}.fixture` : "fixture-provider-token";
+  if (subscription) {
+    await writeFile(join(directory, "auth.json"), JSON.stringify({
+      "openai-codex": { type: "oauth", access: bearer, refresh: "fixture-refresh", expires: Date.now() - 1_000 },
+    }), { mode: 0o600 });
+  } else await writeFile(token, bearer, { mode: 0o600 });
+  const broker = await loadModelBroker(directory, {
+    PIKA_DEVICE_MODEL_CONFIG_FILE: config,
+    ...(subscription ? { PIKA_DEVICE_SUBSCRIPTION_DIR: directory } : { PIKA_DEVICE_MODEL_TOKEN_FILE: token }),
+  });
+  const finding = { file: "src/settings.rs", line: 2, severity: "warning", evidence: "// TODO check failed saves",
+    message: "Check failed saves before returning success." };
+  const upstream = t.mock.method(globalThis, "fetch", async (url: URL | string, options: RequestInit) => {
+    if (subscription && String(url) === "https://auth.openai.com/oauth/token") {
+      assert.match(String(options.body), /(?:^|&)refresh_token=fixture-refresh(?:&|$)/);
+      return Response.json({ access_token: bearer, refresh_token: "fixture-rotated-refresh", expires_in: 3_600 });
+    }
+    assert.equal(String(url), endpoint);
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get("authorization"), `Bearer ${bearer}`);
+    assert.equal(headers.get("chatgpt-account-id"), subscription ? "fixture-account" : null);
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.store, false);
+    assert.equal(body.stream, true);
+    assert.ok(body.max_output_tokens <= 512);
+    assert.ok(body.tools.some((tool: { name: string }) => tool.name === "read_patch"));
+    const results = body.input.filter((item: { type: string }) => item.type === "function_call_output");
+    const turn = results.length;
+    if (turn === 1) assert.match(JSON.stringify(results[0]), /TODO check failed saves/);
+    const name = turn === 0 ? "read_patch" : "submit_review";
+    const item = turn < 2 ? {
+      id: `fc_${turn}`, call_id: `call_${turn}`, type: "function_call", name,
+      arguments: JSON.stringify(turn === 0 ? {} : { findings: [finding] }), status: "completed",
+    } : { id: "msg_done", type: "message", role: "assistant", status: "completed",
+      content: [{ type: "output_text", text: "Review finished.", annotations: [] }] };
+    const response = { id: `resp_${turn}`, status: "in_progress", output: [], model: body.model };
+    const events = [
+      { type: "response.created", response },
+      { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress",
+        ...(turn < 2 ? { arguments: "" } : { content: [] }) } },
+      turn < 2 ? { type: "response.function_call_arguments.delta", output_index: 0, item_id: item.id, delta: item.arguments }
+        : { type: "response.output_text.delta", output_index: 0, content_index: 0, item_id: item.id, delta: "Review finished." },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: subscription ? "response.done" : "response.completed", response: { ...response, status: "completed", output: [item],
+        usage: { input_tokens: 30, output_tokens: 4, input_tokens_details: { cached_tokens: 5 }, total_tokens: 34 } } },
+    ];
+    const stream = new ReadableStream({ start(controller) {
+      const bytes = Buffer.from(events.map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`).join(""));
+      for (let i = 0; i < bytes.length; i += 17) controller.enqueue(bytes.subarray(i, i + 17));
+      controller.close();
+    } });
+    return new Response(stream, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  });
+  const job = { id: `review-workflow-${"a".repeat(64)}correctness`, project: "fixture", profile: "correctness" };
+  if (subscription) {
+    const other = broker.forLease({ job: { ...job, project: "other" }, key: {} },
+      async () => assert.fail("Unauthorized project attempted model accounting"));
+    assert.equal((await other.request({}, AbortSignal.timeout(1_000))).status, 403);
+    assert.equal(upstream.mock.callCount(), 0);
+  }
+  const checkpoints = new Map<string, { generation: number; bodyBase64: string }>();
+  let settlements = 0;
+  for (const generation of [1, 2]) {
+    const key = { job: job.id, generation, device: "device", worker: "worker" };
+    const bridge = broker.forLease({ job, key }, async (path, body) => {
+      if (path.endsWith("/settlement")) {
+        assert.deepEqual(body.usage, { input: 25, output: 4, cacheRead: 5, cacheWrite: 0 });
+        settlements++;
+      }
+      if (path.startsWith("model-checkpoints/")) checkpoints.set(path, { generation, bodyBase64: body.bodyBase64 });
+      return 204;
+    }, async (path) => checkpoints.has(path) ? { status: 200, body: checkpoints.get(path) } : { status: 404 });
+    const incoming = new PassThrough();
+    const outgoing = new PassThrough();
+    const exchange = exchangeModelFrames({ stdin: incoming, stdout: outgoing }, bridge, AbortSignal.timeout(5_000), 64_000,
+      () => assert.fail("The fixture rejected the model budget")).catch((error) => {
+      incoming.destroy(error);
+      throw error;
+    });
+    const reviewer = (async () => {
+      const modelPipe = await openModelPipe(incoming, outgoing);
+      assert.equal(modelPipe.model.api, "openai-responses");
+      try {
+        const result = await runDeviceReview(JSON.stringify(request), "correctness", undefined, modelPipe);
+        await writeFrame(outgoing, result);
+        return result;
+      } finally {
+        outgoing.end();
+        modelPipe.close();
+      }
+    })();
+    const [result, output] = await Promise.all([reviewer, exchange]);
+    assert.deepEqual(JSON.parse(output.stdout).report, result.report);
+    assert.deepEqual(result.report.findings, [finding]);
+    assert.equal(upstream.mock.callCount(), subscription ? 4 : 3);
+    assert.equal(settlements, 3);
+    assert.equal(checkpoints.size, 3);
+  }
+  if (subscription) {
+    const authorization = JSON.parse(await readFile(join(directory, "auth.json"), "utf8"));
+    assert.equal(authorization["openai-codex"].refresh, "fixture-rotated-refresh");
+  }
 });
 
 test("the Device reviewer records a private conversation only after a valid report", async () => {

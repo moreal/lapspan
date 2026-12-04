@@ -705,22 +705,41 @@ async function runSessionTurn(
     let model = fixture ? modelRuntime.getModel(fixtureProvider, fixtureModel) : undefined;
     if (pipe) {
       const provider = "pika-device-model";
-      const api: typeof import("@earendil-works/pi-ai/api/openai-completions") =
-        await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-completions", sdkEntry));
-      modelRuntime.registerProvider(provider, {
-        api: "openai-completions",
+      const api = pipe.model.api === "openai-responses" ? "openai-responses" : "openai-completions";
+      const shared = {
         baseUrl: "https://pika-model-pipe.invalid/v1",
         apiKey: "model-pipe",
-        models: [{ ...pipe.model, name: pipe.model.id, reasoning: false, input: ["text"], cost: zeroCost }],
-        streamSimple(model, context, options) {
-          if (model.api !== "openai-completions") throw new Error("Device model must use OpenAI Completions");
-          const messages = context.messages.map((message) =>
-            message.role === "system" && typeof message.sections?.cwd === "string"
-              ? { ...message, sections: { ...message.sections, cwd: "<cwd>\n/pika-review\n</cwd>" } }
-              : message);
-          return api.streamSimple({ ...model, api: "openai-completions" }, { ...context, messages }, { ...options, fetch: pipe.fetch, maxRetries: 0 });
-        },
+        models: [{ id: pipe.model.id, contextWindow: pipe.model.contextWindow, maxTokens: pipe.model.maxTokens,
+          name: pipe.model.id, reasoning: false, input: ["text" as const], cost: zeroCost }],
+      };
+      const reviewContext = (context: import("@earendil-works/pi-ai").Context) => ({
+        ...context, messages: context.messages.map((message) =>
+          message.role === "system" && typeof message.sections?.cwd === "string"
+            ? { ...message, sections: { ...message.sections, cwd: "<cwd>\n/pika-review\n</cwd>" } }
+            : message),
       });
+      if (api === "openai-responses") {
+        const responses: typeof import("@earendil-works/pi-ai/api/openai-responses") =
+          await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-responses", sdkEntry));
+        modelRuntime.registerProvider(provider, {
+          ...shared, api,
+          streamSimple(model, context, options) {
+            if (model.api !== api) throw new Error("Device model must use OpenAI Responses");
+            return responses.streamSimple({ ...model, api }, reviewContext(context),
+              { ...options, cacheRetention: "none", fetch: pipe.fetch, maxRetries: 0 });
+          },
+        });
+      } else {
+        const completions: typeof import("@earendil-works/pi-ai/api/openai-completions") =
+          await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-completions", sdkEntry));
+        modelRuntime.registerProvider(provider, {
+          ...shared, api,
+          streamSimple(model, context, options) {
+            if (model.api !== api) throw new Error("Device model must use OpenAI Completions");
+            return completions.streamSimple({ ...model, api }, reviewContext(context), { ...options, fetch: pipe.fetch, maxRetries: 0 });
+          },
+        });
+      }
       model = modelRuntime.getModel(provider, pipe.model.id);
       if (!model) throw new Error("Pi failed to register the Device model");
     }

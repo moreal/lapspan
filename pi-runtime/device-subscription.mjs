@@ -40,6 +40,36 @@ async function hasSubscription(runtime, signal) {
   return credentials.some((credential) => credential.providerId === provider && credential.type === "oauth");
 }
 
+function openRuntime(authPath) {
+  return ModelRuntime.create({
+    authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false,
+  }).catch(() => { throw new Error("Pi could not open the Device subscription credential."); });
+}
+
+export async function openDeviceSubscription(path) {
+  const directory = await subscriptionDirectory(path);
+  const authPath = join(directory, "auth.json");
+  if (!(await privatePath(directory, "directory")) || !(await privatePath(authPath, "file"))) {
+    throw new Error("Authorize a ChatGPT subscription on this Device first.");
+  }
+  const runtime = await openRuntime(authPath);
+  return async (signal) => {
+    if (!(await hasSubscription(runtime, signal))) throw new Error("Authorize a ChatGPT subscription on this Device first.");
+    let authorization;
+    try { authorization = await runtime.getAuth(provider, { signal }); }
+    finally { await runtime.settleCredentialWrites(); }
+    const token = authorization?.auth?.apiKey;
+    const jwt = typeof token === "string" && /^[-_a-zA-Z0-9]+\.([-_a-zA-Z0-9]+)\.[-_a-zA-Z0-9]+$/.exec(token);
+    if (!jwt || token.length > 32_768) throw new Error("Pi did not return a valid ChatGPT subscription credential.");
+    const claims = JSON.parse(Buffer.from(jwt[1], "base64url").toString("utf8"));
+    const account = claims?.["https://api.openai.com/auth"]?.chatgpt_account_id;
+    if (typeof account !== "string" || !/^[a-zA-Z0-9_-]{1,256}$/.test(account)) {
+      throw new Error("Pi did not return a valid ChatGPT account.");
+    }
+    return { token, account };
+  };
+}
+
 async function probe(runtime, modelId, signal) {
   if (!(await hasSubscription(runtime, signal))) throw new Error("Authorize a ChatGPT subscription on this Device first.");
   const model = runtime.getModel(provider, modelId);
@@ -83,10 +113,7 @@ async function run([action, path, ...extra], signal) {
     if (action !== "logout") process.exitCode = 1;
     return;
   }
-  const openRuntime = () => ModelRuntime.create({
-    authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false,
-  }).catch(() => { throw new Error("Pi could not open the Device subscription credential."); });
-  const runtime = await openRuntime();
+  const runtime = await openRuntime(authPath);
   try {
     if (action === "probe") return await probe(runtime, extra[0], signal);
     if (action === "login") {
@@ -117,7 +144,7 @@ async function run([action, path, ...extra], signal) {
     await runtime.settleCredentialWrites();
   }
   await privatePath(authPath, "file");
-  const connected = await hasSubscription(action === "status" ? runtime : await openRuntime(), signal);
+  const connected = await hasSubscription(action === "status" ? runtime : await openRuntime(authPath), signal);
   if (action === "login" && !connected) throw new Error("Pi did not persist the subscription credential.");
   if (action === "logout" && connected) throw new Error("Pi did not remove the subscription credential.");
   console.log(connected ? "ChatGPT subscription sign-in is stored for this Device." :
@@ -125,16 +152,18 @@ async function run([action, path, ...extra], signal) {
   if (action === "status" && !connected) process.exitCode = 1;
 }
 
-const shutdown = new AbortController();
-const stop = () => shutdown.abort();
-process.once("SIGINT", stop);
-process.once("SIGTERM", stop);
-try {
-  await run(process.argv.slice(2), shutdown.signal);
-} catch (error) {
-  console.error(shutdown.signal.aborted ? "Subscription operation canceled." : error.message);
-  process.exitCode = 1;
-} finally {
-  process.removeListener("SIGINT", stop);
-  process.removeListener("SIGTERM", stop);
+if (import.meta.main) {
+  const shutdown = new AbortController();
+  const stop = () => shutdown.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  try {
+    await run(process.argv.slice(2), shutdown.signal);
+  } catch (error) {
+    console.error(shutdown.signal.aborted ? "Subscription operation canceled." : error.message);
+    process.exitCode = 1;
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
 }

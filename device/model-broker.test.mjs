@@ -481,6 +481,31 @@ test("model checkpoints preserve split tool calls and distinguish provider endpo
   assert.equal(provider.mock.callCount(), 2);
 });
 
+test("Responses checkpoints reject completed tool calls with a different streamed identity", async (t) => {
+  const broker = await checkpointBroker(t, "https://fixture.invalid/v1/responses");
+  const started = { type: "function_call", id: "fc_started", call_id: "call_started",
+    name: "read_patch", status: "in_progress", arguments: "" };
+  const finished = { ...started, call_id: "call_other", name: "submit_review", status: "completed", arguments: "{}" };
+  const events = [
+    { type: "response.output_item.added", output_index: 0, item: started },
+    { type: "response.output_item.done", output_index: 0, item: finished },
+    { type: "response.completed", response: { status: "completed", output: [finished],
+      usage: { input_tokens: 20, output_tokens: 2 } } },
+  ];
+  t.mock.method(globalThis, "fetch", () => providerStream(...events.map((event) => `data: ${JSON.stringify(event)}\n\n`)));
+  const writes = [];
+  const bridge = broker.forLease(reviewAssignment(1, "first-device"), async (path) => {
+    writes.push(path);
+    return 204;
+  }, async () => ({ status: 404 }));
+  const response = await bridge.request({
+    model: checkpointPrompt.model, stream: true, input: [{ role: "user", content: "Review." }],
+  }, AbortSignal.timeout(1_000));
+  assert.equal(response.status, 200);
+  await response.arrayBuffer();
+  assert.deepEqual(writes.map((path) => path.split("/").at(-1)), ["reservation", "settlement"]);
+});
+
 test("malformed or uncertain model checkpoints cannot trigger another paid call", async (t) => {
   const provider = t.mock.method(globalThis, "fetch", () => assert.fail("Invalid checkpoint reached the provider"));
   let reads = 0;

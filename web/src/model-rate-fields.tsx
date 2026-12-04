@@ -5,17 +5,18 @@ import type { CentralClient, ModelRateCursor } from "./central-api";
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
 
-export function ModelRateFields(props: { client?: CentralClient; onRateSelected?: () => void }) {
+export function ModelRateFields(props: { client?: CentralClient; provider?: string; onRateSelected?: () => void }) {
   const [rate, setRate] = createSignal<ModelRateCursor>({ provider: "", model: "", version: "" });
   return <>
-    <Show when={props.client}>{(client) =>
+    <Show when={!props.provider && props.client}>{(client) =>
       <RegisteredRatePicker client={client()} onSelect={(chosen) => {
         setRate(chosen);
         props.onRateSelected?.();
       }} />
     }</Show>
     <label class="field">Provider ID<input class="input" name="provider" required pattern={identifierPattern}
-      value={rate().provider} onInput={(event) => setRate({ ...rate(), provider: event.currentTarget.value })} /></label>
+      readOnly={Boolean(props.provider)} value={props.provider ?? rate().provider}
+      onInput={(event) => setRate({ ...rate(), provider: event.currentTarget.value })} /></label>
     <label class="field">Model ID<input class="input" name="model" required pattern={modelPattern}
       value={rate().model} onInput={(event) => setRate({ ...rate(), model: event.currentTarget.value })} /></label>
     <label class="field">Rate version<input class="input" name="version" required pattern={identifierPattern}

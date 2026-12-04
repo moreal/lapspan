@@ -115,12 +115,13 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
   const hello = await next();
   const model = hello.model;
   if (hello.kind !== "hello" || !object(model) || typeof model.id !== "string" || !model.id ||
+      (model.api !== undefined && (project || model.api !== "openai-responses")) ||
       !Number.isSafeInteger(model.contextWindow) || model.contextWindow < 1 ||
       !Number.isSafeInteger(model.maxTokens) || model.maxTokens < 1 || model.maxTokens > model.contextWindow) {
     throw new Error("Invalid model pipe descriptor");
   }
   if (project !== Object.hasOwn(hello, "projectRequest")) throw new Error("Invalid project model pipe mode");
-  const endpoint = project ? "/v1/responses" : "/v1/chat/completions";
+  const endpoint = project || model.api === "openai-responses" ? "/v1/responses" : "/v1/chat/completions";
   const reviewSession = hello.reviewSession == null ? hello.reviewSession : reviewSessionPayload(hello.reviewSession);
   const recordTranscript = hello.reviewTranscript === true;
   if (hello.reviewTranscript !== undefined && (!recordTranscript || reviewSession !== undefined)) {
@@ -213,7 +214,8 @@ export async function openModelPipe(input = process.stdin, output = process.stdo
     }
   }
   return {
-    model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens },
+    model: { id: model.id, contextWindow: model.contextWindow, maxTokens: model.maxTokens,
+      ...(model.api !== undefined && { api: model.api }) },
     fetch, close: () => input.destroy(),
     ...(project && { projectRequest: hello.projectRequest }),
     ...(project && hello.projectToolsLive === true && {

@@ -362,6 +362,8 @@
             cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
             cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
             cp ${./pi-runtime/telemetry.ts} "$out/lib/pika-pi/pi-runtime/telemetry.ts"
+            cp ${./pi-runtime/device-subscription.mjs} "$out/lib/pika-pi/pi-runtime/device-subscription.mjs"
+            ln -s ${cliRuntime}/node_modules "$out/lib/pika-pi/pi-runtime/node_modules"
             cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
             cp ${./sandbox/launch.mjs} "$out/lib/pika-pi/sandbox/launch.mjs"
             cp ${./sandbox/inputs.mjs} "$out/lib/pika-pi/sandbox/inputs.mjs"

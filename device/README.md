@@ -207,8 +207,32 @@ Complete the browser prompt from a private terminal. Replace `MODEL` with a
 model from the OpenAI Codex catalog for your Pi release. The probe makes a
 short model request that uses the subscription's allowance. Use `logout` with the
 same directory to remove the stored credential. The command prepares a
-local Pi sign-in. Queued review and implementation models still use their
-configured API gateways.
+local Pi sign-in. To use it for reviews, configure the Device's
+`modelConfigFile` with the Codex Responses endpoint and explicitly list the
+projects whose operators can use the subscription.
+Grant this Device access to the same projects when registering it so Central
+assigns it only work it can run.
+
+```json
+{
+  "auth": "pi-codex",
+  "endpoint": "https://chatgpt.com/backend-api/codex/responses",
+  "provider": "openai-codex",
+  "id": "gpt-6.2-sol",
+  "version": "subscription",
+  "contextWindow": 128000,
+  "maxTokens": 4096,
+  "allowedProjects": ["app"]
+}
+```
+
+Enable `services.pika-pi.device.modelSubscription` and leave
+`modelTokenFile` unset. A standalone Device instead sets
+`PIKA_DEVICE_SUBSCRIPTION_DIR` to the private sign-in directory. Register the
+model and version in the project's model settings so review calls can keep
+the same Central reservations and usage records. Provider limits still apply
+to the account's subscription. Implementation execution uses its own model
+gateway.
 
 Metered reviewers read the supplied diff and submit structured findings.
 The runtime checks each finding against the quoted line in the artifact.

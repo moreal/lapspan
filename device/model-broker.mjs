@@ -24,7 +24,7 @@ function budgetError(body) {
     valid ? { "x-pika-required-nano-usd": requiredNanoUsd } : undefined);
 }
 
-function options(body, id, limit) {
+function completionRequest(body, id, limit) {
   if (body.model !== id || !Array.isArray(body.messages) || !body.messages.length) return;
   const tools = body.tools;
   if (tools !== undefined && (!Array.isArray(tools) || tools.some((tool) => tool?.type !== "function"))) return;
@@ -39,15 +39,49 @@ function options(body, id, limit) {
   };
 }
 
+function responsesRequest(body, id, limit) {
+  const output = body.max_output_tokens ?? limit;
+  if (body.model !== id || body.stream !== true || !Array.isArray(body.input) || !body.input.length ||
+      !Number.isSafeInteger(output) || output < 16 || output > limit ||
+      (body.tools !== undefined && (!Array.isArray(body.tools) ||
+        !body.tools.every((tool) => tool?.type === "function" && typeof tool.name === "string"))) ||
+      !body.input.every(responsesInput)) return;
+  const { input, instructions, tools } = body;
+  return {
+    model: id, input, ...(typeof instructions === "string" ? { instructions } : {}),
+    ...(tools ? { tools } : {}), max_output_tokens: output, parallel_tool_calls: false, stream: true, store: false,
+    include: ["reasoning.encrypted_content"],
+  };
+}
+
+function responseText(value) {
+  return typeof value === "string" || (Array.isArray(value) &&
+    value.every((part) => ["input_text", "output_text"].includes(part?.type) && typeof part.text === "string"));
+}
+
+function responsesInput(item) {
+  if (!object(item)) return false;
+  switch (item.type) {
+    case undefined:
+    case "message":
+      return ["user", "assistant", "developer", "system"].includes(item.role) && responseText(item.content);
+    case "function_call_output": return responseText(item.output);
+    case "function_call":
+    case "reasoning": return true;
+    default: return false;
+  }
+}
+
 function parseProviderEvent(data) {
   try { return JSON.parse(data); } catch { return; }
 }
 
-function reportedUsage(usage) {
-  const input = usage?.prompt_tokens;
-  const output = usage?.completion_tokens;
-  const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? usage?.cached_tokens ?? 0;
-  const cacheWrite = usage?.prompt_tokens_details?.cache_write_tokens ?? 0;
+function reportedUsage(usage, responses) {
+  const input = responses ? usage?.input_tokens : usage?.prompt_tokens;
+  const output = responses ? usage?.output_tokens : usage?.completion_tokens;
+  const details = responses ? usage?.input_tokens_details : usage?.prompt_tokens_details;
+  const cacheRead = details?.cached_tokens ?? usage?.prompt_cache_hit_tokens ?? usage?.cached_tokens ?? 0;
+  const cacheWrite = details?.cache_write_tokens ?? 0;
   if (![input, output, cacheRead, cacheWrite].every((count) => Number.isSafeInteger(count) && count >= 0 && count <= 1_000_000_000)) return;
   return { input: Math.max(0, input - cacheRead - cacheWrite), output, cacheRead, cacheWrite };
 }
@@ -136,9 +170,62 @@ function inspectCheckpointOutput() {
   };
 }
 
-function inspectProviderStream(checkpointing = false) {
+function inspectResponsesCheckpoint() {
+  const started = new Map();
+  const items = new Map();
+  let completed;
+  let invalid = false;
+  return {
+    observe(event) {
+      if (!object(event) || completed) {
+        invalid = true;
+        return;
+      }
+      if (event.type === "response.output_item.added" || event.type === "response.output_item.done") {
+        const index = event.output_index;
+        const { item } = event;
+        if (!Number.isSafeInteger(index) || index < 0 || index >= 64 ||
+            !object(item) || typeof item.id !== "string" || !/^[!-~]{1,256}$/.test(item.id)) {
+          invalid = true;
+          return;
+        }
+        const identity = JSON.stringify([item.type, item.id, item.call_id, item.name]);
+        if (event.type === "response.output_item.added") {
+          if (started.has(index)) invalid = true;
+          else started.set(index, identity);
+        } else if (items.has(index) || started.get(index) !== identity) invalid = true;
+        else items.set(index, item);
+      }
+      if (event.type === "response.completed") completed = event.response?.output;
+    },
+    complete() {
+      if (invalid || !Array.isArray(completed) || !completed.length ||
+          completed.length !== items.size || completed.length !== started.size) return false;
+      const callIds = new Set();
+      let actionable = false;
+      for (const [index, item] of completed.entries()) {
+        if (!object(item) || canonicalJson(item) !== canonicalJson(items.get(index))) return false;
+        if (item.type === "message" && item.role === "assistant" && item.status === "completed" &&
+            Array.isArray(item.content) && item.content.every((part) => part?.type === "output_text" && typeof part.text === "string")) {
+          actionable ||= item.content.some((part) => part.text.trim());
+        } else if (item.type === "function_call" && item.status === "completed" &&
+            typeof item.call_id === "string" && /^[!-~]{1,256}$/.test(item.call_id) && !callIds.has(item.call_id) &&
+            typeof item.name === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(item.name) && object(parseProviderEvent(item.arguments))) {
+          callIds.add(item.call_id);
+          actionable = true;
+        } else if (item.type !== "reasoning") return false;
+      }
+      return Boolean(actionable);
+    },
+  };
+}
+
+const responseDeltas = new Set(["response.output_text.delta", "response.function_call_arguments.delta",
+  "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta"]);
+
+function inspectProviderStream(responses, checkpointing = false) {
   const decoder = new TextDecoder();
-  const checkpoint = checkpointing ? inspectCheckpointOutput() : undefined;
+  const checkpoint = checkpointing ? (responses ? inspectResponsesCheckpoint() : inspectCheckpointOutput()) : undefined;
   let buffer = "";
   let skipLF = false;
   let data = [];
@@ -151,19 +238,30 @@ function inspectProviderStream(checkpointing = false) {
   let firstOutput;
   let lastOutput;
 
+  const eventUsage = (event) => reportedUsage(responses ? event?.response?.usage : event?.usage ?? event?.choices?.[0]?.usage, responses);
+
   function observe(payload, observedAt) {
     failed ||= eventError;
-    if (payload.trim() === "[DONE]") {
+    if (!responses && payload.trim() === "[DONE]") {
       terminal = true;
       return;
     }
     const event = parseProviderEvent(payload);
     checkpoint?.observe(event);
     const choice = event?.choices?.[0];
-    usage = reportedUsage(event?.usage ?? choice?.usage) ?? usage;
-    failed ||= Boolean(event?.error) || choice?.finish_reason === "error";
-    terminal ||= typeof choice?.finish_reason === "string" && choice.finish_reason.length > 0;
-    if (hasGeneratedOutput(choice?.delta)) {
+    usage = eventUsage(event) ?? usage;
+    if (responses) {
+      failed ||= !object(event) || event.type === "error" || event.type === "response.failed" || Boolean(event.error);
+      terminal ||= (event?.type === "response.completed" && event.response?.status === "completed") ||
+        (event?.type === "response.incomplete" && event.response?.status === "incomplete" &&
+          event.response.incomplete_details?.reason === "max_output_tokens");
+    } else {
+      failed ||= Boolean(event?.error) || choice?.finish_reason === "error";
+      terminal ||= typeof choice?.finish_reason === "string" && choice.finish_reason.length > 0;
+    }
+    const generated = responses ? responseDeltas.has(event?.type) && typeof event.delta === "string" && event.delta.length > 0
+      : hasGeneratedOutput(choice?.delta);
+    if (generated) {
       firstOutput ??= observedAt;
       lastOutput = observedAt;
     }
@@ -204,7 +302,7 @@ function inspectProviderStream(checkpointing = false) {
       if (buffer.startsWith("data:")) data.push(buffer.slice(5));
       if (data.length) {
         const pending = parseProviderEvent(data.join("\n"));
-        usage = reportedUsage(pending?.usage ?? pending?.choices?.[0]?.usage) ?? usage;
+        usage = eventUsage(pending) ?? usage;
       }
       return { succeeded: terminal && !failed, checkpointable: valid && checkpoint?.complete(), usage, firstOutput, lastOutput };
     },
@@ -224,13 +322,13 @@ function isUtf8(bytes) {
   catch { return false; }
 }
 
-function checkpointBytes(body, generation) {
+function checkpointBytes(body, generation, responses) {
   if (!Number.isSafeInteger(body?.generation) || body.generation < 1 || body.generation >= generation ||
       typeof body.bodyBase64 !== "string" || body.bodyBase64.length > Math.ceil(maxCheckpoint / 3) * 4) return;
   const bytes = Buffer.from(body.bodyBase64, "base64");
   if (!bytes.length || bytes.length > maxCheckpoint || bytes.toString("base64") !== body.bodyBase64 || !isUtf8(bytes)) return;
   try {
-    const stream = inspectProviderStream(true);
+    const stream = inspectProviderStream(responses, true);
     stream.observe(bytes, 0);
     const result = stream.finish();
     if (result.succeeded && result.checkpointable && result.usage) return bytes;
@@ -260,6 +358,45 @@ function settlementPath(project, id) {
   return `projects/${project}/model-requests/${id}`;
 }
 
+function normalizeCodexStream(response) {
+  const body = Readable.toWeb(Readable.from((async function* () {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let buffer = "";
+    let carryCR = false;
+    for await (const chunk of response.body) {
+      const decoded = (carryCR ? "\r" : "") + decoder.decode(chunk, { stream: true });
+      carryCR = decoded.endsWith("\r");
+      buffer += (carryCR ? decoded.slice(0, -1) : decoded).replace(/\r\n?/g, "\n");
+      let boundary;
+      while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+        if (boundary > maxProviderEvent) throw new Error("Codex stream event exceeds its limit");
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = frame.split("\n").filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+        if (!data || data === "[DONE]") continue;
+        const event = parseProviderEvent(data);
+        if (!object(event) || typeof event.type !== "string" || !/^[a-z._]+$/.test(event.type)) {
+          throw new Error("Codex returned an invalid stream event");
+        }
+        if (event.type === "response.done") {
+          if (event.response?.status === "completed") event.type = "response.completed";
+          else if (event.response?.status === "incomplete") event.type = "response.incomplete";
+          else throw new Error("Codex returned an invalid terminal event");
+        }
+        if (event.type === "error" || event.type === "response.failed") {
+          yield Buffer.from('data: {"type":"error","message":"The Codex response failed."}\n\n');
+          return;
+        }
+        yield Buffer.from(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      }
+      if (buffer.length > maxProviderEvent) throw new Error("Codex stream event exceeds its limit");
+    }
+    if (decoder.decode() || buffer || carryCR) throw new Error("Codex stream ended with an incomplete event");
+  })(), { objectMode: false }));
+  return new Response(body, { headers: sseHeaders });
+}
+
 async function loadModelProvider(env) {
   const path = env.PIKA_DEVICE_MODEL_CONFIG_FILE;
   if (!path) return;
@@ -268,16 +405,43 @@ async function loadModelProvider(env) {
   try { config = JSON.parse(raw); }
   catch { throw new Error("Invalid Device model configuration JSON"); }
   if (!object(config)) throw new Error("Invalid Device model configuration");
-  const { endpoint, provider, id, version, contextWindow, maxTokens } = config;
+  const { endpoint, provider, id, version, contextWindow, maxTokens, auth = "api-key", allowedProjects } = config;
   const url = typeof endpoint === "string" && URL.parse(endpoint);
+  const responses = url && url.pathname.endsWith("/responses");
   const loopback = ["127.0.0.1", "[::1]"].includes(url?.hostname) && env.PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
   if (!url || (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
-      url.username || url.password || url.hash || url.search || !url.pathname.endsWith("/chat/completions") ||
+      url.username || url.password || url.hash || url.search || (!responses && !url.pathname.endsWith("/chat/completions")) ||
       ![provider, version].every((value) => typeof value === "string" && identifier.test(value)) ||
       typeof id !== "string" || !/^[A-Za-z0-9_.:/@-]{1,256}$/.test(id) ||
-      !Number.isSafeInteger(contextWindow) || !Number.isSafeInteger(maxTokens) || maxTokens < 1 ||
+      !Number.isSafeInteger(contextWindow) || !Number.isSafeInteger(maxTokens) || maxTokens < (responses ? 16 : 1) ||
       contextWindow < maxTokens || contextWindow > 1_000_000_000) {
     throw new Error("Invalid Device model configuration");
+  }
+  const descriptor = { url, provider, id, version, contextWindow, maxTokens, responses, auth };
+  if (auth === "pi-codex") {
+    const subscription = env.PIKA_DEVICE_SUBSCRIPTION_DIR;
+    if (url.href !== "https://chatgpt.com/backend-api/codex/responses" || provider !== "openai-codex" ||
+        !subscription || !Array.isArray(allowedProjects) || !allowedProjects.length ||
+        !allowedProjects.every((project) => typeof project === "string" && identifier.test(project))) {
+      throw new Error("The Pi subscription requires its Codex endpoint, Device credential directory, and allowed projects.");
+    }
+    const { openDeviceSubscription } = await import("../pi-runtime/device-subscription.mjs");
+    const authorize = await openDeviceSubscription(subscription);
+    return {
+      ...descriptor, allowedProjects: new Set(allowedProjects),
+      async request(payload, signal, trackCredential) {
+        const { token, account } = await authorize(signal);
+        trackCredential?.(token);
+        const response = await fetch(url, { method: "POST", redirect: "error", signal,
+          headers: { authorization: "Bearer " + token, "chatgpt-account-id": account, originator: "pi",
+            "openai-beta": "responses=experimental", accept: "text/event-stream", "content-type": "application/json" },
+          body: JSON.stringify(payload) });
+        return isProviderStream(response) ? normalizeCodexStream(response) : response;
+      },
+    };
+  }
+  if (auth !== "api-key" || allowedProjects !== undefined || env.PIKA_DEVICE_SUBSCRIPTION_DIR) {
+    throw new Error("Invalid Device model authentication configuration");
   }
   const tokenPath = env.PIKA_DEVICE_MODEL_TOKEN_FILE ??
     (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "model-token"));
@@ -285,7 +449,7 @@ async function loadModelProvider(env) {
   const token = (await readFile(tokenPath, "utf8")).trim();
   if (!/^[!-~]{1,4096}$/.test(token)) throw new Error("Invalid Device model token");
   return {
-    url, provider, id, version, contextWindow, maxTokens,
+    ...descriptor,
     containsCredential: (text) => text.includes(token),
     request: (payload, signal) => fetch(url, { method: "POST", redirect: "error", signal,
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
@@ -300,10 +464,11 @@ function isProviderStream(response) {
 export async function checkDeviceModel(signal, env = process.env) {
   const model = await loadModelProvider(env);
   if (!model) throw new Error("Device model configuration is required");
-  const payload = options({
-    model: model.id, max_completion_tokens: Math.min(64, model.maxTokens),
-    messages: [{ role: "user", content: "Reply with OK." }],
-  }, model.id, model.maxTokens);
+  const prompt = [{ role: "user", content: "Reply with OK." }];
+  const cap = Math.min(64, model.maxTokens);
+  const payload = model.responses
+    ? responsesRequest({ model: model.id, stream: true, max_output_tokens: cap, input: prompt }, model.id, model.maxTokens)
+    : completionRequest({ model: model.id, max_completion_tokens: cap, messages: prompt }, model.id, model.maxTokens);
 
   let response;
   try { response = await model.request(payload, signal); }
@@ -319,7 +484,7 @@ export async function checkDeviceModel(signal, env = process.env) {
     throw new Error(`Model provider did not return a stream (HTTP ${response.status})`);
   }
 
-  const observer = inspectProviderStream();
+  const observer = inspectProviderStream(model.responses);
   try {
     for await (const chunk of response.body) observer.observe(chunk, performance.now());
   } catch {
@@ -335,7 +500,7 @@ export async function checkDeviceModel(signal, env = process.env) {
 export async function loadModelBroker(state, env = process.env) {
   const model = await loadModelProvider(env);
   if (!model) return;
-  const { url, provider, id, version, contextWindow, maxTokens } = model;
+  const { url, provider, id, version, contextWindow, maxTokens, responses } = model;
   const journal = join(state, "model-settlements");
   await mkdir(journal, { recursive: true, mode: 0o700 });
   const exportMetrics = deviceModelMetricExporter(env);
@@ -370,9 +535,10 @@ export async function loadModelBroker(state, env = process.env) {
       let recoveryStarted;
       let recoveryDuration = 0;
       let setupFailure;
+      const credentials = new Set();
       return {
-        descriptor: { id, contextWindow, maxTokens },
-        containsProviderCredential: model.containsCredential,
+        descriptor: { id, contextWindow, maxTokens, ...(responses ? { api: "openai-responses" } : {}) },
+        containsProviderCredential: model.containsCredential ?? ((text) => [...credentials].some((token) => text.includes(token))),
         setupFailure: () => setupFailure,
         recovery() {
           if (replays) return {
@@ -382,20 +548,29 @@ export async function loadModelBroker(state, env = process.env) {
         },
         async request(body, signal) {
           setupFailure = undefined;
-          const payload = options(body, id, maxTokens);
+          if (model.allowedProjects && !model.allowedProjects.has(job.project)) {
+            return brokerError(403, "This project is not authorized to use the Device subscription");
+          }
+          const payload = object(body) && (responses ? responsesRequest(body, id, maxTokens) : completionRequest(body, id, maxTokens));
           if (!payload) return brokerError(400, "Invalid Device model request");
-          const output = payload.max_completion_tokens ?? payload.max_tokens;
-          const input = Math.ceil(Buffer.byteLength(JSON.stringify({ messages: payload.messages, tools: payload.tools })) / 4);
-          if (input > contextWindow) return brokerError(400, "Device model request exceeds the context window");
+          const output = responses ? payload.max_output_tokens : payload.max_completion_tokens ?? payload.max_tokens;
+          const input = responses ? Buffer.byteLength(JSON.stringify(payload))
+            : Math.ceil(Buffer.byteLength(JSON.stringify({ messages: payload.messages, tools: payload.tools })) / 4);
+          if (responses ? input + output > contextWindow : input > contextWindow) {
+            return brokerError(400, "Device model request exceeds the context window");
+          }
           const checkpoint = checkpointing
-            ? "model-checkpoints/" + createHash("sha256").update(canonicalJson({ endpoint: url.href, provider, id, version, ordinal: ++ordinal, payload })).digest("hex")
+            ? "model-checkpoints/" + createHash("sha256").update(canonicalJson({
+              endpoint: url.href, provider, id, version, ordinal: ++ordinal, payload,
+              ...(model.allowedProjects ? { auth: model.auth } : {}),
+            })).digest("hex")
             : undefined;
           if (checkpoint) {
             const startedAtMs = Date.now();
             const started = performance.now();
             const found = await checkpointRequest(() => getCheckpoint(checkpoint, key, signal), signal);
             if (found?.status === 200) {
-              const bytes = checkpointBytes(found.body, key.generation);
+              const bytes = checkpointBytes(found.body, key.generation, responses);
               if (!bytes) return brokerError(503, "Central returned an invalid model checkpoint");
               replays++;
               generations.add(found.body.generation);
@@ -448,7 +623,7 @@ export async function loadModelBroker(state, env = process.env) {
           };
           let response;
           try {
-            response = await model.request(payload, signal);
+            response = await model.request(payload, signal, (credential) => credentials.add(credential));
           } catch {
             await complete(signal.aborted ? "cancelled" : "failed", null);
             return brokerError(502, "Model provider is unavailable");
@@ -463,7 +638,7 @@ export async function loadModelBroker(state, env = process.env) {
             return brokerError(502, "Model provider did not return a stream");
           }
           const stream = Readable.toWeb(Readable.from(async function* () {
-            const observer = inspectProviderStream(Boolean(checkpoint));
+            const observer = inspectProviderStream(responses, Boolean(checkpoint));
             let chunks = checkpoint ? [] : undefined;
             let captured = 0;
             let terminalAt;
