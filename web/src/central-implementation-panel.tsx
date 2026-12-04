@@ -9,7 +9,7 @@ import { createTaskHistory } from "./central-task-history";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
-import type { ImplementationDraft, ImplementationDrafts } from "./implementation-draft";
+import type { ImplementationDraft, WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ResultDiff } from "./result-diff";
@@ -42,7 +42,7 @@ function status(task: ImplementationTask, hasQuestion = false) {
 export function IssueImplementationPanel(props: {
   active: boolean;
   client: CentralClient;
-  drafts: ImplementationDrafts;
+  drafts: WorkspaceDrafts["implementation"];
   project: string;
   issue: Issue;
   taskId?: string;
@@ -202,13 +202,13 @@ export function IssueImplementationPanel(props: {
         </label>
         <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
         <Show when={draft()?.files?.length}>
-          <div class="implementation-draft-files">
+          <div class="task-draft-files">
             <ul aria-label="Selected input files"><For each={draft()?.files}>{(file) => <li>{file.name}</li>}</For></ul>
             <button type="button" disabled={busy()} onClick={() => updateDraft({ files: [] })}>Remove files</button>
           </div>
         </Show>
         <Show when={draft()}>
-          <div class="implementation-draft-actions">
+          <div class="task-draft-actions">
             <p class="muted">Draft kept while you navigate in this tab.</p>
             <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(followUp()?.id), undefined)}>Discard draft</button>
           </div>

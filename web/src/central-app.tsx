@@ -16,7 +16,7 @@ import { IssueActivity } from "./issue-activity";
 import { IssueRecentWork } from "./issue-recent-work";
 import { IssueRelations } from "./issue-relations";
 import { IssueLabelEditor } from "./issue-labels";
-import { createImplementationDrafts, type ImplementationDrafts } from "./implementation-draft";
+import { createWorkspaceDrafts, type WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
 import { IssuePriorityLabel, IssueStatusLabel, ProjectIssueList } from "./project-issue-list";
@@ -136,7 +136,7 @@ function readWorkspaceRoute() {
 }
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
-  const implementationDrafts = createImplementationDrafts();
+  const drafts = createWorkspaceDrafts();
   const [route, setRoute] = createSignal(readWorkspaceRoute());
   const [projectPage, setProjectPage] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
@@ -341,7 +341,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
             <IssueView client={props.client} project={route().project} id={route().issue} section={route().issueSection ?? "overview"} taskId={route().implementation}
               sessionId={route().implementationSession} reviewId={route().review} search={route().search} onFollow={follow} onNavigate={navigate}
-              implementationDrafts={implementationDrafts} />
+              drafts={drafts} />
           }</Show>
         </Match>
       </Switch>
@@ -521,7 +521,7 @@ const issueSections = [
   { id: "review", label: "Reviews" },
 ] satisfies { id: IssueSection; label: string }[];
 
-function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; sessionId?: string; reviewId?: string; search: string; implementationDrafts: ImplementationDrafts; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; sessionId?: string; reviewId?: string; search: string; drafts: WorkspaceDrafts; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const active = (section: IssueSection) => props.section === section;
   const [visited, markVisited] = createStore<Partial<Record<IssueSection, boolean>>>({ [props.section]: true });
@@ -634,13 +634,13 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         <div hidden={!active("implementation")}>
           <IssueImplementationPanel active={active("implementation")} client={props.client} project={props.project}
             issue={current()} taskId={implementation()} sessionId={props.sessionId}
-            drafts={props.implementationDrafts} onFollow={props.onFollow} onNavigate={props.onNavigate} />
+            drafts={props.drafts.implementation} onFollow={props.onFollow} onNavigate={props.onNavigate} />
         </div>
       </Show>
       <Show when={visited.review}>
         <div hidden={!active("review")}>
           <IssueReviewPanel active={active("review")} client={props.client} project={props.project} issue={props.id}
-            reviewId={review()} onNavigate={props.onNavigate} onFollow={props.onFollow} />
+            reviewId={review()} drafts={props.drafts.review} onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>
     </>}</Show>

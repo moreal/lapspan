@@ -408,7 +408,7 @@ try {
     assert.deepEqual(submittedImplementation.executionInstructions, executionInstructions);
     assert.equal(submittedImplementation.inputArtifacts[0].name, "task-notes.txt");
     assert.equal(await evaluate(`${draftField("constraints")}.value`), "");
-    assert.equal(await evaluate("Boolean(document.querySelector('.implementation-draft-actions'))"), false);
+    assert.equal(await evaluate("Boolean(document.querySelector('.task-draft-actions'))"), false);
     console.log("PASS: implementation draft restored instructions and attachment across workspace navigation and cleared after submission");
     const issuePath = `${projectPath}/issues/${issue}`;
     const { version } = await central(issuePath, undefined, token);
@@ -1040,8 +1040,22 @@ try {
       await openIssueSection("Overview");
       assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(reviewForm)}).closest('[hidden]'))`), true);
       await openIssueSection("Reviews");
-      assert.equal(await evaluate("document.querySelector('[name=patch]').files[0].name"), "changes.patch");
-      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(reviewForm + " [name=prompt]")}).value`), "Review the proposed save behavior.");
+      const sourceOnly = "document.querySelector('[name=sourceOnly]')";
+      const snapshot = "b".repeat(64);
+      await fill(reviewForm + " [name=sourceSnapshot]", snapshot);
+      await click(sourceOnly);
+      await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
+      await waitFor("location.pathname.endsWith('/work/attention') && !document.querySelector('#central-review-title')", "review composer unmounted");
+      await evaluate("history.back()");
+      await waitFor(`${sourceOnly}?.checked`, "source-only mode restored after workspace navigation");
+      const reviewField = (name) => `document.querySelector(${JSON.stringify(reviewForm + " [name=" + name + "]")}).value`;
+      assert.equal(await evaluate(reviewField("prompt")), "Review the proposed save behavior.");
+      assert.equal(await evaluate(reviewField("revision")), revision);
+      assert.equal(await evaluate(reviewField("sourceSnapshot")), snapshot);
+      if (reviewCriteriaFixture) assert.equal(await evaluate(reviewField("criteria")), ` ${criteria[0]} \n\n${criteria.slice(1).join("\n")}`);
+      await fill(reviewForm + " [name=sourceSnapshot]", "");
+      await click(sourceOnly);
+      await waitFor(bodyHas("Selected patch changes.patch"), "patch restored after switching out of source-only mode");
     }
     await submit(reviewForm);
   }
@@ -1057,6 +1071,7 @@ try {
   })()`);
   await submitReview({ switchSections: true });
   await waitFor(bodyHas("Review acknowledgement lost"), "lost review acknowledgement");
+  assert.equal(await evaluate(bodyHas("Selected patch changes.patch")), true);
   const query = new URLSearchParams({ project, issue: "file-stays-open" });
   const accepted = (await central(`/v1/tasks?${query}`, undefined, token)).tasks;
   assert.equal(accepted.length, 1);
@@ -1075,6 +1090,7 @@ try {
   await signIn();
   await submitReview();
   await waitFor(bodyHas("Cancel review"), "submitted review");
+  assert.equal(await evaluate(bodyHas("Selected patch changes.patch")), false);
   const { tasks } = await central(`/v1/tasks?${query}`, undefined, token);
   assert.deepEqual(tasks.map(({ id }) => id), [accepted[0].id]);
   assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open/review/${accepted[0].id}`);

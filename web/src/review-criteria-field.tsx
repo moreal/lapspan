@@ -21,13 +21,13 @@ export function reviewCriteria(form: FormData) {
   return criteria;
 }
 
-export function ReviewCriteriaField(props: { disabled?: boolean; onInput?: () => void }) {
+export function ReviewCriteriaField(props: { disabled?: boolean; value?: string; onInput?: (value: string) => void }) {
   const id = createUniqueId();
   const guidance = `${id}-guidance`;
   return <div class="field">
     <label for={id}>Acceptance criteria (optional)</label>
     <textarea id={id} name={fieldName} rows={3} class="input" disabled={props.disabled}
-      aria-describedby={guidance} onInput={() => props.onInput?.()} />
+      value={props.value} aria-describedby={guidance} onInput={(event) => props.onInput?.(event.currentTarget.value)} />
     <small id={guidance}>Enter one per line, up to {maxCriteria}. Leave blank to have the planner propose criteria.</small>
   </div>;
 }

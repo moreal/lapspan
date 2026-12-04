@@ -7,6 +7,7 @@ import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewWorkerCoverage } from "./review-worker-coverage";
+import type { ReviewDraft, WorkspaceDrafts } from "./task-drafts";
 import { beginTaskRequest } from "./task-requests";
 import { devicesLink, deviceSetupLink, reviewLink } from "./central-routes";
 
@@ -16,6 +17,7 @@ type ReviewAction = "detail" | "submit";
 export function IssueReviewPanel(props: {
   active: boolean;
   client: CentralClient;
+  drafts: WorkspaceDrafts["review"];
   project: string;
   issue: string;
   reviewId?: string;
@@ -25,9 +27,11 @@ export function IssueReviewPanel(props: {
   const selected = () => props.reviewId;
   const [error, setError] = createSignal<{ action: ReviewAction; message: string }>();
   const [busy, setBusy] = createSignal(false);
-  const [sourceOnly, setSourceOnly] = createSignal(false);
-  const [composerOpen, setComposerOpen] = createSignal(false);
-  const [workflowChoice, setWorkflowChoice] = createSignal<string>();
+  const draftKey = () => JSON.stringify([props.project, props.issue]);
+  const draft = () => props.drafts.get(draftKey());
+  const updateDraft = (change: ReviewDraft) => props.drafts.set(draftKey(), { ...draft(), ...change });
+  const sourceOnly = () => draft()?.sourceOnly ?? false;
+  const [composerOpen, setComposerOpen] = createSignal(Boolean(draft()));
   const registerDevice = () => deviceSetupLink(props.project);
   let disposed = false;
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews", () => props.active);
@@ -41,7 +45,7 @@ export function IssueReviewPanel(props: {
   });
   const selectedWorkflow = () => {
     const names = workflows()?.names;
-    const choice = workflowChoice();
+    const choice = draft()?.workflow;
     return choice && names?.includes(choice) ? choice : names?.[0];
   };
   const review = createTaskDetail({
@@ -137,12 +141,14 @@ export function IssueReviewPanel(props: {
           view={{ kind: "review", id: current().id, phase: current().phase }} />
       </>}</Show>
     </section>
-    <details onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
+    <details open={composerOpen()} onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
       <summary>New review</summary>
       <form aria-label="Submit review" onSubmit={(event) => {
         event.preventDefault();
         const form = event.currentTarget;
         const data = new FormData(form);
+        const key = draftKey();
+        const submittedDraft = draft();
         void apply("submit", async () => {
           const revision = data.get("revision");
           const prompt = data.get("prompt");
@@ -169,8 +175,8 @@ export function IssueReviewPanel(props: {
           if (sourceOnly) {
             input = { ...target, sourceSnapshotSha256 };
           } else {
-            const file = data.get("patch");
-            if (!(file instanceof File) || file.size === 0 || file.size > 512 * 1024) {
+            const file = submittedDraft?.patch;
+            if (!file || file.size === 0 || file.size > 512 * 1024) {
               throw new Error("Choose a nonempty Git patch of up to 512 KiB.");
             }
             const patch = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
@@ -179,16 +185,14 @@ export function IssueReviewPanel(props: {
           const task = await beginTaskRequest({ kind: "review", project, issueId, outcome, ...input, ...acceptance });
           const accepted = await props.client.submitReview({ requestId: task.requestId, project, issueId, outcome, review: input, ...acceptance });
           task.acknowledge();
+          if (props.drafts.get(key) === submittedDraft) props.drafts.set(key, undefined);
           if (!disposed && props.active) chooseReview(accepted.id);
-          form.reset();
-          setSourceOnly(false);
-          setWorkflowChoice(undefined);
           void history.refetch();
         });
       }}>
         <label class="field">Workflow<select name="workflow" class="input"
-          disabled={workflows.loading || !workflows()?.names?.length} required
-          onChange={(event) => setWorkflowChoice(event.currentTarget.value)}>
+          disabled={busy() || workflows.loading || !workflows()?.names?.length} required
+          onChange={(event) => updateDraft({ workflow: event.currentTarget.value })}>
           <For each={workflows()?.names} fallback={<option value="">No workflow selected</option>}>{(workflow) =>
             <option value={workflow} selected={workflow === selectedWorkflow()}>
               {workflow === defaultWorkflow ? `${workflow} (default)` : workflow}
@@ -203,9 +207,10 @@ export function IssueReviewPanel(props: {
         <Show when={!workflows.loading && workflows()?.names?.length === 0}>
           <p role="status">No review workflows are available for this project.</p>
         </Show>
-        <label class="field">Git revision<input name="revision" class="input" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
+        <label class="field">Git revision<input name="revision" class="input" required disabled={busy()} pattern="[a-f0-9]{40}|[a-f0-9]{64}"
+          value={draft()?.revision ?? ""} onInput={(event) => updateDraft({ revision: event.currentTarget.value })} /></label>
         <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
-          onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
+          onChange={(event) => updateDraft({ sourceOnly: event.currentTarget.checked })} /> Source snapshot only</label>
         <Show when={props.active && composerOpen() && selectedWorkflow()} fallback={
           <a href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
         }>{(workflow) =>
@@ -214,14 +219,31 @@ export function IssueReviewPanel(props: {
         }</Show>
         <div hidden={sourceOnly()}>
           <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
-            disabled={busy() || sourceOnly()} required={!sourceOnly()} /></label>
+            disabled={busy() || sourceOnly()} required={!sourceOnly() && !draft()?.patch}
+            onChange={(event) => {
+              const patch = event.currentTarget.files?.[0];
+              if (patch) updateDraft({ patch });
+              event.currentTarget.value = "";
+            }} /></label>
+          <Show when={draft()?.patch}>{(patch) => <div class="task-draft-files">
+            <p>Selected patch <strong>{patch().name}</strong></p>
+            <button type="button" disabled={busy()} onClick={() => updateDraft({ patch: undefined })}>Remove patch</button>
+          </div>}</Show>
         </div>
         <label class="field">Registered source snapshot (SHA-256){sourceOnly() ? "" : " · Optional"}
           <input name="sourceSnapshot" class="input" required={sourceOnly()} disabled={busy()}
-            pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false} />
+            pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false}
+            value={draft()?.sourceSnapshot ?? ""} onInput={(event) => updateDraft({ sourceSnapshot: event.currentTarget.value })} />
         </label>
-        <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required maxlength={8192} /></label>
-        <ReviewCriteriaField disabled={busy()} />
+        <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required disabled={busy()} maxlength={8192}
+          value={draft()?.prompt ?? ""} onInput={(event) => updateDraft({ prompt: event.currentTarget.value })} /></label>
+        <ReviewCriteriaField disabled={busy()} value={draft()?.criteria ?? ""} onInput={(criteria) => updateDraft({ criteria })} />
+        <Show when={draft()}>
+          <div class="task-draft-actions">
+            <p class="muted">Draft kept while you navigate in this tab.</p>
+            <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(), undefined)}>Discard draft</button>
+          </div>
+        </Show>
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <button class="review-action" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</button>
       </form>
