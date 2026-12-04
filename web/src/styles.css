@@ -673,7 +673,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .notification-row .work-inbox-entry { flex: 1 1 20rem; min-inline-size: 0; }
 .notification-details { display: grid; gap: .25rem; font-size: .8rem; color: var(--muted); }
 .notification-empty { padding-block: .75rem; }
-.issue-follow { margin-block: .6rem; }
+.issue-detail-actions { margin-block: .6rem; }
 @media (hover: hover) {
   .work-inbox-entry:hover, .work-inbox-nav a:hover { background: var(--surface-hover); }
 }

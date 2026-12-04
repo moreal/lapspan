@@ -16,6 +16,7 @@ use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 mod due_dates;
 mod issue_duplicates;
 mod issue_activity;
+mod issue_archive;
 mod issue_assignment;
 mod issue_labels;
 mod issue_relations;
@@ -145,6 +146,8 @@ struct IssueListQuery {
     on: Option<String>,
     assignee: Option<AssigneeFilter>,
     sort: Option<IssueSort>,
+    #[serde(default)]
+    archived: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq)]
@@ -271,6 +274,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             get(issue_activity::list::<Q>),
         )
         .route(
+            "/v1/projects/{project}/issues/{issue}/archive",
+            put(issue_archive::set::<Q>),
+        )
+        .route(
             "/v1/projects/{project}/issues/{issue}/assignee",
             put(issue_assignment::claim::<Q>).delete(issue_assignment::release::<Q>),
         )
@@ -318,7 +325,8 @@ async fn search_workspace<Q>(
                WHERE ($2 IS NULL OR $2='project') AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
-                                         'projectName',p.name,'status',i.status,'issueKey',i.issue_key),
+                                         'projectName',p.name,'status',i.status,'issueKey',i.issue_key,
+                                         'archived',i.archived_at IS NOT NULL),
                       CASE WHEN i.issue_key=$1 THEN -1
                            WHEN lower(i.issue_key)=term.value OR lower(i.project_id || '/' || i.id)=term.value THEN 0
                            WHEN lower(i.id)=term.value THEN 2
@@ -328,8 +336,9 @@ async fn search_workspace<Q>(
                       i.updated_at,i.project_id,i.id
                FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
                WHERE ($2 IS NULL OR $2='issue') AND (lower(i.issue_key)=term.value
-                 OR lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
-                 OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)
+                 OR lower(i.project_id || '/' || i.id)=term.value OR lower(i.id)=term.value
+                 OR (i.archived_at IS NULL AND (strpos(lower(i.id),term.value)>0
+                   OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)))
                UNION ALL
                SELECT jsonb_build_object('kind','task','taskKind','implementation','id',t.id,
                       'title',COALESCE(t.request->>'outcome',i.title),'projectId',t.project,'projectName',p.name,
@@ -572,6 +581,7 @@ async fn list_issues<Q: Queue + Clone>(
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          CROSS JOIN (SELECT COALESCE($9::text::date, (statement_timestamp() AT TIME ZONE 'UTC')::date) AS today) calendar
          WHERE ($2='' OR (i.sort_key, i.id) > (cursor.sort_key, $2))
+         AND (i.archived_at IS NOT NULL) = $13
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
          AND ($5::text IS NULL OR lower(i.issue_key) = lower($5) OR strpos(lower(id), lower($5)) > 0
@@ -604,6 +614,7 @@ async fn list_issues<Q: Queue + Clone>(
     .bind(query.assignee.as_ref().map(AssigneeFilter::as_str))
     .bind(account)
     .bind(query.sort.unwrap_or_default().as_str())
+    .bind(query.archived)
     .fetch_all(pool)
     .await?;
     Ok((

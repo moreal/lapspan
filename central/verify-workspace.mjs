@@ -2078,6 +2078,62 @@ try {
   assert.equal((await central(templateApi, undefined, token)).templates[0].archived, false);
   console.log("PASS: shared templates can be created after a lost receipt, edited, applied without losing draft fields, archived and restored");
 
+  const archivedIssue = projectHome + "/from-project-template";
+  const archivePage = projectHome + "/-/archive";
+  const issueApi = `/v1/projects/${project}/issues/from-project-template`;
+  const archiveIssue = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Archive issue')";
+  const projectNav = `document.querySelector('nav a[href="${projectHome}"]')`;
+  const issueRow = `document.querySelector('main .issue-row-link[href="${archivedIssue}"]')`;
+  await click(projectNav);
+  await waitFor(`Boolean(${issueRow})`, "issue created from template is listed");
+  await click(issueRow);
+  await waitFor(`Boolean(${archiveIssue})`, "archive issue control");
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await send(url, options);
+      if (url === ${JSON.stringify(issueApi + "/archive")} && options?.method === "PUT" && response.ok) {
+        window.fetch = send;
+        throw new TypeError("Archive acknowledgement lost");
+      }
+      return response;
+    };
+  })()`);
+  await click(archiveIssue);
+  await waitFor(bodyHas("Archive acknowledgement lost"), "archive acknowledgement lost");
+  const archived = await central(issueApi, undefined, token);
+  const peerEdit = await fetch(origin + issueApi, {
+    method: "PATCH",
+    headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      version: archived.version, title: archived.title, description: "A peer added recovery notes.", criteria: archived.criteria,
+    }),
+  });
+  assert.equal(peerEdit.status, 200);
+  await click(archiveIssue);
+  await waitFor(bodyHas("This issue is archived."), "archive retry updates the detail");
+  await waitFor(bodyHas("A peer added recovery notes."), "archive retry reloads the peer edit");
+  assert.equal(await evaluate("location.pathname"), archivedIssue);
+  await openIssueSection("Activity");
+  await waitFor(bodyHas("Issue archived"), "archival is recorded in Activity");
+  await click(projectNav);
+  await waitFor("Boolean(document.querySelector('main [aria-label=\"Project issues\"] .issue-row-link'))", "active issue list loaded");
+  assert.equal(await evaluate(`Boolean(${issueRow})`), false);
+  await followPath(archivePage);
+  await waitFor(`Boolean(${issueRow})`, "archived issue appears in its own list");
+  await click(issueRow);
+  await waitFor(bodyHas(issueFromTemplate.issue_key), "archived detail keeps its issue key");
+  const restoreIssue = "[...document.querySelectorAll('button')].find(button => button.textContent === 'Restore issue')";
+  await click(restoreIssue);
+  await waitFor(bodyHas("Issue restored."), "issue restored from its original link");
+  assert.equal(await evaluate("document.querySelector('[aria-label=\"Change issue status\"]').value"), defaults.status);
+  await followPath(projectHome);
+  await followPath(archivePage);
+  await waitFor(bodyHas("No archived issues."), "restored issue leaves the archive");
+  await followPath(projectHome);
+  await waitFor(`Boolean(${issueRow})`, "restored issue returns to the active list");
+  console.log("PASS: archive, lost receipt with a peer edit, Activity, original key and link, and restoration");
+
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");
   await waitFor("document.querySelector('input[type=password]') !== null", "sign-out");

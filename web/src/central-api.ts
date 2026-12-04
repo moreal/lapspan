@@ -35,7 +35,8 @@ function isModelRate(value: unknown): value is ModelRate {
 }
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
-  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; issueKey?: string; status: IssueTriage["status"] }
+  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; issueKey?: string;
+      status: IssueTriage["status"]; archived?: boolean }
   | { kind: "task"; id: string; title: string; projectId: string; projectName: string; issueId: string;
       issueKey?: string; taskKind: "implementation" | "review"; commitSha: string | null };
 export type EditableIssueRelationKind = "related" | "blocks" | "blocked_by";
@@ -81,6 +82,7 @@ export interface Device {
 export interface Issue extends IssueTriage {
   id: string;
   issue_key?: string;
+  archived_at?: string | null;
   title: string;
   description: string;
   criteria: string;
@@ -158,6 +160,7 @@ type IssueChanges = {
   status?: Change<Issue["status"]>;
   priority?: Change<Issue["priority"]>;
   dueDate?: Change<string | null>;
+  archived?: boolean;
   title?: true;
   description?: true;
   criteria?: true;
@@ -403,7 +406,7 @@ const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   (value.kind === "project" || typeof value.projectId === "string" && typeof value.projectName === "string" &&
     (value.issueKey === undefined || typeof value.issueKey === "string") &&
-    (value.kind === "issue" && isIssueStatus(value.status) ||
+    (value.kind === "issue" && isIssueStatus(value.status) && (value.archived === undefined || typeof value.archived === "boolean") ||
       value.kind === "task" && typeof value.issueId === "string" &&
       (value.taskKind === "implementation" || value.taskKind === "review") &&
       (value.commitSha === null || typeof value.commitSha === "string")));
@@ -440,9 +443,17 @@ const isSavedIssueView = (value: unknown): value is SavedIssueView => {
     (assignee === undefined || isIssueAssigneeFilter(assignee)) && (sort === undefined || isIssueSort(sort));
 };
 
+const isDateTime = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value));
+
+const isIssueArchive = (value: unknown): value is { version: number; archivedAt: string | null } =>
+  record(value) && isNatural(value.version) && value.version > 0 &&
+  (value.archivedAt === null ? value.archived === false : value.archived === true && isDateTime(value.archivedAt));
+
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   (value.issue_key === undefined || typeof value.issue_key === "string") &&
+  (value.archived_at === undefined || value.archived_at === null || isDateTime(value.archived_at)) &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
   (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
@@ -485,6 +496,7 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
       const changes = value.changes;
       return record(changes) && (changes.status === undefined || isChange(changes.status, isIssueStatus)) &&
         (changes.priority === undefined || isChange(changes.priority, isIssuePriority)) &&
+        (changes.archived === undefined || typeof changes.archived === "boolean") &&
         (changes.dueDate === undefined || isChange(changes.dueDate, (date): date is string | null => date === null || isCalendarDate(date))) &&
         [changes.title, changes.description, changes.criteria].every((change) => change === undefined || change === true);
     }
@@ -917,12 +929,15 @@ export function centralClient(token?: string) {
       return readJson(await fetchResponse(`${projectPath(project)}/budget`, "PUT", body, signal));
     },
     register: async (id: string, name: string) => decode(await request(projectPath(id), "PUT", { name }), isProject),
-    issues: async (project: string, options?: { filters: IssueFilters; after?: string }) => {
+    issues: async (project: string, options?: { filters: IssueFilters; after?: string; archived?: boolean }) => {
       const query = new URLSearchParams(options ? issueQuery(options.filters, options.after) : "");
       if (options?.filters.due && options.filters.due !== "none") query.set("on", calendarToday());
+      if (options?.archived) query.set("archived", "true");
       return list(await request(`${projectPath(project)}/issues${query.size ? `?${query}` : ""}`), isProjectIssue);
     },
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
+    setIssueArchived: async (scope: IssueLocation, version: number, archived: boolean) =>
+      decode(await request(`${issuePath(scope.project, scope.issue)}/archive`, "PUT", { version, archived }), isIssueArchive),
     issueHierarchy: async (project: string, id: string, after?: string) => {
       const query = after ? `?${new URLSearchParams({ after })}` : "";
       return decode(await request(`${issuePath(project, id)}/sub-issues${query}`), isIssueHierarchy);

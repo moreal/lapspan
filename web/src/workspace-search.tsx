@@ -16,7 +16,7 @@ function destination(hit: WorkspaceSearchHit) {
 function resultType(hit: WorkspaceSearchHit) {
   switch (hit.kind) {
     case "project": return "Project";
-    case "issue": return issueStatuses[hit.status];
+    case "issue": return hit.archived ? `Archived · ${issueStatuses[hit.status]}` : issueStatuses[hit.status];
     case "task": return hit.taskKind === "review" ? "Review" : "Implementation";
   }
 }

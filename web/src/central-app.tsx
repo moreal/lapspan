@@ -25,7 +25,7 @@ import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -35,6 +35,12 @@ import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
 const questionBadgeLimit = 9;
+const projectIssueViews = {
+  list: { label: "List", link: projectLink },
+  board: { label: "Board", link: boardLink },
+  archive: { label: "Archive", link: issueArchiveLink },
+};
+type ProjectIssueView = keyof typeof projectIssueViews;
 
 function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
   event.preventDefault();
@@ -179,6 +185,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const [projects, { refetch: refreshProjects }] = createResource(projectPage,
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
+  const projectIssueView = (): ProjectIssueView => route().archive ? "archive" : route().board ? "board" : "list";
   const runtime = () => route().project ? devicesLink(route().project) : runtimeLink;
   const newIssueParent = () => route().newIssue && route().project
     ? new URLSearchParams(route().search).get("parent") || undefined : undefined;
@@ -352,8 +359,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           </section>
         </Match>
         <Match when={route().project && !route().issue}>
-          <Show when={route().board ? boardLink(route().project) : projectLink(route().project)} keyed>{(_path) =>
-            <ProjectView client={props.client} project={route().project} board={Boolean(route().board)}
+          <Show when={projectIssueViews[projectIssueView()].link(route().project)} keyed>{(_path) =>
+            <ProjectView client={props.client} project={route().project} mode={projectIssueView()}
               search={route().search} personal={personalAccount()} onFollow={follow} onReplaceView={replaceView} />
           }</Show>
         </Match>
@@ -372,20 +379,23 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
 function ProjectView(props: {
   client: CentralClient;
   project: string;
-  board: boolean;
+  mode: ProjectIssueView;
   search: string;
   personal: boolean;
   onFollow: (event: MouseEvent, path: string) => void;
   onReplaceView: (path: string) => void;
 }) {
+  const archived = () => props.mode === "archive";
+  const board = () => props.mode === "board";
   const view = createMemo(() => {
     const params = new URLSearchParams(props.search);
     return { filters: issueFilters(params), after: params.get("after") || undefined };
   });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
   const [labels, { refetch: refreshLabels }] = createResource(() => capture(() => props.client.issueLabels(props.project)));
-  const [issues, { refetch }] = createResource(() => props.board ? false : view(), (query) => capture(() => props.client.issues(props.project, query)));
-  const routePath = () => props.board ? boardLink(props.project) : projectLink(props.project);
+  const [issues, { refetch }] = createResource(() => board() ? false : view(),
+    (query) => capture(() => props.client.issues(props.project, { ...query, archived: archived() })));
+  const routePath = () => projectIssueViews[props.mode].link(props.project);
   const tabs = () => issueQuery(view().filters);
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
     props.onReplaceView(`${routePath()}${issueQuery(filters, after)}`);
@@ -407,22 +417,25 @@ function ProjectView(props: {
     <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
     <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
       <div class="issue-create-heading">
-        <h2 id="issue-list">Issues</h2>
-        <a class="review-action" href={newIssueLink(props.project)}
-          onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</a>
+        <h2 id="issue-list">{archived() ? "Archived issues" : "Issues"}</h2>
+        <Show when={!archived()}>
+          <a class="review-action" href={newIssueLink(props.project)}
+            onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</a>
+        </Show>
       </div>
       <nav class="issue-view-tabs" aria-label="Issue view">
-        <a aria-current={!props.board ? "page" : undefined} href={projectLink(props.project) + tabs()}
-          onClick={(event) => props.onFollow(event, projectLink(props.project) + tabs())}>List</a>
-        <a aria-current={props.board ? "page" : undefined} href={boardLink(props.project) + tabs()}
-          onClick={(event) => props.onFollow(event, boardLink(props.project) + tabs())}>Board</a>
+        <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
+          const path = () => view.link(props.project) + tabs();
+          return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
+            onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
+        }}</For>
       </nav>
-      <Show when={props.personal}>
-        <SavedIssueViews client={props.client} project={props.project} mode={props.board ? "board" : "list"}
+      <Show when={props.personal && !archived()}>
+        <SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
           filters={view().filters} onFollow={props.onFollow} />
       </Show>
       <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
-        <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or ID" /></label>
+        <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or issue key" /></label>
         <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
         <IssueDependencyFilter blocked={view().filters.blocked} />
         <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
@@ -452,11 +465,11 @@ function ProjectView(props: {
       </form>
       <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
         <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
-      <Show when={props.board} fallback={<>
+      <Show when={board()} fallback={<>
         <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
         <Show when={view()} keyed>{(_scope) =>
           <ProjectIssueList client={props.client} project={props.project} issues={issues()?.data}
-            loading={issues.loading} failed={Boolean(issues()?.error)} filtered={Boolean(tabs())}
+            loading={issues.loading} failed={Boolean(issues()?.error)} filtered={Boolean(tabs())} archived={archived()}
             reload={() => void refetch()} onFollow={props.onFollow} />
         }</Show>
         <div class="issue-list-actions">
@@ -657,8 +670,10 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   }
   const save = action();
   const triageSave = action();
+  const archiveSave = action();
   const [editingIssue, setEditingIssue] = createSignal(false);
-  const triageDisabled = () => triageSave.busy() || save.busy() || editingIssue();
+  const [restored, setRestored] = createSignal(false);
+  const triageDisabled = () => triageSave.busy() || save.busy() || editingIssue() || archiveSave.busy();
   const assignmentSave = action();
   const followSave = action();
   const refresh = () => { void refetch(); };
@@ -684,6 +699,26 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       mutate((current) => current?.data ? { data: { ...current.data, following } } : current);
     });
   }
+  function changeArchive() {
+    const current = issue()?.data;
+    if (!current || triageDisabled()) return;
+    setRestored(false);
+    void archiveSave.run(async () => {
+      try {
+        const saved = await props.client.setIssueArchived(
+          { project: props.project, issue: props.id }, current.version, !current.archived_at,
+        );
+        await refetch();
+        setRestored(saved.archivedAt === null && issue()?.data?.archived_at === null);
+      } catch (cause) {
+        if (cause instanceof RunRequestError && cause.status === 409) {
+          await refetch();
+          throw new Error("The issue changed. Review its current state and try again.");
+        }
+        throw cause;
+      }
+    });
+  }
   function updateAssignment(assign: boolean) {
     void assignmentSave.run(async () => {
       try {
@@ -701,7 +736,12 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   return <>
     <header class="page-heading">
       <div class="issue-heading-context">
-        <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
+        <Show when={issue()?.data?.archived_at} fallback={
+          <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
+        }>
+          <a class="back-link" href={issueArchiveLink(props.project)}
+            onClick={(event) => props.onFollow(event, issueArchiveLink(props.project))}>‹ Archived issues</a>
+        </Show>
         <Show when={issue()?.data?.issue_key}>{(key) => <span class="muted mono">{key()}</span>}</Show>
       </div>
       <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
@@ -748,12 +788,19 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </dl>
       <Show when={triageSave.busy()}><p class="muted" role="status">Updating issue…</p></Show>
       <Show when={triageSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-      <Show when={current().following !== null}>
-        <button class="review-action issue-follow" type="button" disabled={followSave.busy()}
-          onClick={() => changeFollowing(!current().following)}>
-          {current().following ? "Unfollow issue" : "Follow issue"}
+      <div class="issue-list-actions issue-detail-actions">
+        <Show when={current().following !== null}>
+          <button class="review-action" type="button" disabled={followSave.busy()}
+            onClick={() => changeFollowing(!current().following)}>
+            {current().following ? "Unfollow issue" : "Follow issue"}
+          </button>
+        </Show>
+        <button type="button" disabled={triageDisabled()} onClick={changeArchive}>
+          {current().archived_at ? "Restore issue" : "Archive issue"}
         </button>
-      </Show>
+        <span class="muted" role="status">{current().archived_at ? "This issue is archived." : restored() ? "Issue restored." : ""}</span>
+      </div>
+      <Show when={archiveSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={followSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <nav class="issue-view-tabs" aria-label="Issue sections">
@@ -770,8 +817,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
             <Markdown source={current().description} />
             <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
             <details open={editingIssue()} onToggle={(event) => setEditingIssue(event.currentTarget.open)}>
-              <summary aria-disabled={triageSave.busy() || undefined}
-                onClick={(event) => { if (triageSave.busy()) event.preventDefault(); }}>Edit issue</summary>
+              <summary aria-disabled={triageSave.busy() || archiveSave.busy() || undefined}
+                onClick={(event) => { if (triageSave.busy() || archiveSave.busy()) event.preventDefault(); }}>Edit issue</summary>
               <IssueFields mode={{ kind: "edit", issue: current() }} busy={save.busy()} error={save.error()} onSave={(form) => {
                 void save.run(async () => {
                   await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);

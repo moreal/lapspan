@@ -35,6 +35,7 @@ function editSummary(changes: Extract<IssueActivityEvent, { kind: "edited" }>["c
     changes.title && "Title updated",
     changes.description && "Description updated",
     changes.criteria && "Completion criteria updated",
+    changes.archived === undefined ? undefined : changes.archived ? "Issue archived" : "Issue restored",
   ].filter(Boolean).join(" · ");
 }
 

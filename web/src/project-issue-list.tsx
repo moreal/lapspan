@@ -25,6 +25,7 @@ export function ProjectIssueList(props: {
   loading: boolean;
   failed: boolean;
   filtered: boolean;
+  archived?: boolean;
   reload: () => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
@@ -81,7 +82,7 @@ export function ProjectIssueList(props: {
   }
 
   return <>
-    <Show when={issues().length}>
+    <Show when={!props.archived && issues().length}>
       <div class="issue-list-actions">
         <label class="issue-select-toggle"><input type="checkbox" checked={allSelected()}
           ref={(input) => setSelectAll(input)} disabled={saving()}
@@ -127,18 +128,21 @@ export function ProjectIssueList(props: {
     <Show when={notice()}><p class="muted" role="status">{notice()}</p></Show>
     <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
     <div aria-busy={props.loading || saving()}>
-      <DataTable label="Project issues" columns={["Issue", "Status", "Priority", "Assignee"]}>
+      <DataTable label={props.archived ? "Archived issues" : "Project issues"} columns={["Issue", "Status", "Priority", "Assignee"]}>
         <For each={issues()} fallback={<tr><td colspan={4}><span role="status">
-          {props.loading ? "Loading issues…" : props.failed ? "Issues unavailable." : props.filtered ? "No matching issues." : "No issues yet."}
+          {props.loading ? "Loading issues…" : props.failed ? "Issues unavailable." : props.filtered ? "No matching issues." :
+            props.archived ? "No archived issues." : "No issues yet."}
         </span></td></tr>}>{(issue) => {
           const path = issueLink(props.project, issue.id);
           return <tr data-selected={selected().has(issue.id) || undefined}>
             <th scope="row">
               <div class="issue-row-heading">
-                <label class="issue-select-toggle">
-                  <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
-                    onChange={(event) => select(issue, event.currentTarget.checked)} />
-                </label>
+                <Show when={!props.archived}>
+                  <label class="issue-select-toggle">
+                    <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
+                      onChange={(event) => select(issue, event.currentTarget.checked)} />
+                  </label>
+                </Show>
                 <div class="issue-row-content">
                   <a class="issue-row-link" href={path} onClick={(event) => props.onFollow(event, path)}>
                     <span>{issue.title}</span><small>{issue.issue_key ?? issue.id}</small>

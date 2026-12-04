@@ -1167,6 +1167,40 @@ mod tests {
             json!({"kind":"account","name":"Alice Example"})
         );
         assert!(!links.to_string().contains("accountKey"));
+        let archive_path = format!("{other}/archive");
+        let (_, archive) = request(
+            "PUT",
+            &archive_path,
+            &alice,
+            json!({"version":1,"archived":true}),
+        )
+        .await;
+        assert_eq!(archive["version"], 2);
+        let (_, assigned) = request("GET", &ready_path, &alice, json!(null)).await;
+        assert_eq!(assigned["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(assigned["issues"][0]["id"], "item-051");
+        let (_, archived_history) = request(
+            "GET",
+            &format!("{other}/activity"),
+            &alice,
+            json!(null),
+        )
+        .await;
+        assert_eq!(archived_history["events"][0]["changes"], json!({"archived":true}));
+        assert_eq!(
+            archived_history["events"][0]["author"],
+            json!({"kind":"account","name":"Alice Example"})
+        );
+        assert!(!archived_history.to_string().contains("accountKey"));
+        request(
+            "PUT",
+            &archive_path,
+            &alice,
+            json!({"version":2,"archived":false}),
+        )
+        .await;
+        let (_, restored) = request("GET", &ready_path, &alice, json!(null)).await;
+        assert_eq!(restored["issues"].as_array().unwrap().len(), 2);
         let token_claim = axum::http::Request::put(assignee.as_str())
             .header(header::AUTHORIZATION, format!("Bearer {admin}"))
             .body(Body::empty())

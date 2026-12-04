@@ -4608,6 +4608,130 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_archive_hides_issues_without_losing_work_or_original_links() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let db = sqlx::PgPool::connect(&url).await.unwrap();
+    let project = "/v1/projects/archive-test";
+    let list = format!("{project}/issues");
+    let issue = format!("{list}/kept-issue");
+    let archive = format!("{issue}/archive");
+    call(
+        &app, "PUT", project, ADMIN, json!({"name":"Archive test"}), StatusCode::CREATED,
+    )
+    .await;
+    let draft = json!({"title":"Close the gap","description":"Distinct searchable text","criteria":"","status":"in_progress"});
+    let original = call(&app, "PUT", &issue, ADMIN, draft, StatusCode::CREATED).await;
+    assert!(original["archived_at"].is_null());
+    let review = call(
+        &app, "POST", "/v1/tasks", ADMIN,
+        json!({
+            "requestId":"archive-review","project":"archive-test","issueId":"kept-issue","outcome":"Review the retained issue",
+            "review":{"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"}
+        }),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO pika_issues(project_id,id,title,description,criteria,archived_at)
+         SELECT 'archive-test','filler-' || lpad(i::text,3,'0'),'Archived filler','','',statement_timestamp()
+         FROM generate_series(1,101) i",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let active = call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(active.as_array().unwrap().len(), 1);
+    assert_eq!(active[0]["id"], "kept-issue");
+    let next_page = call(
+        &app, "GET", &format!("{list}?archived=true&after=filler-100"), ADMIN, Value::Null, StatusCode::OK,
+    )
+    .await;
+    assert_eq!(next_page.as_array().unwrap().len(), 1);
+    assert_eq!(next_page[0]["id"], "filler-101");
+
+    let request = json!({"version":1,"archived":true});
+    call(&app, "PUT", &archive, OTHER, request.clone(), StatusCode::UNAUTHORIZED).await;
+    let (archived, replay) = tokio::join!(
+        call(&app, "PUT", &archive, ADMIN, request.clone(), StatusCode::OK),
+        call(&app, "PUT", &archive, ADMIN, request, StatusCode::OK),
+    );
+    assert_eq!(archived, replay);
+    assert_eq!(archived["version"], 2);
+    assert_eq!(archived["archived"], true);
+    assert!(archived["archivedAt"].is_string());
+    assert_eq!(
+        call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await,
+        json!([])
+    );
+    let archive_search = call(
+        &app, "GET", &format!("{list}?archived=true&q=close%20the%20gap"), ADMIN, Value::Null, StatusCode::OK,
+    )
+    .await;
+    assert_eq!(archive_search.as_array().unwrap().len(), 1);
+    assert_eq!(archive_search[0]["issue_key"], original["issue_key"]);
+    let detail = call(&app, "GET", &issue, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(detail["status"], "in_progress");
+    assert_eq!(detail["archived_at"], archived["archivedAt"]);
+    assert_eq!(detail["issue_key"], original["issue_key"]);
+
+    let search = "/v1/workspace/search";
+    for query in ["close%20the%20gap", "distinct%20searchable%20text", "kept"] {
+        let hidden = call(
+            &app, "GET", &format!("{search}?q={query}&kind=issue"), ADMIN, Value::Null, StatusCode::OK,
+        )
+        .await;
+        assert_eq!(hidden["results"], json!([]));
+    }
+    for query in ["ARCHIVE-TEST-1", "KEPT-ISSUE", "archive-test%2Fkept-issue"] {
+        let exact = call(
+            &app, "GET", &format!("{search}?q={query}&kind=issue"), ADMIN, Value::Null, StatusCode::OK,
+        )
+        .await;
+        assert_eq!(exact["results"].as_array().unwrap().len(), 1);
+        assert_eq!(exact["results"][0]["id"], "kept-issue");
+        assert_eq!(exact["results"][0]["archived"], true);
+    }
+    let review_id = review["id"].as_str().unwrap();
+    let linked = call(
+        &app, "GET", &format!("{search}?q={review_id}&kind=task"), ADMIN, Value::Null, StatusCode::OK,
+    )
+    .await;
+    assert_eq!(linked["results"][0]["issueId"], "kept-issue");
+
+    call(
+        &app, "PUT", &archive, ADMIN, json!({"version":1,"archived":false}), StatusCode::CONFLICT,
+    )
+    .await;
+    let restored = call(
+        &app, "PUT", &archive, ADMIN, json!({"version":2,"archived":false}), StatusCode::OK,
+    )
+    .await;
+    assert_eq!(restored, json!({"version":3,"archived":false,"archivedAt":null}));
+    let active = call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(active[0]["id"], "kept-issue");
+    assert_eq!(active[0]["status"], "in_progress");
+    let history = call(
+        &app, "GET", &format!("{issue}/activity"), ADMIN, Value::Null, StatusCode::OK,
+    )
+    .await;
+    let edits: Vec<_> = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"] == "edited")
+        .collect();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[0]["changes"], json!({"archived":false}));
+    assert_eq!(edits[1]["changes"], json!({"archived":true}));
+    assert_eq!(edits[1]["author"], json!({"kind":"administrator_token"}));
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn issue_due_dates_filter_before_pagination_and_record_changes() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

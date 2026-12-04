@@ -175,6 +175,7 @@ pub(super) async fn my_issues<Q: Queue + Clone>(
          JOIN pika_projects p ON p.id=a.project_id
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          WHERE a.account_key=$1 AND ($2 OR i.status NOT IN ('done','canceled'))
+           AND i.archived_at IS NULL
            AND ($3::text IS NULL OR (a.project_id,a.issue_id) > ($3,$4))
            AND ($5::boolean IS NULL OR (dependencies.open_blockers > 0) = $5)
          ORDER BY a.project_id,a.issue_id LIMIT 51",
