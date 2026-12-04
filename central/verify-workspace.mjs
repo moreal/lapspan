@@ -407,7 +407,7 @@ try {
     await send("Network.enable");
     await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
     await signIn();
-    const { commitSha } = await central("/v1/tasks/" + encodeURIComponent(artifactTask), undefined, token);
+    const { commitSha, patchSha256 } = await central("/v1/tasks/" + encodeURIComponent(artifactTask), undefined, token);
     assert.match(commitSha, /^[a-f0-9]{40,64}$/);
     await waitFor("Boolean(document.querySelector('.workspace-search-trigger'))", "workspace search");
     await click("document.querySelector('.workspace-search-trigger')");
@@ -423,7 +423,27 @@ try {
     await waitFor(`Boolean(${resultDiff})`, "result diff after commit search");
     await click(resultDiff);
     await waitFor(`(${resultDiff}).parentElement.innerText.includes('diff --git ')`, "applied diff content");
-    console.log("PASS: Chrome found a completed task by ID and commit prefix and opened its applied diff");
+    const select = "document.querySelector('.result-diff select')";
+    const preview = "document.querySelector('.result-diff pre')";
+    await waitFor(`Boolean(${select})`, "changed file picker");
+    assert.deepEqual(await evaluate(`[...(${select}).options].map(option => option.textContent)`), [
+      "All files (2)", "café color.txt", "theme.css",
+    ]);
+    await evaluate(`(() => {
+      const picker = ${select};
+      picker.value = "1";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await waitFor(`(${preview}).textContent.includes('+body { color: indigo; }') &&
+      !(${preview}).textContent.includes('+Indigo fixture')`, "selected stylesheet diff");
+    await click("document.querySelector('.result-diff button')");
+    const patch = await until(async () => {
+      try { return await readFile(join(directory, artifactTask + ".patch")); }
+      catch (error) { if (error.code === "ENOENT") return null; throw error; }
+    }, "complete patch download");
+    assert.match(patchSha256, /^[a-f0-9]{64}$/);
+    assert.equal(createHash("sha256").update(patch).digest("hex"), patchSha256);
+    console.log("PASS: Chrome found the task, opened one changed file, and downloaded the complete patch with matching SHA-256");
     const download = `[...document.querySelectorAll('[aria-label="Implementation task details"] button')]
       .find((button) => button.textContent === "Download verification artifact")`;
     await waitFor(`Boolean(${download})`, "verification artifact download");

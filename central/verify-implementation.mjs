@@ -290,6 +290,7 @@ elif [ "$mode" = read-only ]; then
   printf '%s\\n' '{"approved":true,"reason":"The staged stylesheet matches the answer."}' > "$output"
 elif printf '%s' "$prompt" | grep -q 'Use indigo'; then
   printf 'body { color: indigo; }\\n' > theme.css
+  printf 'Indigo fixture\\n' > 'café color.txt'
   printf '%s\\n' '{"status":"ready","summary":"Updated the stylesheet.","question":"","reason":""}' > "$output"
 else
   printf '%s\\n' '{"status":"waiting","summary":"A color choice is needed.","question":"Indigo or teal?","reason":"The answer changes the stylesheet."}' > "$output"

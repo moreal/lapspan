@@ -6,12 +6,12 @@ import { ImplementationAttempts, ImplementationProgress, ImplementationSession }
 import { executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
-import { CodeBlock } from "./code-block";
 import { readInputArtifacts } from "./input-artifacts";
 import { isActive as isReviewActive, labels as reviewLabels } from "./issue-reviews";
 import { ImplementationConversation } from "./implementation-conversation";
 import { Markdown } from "./markdown";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
+import { ResultDiff } from "./result-diff";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
@@ -326,9 +326,9 @@ export function IssueImplementationPanel(props: {
             />
           </section>
         }</Show>
-        <Show when={current().resultDiff}>{(patch) => <details>
+        <Show when={current().resultDiff} keyed>{(patch) => <details>
           <summary>Result diff</summary>
-          <CodeBlock source={patch()} language="diff" label={current().patchSha256 ?? undefined} />
+          <ResultDiff source={patch} filename={`${current().id}.patch`} checksum={current().patchSha256} />
         </details>}</Show>
         <Show when={active(current()) && current().phase !== "reviewed" && !cancelling(current())}>
           <button type="button" disabled={busy()} onClick={() => {

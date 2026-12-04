@@ -734,6 +734,11 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .central-progress-session .metadata { margin: .25rem 0 0; padding: 0; }
 .central-workspace .central-progress-session > summary { margin-block: 0; }
 .central-tool-activity { margin-block-start: .5rem; }
+.result-diff { display: grid; gap: .65rem; min-inline-size: 0; }
+.result-diff-actions { display: flex; flex-wrap: wrap; align-items: end; gap: .65rem; }
+.result-diff-actions .field { min-inline-size: 0; flex: 1 1 16rem; margin: 0; }
+.result-diff-actions select { inline-size: 100%; min-inline-size: 0; }
+.result-diff code { overflow-wrap: anywhere; }
 
 .review-attempt-times {
   display: grid;
