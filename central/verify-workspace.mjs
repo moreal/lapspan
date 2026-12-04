@@ -1240,7 +1240,67 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
   await waitFor(`location.pathname === ${JSON.stringify(`/workspace/${searchProject}/${remoteIssue}`)}`, "keyboard opened remote issue");
-  await evaluate("history.back()");
+  await waitFor("document.querySelector('main h1')?.textContent === 'Find the remote issue'", "remote issue heading");
+  const quickActions = `${searchDialog} .workspace-search-results[aria-label="Quick actions"]`;
+  const templatesPath = `/workspace/${searchProject}/-/templates`;
+  const openQuickActions = () => evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, cancelable: true }))`);
+  await evaluate("document.querySelector('main h1').focus()");
+  await openQuickActions();
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(quickActions)}))`, "quick actions when search is empty");
+  const actionLinks = [
+    [`/workspace/${searchProject}/-/new-issue`, "New issue"],
+    [`/workspace/${searchProject}/-/board`, "Issue board"],
+    [templatesPath, "Issue templates"],
+    [`/workspace/${searchProject}/-/devices/register`, "Register Device"],
+    [`/workspace/${searchProject}/-/devices/executor`, "Connect project executor"],
+    [`/workspace/${searchProject}/-/devices/review-workers`, "Configure review workers"],
+    [`/workspace/${searchProject}/${remoteIssue}/review`, "Issue reviews"],
+    [attentionPath, "Work inbox"],
+  ];
+  for (const [path, label] of actionLinks) {
+    const selector = `${quickActions} a[href="${path}"]`;
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)})?.textContent.includes(${JSON.stringify(label)})`), true, `${label} links to ${path}`);
+  }
+  assert.equal(await evaluate(`(() => {
+    const input = document.activeElement;
+    input.value = 'templates';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    return input.closest('dialog').open;
+  })()`), true, "Enter waits for ordinary search results");
+  await fill(searchInput, "");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor(`(() => {
+    const rect = document.querySelector('${searchDialog}').getBoundingClientRect();
+    return document.documentElement.clientWidth === 320 && rect.left >= 0 && rect.right <= 320;
+  })()`, "quick actions fit a 320px viewport");
+  await send("Emulation.clearDeviceMetricsOverride");
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
+  assert.equal(await evaluate(`document.activeElement.matches(${JSON.stringify(quickActions + " a")})`), true);
+  await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))");
+  await waitFor("!document.querySelector('.workspace-search-dialog').open && document.activeElement === document.querySelector('main h1')", "Escape restores focus to the issue heading");
+  await send("Network.enable");
+  let actionSearchRequests = 0;
+  const countActionSearchRequests = ({ data }) => {
+    const { method, params } = JSON.parse(data);
+    if (method === "Network.requestWillBeSent" && new URL(params.request.url).pathname === "/v1/workspace/search") {
+      actionSearchRequests++;
+    }
+  };
+  socket.addEventListener("message", countActionSearchRequests);
+  await openQuickActions();
+  await waitFor(`document.activeElement === document.querySelector(${JSON.stringify(searchInput)})`, "quick actions input focus");
+  await fill(searchInput, "> templates");
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(`${quickActions} a[href="${templatesPath}"]`)}))`, "templates action for the current project");
+  await sleep(300);
+  socket.removeEventListener("message", countActionSearchRequests);
+  await send("Network.disable");
+  assert.equal(actionSearchRequests, 0, "action-only search skips the workspace search API");
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await waitFor(`location.pathname === ${JSON.stringify(templatesPath)} && document.querySelector('main h1')?.textContent === 'Issue templates'`, "Enter opens the current project's templates from an action query");
+  console.log("PASS: keyboard quick actions reach the current project, preserve focus on Escape, and avoid entity searches for action-only queries");
+  await evaluate("history.go(-2)");
   await waitFor(bodyHas("Keep the user's edits."), "browser Back after search");
   const relations = "section[aria-labelledby=issue-relations-title]";
   const relationList = (label) => `document.querySelector(${JSON.stringify(`${relations} ul[aria-label="${label}"]`)})`;

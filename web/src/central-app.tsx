@@ -236,7 +236,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
         <span class="brand-mark" aria-hidden="true">π</span>pika-pi
       </a>
-      <WorkspaceSearch client={props.client} navigate={navigate} />
+      <WorkspaceSearch client={props.client} location={route()} navigate={navigate} />
       <a class="review-action workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
         onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</a>
       <button class="workspace-menu-toggle" type="button" aria-controls="workspace-sidebar-links" aria-expanded={menuOpen()}

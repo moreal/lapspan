@@ -76,8 +76,10 @@ Following starts with new events. Signing in with Authentik enables the
 personal subscriptions and unread history.
 
 Open **Search workspace** or press `⌘K` / `Ctrl+K` to find projects and issues
-across the workspace. Use an issue ID or `project/issue` to find a specific
-record. Arrow keys move between results and Enter opens the selected record.
+across the workspace or jump to a workflow. Use an issue ID or `project/issue`
+to find a specific record. Start with `>` to search quick actions only, such as
+`> templates`, `> new issue`, or `> register device`. Project and issue actions use the current
+page's context. Arrow keys move between results and Enter opens the selection.
 
 Use **New issue** from the workspace sidebar. When you're working in a
 project, its creation form opens directly. From workspace views such as
