@@ -84,6 +84,7 @@
             allowFixtureReviews = lib.mkEnableOption "deterministic model responses for packaged review tests";
           };
           config = {
+            environment.systemPackages = lib.mkIf cfg.enable [ packages.device-subscription ];
             assertions = lib.optional cfg.enable {
               assertion = cfg.enrollmentOnly || cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
               message = "Packaged Pi review profiles require the model broker. Configure services.pika-pi.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
@@ -227,6 +228,17 @@
             '';
           cliSettings = import definitions.orchestrator { inherit pkgs; };
           cliRuntime = runtimeFor cliSettings.runtime;
+          device-subscription = pkgs.runCommand "pika-pi-device-subscription" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "pika-pi-device-subscription";
+          } ''
+            mkdir -p "$out/bin" "$out/lib"
+            cp ${./pi-runtime/device-subscription.mjs} "$out/lib/device-subscription.mjs"
+            ln -s ${cliRuntime}/node_modules "$out/lib/node_modules"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-device-subscription" \
+              --add-flags "$out/lib/device-subscription.mjs" \
+              --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+          '';
           webAssets = pkgs.stdenvNoCC.mkDerivation {
             pname = "pika-pi-web";
             version = "1";
@@ -443,7 +455,7 @@
         in {
           default = rolePackage "orchestrator" definitions.orchestrator;
           pika-pi = cli;
-          inherit central device project-executor;
+          inherit central device device-subscription project-executor;
           project-service = projectService;
           web = webAssets;
         }

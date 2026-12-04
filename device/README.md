@@ -189,6 +189,27 @@ run `pika-pi-device --check-model` with the same model configuration and
 token file. The check sends a short provider request, which may incur model
 charges. It uses no project context or budget reservation.
 
+### Prepare a ChatGPT subscription sign-in
+
+The NixOS Device module installs `pika-pi-device-subscription`. For a
+standalone Device, build the tool with `nix build .#device-subscription`.
+Run it as the Device service account so Pi stores credentials in a private
+directory on that host.
+
+```sh
+subscription_tool="$(command -v pika-pi-device-subscription)"
+sudo -u pika-pi-device "$subscription_tool" login /var/lib/pika-pi-device/subscription
+sudo -u pika-pi-device "$subscription_tool" status /var/lib/pika-pi-device/subscription
+sudo -u pika-pi-device "$subscription_tool" probe /var/lib/pika-pi-device/subscription MODEL
+```
+
+Complete the browser prompt from a private terminal. Replace `MODEL` with a
+model from the OpenAI Codex catalog for your Pi release. The probe makes a
+short model request that uses the subscription's allowance. Use `logout` with the
+same directory to remove the stored credential. The command prepares a
+local Pi sign-in. Queued review and implementation models still use their
+configured API gateways.
+
 Metered reviewers read the supplied diff and submit structured findings.
 The runtime checks each finding against the quoted line in the artifact.
 The [model observability setup](../observability/README.md) collects and
