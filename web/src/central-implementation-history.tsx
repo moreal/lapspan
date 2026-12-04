@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type {
   CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationPreparationSpan,
@@ -13,6 +13,8 @@ type Attempt = Extract<ProgressEvent, { kind: "implementation_attempt" }>["attem
 type SessionLink = (id: string) => { href: string; onClick: (event: MouseEvent) => void };
 
 const pageSize = 100;
+const pagesPerRefresh = 4;
+const visibleMilestones = 12;
 const roleLabels: Record<Attempt["role"], string> = {
   operator: "Project operator",
   implementation: "Implementation",
@@ -118,7 +120,9 @@ export function ImplementationSession(props: {
   link: SessionLink;
 }) {
   type Session = Awaited<ReturnType<CentralClient["implementationSession"]>>;
-  const [result, { refetch }] = createResource<{ attempt?: Session; error?: string }>(async (_, { value }) => {
+  const sessionMayStart = () => props.task.state === "queued" || props.task.state === "running" || props.task.state === "waiting";
+  const taskState = () => sessionMayStart() ? "active" : "terminal";
+  const [result, { refetch }] = createResource<{ attempt?: Session; error?: string }, ReturnType<typeof taskState>>(taskState, async (_, { value }) => {
     try {
       const { id, project, issueId } = props.task;
       return { attempt: await props.client.implementationSession(id, props.sessionId, { project, issueId }) };
@@ -133,17 +137,23 @@ export function ImplementationSession(props: {
     return final?.length ? final : result()?.attempt?.toolSpans;
   };
   const refresh = () => {
-    if (!document.hidden && !result.loading && attempt()?.state === "running") void refetch();
+    const current = attempt();
+    if (!document.hidden && !result.loading && (current ? current.state === "running" : sessionMayStart())) void refetch();
   };
   const timer = window.setInterval(refresh, 2_500);
-  onCleanup(() => window.clearInterval(timer));
+  document.addEventListener("visibilitychange", refresh);
+  onCleanup(() => {
+    window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", refresh);
+  });
   return <>
     <Show when={result()?.error}>{(message) =>
       <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
     }</Show>
-    <Show when={result.loading && !attempt()}><p role="status">Loading execution session…</p></Show>
-    <Show when={!result.loading && !result()?.error && !attempt()}>
-      <p role="status">No execution session with this ID was recorded for this task.</p>
+    <Show when={result.loading && !attempt() && (!result() || !sessionMayStart())}><p role="status">Loading execution session…</p></Show>
+    <Show when={result() && !result()?.error && !attempt() && (!result.loading || sessionMayStart())}>
+      <p role="status">{sessionMayStart() ? "Waiting for this execution session to be recorded." :
+        "No execution session with this ID was recorded for this task."}</p>
     </Show>
     <Show when={attempt()}>{(current) => <>
     <dl class="metadata">
@@ -272,22 +282,32 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   sessionLink?: SessionLink;
 }) {
   const [events, setEvents] = createSignal<T[]>([]);
-  const [more, setMore] = createSignal(false);
+  const [caughtUp, setCaughtUp] = createSignal(false);
   const [finished, setFinished] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal("");
+  const [visibleLimit, setVisibleLimit] = createSignal(visibleMilestones);
+  const milestones = createMemo(() => events().filter((event) => event.kind !== "implementation_tool"));
+  const visible = () => milestones().slice(-visibleLimit()).reverse();
+  const pageVisible = () => props.active !== false && !document.hidden;
   let disposed = false;
 
   async function load() {
-    if (disposed || loading() || finished()) return;
+    if (disposed || loading() || finished() || !pageVisible()) return;
     setLoading(true);
     try {
-      const page = await props.loadPage(events().at(-1)?.cursor);
-      if (disposed) return;
-      setEvents((previous) => [...previous, ...page.events]);
-      setMore(page.events.length === pageSize);
-      setFinished(page.finished && !more());
-      setError("");
+      for (let pageIndex = 0; pageIndex < pagesPerRefresh; pageIndex++) {
+        const page = await props.loadPage(events().at(-1)?.cursor);
+        if (disposed) return;
+        if (page.events.length) setEvents((previous) => [...previous, ...page.events]);
+        setError("");
+        if (page.events.length < pageSize) {
+          setCaughtUp(true);
+          setFinished(page.finished);
+          break;
+        }
+        if (!pageVisible()) break;
+      }
     } catch (cause) {
       if (!disposed) setError(errorMessage(cause, "Could not load implementation progress."));
     } finally {
@@ -295,19 +315,26 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
     }
   }
 
-  void load();
-  const timer = window.setInterval(() => {
-    if (props.active !== false && !document.hidden && !more()) void load();
-  }, 2500);
+  const refresh = () => void load();
+  createEffect(on(() => props.active, refresh));
+  const timer = window.setInterval(refresh, 2500);
+  document.addEventListener("visibilitychange", refresh);
   onCleanup(() => {
     disposed = true;
     window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", refresh);
   });
 
-  return <details>
+  return <details open>
     <summary>Progress timeline</summary>
+    <Show when={!caughtUp() && !error()}>
+      <p class="muted" role="status">Loading progress…</p>
+    </Show>
+    <Show when={caughtUp() && !milestones().length && !error()}>
+      <p class="muted" role="status">{finished() ? "No progress recorded." : "Waiting for the first progress update."}</p>
+    </Show>
     <ol class="central-progress">
-      <For each={events().filter((event) => event.kind !== "implementation_tool")}>{(event) =>
+      <For each={visible()}>{(event) =>
         <li>
           <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
           {eventContent(event, () => props.attempts, props.sessionLink)}
@@ -315,11 +342,12 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
         </li>
       }</For>
     </ol>
+    <Show when={visibleLimit() < milestones().length}>
+      <button type="button" onClick={() => setVisibleLimit((limit) => limit + visibleMilestones)}>Show earlier events</button>
+    </Show>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-    <Show when={more() || error()}>
-      <button type="button" disabled={loading()} onClick={() => void load()}>
-        {loading() ? "Loading…" : error() ? "Retry loading progress" : "Load more events"}
-      </button>
+    <Show when={error()}>
+      <button type="button" disabled={loading()} onClick={refresh}>Retry loading progress</button>
     </Show>
   </details>;
 }

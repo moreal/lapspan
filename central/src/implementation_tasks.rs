@@ -532,6 +532,7 @@ pub(crate) async fn events<Q>(
     headers: &HeaderMap,
     id: &str,
     after: i64,
+    progress_only: bool,
 ) -> Reply {
     let access = central.workspace_access(headers)?;
     if after < 0 {
@@ -540,9 +541,11 @@ pub(crate) async fn events<Q>(
     let DbJson(result) = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT jsonb_build_object('phase',phase,'state',state,'events',COALESCE((
          SELECT jsonb_agg(event || jsonb_build_object('cursor',cursor,'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint) ORDER BY cursor)
-         FROM (SELECT event,cursor,created_at FROM pika_implementation_task_events WHERE task_id=$1 AND cursor>$2 ORDER BY cursor LIMIT 100) e
+         FROM (SELECT event,cursor,created_at FROM pika_implementation_task_events
+               WHERE task_id=$1 AND cursor>$2 AND (NOT $4 OR event->>'kind' IS DISTINCT FROM 'implementation_tool')
+               ORDER BY cursor LIMIT 100) e
          ),'[]'::jsonb)) FROM pika_implementation_tasks WHERE id=$1 AND (NOT $3 OR issue_id IS NOT NULL)")
-        .bind(id).bind(after).bind(access == WorkspaceAccess::Operator)
+        .bind(id).bind(after).bind(access == WorkspaceAccess::Operator).bind(progress_only)
         .fetch_optional(central.reviews.pool()).await?.ok_or(ApiError::NotFound)?;
     reply(StatusCode::OK, result)
 }

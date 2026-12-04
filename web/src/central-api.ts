@@ -1092,7 +1092,7 @@ export function centralClient(token?: string) {
       return task;
     },
     implementationEvents: async (id: string, cursor?: number) =>
-      parseEventPage(await request(`${taskPath(id)}/events${after(cursor)}`), parseImplementationEvent, cursor),
+      parseEventPage(await request(`${taskPath(id)}/events?progress_only=true&after=${cursor ?? 0}`), parseImplementationEvent, cursor),
     implementationSession: async (id: string, session: string, scope: { project: string; issueId: string }) => {
       const value = decode(await request(`${taskPath(id)}/sessions/${encodeURIComponent(session)}`), record);
       if (value.project !== scope.project || value.issueId !== scope.issueId) {
@@ -1116,7 +1116,7 @@ export function centralClient(token?: string) {
     taskGroups: async () => list(decode(await request(taskGroupsPath), record).items, isTaskGroup),
     taskGroup: async (id: string) => decode(await request(taskGroupPath(id)), isTaskGroup),
     taskGroupEvents: async (id: string, cursor?: number) =>
-      parseEventPage(await request(`${taskGroupPath(id)}/events${after(cursor)}`), parseTaskGroupEvent, cursor),
+      parseEventPage(await request(`${taskGroupPath(id)}/events?progress_only=true&after=${cursor ?? 0}`), parseTaskGroupEvent, cursor),
     submitTaskGroup: async (submission: TaskGroupRequest) =>
       decode(await request(taskGroupsPath, "POST", submission), isTaskGroup),
     cancelTaskGroup: async (id: string) => decode(await request(`${taskGroupPath(id)}/cancel`, "POST"), isTaskGroup),

@@ -9753,6 +9753,20 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
         assert_eq!(assignment["tasks"][0]["id"], group["targets"][index]["id"]);
     }
 
+    let tool_cursor: i64 = sqlx::query_scalar(
+        "INSERT INTO pika_implementation_task_events(task_id,event)
+         VALUES($1,'{\"phase\":\"delegated\",\"state\":\"running\",\"kind\":\"implementation_tool\"}')
+         RETURNING cursor",
+    )
+    .bind(group["targets"][0]["id"].as_str().unwrap())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let raw = call(&app, "GET", &page_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(raw["events"][0]["cursor"], tool_cursor);
+    assert_eq!(raw["events"][0]["kind"], "implementation_tool");
+    let progress_path = format!("{page_path}&progress_only=true");
+
     sqlx::raw_sql(
         "CREATE FUNCTION hold_first_replay_event() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN
@@ -9806,13 +9820,13 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
         _ = blocked_by(&db, first_pid) => {}
         result = &mut second => panic!("second event committed before the first: {result:?}"),
     }
-    let partial = call(&app, "GET", &page_path, ADMIN, Value::Null, StatusCode::OK).await;
+    let partial = call(&app, "GET", &progress_path, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(partial["events"], json!([]));
     gate.commit().await.unwrap();
     first.await.unwrap();
     second.await.unwrap();
 
-    let complete = call(&app, "GET", &page_path, ADMIN, Value::Null, StatusCode::OK).await;
+    let complete = call(&app, "GET", &progress_path, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(complete["state"], "failed");
     let events = complete["events"].as_array().unwrap();
     assert_eq!(events.len(), 2);
@@ -11891,8 +11905,25 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
     assert_eq!(current["attempt"]["state"], "running");
     assert_eq!(current["attempt"]["toolSpans"], json!([tool]));
 
+    let raw_tail = format!("{path}?after={}", second.last().unwrap()["cursor"]);
+    let tail = call(&restarted, "GET", &raw_tail, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(tail["events"][0]["kind"], "implementation_attempt");
+    let after_attempt = tail["events"][0]["cursor"].as_i64().unwrap();
+
+    let mut tool_page = vec![second_tool.clone()];
+    tool_page.extend((108..=206).map(|cursor| tool_event(cursor, &session)));
+    call(
+        &restarted,
+        "POST",
+        &sync,
+        GRANT,
+        submit(&instances[0], 106, &tool_page),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
     let mut interrupted = running;
-    interrupted["cursor"] = json!(108);
+    interrupted["cursor"] = json!(207);
     interrupted["attempt"]["state"] = json!("interrupted");
     interrupted["attempt"]["finishedAtMs"] = json!(2_003);
     call(
@@ -11900,7 +11931,7 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
         "POST",
         &sync,
         GRANT,
-        submit(&instances[0], 106, &[second_tool.clone(), interrupted]),
+        submit(&instances[0], 206, &[interrupted]),
         StatusCode::NO_CONTENT,
     )
     .await;
@@ -11909,14 +11940,30 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
         "POST",
         &sync,
         GRANT,
-        submit(&instances[0], 108, &[tool_event(109, &session)]),
+        submit(&instances[0], 207, &[tool_event(208, &session)]),
         StatusCode::BAD_REQUEST,
     )
     .await;
+    let raw_path = format!("{path}?after={after_attempt}");
+    let raw = call(&restarted, "GET", &raw_path, ADMIN, Value::Null, StatusCode::OK).await;
+    let tool_events = raw["events"].as_array().unwrap();
+    assert_eq!(tool_events.len(), 100);
+    assert!(tool_events.iter().all(|event| event["kind"] == "implementation_tool"));
+    let progress_path = format!("{raw_path}&progress_only=true");
+    let progress = call(&restarted, "GET", &progress_path, ADMIN, Value::Null, StatusCode::OK).await;
+    let milestones = progress["events"].as_array().unwrap();
+    assert_eq!(milestones.len(), 1);
+    assert!(milestones[0]["cursor"].as_i64().unwrap() > tool_events.last().unwrap()["cursor"].as_i64().unwrap());
+    assert_eq!(milestones[0]["kind"], "implementation_attempt");
+    assert_eq!(milestones[0]["attempt"]["state"], "interrupted");
+
     drop(restarted);
     let current = call(&open().await, "GET", &session_path, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(current["attempt"]["state"], "interrupted");
-    assert_eq!(current["attempt"]["toolSpans"], json!([tool, second_tool["tool"]]));
+    assert_eq!(
+        current["attempt"]["toolSpans"].as_array().unwrap()[..2],
+        [tool, second_tool["tool"].clone()],
+    );
 }
 
 #[tokio::test]

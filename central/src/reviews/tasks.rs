@@ -415,6 +415,8 @@ async fn list<Q: Queue + Clone>(
 struct EventQuery {
     #[serde(default)]
     after: i64,
+    #[serde(default)]
+    progress_only: bool,
 }
 
 async fn events<Q: Queue + Clone>(
@@ -424,7 +426,7 @@ async fn events<Q: Queue + Clone>(
     headers: HeaderMap,
 ) -> Reply {
     if is_implementation(&central, &headers, &id).await? {
-        return implementation_tasks::events(&central, &headers, &id, query.after).await;
+        return implementation_tasks::events(&central, &headers, &id, query.after, query.progress_only).await;
     }
     authorize_review(&central, &headers, &id).await?;
     if query.after < 0 {

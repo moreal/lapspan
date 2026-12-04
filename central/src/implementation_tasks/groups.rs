@@ -371,6 +371,8 @@ async fn list<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply
 struct Cursor {
     #[serde(default)]
     after: i64,
+    #[serde(default)]
+    progress_only: bool,
 }
 
 async fn events<Q>(
@@ -389,13 +391,16 @@ async fn events<Q>(
                 'project',project,'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint) ORDER BY cursor)
             FROM (SELECT events.*,task.project FROM pika_implementation_tasks task
                 JOIN pika_implementation_task_events events ON events.task_id=task.id
-                WHERE task.group_id=$1 AND events.cursor > $2 ORDER BY events.cursor LIMIT 100) page
+                WHERE task.group_id=$1 AND events.cursor > $2
+                  AND (NOT $4 OR events.event->>'kind' IS DISTINCT FROM 'implementation_tool')
+                ORDER BY events.cursor LIMIT 100) page
          ),'[]'::jsonb)) FROM pika_implementation_task_group_details
          WHERE id=$1 AND (NOT $3 OR operator_visible)",
     )
     .bind(&id)
     .bind(cursor.after)
     .bind(access == WorkspaceAccess::Operator)
+    .bind(cursor.progress_only)
     .fetch_optional(central.reviews.pool())
     .await?
     .ok_or(ApiError::NotFound)?;
