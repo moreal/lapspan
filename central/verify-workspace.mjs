@@ -741,7 +741,7 @@ try {
   await waitFor(`${linkedEvents}?.length === 2`, "relationship history on the predecessor");
   assert.match(await evaluate(`${linkedEvents}[0].innerText`), /Unlinked issue · Blocks[\s\S]*Operator token/);
   assert.match(await evaluate(`${linkedEvents}[1].innerText`), /Linked issue · Blocks/);
-  await click(`${linkedEvents}[0].querySelector('a')`);
+  await click(`${linkedEvents}[0].querySelector('.issue-activity-task')`);
   await waitFor(`document.querySelector('${relations}')?.innerText.includes("No linked issues.")`, "dependency removed from original issue");
   await evaluate("document.querySelector('.workspace-search-trigger').focus(); document.querySelector('.workspace-search-trigger').click()");
   await waitFor("document.querySelector('.workspace-search-dialog').open", "reopened workspace search");
@@ -927,7 +927,7 @@ try {
   const { tasks } = await central(`/v1/tasks?${query}`, undefined, token);
   assert.deepEqual(tasks.map(({ id }) => id), [accepted[0].id]);
   assert.equal(await evaluate("location.pathname"), `/workspace/${project}/file-stays-open/review/${accepted[0].id}`);
-  const reviewActivity = `${activity}?.querySelector('[data-activity-kind=review] a')`;
+  const reviewActivity = `${activity}?.querySelector('[data-activity-kind=review] .issue-activity-task')`;
   await openIssueSection("Activity");
   await waitFor(`${reviewActivity}?.getAttribute('href')?.endsWith(${JSON.stringify("/review/" + accepted[0].id)})`, "review Activity links to its detail");
   await openIssueSection("Reviews");
@@ -993,6 +993,18 @@ try {
     await waitFor(bodyHas("Cancelled"), "cancelled review");
     await openIssueSection("Activity");
     await waitFor(`${activity}?.querySelector('[data-activity-kind=review]')?.innerText.includes('Review · Cancelled')`, "review cancellation updates Activity without reload");
+    await click(activityFilter("Work"));
+    await waitFor(`${activity}?.children.length > 0 && [...${activity}.children].every(item => item.dataset.activityKind === 'review')`, "work-only activity");
+    const permalink = `${activity}.querySelector('[data-activity-kind=review] time').closest('a')`;
+    await click(permalink);
+    await waitFor("document.activeElement.matches('.issue-activity-linked')", "shared activity event gets focus");
+    const sharedEvent = await evaluate("location.search");
+    assert.match(sharedEvent, /kind=work&at=review%3A/);
+    await evaluate("history.back()");
+    await waitFor("location.search === '?kind=work' && !document.querySelector('.issue-activity-linked')", "Back returns to the work filter");
+    await send("Page.reload");
+    await signIn();
+    await waitFor(`(${activityFilter("Work")})?.getAttribute('aria-pressed') === 'true'`, "work filter survives reload");
     await openIssueSection("Overview");
     await waitFor("document.querySelector('.issue-recent-work .status-label[data-phase=cancelled]') !== null", "cancelled review on the issue overview");
   }

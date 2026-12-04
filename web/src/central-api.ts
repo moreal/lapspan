@@ -136,7 +136,7 @@ export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
 );
-export type IssueActivityQuery = { kind?: "comment" | "relation"; before?: string };
+export type IssueActivityQuery = { kind?: "comment" | "relation" | "work"; before?: string; at?: string };
 interface TaskSubmission {
   requestId: string;
   project: string;
@@ -859,6 +859,7 @@ export function centralClient(token?: string) {
       const parameters = new URLSearchParams();
       if (query.kind) parameters.set("kind", query.kind);
       if (query.before) parameters.set("before", query.before);
+      if (query.at) parameters.set("at", query.at);
       const path = `${issuePath(project, id)}/activity`;
       const result = decode(await request(parameters.size ? `${path}?${parameters}` : path), record);
       if (result.nextCursor !== null && typeof result.nextCursor !== "string") {

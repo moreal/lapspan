@@ -17,6 +17,7 @@ use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 enum ActivityFilter {
     Comment,
     Relation,
+    Work,
 }
 
 impl ActivityFilter {
@@ -24,6 +25,7 @@ impl ActivityFilter {
         match self {
             Self::Comment => "comment",
             Self::Relation => "relation",
+            Self::Work => "work",
         }
     }
 }
@@ -33,6 +35,7 @@ impl ActivityFilter {
 pub(super) struct ActivityQuery {
     kind: Option<ActivityFilter>,
     before: Option<String>,
+    at: Option<String>,
 }
 
 fn decode_cursor(value: &str) -> Result<(&str, i64), ApiError> {
@@ -65,7 +68,15 @@ pub(super) async fn list<Q: Queue + Clone>(
     };
     check_identifier(&project)?;
     check_identifier(&issue)?;
-    let anchor = query.before.as_deref().map(decode_cursor).transpose()?;
+    if query.before.is_some() && query.at.is_some() {
+        return Err(ApiError::Invalid("activity accepts a single cursor"));
+    }
+    let anchor = query
+        .at
+        .as_deref()
+        .or(query.before.as_deref())
+        .map(decode_cursor)
+        .transpose()?;
     let pool = central.reviews.pool();
     require_issue(pool, &project, &issue).await?;
     let (found, DbJson(mut events)) = sqlx::query_as::<_, (bool, DbJson<Vec<Value>>)>(
@@ -104,19 +115,20 @@ pub(super) async fn list<Q: Queue + Clone>(
                 'outcome', COALESCE(workflow.request->'task'->>'outcome', workflow.request->>'prompt'))
             FROM pika_review_workflows workflow
             JOIN pika_review_task_events event ON event.workflow_id=workflow.id
-            WHERE workflow.request->>'project'=$1 AND workflow.request->>'issueId'=$2 AND $3 IS NULL
+            WHERE workflow.request->>'project'=$1 AND workflow.request->>'issueId'=$2 AND ($3 IS NULL OR $3='work')
             UNION ALL
             SELECT event.created_at, 'implementation', event.cursor, jsonb_build_object(
                 'taskId', task.id, 'phase', event.event->>'phase', 'state', event.event->>'state',
                 'action', event.event->>'kind', 'outcome', task.request->>'outcome')
             FROM pika_implementation_tasks task
             JOIN pika_implementation_task_events event ON event.task_id=task.id
-            WHERE task.project=$1 AND task.issue_id=$2 AND $3 IS NULL
+            WHERE task.project=$1 AND task.issue_id=$2 AND ($3 IS NULL OR $3='work')
         ), anchor AS (
             SELECT created_at, kind, sequence FROM activity WHERE kind=$4 AND sequence=$5
         ), page AS (
             SELECT * FROM activity
             WHERE $4::text IS NULL OR (created_at,kind,sequence) < (SELECT * FROM anchor)
+               OR ($7 AND (kind, sequence)=($4, $5))
             ORDER BY created_at DESC, kind DESC, sequence DESC LIMIT 31
         )
         SELECT $4::text IS NULL OR EXISTS (SELECT 1 FROM anchor), COALESCE((
@@ -130,6 +142,7 @@ pub(super) async fn list<Q: Queue + Clone>(
     .bind(anchor.map(|(kind, _)| kind))
     .bind(anchor.map(|(_, sequence)| sequence))
     .bind(account)
+    .bind(query.at.is_some())
     .fetch_one(pool)
     .await?;
     if !found {

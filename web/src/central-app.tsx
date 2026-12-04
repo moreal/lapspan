@@ -317,7 +317,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <Match when={route().issue}>
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
             <IssueView client={props.client} project={route().project} id={route().issue} section={route().issueSection ?? "overview"} taskId={route().implementation}
-              reviewId={route().review} onFollow={follow} onNavigate={navigate} />
+              reviewId={route().review} search={route().search} onFollow={follow} onNavigate={navigate} />
           }</Show>
         </Match>
       </Switch>
@@ -491,18 +491,20 @@ const issueSections = [
   { id: "review", label: "Reviews" },
 ] satisfies { id: IssueSection; label: string }[];
 
-function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; reviewId?: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; reviewId?: string; search: string; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
   const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
   const active = (section: IssueSection) => props.section === section;
   const [visited, markVisited] = createStore<Partial<Record<IssueSection, boolean>>>({ [props.section]: true });
   createEffect(() => markVisited(props.section, true));
   const implementation = createMemo<string | undefined>((previous) => active("implementation") ? props.taskId : previous);
   const review = createMemo<string | undefined>((previous) => active("review") ? props.reviewId : previous);
+  const activitySearch = createMemo<string>((previous) => active("activity") ? props.search : previous ?? "");
   function sectionLink(section: IssueSection) {
     const taskId = section === "implementation" ? implementation() : undefined;
     const reviewId = section === "review" ? review() : undefined;
     if (taskId) return implementationLink(props.project, props.id, taskId);
     if (reviewId) return reviewLink(props.project, props.id, reviewId);
+    if (section === "activity") return issueSectionLink(props.project, props.id, section) + activitySearch();
     return issueSectionLink(props.project, props.id, section);
   }
   const save = action();
@@ -594,7 +596,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={visited.activity}>
         <div hidden={!active("activity")}>
           <IssueActivity active={active("activity")} client={props.client} project={props.project} issue={props.id}
-            issueVersion={current().version} assigneeName={current().assignment.assigneeName} onFollow={props.onFollow} />
+            issueVersion={current().version} assigneeName={current().assignment.assigneeName}
+            search={activitySearch()} onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>
       <Show when={visited.implementation}>

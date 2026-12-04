@@ -3961,6 +3961,20 @@ async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
     assert_eq!(rest["events"].as_array().unwrap().len(), 4);
     assert!(rest["nextCursor"].is_null());
     assert_eq!(rest["events"][3]["body"], "Keep the initial scope.");
+    let old_comment = rest["events"][3]["id"].as_str().unwrap();
+    let shared = call(&app, "GET", &format!("{activity}?kind=comment&at={old_comment}"),
+        ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(shared["events"], json!([rest["events"][3]]));
+    let work = call(&app, "GET", &format!("{activity}?kind=work"),
+        ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(work["events"], json!([events[0], events[1]]));
+    for (path, status) in [
+        (format!("{sibling}/activity?at={old_comment}"), StatusCode::NOT_FOUND),
+        (format!("{activity}?kind=work&at={old_comment}"), StatusCode::NOT_FOUND),
+        (format!("{activity}?before={next}&at={old_comment}"), StatusCode::BAD_REQUEST),
+    ] {
+        call(&app, "GET", &path, ADMIN, Value::Null, status).await;
+    }
     call(
         &app,
         "GET",

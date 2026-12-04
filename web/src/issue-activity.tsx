@@ -1,11 +1,11 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage, RunRequestError } from "./api";
 import { Markdown } from "./markdown";
 import { dueDateText } from "./issue-due-date";
 import { workspaceActorLabel, type CentralClient, type IssueActivityEvent, type IssueActivityQuery } from "./central-api";
-import { implementationLink, issueLink, reviewLink } from "./central-routes";
+import { implementationLink, issueLink, issueSectionLink, reviewLink } from "./central-routes";
 import { issueRelationLabels } from "./issue-relations";
 import { issuePriorities, issueStatuses } from "./issue-triage";
 import { labels as reviewPhases } from "./issue-reviews";
@@ -15,6 +15,13 @@ type ActivityResult = {
   page?: Awaited<ReturnType<CentralClient["issueActivity"]>>;
   error: string;
 };
+
+const activityFilters = [
+  { kind: undefined, label: "All activity", empty: "No activity yet." },
+  { kind: "comment", label: "Comments", empty: "No comments yet." },
+  { kind: "relation", label: "Links", empty: "No relationship changes yet." },
+  { kind: "work", label: "Work", empty: "No implementation or review activity yet." },
+] satisfies { kind: IssueActivityQuery["kind"]; label: string; empty: string }[];
 
 function editSummary(changes: Extract<IssueActivityEvent, { kind: "edited" }>["changes"]) {
   return [
@@ -118,9 +125,26 @@ export function IssueActivity(props: {
   issue: string;
   issueVersion: number;
   assigneeName: string | null;
+  search: string;
   onFollow: (event: MouseEvent, path: string) => void;
+  onNavigate: (path: string) => void;
 }) {
-  const [query, setQuery] = createSignal<IssueActivityQuery>({});
+  const filter = createMemo(() => {
+    const kind = new URLSearchParams(props.search).get("kind");
+    return activityFilters.find((filter) => filter.kind === kind) ?? activityFilters[0];
+  });
+  const query = createMemo<IssueActivityQuery>(() => {
+    const params = new URLSearchParams(props.search);
+    const at = params.get("at") || undefined;
+    return { kind: filter().kind, at, before: at ? undefined : params.get("before") || undefined };
+  });
+  function activityUrl({ kind, at, before }: IssueActivityQuery) {
+    const params = new URLSearchParams();
+    if (kind) params.set("kind", kind);
+    if (at) params.set("at", at);
+    if (before) params.set("before", before);
+    return issueSectionLink(props.project, props.issue, "activity") + (params.size ? `?${params}` : "");
+  }
   const [body, setBody] = createSignal("");
   const [posting, setPosting] = createSignal(false);
   const [postError, setPostError] = createSignal("");
@@ -139,8 +163,16 @@ export function IssueActivity(props: {
   const current = () => activity()?.query === query() ? activity() : undefined;
   const [snapshot, setSnapshot] = createStore<{ events: IssueActivityEvent[] }>({ events: [] });
   createEffect(() => setSnapshot("events", reconcile(current()?.page?.events ?? [])));
+  createEffect<string | undefined>((focused) => {
+    const id = props.active ? query().at : undefined;
+    if (!id || !snapshot.events.some((event) => event.id === id)) return undefined;
+    if (id !== focused) queueMicrotask(() => {
+      if (props.active && query().at === id) document.getElementById(`activity-${id}`)?.focus();
+    });
+    return id;
+  });
   const refreshRecent = () => {
-    if (props.active && !document.hidden && !activity.loading && !query().before) void refetch();
+    if (props.active && !document.hidden && !activity.loading && !query().before && !query().at) void refetch();
   };
   const timer = window.setInterval(refreshRecent, 5_000);
   document.addEventListener("visibilitychange", refreshRecent);
@@ -158,8 +190,10 @@ export function IssueActivity(props: {
       await props.client.comment(props.project, props.issue, commentId, body().trim());
       setBody("");
       commentId = crypto.randomUUID();
-      if (query().before) setQuery({ kind: query().kind });
-      else void refetch();
+      const { kind, before, at } = query();
+      if (props.active && (before || at || kind === "relation" || kind === "work")) {
+        props.onNavigate(activityUrl({ kind: kind === "comment" ? kind : undefined }));
+      } else void refetch();
     } catch (cause) {
       setPostError(errorMessage(cause, "Could not post your comment."));
     } finally {
@@ -168,17 +202,18 @@ export function IssueActivity(props: {
   }
 
   function changePage(before?: string) {
-    setQuery({ kind: query().kind, before });
-    heading?.focus();
+    props.onNavigate(activityUrl({ kind: query().kind, before }));
+    queueMicrotask(() => heading?.focus());
   }
 
   return <section class="card issue-detail issue-activity" aria-labelledby="discussion">
     <div class="issue-activity-heading">
       <h2 id="discussion" ref={heading} tabindex={-1}>Activity</h2>
       <div class="issue-view-tabs" role="group" aria-label="Filter activity">
-        <button type="button" aria-pressed={!query().kind} onClick={() => setQuery({})}>All activity</button>
-        <button type="button" aria-pressed={query().kind === "comment"} onClick={() => setQuery({ kind: "comment" })}>Comments</button>
-        <button type="button" aria-pressed={query().kind === "relation"} onClick={() => setQuery({ kind: "relation" })}>Links</button>
+        <For each={activityFilters}>{({ kind, label }) =>
+          <button type="button" aria-pressed={query().kind === kind}
+            onClick={() => props.onNavigate(activityUrl({ kind }))}>{label}</button>
+        }</For>
       </div>
     </div>
     <form aria-label="Post comment" onSubmit={postComment}>
@@ -195,22 +230,25 @@ export function IssueActivity(props: {
       <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
     }</Show>
     <Show when={!current() && activity.loading}><p class="muted" role="status">Loading activity…</p></Show>
-    <Show when={current()?.page}>{(page) => <>
+    <Show when={current()?.page}>
       <ol class="issue-activity-list" aria-label="Issue activity" tabindex={0}>
-        <For each={snapshot.events} fallback={<li class="muted">
-          {query().kind === "comment" ? "No comments yet." : query().kind === "relation" ? "No relationship changes yet." : "No activity yet."}
-        </li>}>{(event) => {
+        <For each={snapshot.events} fallback={<li class="muted">{filter().empty}</li>}>{(event) => {
           const link = event.kind === "review" ? { path: reviewLink(props.project, props.issue, event.taskId), title: event.outcome }
             : event.kind === "implementation" ? { path: implementationLink(props.project, props.issue, event.taskId), title: event.outcome }
             : event.kind === "relation" ? { path: issueLink(event.target.project, event.target.issue), title: event.target.title }
             : undefined;
-          return <li data-activity-kind={event.kind}>
+          const permalink = () => activityUrl({ kind: query().kind, at: event.id });
+          return <li data-activity-kind={event.kind} id={`activity-${event.id}`} tabindex={-1}
+            classList={{ "issue-activity-linked": query().at === event.id }}>
             <div class="issue-activity-entry">
               <div class="issue-activity-byline">
                 <span>{activityLabel(event)}</span>
                 {"author" in event && event.author && <bdi class="issue-activity-author">{workspaceActorLabel(event.author)}</bdi>}
               </div>
-              <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
+              <a href={permalink()} onClick={(click) => props.onFollow(click, permalink())}
+                aria-label={`Link to ${activityLabel(event)} at ${new Date(event.at).toLocaleString()}`}>
+                <time datetime={event.at}>{new Date(event.at).toLocaleString()}</time>
+              </a>
             </div>
             {event.kind === "comment" && <IssueComment comment={event}
               save={(revision, body) => props.client.editComment(props.project, props.issue, event.commentId, revision, body)}
@@ -220,12 +258,12 @@ export function IssueActivity(props: {
           </li>;
         }}</For>
       </ol>
-      <div class="issue-list-actions">
-        <Show when={query().before}><button type="button" onClick={() => changePage()}>Recent activity</button></Show>
-        <Show when={page().nextCursor}>{(cursor) =>
-          <button type="button" disabled={activity.loading} onClick={() => changePage(cursor())}>Older activity</button>
-        }</Show>
-      </div>
-    </>}</Show>
+    </Show>
+    <div class="issue-list-actions">
+      <Show when={query().before || query().at}><button type="button" onClick={() => changePage()}>Recent activity</button></Show>
+      <Show when={current()?.page?.nextCursor}>{(cursor) =>
+        <button type="button" disabled={activity.loading} onClick={() => changePage(cursor())}>Older activity</button>
+      }</Show>
+    </div>
   </section>;
 }
