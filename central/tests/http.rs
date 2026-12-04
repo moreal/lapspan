@@ -4469,6 +4469,26 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     .await;
     assert_eq!(scoped["hasMore"], false);
     assert_eq!(scoped["results"][0]["projectId"], "search-north");
+    assert_eq!(scoped["results"][0]["issueKey"], "search-north-1");
+    let keys = call(
+        &app,
+        "GET",
+        &format!("{search}?q=SEARCH-SOUTH-1"),
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(keys["results"].as_array().unwrap().len(), 1);
+    assert_eq!(keys["results"][0]["issueKey"], "search-south-1");
+    let filtered = call(
+        &app, "GET", "/v1/projects/search-south/issues?q=SEARCH-SOUTH-1", ADMIN, Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["id"], "parser");
+    assert_eq!(filtered[0]["issue_key"], "search-south-1");
     let only_issues = call(
         &app,
         "GET",
@@ -4541,15 +4561,15 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
     for (query, expected) in [
         ("q=implementation-search-fixture&include_tasks=true", json!({
             "kind":"task","taskKind":"implementation","id":"implementation-search-fixture","title":"Apply the parser changes",
-            "projectId":"search-north","projectName":"Parser North","issueId":"parser","commitSha":commit
+            "projectId":"search-north","projectName":"Parser North","issueId":"parser","issueKey":"search-north-1","commitSha":commit
         })),
         ("q=24B1E03&kind=task", json!({
             "kind":"task","taskKind":"implementation","id":"implementation-search-fixture","title":"Apply the parser changes",
-            "projectId":"search-north","projectName":"Parser North","issueId":"parser","commitSha":commit
+            "projectId":"search-north","projectName":"Parser North","issueId":"parser","issueKey":"search-north-1","commitSha":commit
         })),
         ("q=task-review-search-fixture&include_tasks=true", json!({
             "kind":"task","taskKind":"review","id":"task-review-search-fixture","title":"Review the parser changes",
-            "projectId":"search-south","projectName":"Parser South","issueId":"parser","commitSha":null
+            "projectId":"search-south","projectName":"Parser South","issueId":"parser","issueKey":"search-south-1","commitSha":null
         })),
     ] {
         let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
@@ -4564,6 +4584,26 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
         let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
         assert_eq!(result, json!({"results":[],"hasMore":false}));
     }
+
+    let input = json!({"title":"Stable reference","description":"An issue to replay","criteria":""});
+    let first = "/v1/projects/search-south/issues/new-first";
+    let second = "/v1/projects/search-south/issues/new-second";
+    let (created, other) = tokio::join!(
+        call(&app, "PUT", first, ADMIN, input.clone(), StatusCode::CREATED),
+        call(&app, "PUT", second, ADMIN, input.clone(), StatusCode::CREATED),
+    );
+    let mut issued = [created["issue_key"].as_str().unwrap(), other["issue_key"].as_str().unwrap()];
+    issued.sort_unstable();
+    assert_eq!(issued, ["search-south-3", "search-south-4"]);
+    let saved = call(&app, "PUT", first, ADMIN, input.clone(), StatusCode::OK).await;
+    assert_eq!(saved["issue_key"], created["issue_key"]);
+    let detail = call(&app, "GET", first, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(detail["issue_key"], created["issue_key"]);
+    let next = call(
+        &app, "PUT", "/v1/projects/search-south/issues/new-third", ADMIN, input, StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(next["issue_key"], "search-south-5");
 }
 
 #[tokio::test]

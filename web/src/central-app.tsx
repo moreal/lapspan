@@ -700,7 +700,10 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   }
   return <>
     <header class="page-heading">
-      <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
+      <div class="issue-heading-context">
+        <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
+        <Show when={issue()?.data?.issue_key}>{(key) => <span class="muted mono">{key()}</span>}</Show>
+      </div>
       <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
     </header>
     <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={refresh}>Retry</button></p>}</Show>

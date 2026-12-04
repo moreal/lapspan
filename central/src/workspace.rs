@@ -318,19 +318,22 @@ async fn search_workspace<Q>(
                WHERE ($2 IS NULL OR $2='project') AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
-                                         'projectName',p.name,'status',i.status),
-                      CASE WHEN lower(i.project_id || '/' || i.id)=term.value THEN 0 WHEN lower(i.id)=term.value THEN 2
+                                         'projectName',p.name,'status',i.status,'issueKey',i.issue_key),
+                      CASE WHEN i.issue_key=$1 THEN -1
+                           WHEN lower(i.issue_key)=term.value OR lower(i.project_id || '/' || i.id)=term.value THEN 0
+                           WHEN lower(i.id)=term.value THEN 2
                            WHEN lower(i.title)=term.value THEN 3
                            WHEN strpos(lower(i.title),term.value)>0 OR strpos(lower(i.id),term.value)>0 THEN 5
                            ELSE 6 END,
                       i.updated_at,i.project_id,i.id
                FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
-               WHERE ($2 IS NULL OR $2='issue') AND (lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
+               WHERE ($2 IS NULL OR $2='issue') AND (lower(i.issue_key)=term.value
+                 OR lower(i.project_id || '/' || i.id)=term.value OR strpos(lower(i.id),term.value)>0
                  OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','task','taskKind','implementation','id',t.id,
                       'title',COALESCE(t.request->>'outcome',i.title),'projectId',t.project,'projectName',p.name,
-                      'issueId',t.issue_id,'commitSha',t.observation->>'commitSha'),
+                      'issueId',t.issue_id,'issueKey',i.issue_key,'commitSha',t.observation->>'commitSha'),
                       t.rank,t.created_at,t.project,t.id
                FROM implementation_matches t
                JOIN pika_issues i ON i.project_id=t.project AND i.id=t.issue_id
@@ -338,7 +341,7 @@ async fn search_workspace<Q>(
                UNION ALL
                SELECT jsonb_build_object('kind','task','taskKind','review','id',r.id,
                       'title',COALESCE(r.request->'task'->>'outcome',r.request->>'prompt',i.title),
-                      'projectId',r.issue_project,'projectName',p.name,'issueId',r.issue_id,'commitSha',NULL),
+                      'projectId',r.issue_project,'projectName',p.name,'issueId',r.issue_id,'issueKey',i.issue_key,'commitSha',NULL),
                       0,r.created_at,r.issue_project,r.id
                FROM pika_review_workflows r
                JOIN pika_issues i ON i.project_id=r.issue_project AND i.id=r.issue_id
@@ -465,7 +468,7 @@ async fn list_projects<Q: Queue + Clone>(
     central.workspace_access(&headers)?;
     let after = pagination(position.after)?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(p) FROM pika_projects p WHERE id > $1 ORDER BY id LIMIT 100",
+        "SELECT to_jsonb(p)-'issue_count' FROM pika_projects p WHERE id > $1 ORDER BY id LIMIT 100",
     )
     .bind(after)
     .fetch_all(central.reviews.pool())
@@ -475,7 +478,7 @@ async fn list_projects<Q: Queue + Clone>(
 
 async fn read_project(pool: &PgPool, id: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(p) FROM pika_projects p WHERE id = $1",
+        "SELECT to_jsonb(p)-'issue_count' FROM pika_projects p WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -506,7 +509,7 @@ async fn put_project<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_projects AS p (id, name) VALUES ($1, $2)
-         ON CONFLICT DO NOTHING RETURNING to_jsonb(p)",
+         ON CONFLICT DO NOTHING RETURNING to_jsonb(p)-'issue_count'",
     )
     .bind(&project)
     .bind(&body.name)
@@ -561,7 +564,7 @@ async fn list_issues<Q: Queue + Clone>(
          ), cursor AS (
             SELECT CASE WHEN $12='id' THEN 0 ELSE (SELECT sort_key FROM ranked WHERE id=$2) END AS sort_key
          )
-         SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status') || jsonb_build_object(
+         SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status'-'issue_number') || jsonb_build_object(
             'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM ranked i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
@@ -571,7 +574,7 @@ async fn list_issues<Q: Queue + Clone>(
          WHERE ($2='' OR (i.sort_key, i.id) > (cursor.sort_key, $2))
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
-         AND ($5::text IS NULL OR strpos(lower(id), lower($5)) > 0
+         AND ($5::text IS NULL OR lower(i.issue_key) = lower($5) OR strpos(lower(id), lower($5)) > 0
              OR strpos(lower(title), lower($5)) > 0 OR strpos(lower(description), lower($5)) > 0)
          AND ($6::boolean IS NULL OR (dependencies.open_blockers > 0) = $6)
          AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM pika_issue_labels link
@@ -612,7 +615,7 @@ async fn list_issues<Q: Queue + Clone>(
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT (to_jsonb(i)-'created_by'-'duplicate_previous_status') || jsonb_build_object(
+        "SELECT (to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number') || jsonb_build_object(
             'labels', pika_labels_for_issue(i.project_id, i.id),
             'duplicateOf', CASE WHEN original.id IS NOT NULL THEN jsonb_build_object(
                 'project',original.project_id,'issue',original.id,'title',original.title,'status',original.status
@@ -673,8 +676,8 @@ async fn put_issue<Q: Queue + Clone>(
     }
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id, due_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT DO NOTHING
-         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT (project_id,id) DO NOTHING
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'",
     )
     .bind(&project)
     .bind(&issue)
@@ -742,7 +745,7 @@ async fn edit_issue<Q: Queue + Clone>(
          version = version + 1, updated_at = clock_timestamp()
          WHERE project_id = $1 AND id = $2 AND version = $3
            AND (duplicate_of_issue_id IS NULL OR $7::text IS NULL OR $7='canceled')
-         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'",
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'",
     )
     .bind(&project)
     .bind(&issue)

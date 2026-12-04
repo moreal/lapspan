@@ -35,9 +35,9 @@ function isModelRate(value: unknown): value is ModelRate {
 }
 export type WorkspaceSearchHit =
   | { kind: "project"; id: string; title: string }
-  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; status: IssueTriage["status"] }
+  | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; issueKey?: string; status: IssueTriage["status"] }
   | { kind: "task"; id: string; title: string; projectId: string; projectName: string; issueId: string;
-      taskKind: "implementation" | "review"; commitSha: string | null };
+      issueKey?: string; taskKind: "implementation" | "review"; commitSha: string | null };
 export type EditableIssueRelationKind = "related" | "blocks" | "blocked_by";
 export type IssueRelationKind = EditableIssueRelationKind | "duplicate_of" | "has_duplicate";
 export interface IssueLocation { project: string; issue: string }
@@ -80,6 +80,7 @@ export interface Device {
 }
 export interface Issue extends IssueTriage {
   id: string;
+  issue_key?: string;
   title: string;
   description: string;
   criteria: string;
@@ -122,7 +123,7 @@ export type IssueAssignment = {
   canAssign: boolean;
 };
 export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment; following: boolean | null }
-export type AssignedIssue = Pick<Issue, "id" | "title" | "status" | "priority"> & { projectId: string; projectName: string; openBlockerCount: number };
+export type AssignedIssue = Pick<Issue, "id" | "issue_key" | "title" | "status" | "priority"> & { projectId: string; projectName: string; openBlockerCount: number };
 export type MyIssuesQuery = { includeClosed: boolean; after?: string; blocked?: boolean };
 export type WorkspaceNotification = {
   id: string;
@@ -401,6 +402,7 @@ const isProject = (value: unknown): value is Project =>
 const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   (value.kind === "project" || typeof value.projectId === "string" && typeof value.projectName === "string" &&
+    (value.issueKey === undefined || typeof value.issueKey === "string") &&
     (value.kind === "issue" && isIssueStatus(value.status) ||
       value.kind === "task" && typeof value.issueId === "string" &&
       (value.taskKind === "implementation" || value.taskKind === "review") &&
@@ -440,6 +442,7 @@ const isSavedIssueView = (value: unknown): value is SavedIssueView => {
 
 const isIssue = (value: unknown): value is Issue =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
+  (value.issue_key === undefined || typeof value.issue_key === "string") &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
   (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
@@ -452,6 +455,7 @@ const isIssue = (value: unknown): value is Issue =>
 
 const isAssignedIssue = (value: unknown): value is AssignedIssue => record(value) &&
   typeof value.id === "string" && typeof value.title === "string" &&
+  (value.issue_key === undefined || typeof value.issue_key === "string") &&
   typeof value.projectId === "string" && typeof value.projectName === "string" &&
   isIssueStatus(value.status) && isIssuePriority(value.priority) && isNatural(value.openBlockerCount);
 

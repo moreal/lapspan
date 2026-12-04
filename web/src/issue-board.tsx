@@ -135,7 +135,7 @@ function BoardColumn(props: {
               }}
               onDragEnd={props.onDragEnd}>
               <div class="issue-board-meta">
-                <small class="mono">{issue.id}</small><span class="issue-priority" data-priority={issue.priority}>{issuePriorities[issue.priority]}</span>
+                <small class="mono">{issue.issue_key ?? issue.id}</small><span class="issue-priority" data-priority={issue.priority}>{issuePriorities[issue.priority]}</span>
               </div>
               <a href={path} draggable={false} onClick={(event) => props.onFollow(event, path)}>{issue.title}</a>
               <IssueBlockerBadge count={issue.openBlockerCount} />

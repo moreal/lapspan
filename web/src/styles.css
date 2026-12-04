@@ -269,6 +269,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .run-placeholder p { margin-top: .5rem; color: var(--muted); }
 .run-prompt { max-inline-size: 65ch; overflow-wrap: anywhere; }
 .back-link { display: inline-flex; align-items: center; min-block-size: var(--control-size); color: var(--accent); font-size: 13px; }
+.issue-heading-context { display: flex; flex-wrap: wrap; align-items: center; column-gap: .75rem; font-size: 13px; overflow-wrap: anywhere; }
 .metadata { margin-top: 0; padding-bottom: 20px; }
 .findings, .additional-citations ul { display: grid; gap: 12px; }
 .finding { border: 1px solid var(--line); border-radius: var(--radius-control); padding: 13px; min-width: 0; }

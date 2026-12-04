@@ -69,7 +69,7 @@ export function MyIssues(props: {
             </li>}>{(issue) => {
               const path = issueLink(issue.projectId, issue.id);
               return <li><a href={path} class="work-inbox-entry" onClick={(event) => props.onFollow(event, path)}>
-                <span><strong>{issue.title}</strong><small>{issue.projectName} / {issue.id}</small></span>
+                <span><strong>{issue.title}</strong><small>{issue.projectName} / {issue.issue_key ?? issue.id}</small></span>
                 <span class="work-inbox-meta">
                   <IssueBlockerBadge count={issue.openBlockerCount} />
                   <span class="issue-priority" data-priority={issue.priority}>{issuePriorities[issue.priority]}</span>

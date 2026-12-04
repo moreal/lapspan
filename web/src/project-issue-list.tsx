@@ -141,7 +141,7 @@ export function ProjectIssueList(props: {
                 </label>
                 <div class="issue-row-content">
                   <a class="issue-row-link" href={path} onClick={(event) => props.onFollow(event, path)}>
-                    <span>{issue.title}</span><small>{issue.id}</small>
+                    <span>{issue.title}</span><small>{issue.issue_key ?? issue.id}</small>
                   </a>
                   <IssueBlockerBadge count={issue.openBlockerCount} />
                   <IssueLabelBadges labels={issue.labels} />

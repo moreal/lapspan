@@ -168,7 +168,8 @@ pub(super) async fn my_issues<Q: Queue + Clone>(
     }
     let mut issues: Vec<DbJson<Value>> = sqlx::query_scalar(
         "SELECT jsonb_build_object('projectId', i.project_id, 'projectName', p.name, 'id', i.id,
-            'title', i.title, 'status', i.status, 'priority', i.priority, 'openBlockerCount', dependencies.open_blockers)
+            'title', i.title, 'issue_key', i.issue_key, 'status', i.status, 'priority', i.priority,
+            'openBlockerCount', dependencies.open_blockers)
          FROM pika_issue_assignments a
          JOIN pika_issues i ON i.project_id=a.project_id AND i.id=a.issue_id
          JOIN pika_projects p ON p.id=a.project_id

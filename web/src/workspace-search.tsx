@@ -124,7 +124,7 @@ export function WorkspaceSearch(props: {
         <button type="button" onClick={() => dialog.close()}>Close</button>
       </div>
       <div role="search">
-        <input class="input" type="search" aria-label="Search projects and issues or find a task" placeholder="Search by title, ID or commit SHA" maxlength={200}
+        <input class="input" type="search" aria-label="Search projects and issues or find a task" placeholder="Search by title, issue key or commit SHA" maxlength={200}
           aria-describedby="workspace-search-hint" autocomplete="off" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
         <p class="workspace-search-hint muted" id="workspace-search-hint">Type <kbd>&gt;</kbd> to search actions only.</p>
       </div>
@@ -142,7 +142,7 @@ export function WorkspaceSearch(props: {
             <ul class="workspace-search-results" aria-label="Search results">
               <For each={page().results}>{(hit) => <li><a href={destination(hit)} onClick={follow}>
                 <span><strong>{hit.title}</strong><small>
-                  {hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.kind === "task" ? hit.issueId : hit.id}`}
+                  {hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.issueKey ?? (hit.kind === "task" ? hit.issueId : hit.id)}`}
                   {hit.kind === "task" && hit.commitSha && <> · <code>{hit.commitSha.slice(0, 12)}</code></>}
                 </small></span>
                 <small>{resultType(hit)}</small>
