@@ -115,7 +115,7 @@ export function ProjectExecutorSetup(props: {
   const registrationOpen = () => grant() === null && props.presence?.state === "unconfigured";
   const credentialAction = (): ExecutorCredentialAction | undefined => {
     const stored = grant();
-    if (stored?.canReplaceToken && props.presence?.state === "awaiting_connection") {
+    if (stored?.canReplaceToken) {
       return { kind: "replace", version: stored.version };
     }
     if (registrationOpen()) return { kind: "register", executorId: executorId() };

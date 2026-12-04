@@ -674,7 +674,7 @@ impl ExecutorScope {
         project: &str,
         headers: &HeaderMap,
     ) -> Result<[u8; 32], ApiError> {
-        let credential = authenticate_executor(
+        let authentication = authenticate_executor(
             central,
             project,
             &self.executor_id,
@@ -702,7 +702,7 @@ impl ExecutorScope {
         {
             return Err(ApiError::Invalid("invalid implementation model session ID"));
         }
-        Ok(credential)
+        Ok(*authentication.billing_owner())
     }
 
     async fn lock_task(
@@ -729,13 +729,13 @@ impl ExecutorScope {
         }
     }
 
-    fn owner<'a>(&'a self, task_id: &'a str, credential: &[u8; 32]) -> ExecutorOwner<'a> {
+    fn owner<'a>(&'a self, task_id: &'a str, billing_owner: &[u8; 32]) -> ExecutorOwner<'a> {
         ExecutorOwner::ProjectExecutor {
             executor_id: &self.executor_id,
             local_instance: &self.local_instance,
             local_request_id: &self.local_request_id,
             task_id,
-            credential_digest: hex::encode(credential),
+            credential_digest: hex::encode(billing_owner),
             session_id: self.session_id.as_deref(),
         }
     }
@@ -747,7 +747,7 @@ async fn executor_reserve<Q>(
     headers: HeaderMap,
     Json(body): Json<ExecutorReservation>,
 ) -> Reply {
-    let credential = body.scope.authorize(&central, &project, &headers).await?;
+    let billing_owner = body.scope.authorize(&central, &project, &headers).await?;
     check_identifier(&id)?;
     body.terms.validate()?;
     let mut tx = central.reviews.pool().begin().await?;
@@ -756,7 +756,7 @@ async fn executor_reserve<Q>(
         return Err(ApiError::Conflict);
     }
     lock_project_in(&mut tx, &project).await?;
-    let owner = body.scope.owner(&task_id, &credential);
+    let owner = body.scope.owner(&task_id, &billing_owner);
     reserve_locked(
         &mut tx,
         &project,
@@ -893,11 +893,11 @@ async fn executor_settle<Q>(
     headers: HeaderMap,
     Json(body): Json<ExecutorSettlement>,
 ) -> Reply {
-    let credential = body.scope.authorize(&central, &project, &headers).await?;
+    let billing_owner = body.scope.authorize(&central, &project, &headers).await?;
     let mut tx = central.reviews.pool().begin().await?;
     let (task_id, _) = body.scope.lock_task(&mut tx, &project).await?;
     lock_project_in(&mut tx, &project).await?;
-    let owner = body.scope.owner(&task_id, &credential);
+    let owner = body.scope.owner(&task_id, &billing_owner);
     let call = settle_request(
         tx,
         &project,

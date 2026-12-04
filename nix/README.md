@@ -421,9 +421,12 @@ endpoint and its model in the download. Otherwise, supply
 `pika-pi-model.json` beside the module. **Register executor** saves the grant
 in Central and displays the host token. Sign in as a Device Manager or supply
 a Central administrator token to register the grant. Save the host token
-before leaving the page. If it is lost before the host first connects, use
-**Replace pending executor token** on the setup page. Store both provider and
-executor credentials in the runtime secret files shown there.
+before leaving the page. Use **Replace executor token** to recover a lost
+token or rotate one already in use. Install the replacement in the existing
+host's secret file and restart both the project service and the executor.
+Preserve the project service's state directory so the same executor can
+resume its work. Store both provider and executor credentials in the runtime
+secret files shown on the setup page.
 
 For deployments that manage grants in NixOS, expand **File-based executor
 configuration** to generate a token and the matching Central configuration.

@@ -1057,6 +1057,7 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
     let foreign = "foreign-executor-ledger";
     let executor = "solver";
     let token = format!("pxe_{}", "42".repeat(32));
+    let rotated_token = format!("pxe_{}", "45".repeat(32));
     let foreign_token = "43".repeat(32);
     let instance = "44".repeat(16);
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -1245,6 +1246,35 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
     assert_eq!(ledger.1["local_request_id"], local_id);
     assert_eq!(ledger.1["local_instance"], instance);
     assert!(ledger.1.get("key").is_none());
+
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}/executor/grant/1/token"),
+        ADMIN,
+        json!({"token":rotated_token}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        &token,
+        reservation.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(
+        &app,
+        "PUT",
+        &reservation_path,
+        &rotated_token,
+        reservation.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let token = rotated_token;
 
     call(
         &app,
@@ -9031,7 +9061,7 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
         "POST",
         "/v1/project-executor/grant-primary/poll",
         &replacement,
-        poll,
+        poll.clone(),
         StatusCode::OK,
     )
     .await;
@@ -9041,24 +9071,119 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
     assert!(status["lastPollAtMs"].as_i64().is_some());
     assert_eq!(
         call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
-        json!({"executorId":"fixture","version":2,"canReplaceToken":false})
+        json!({"executorId":"fixture","version":2,"canReplaceToken":true})
     );
     call(
         &app,
         "PUT",
-        "/v1/projects/grant-primary/executor/grant/2/token",
+        replace,
         ADMIN,
-        json!({"token":format!("pxe_{REPLACEMENT}")}),
+        replacement_body.clone(),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let database = sqlx::PgPool::connect(&url).await.unwrap();
+    let mut admission = database.begin().await.unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *admission)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(24_780_915_617_490_373_i64)
+        .execute(&mut *admission)
+        .await
+        .unwrap();
+    let poll_path = "/v1/project-executor/grant-primary/poll";
+    let old_poll = tokio::spawn({
+        let app = app.clone();
+        let replacement = replacement.clone();
+        let poll = poll.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                poll_path,
+                &replacement,
+                poll,
+                StatusCode::UNAUTHORIZED,
+            )
+            .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks held
+                  JOIN pg_locks pending USING (locktype,database,classid,objid,objsubid)
+                  WHERE held.pid=$1 AND held.locktype='advisory'
+                    AND held.granted AND NOT pending.granted)",
+            )
+            .bind(holder)
+            .fetch_one(&database)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("old poll should authenticate and wait for admission");
+    let rotate = "/v1/projects/grant-primary/executor/grant/2/token";
+    let rotated = format!("pxe_{REPLACEMENT}");
+    for _ in 0..2 {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            call(
+                &app,
+                "PUT",
+                rotate,
+                ADMIN,
+                json!({"token":rotated}),
+                StatusCode::NO_CONTENT,
+            ),
+        )
+        .await
+        .expect("rotation should not wait for a poll blocked on admission");
+    }
+    admission.commit().await.unwrap();
+    old_poll.await.unwrap();
+    assert_eq!(
+        call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await,
+        json!({"state":"awaiting_connection","lastPollAtMs":null})
+    );
+    call(
+        &app,
+        "POST",
+        poll_path,
+        &rotated,
+        json!({"executorId":"fixture","localInstance":"c".repeat(32)}),
         StatusCode::CONFLICT,
     )
     .await;
     call(
         &app,
         "PUT",
+        rotate,
+        ADMIN,
+        json!({"token":format!("pxe_{}", "ff".repeat(32))}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let reconnected = call(&app, "POST", poll_path, &rotated, poll, StatusCode::OK).await;
+    assert_eq!(reconnected["tasks"][0]["id"], implementation["id"]);
+    assert_eq!(
+        call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await["state"],
+        "online"
+    );
+    call(
+        &app,
+        "PUT",
         replace,
         ADMIN,
         replacement_body,
-        StatusCode::NO_CONTENT,
+        StatusCode::CONFLICT,
     )
     .await;
 }

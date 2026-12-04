@@ -405,8 +405,12 @@ Central stores the token digest. Repeating the same registration is safe.
 `GET /v1/projects/{project}/executor/grant` returns the executor ID, version,
 and whether the token can be replaced. An administrator or Device Manager can
 use `PUT /v1/projects/{project}/executor/grant/{version}/token` with
-`{ "token": "pxe_<64 hexadecimal characters>" }` before the executor binds
-to its local service. Once the executor binds, this replacement route closes.
+`{ "token": "pxe_<64 hexadecimal characters>" }` to replace a workspace
+executor token. Central rejects subsequent requests with the previous token
+and waits for the same local service to poll with the new token. The local
+instance binding, assigned tasks, and model reservations survive rotation.
+After rotating a connected executor, keep Central on a version that supports
+rotation for that executor's model accounting.
 
 For file-managed executors, set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on
 Central to a private JSON file that

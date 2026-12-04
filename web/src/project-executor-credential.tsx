@@ -64,28 +64,34 @@ export function ProjectExecutorCredential(props: {
 
   if (!window.isSecureContext) return <p>Open the workspace over HTTPS to register an executor.</p>;
 
+  const credentialForm = (kind: ExecutorCredentialAction["kind"]) =>
+    <form aria-label={kind === "register" ? "Executor registration" : "Executor token replacement"} autocomplete="off" onSubmit={save}>
+      <Show when={kind === "replace"}>
+        <p>The previous token stops working immediately. Update the token file on the same checkout host and restart its project service and executor.</p>
+      </Show>
+      <Show when={!props.grantManager}>
+        <label class="field">Central admin token
+          <input class="input" name="adminToken" type="password" required disabled={busy()} />
+          <span class="field-description">Use a Central admin token or sign in with an Authentik account in Pika Pi Device Managers.</span>
+        </label>
+      </Show>
+      <button class="review-action" type="submit" disabled={busy() || (kind === "register" && !props.validExecutorId)}>
+        {busy() ? "Saving…" : kind === "register" ? "Register executor" : "Replace token"}
+      </button>
+    </form>;
+
   return <Show when={props.visible || pending() || credential() || error()}>
     <div class="executor-setup">
       <h3>Executor credential</h3>
       <Show when={credential()} fallback={
         <Show when={action()} fallback={
           <p class="muted">Use the saved executor token on the checkout host.</p>
-        }>{(current) =>
-          <form aria-label="Executor registration" autocomplete="off" onSubmit={save}>
-            <Show when={current().kind === "replace"}>
-              <p>Replacing the token invalidates the previous token. Start the checkout host with the new one.</p>
-            </Show>
-            <Show when={!props.grantManager}>
-              <label class="field">Central admin token
-                <input class="input" name="adminToken" type="password" required disabled={busy()} />
-                <span class="field-description">Use a Central admin token or sign in with an Authentik account in Pika Pi Device Managers.</span>
-              </label>
-            </Show>
-            <button class="review-action" type="submit" disabled={busy() || (current().kind === "register" && !props.validExecutorId)}>
-              {busy() ? "Saving…" : current().kind === "register" ? "Register executor" : "Replace pending executor token"}
-            </button>
-          </form>
-        }</Show>
+        }>{(current) => <Show when={current().kind === "replace"} fallback={credentialForm("register")}>
+          <details>
+            <summary>Replace executor token</summary>
+            {credentialForm("replace")}
+          </details>
+        </Show>}</Show>
       }>{(token) => <>
         <p role="status">Executor credential saved. Copy the host token before leaving this page.</p>
         <label class="field">Host token

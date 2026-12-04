@@ -722,15 +722,15 @@ pub(super) async fn authenticate_executor<Q>(
     instance: &str,
     headers: &HeaderMap,
     create: bool,
-) -> Result<[u8; 32], ApiError> {
+) -> Result<executors::ExecutorAuthentication, ApiError> {
     let mut tx = central.reviews.pool().begin().await?;
-    let credential = central
+    let authentication = central
         .implementation_executors
         .authorize(&mut *tx, project, executor, headers)
         .await?;
     bind_instance(&mut tx, project, executor, instance, create).await?;
     tx.commit().await?;
-    Ok(credential)
+    Ok(authentication)
 }
 
 async fn bind_instance(
@@ -854,7 +854,7 @@ async fn poll<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(input): Json<Poll>,
 ) -> Reply {
-    authenticate_executor(
+    let authentication = authenticate_executor(
         &central,
         &project,
         &input.executor_id,
@@ -865,6 +865,9 @@ async fn poll<Q: Queue + Clone>(
     .await?;
     let (mut tx, occupied, total_remaining, resources_remaining) =
         central.execution_admission().await?;
+    authentication
+        .lock_poll_grant(&mut tx, &project, &input.executor_id)
+        .await?;
     let mut remaining = (i64::from(central.implementation_concurrency) - occupied)
         .max(0)
         .min(total_remaining);

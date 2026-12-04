@@ -57,6 +57,47 @@ pub(crate) async fn presence<Q>(
 #[derive(Clone, Default)]
 pub(crate) struct Executors(BTreeMap<String, Executor>);
 
+pub(crate) enum ExecutorAuthentication {
+    File {
+        credential: [u8; 32],
+    },
+    Workspace {
+        billing_owner: [u8; 32],
+        version: i32,
+    },
+}
+
+impl ExecutorAuthentication {
+    pub(crate) fn billing_owner(&self) -> &[u8; 32] {
+        match self {
+            Self::File { credential } => credential,
+            Self::Workspace { billing_owner, .. } => billing_owner,
+        }
+    }
+
+    pub(super) async fn lock_poll_grant(
+        &self,
+        db: &mut Transaction<'_, Postgres>,
+        project: &str,
+        id: &str,
+    ) -> Result<(), ApiError> {
+        let Self::Workspace { version, .. } = self else {
+            return Ok(());
+        };
+        sqlx::query_scalar::<_, i32>(
+            "SELECT version FROM pika_implementation_executor_grants
+             WHERE project=$1 AND executor_id=$2 AND version=$3 FOR SHARE",
+        )
+        .bind(project)
+        .bind(id)
+        .bind(version)
+        .fetch_optional(&mut **db)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 struct Executor {
     id: String,
@@ -143,11 +184,11 @@ impl Executors {
         project: &str,
         id: &str,
         headers: &HeaderMap,
-    ) -> Result<[u8; 32], ApiError> {
+    ) -> Result<ExecutorAuthentication, ApiError> {
         if let Some(executor) = self.0.get(project) {
             let credential = bearer(headers)?;
             return if executor.id == id && bool::from(executor.credential.ct_eq(&credential)) {
-                Ok(credential)
+                Ok(ExecutorAuthentication::File { credential })
             } else {
                 Err(ApiError::Unauthorized)
             };
@@ -159,19 +200,23 @@ impl Executors {
             .and_then(unprefixed_digest)
             .map(grant_digest)
             .ok_or(ApiError::Unauthorized)?;
-        let stored: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT credential_digest FROM pika_implementation_executor_grants
+        let (stored, billing_owner, version) = sqlx::query_as::<_, (Vec<u8>, Vec<u8>, i32)>(
+            "SELECT credential_digest, COALESCE(billing_owner_digest, credential_digest), version
+             FROM pika_implementation_executor_grants
              WHERE project=$1 AND executor_id=$2 FOR SHARE",
         )
         .bind(project)
         .bind(id)
         .fetch_optional(db)
-        .await?;
-        if stored.is_some_and(|stored| bool::from(stored.as_slice().ct_eq(&credential))) {
-            Ok(credential)
-        } else {
-            Err(ApiError::Unauthorized)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+        if !bool::from(stored.as_slice().ct_eq(&credential)) {
+            return Err(ApiError::Unauthorized);
         }
+        Ok(ExecutorAuthentication::Workspace {
+            billing_owner: billing_owner.try_into().map_err(|_| ApiError::Storage)?,
+            version,
+        })
     }
 }
 
@@ -251,19 +296,16 @@ pub(crate) async fn grant_status<Q>(
     let grant = if central.implementation_executors.0.contains_key(&project) {
         None
     } else {
-        sqlx::query_as::<_, (String, i32, bool)>(
-            "SELECT g.executor_id, g.version, b.instance_id IS NULL
-             FROM pika_implementation_executor_grants g
-             LEFT JOIN pika_implementation_executor_bindings b USING (project, executor_id)
-             WHERE g.project=$1",
+        sqlx::query_as::<_, (String, i32)>(
+            "SELECT executor_id, version FROM pika_implementation_executor_grants WHERE project=$1",
         )
         .bind(&project)
         .fetch_optional(pool)
         .await?
-        .map(|(executor_id, version, can_replace_token)| GrantStatus {
+        .map(|(executor_id, version)| GrantStatus {
             executor_id,
             version,
-            can_replace_token,
+            can_replace_token: true,
         })
     };
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(grant)).into_response())
@@ -342,25 +384,30 @@ pub(crate) async fn replace_token<Q>(
     if version == replacement_version && bool::from(stored.as_slice().ct_eq(&credential)) {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    if version != expected_version
-        || sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pika_implementation_executor_bindings
-                           WHERE project=$1 AND executor_id=$2)",
-        )
-        .bind(&project)
-        .bind(&executor_id)
-        .fetch_one(&mut *tx)
-        .await?
-    {
+    if version != expected_version {
         return Err(ApiError::Conflict);
     }
     reserve_token(&mut tx, &credential).await?;
     sqlx::query(
-        "UPDATE pika_implementation_executor_grants SET credential_digest=$2, version=$3 WHERE project=$1",
+        "UPDATE pika_implementation_executor_grants g SET
+             billing_owner_digest=COALESCE(billing_owner_digest, CASE WHEN EXISTS(
+                 SELECT 1 FROM pika_implementation_executor_bindings
+                 WHERE project=g.project AND executor_id=g.executor_id
+             ) THEN credential_digest END),
+             credential_digest=$2, version=$3
+         WHERE project=$1",
     )
-    .bind(project)
+    .bind(&project)
     .bind(credential.as_slice())
     .bind(replacement_version)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE pika_implementation_executor_bindings SET last_poll_at=NULL
+         WHERE project=$1 AND executor_id=$2 AND last_poll_at IS NOT NULL",
+    )
+    .bind(&project)
+    .bind(executor_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

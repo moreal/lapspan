@@ -780,13 +780,19 @@ try {
     await waitFor(bodyHas("Waiting for first poll"), "registered executor appears without restarting Central");
     await send("Page.reload");
     await signIn();
-    await waitFor(bodyHas("Replace pending executor token"), "pending executor token recovery");
+    await waitFor(bodyHas("Replace executor token"), "pending executor registration restores after reload");
     assert.equal(await evaluate(`document.querySelector(${JSON.stringify(executorForm + ' [name=executorId]')}).value`), "browser-builder");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Host token\"]')"), null);
-    await fill(registrationToken, admin);
-    await submit(registration);
-    await waitFor(bodyHas("Executor credential saved."), "pending executor token replaced");
-    const replacement = await hostToken();
+    const replace = async () => {
+      await waitFor(bodyHas("Replace executor token"), "executor token replacement disclosure");
+      await click("[...document.querySelectorAll('summary')].find(summary => summary.textContent === 'Replace executor token')");
+      const form = 'form[aria-label="Executor token replacement"]';
+      await fill(form + " [name=adminToken]", admin);
+      await submit(form);
+      await waitFor(bodyHas("Executor credential saved."), "executor token replaced");
+      return hostToken();
+    };
+    const replacement = await replace();
     assert.match(replacement, /^pxe_[a-f0-9]{64}$/);
     assert.notEqual(replacement, first);
     const poll = { executorId: "browser-builder", localInstance: randomBytes(16).toString("hex") };
@@ -796,8 +802,15 @@ try {
     await waitFor("document.querySelector('[data-executor-state=online]')?.textContent === 'Connected'", "registered executor connects");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide host token')");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Host token\"]')"), null);
-    assert.ok(!await evaluate(bodyHas("Replace pending executor token")));
-    console.log("PASS: project executor registration, pending token recovery, and first poll from the workspace");
+    const rotated = await replace();
+    assert.match(rotated, /^pxe_[a-f0-9]{64}$/);
+    assert.notEqual(rotated, replacement);
+    await waitFor(bodyHas("Waiting for first poll"), "only the replacement token can refresh executor presence");
+    await post(pollPath, poll, replacement, [401]);
+    await post(pollPath, { ...poll, localInstance: randomBytes(16).toString("hex") }, rotated, [409]);
+    await post(pollPath, poll, rotated, [200]);
+    await waitFor("document.querySelector('[data-executor-state=online]')?.textContent === 'Connected'", "existing checkout reconnects with rotated token");
+    console.log("PASS: workspace executor registration, pending token recovery, and token rotation on the connected host");
   }
   await followPath(runtimePath);
   await waitFor(bodyHas("No Devices registered for this project."), "project device inventory");
