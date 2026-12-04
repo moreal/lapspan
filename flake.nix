@@ -256,7 +256,7 @@
               runHook postInstall
             '';
           };
-          central = pkgs.rustPlatform.buildRustPackage {
+          centralBinary = pkgs.rustPlatform.buildRustPackage {
             pname = "pika-pi-central";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
@@ -277,12 +277,17 @@
             cargoRoot = "central";
             buildAndTestSubdir = "central";
             cargoLock.lockFile = ./central/Cargo.lock;
-            nativeBuildInputs = [ pkgs.makeWrapper ];
-            postInstall = ''
-              wrapProgram "$out/bin/pika-pi-central" --set-default PIKA_CENTRAL_WEB_ROOT ${webAssets}
-            '';
             meta.mainProgram = "pika-pi-central";
           };
+          central = pkgs.runCommand "${centralBinary.name}-with-web" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            passthru.unwrapped = centralBinary;
+            inherit (centralBinary) meta;
+          } ''
+            mkdir -p "$out/bin"
+            makeWrapper ${pkgs.lib.getExe centralBinary} "$out/bin/pika-pi-central" \
+              --set-default PIKA_CENTRAL_WEB_ROOT ${webAssets}
+          '';
           projectPi = pkgs.runCommand "pika-pi-project-runtime" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
             mkdir -p "$out/bin" "$out/lib/pika-pi/pi-runtime" "$out/lib/pika-pi/sandbox" "$out/lib/pika-pi/cli"
             cp ${./pi-runtime/project-broker.mjs} "$out/lib/pika-pi/pi-runtime/project-broker.mjs"
