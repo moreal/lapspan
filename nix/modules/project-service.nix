@@ -155,8 +155,14 @@ in
             description = "Runtime file containing the assigned Central executor credential.";
           };
           upstreamTokenFile = lib.mkOption {
-            type = lib.types.nonEmptyStr;
+            type = lib.types.nullOr lib.types.nonEmptyStr;
+            default = null;
             description = "Runtime file containing the upstream Responses provider credential.";
+          };
+          subscriptionDirectory = lib.mkOption {
+            type = lib.types.nullOr lib.types.nonEmptyStr;
+            default = null;
+            description = "Private runtime directory holding the project service account's Pi subscription.";
           };
         };
       });
@@ -216,9 +222,17 @@ in
         assertion = cfg.modelGateway == null || (
           lib.hasPrefix "/" cfg.modelGateway.configFile
           && runtimePath cfg.modelGateway.executorTokenFile
-          && runtimePath cfg.modelGateway.upstreamTokenFile
+          && (
+            if cfg.modelGateway.subscriptionDirectory == null then
+              cfg.modelGateway.upstreamTokenFile != null && runtimePath cfg.modelGateway.upstreamTokenFile
+            else
+              cfg.modelGateway.upstreamTokenFile == null
+              && cfg.implementationBackend == "pi"
+              && runtimePath cfg.modelGateway.subscriptionDirectory
+              && separate cfg.checkout cfg.modelGateway.subscriptionDirectory
+          )
         );
-        message = "The model gateway requires an absolute settings file and runtime credential files outside the Nix store.";
+        message = "The model gateway requires an absolute settings file and exactly one runtime model credential outside the Nix store and checkout.";
       }
     ];
 
@@ -250,6 +264,9 @@ in
       } // lib.optionalAttrs (cfg.modelGateway != null) {
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
+      } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.subscriptionDirectory != null) {
+        PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY = cfg.modelGateway.subscriptionDirectory;
+      } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.upstreamTokenFile != null) {
         PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
       };
 
@@ -274,7 +291,11 @@ in
         PrivateTmp = true;
         ProtectControlGroups = !cfg.projectPiResourceLimits;
         ProtectSystem = "strict";
-        ReadWritePaths = map writablePath ([ cfg.checkout ] ++ lib.optional (cfg.codexHome != null) cfg.codexHome);
+        ReadWritePaths = map writablePath (
+          [ cfg.checkout ]
+          ++ lib.optional (cfg.codexHome != null) cfg.codexHome
+          ++ lib.optional (cfg.modelGateway != null && cfg.modelGateway.subscriptionDirectory != null) cfg.modelGateway.subscriptionDirectory
+        );
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
@@ -282,10 +303,8 @@ in
         Delegate = "cpu memory pids";
         DelegateSubgroup = "daemon";
       } // lib.optionalAttrs (cfg.modelGateway != null) {
-        LoadCredential = [
-          "model-executor-token:${cfg.modelGateway.executorTokenFile}"
-          "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}"
-        ];
+        LoadCredential = [ "model-executor-token:${cfg.modelGateway.executorTokenFile}" ]
+          ++ lib.optional (cfg.modelGateway.upstreamTokenFile != null) "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}";
       };
     };
   };

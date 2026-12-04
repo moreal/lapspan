@@ -16,8 +16,8 @@ use std::{
     fs::File,
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener},
-    path::Path,
-    process::Command,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
+use tokio::io::AsyncReadExt;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use super::model_settlements::SettlementJournal;
@@ -35,6 +36,9 @@ mod request_policy;
 const SETTINGS: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE";
 const EXECUTOR_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE";
 const UPSTREAM_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE";
+const SUBSCRIPTION_DIRECTORY: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY";
+const SUBSCRIPTION_HELPER: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER";
+const CODEX_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
 const ALLOW_LOCAL: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP";
 const CHILD_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER";
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
@@ -54,6 +58,81 @@ struct Settings {
     version: String,
     context_window: u64,
     max_output_tokens: u64,
+    #[serde(default)]
+    authentication: Authentication,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
+enum Authentication {
+    #[default]
+    ApiKey,
+    PiCodex {
+        project: String,
+    },
+}
+
+#[derive(Clone)]
+enum UpstreamAuth {
+    ApiKey(String),
+    PiCodex {
+        directory: PathBuf,
+        helper: PathBuf,
+        project: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodexCredential {
+    token: String,
+    account: String,
+}
+
+impl UpstreamAuth {
+    async fn authenticate(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> std::io::Result<reqwest::RequestBuilder> {
+        let (directory, helper) = match self {
+            Self::ApiKey(token) => return Ok(request.bearer_auth(token)),
+            Self::PiCodex {
+                directory, helper, ..
+            } => (directory, helper),
+        };
+        let error = || std::io::Error::other("Invalid implementation subscription credential");
+        let mut child = tokio::process::Command::new(helper)
+            .arg(directory)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let credential = tokio::time::timeout(Duration::from_secs(18), async {
+            let stdout = child.stdout.take().ok_or_else(error)?;
+            let mut bytes = Vec::new();
+            stdout.take(65_537).read_to_end(&mut bytes).await?;
+            if bytes.len() > 65_536 || !child.wait().await?.success() {
+                return Err(error());
+            }
+            serde_json::from_slice::<CodexCredential>(&bytes).map_err(|_| error())
+        })
+        .await
+        .map_err(|_| error())??;
+        if credential.token.is_empty()
+            || credential.token.len() > 32_768
+            || !credential.token.bytes().all(|byte| byte.is_ascii_graphic())
+            || !central_id(&credential.account)
+        {
+            return Err(error());
+        }
+        Ok(request
+            .bearer_auth(credential.token)
+            .header("chatgpt-account-id", credential.account)
+            .header("originator", "pi")
+            .header("openai-beta", "responses=experimental"))
+    }
 }
 
 #[derive(Clone)]
@@ -62,7 +141,7 @@ pub(super) struct GatewayConfig {
     upstream: Url,
     executor_id: String,
     executor_token: String,
-    upstream_token: String,
+    upstream_auth: UpstreamAuth,
     provider: String,
     model: String,
     version: String,
@@ -76,27 +155,61 @@ impl GatewayConfig {
     }
 
     pub(super) fn from_env() -> Outcome<Option<Self>> {
-        let paths = (
-            env::var_os(SETTINGS),
-            env::var_os(EXECUTOR_TOKEN),
-            env::var_os(UPSTREAM_TOKEN),
-        );
-        let (settings, executor, upstream) =
-            match paths {
-                (None, None, None) => return Ok(None),
-                (Some(settings), Some(executor), Some(upstream)) => (settings, executor, upstream),
+        let (settings, executor, upstream, subscription) =
+            match (
+                env::var_os(SETTINGS),
+                env::var_os(EXECUTOR_TOKEN),
+                env::var_os(UPSTREAM_TOKEN),
+                env::var_os(SUBSCRIPTION_DIRECTORY),
+            ) {
+                (None, None, None, None) => return Ok(None),
+                (Some(settings), Some(executor), upstream, subscription) => {
+                    (settings, executor, upstream, subscription)
+                }
                 _ => return Err(
-                    "Implementation model gateway configuration and both token files are required"
+                    "Implementation model gateway configuration and executor token are required"
                         .into(),
                 ),
             };
         let local = env::var(ALLOW_LOCAL).as_deref() == Ok("1");
         let settings: Settings = serde_json::from_slice(&read_file(Path::new(&settings), 16_384)?)
             .map_err(|_| "Invalid implementation model gateway configuration")?;
+        let upstream_auth = match (&settings.authentication, upstream, subscription) {
+            (Authentication::ApiKey, Some(token), None) => {
+                UpstreamAuth::ApiKey(read_token(Path::new(&token))?)
+            }
+            (Authentication::PiCodex { project }, None, Some(directory)) => {
+                let helper = env::var_os(SUBSCRIPTION_HELPER)
+                    .ok_or("Implementation subscription credential helper is required")?;
+                let directory = PathBuf::from(directory);
+                if !directory.is_absolute() {
+                    return Err("Implementation subscription directory must be absolute".into());
+                }
+                let canonical_directory = directory.canonicalize()?;
+                if let Some(checkout) = env::var_os("PIKA_PROJECT_ROOT") {
+                    let checkout = PathBuf::from(checkout).canonicalize()?;
+                    if canonical_directory.starts_with(&checkout)
+                        || checkout.starts_with(&canonical_directory)
+                    {
+                        return Err("Keep the implementation subscription directory outside the project checkout".into());
+                    }
+                }
+                UpstreamAuth::PiCodex {
+                    directory,
+                    helper: helper.into(),
+                    project: project.clone(),
+                }
+            }
+            _ => {
+                return Err(
+                    "Configure exactly one implementation model authentication method".into(),
+                );
+            }
+        };
         Self::validated(
             settings,
             read_token(Path::new(&executor))?,
-            read_token(Path::new(&upstream))?,
+            upstream_auth,
             local,
         )
         .map(Some)
@@ -105,7 +218,7 @@ impl GatewayConfig {
     fn validated(
         settings: Settings,
         executor_token: String,
-        upstream_token: String,
+        upstream_auth: UpstreamAuth,
         local: bool,
     ) -> Outcome<Self> {
         if !central_id(&settings.executor_id)
@@ -118,13 +231,30 @@ impl GatewayConfig {
             return Err("Invalid implementation model gateway configuration".into());
         }
         let central = fixed_url(&settings.central_url, local, "/")?;
-        let upstream = fixed_url(&settings.upstream_url, local, "/v1/responses")?;
+        let upstream = match &upstream_auth {
+            UpstreamAuth::ApiKey(_) => fixed_url(&settings.upstream_url, local, "/v1/responses")?,
+            UpstreamAuth::PiCodex {
+                directory,
+                helper,
+                project,
+            } => {
+                if settings.upstream_url != CODEX_URL
+                    || settings.provider != "openai-codex"
+                    || !directory.is_absolute()
+                    || !helper.is_absolute()
+                    || !central_id(project)
+                {
+                    return Err("The implementation subscription needs its Codex endpoint, project and absolute credential paths".into());
+                }
+                Url::parse(CODEX_URL).expect("valid fixed Codex URL")
+            }
+        };
         Ok(Self {
             central,
             upstream,
             executor_id: settings.executor_id,
             executor_token,
-            upstream_token,
+            upstream_auth,
             provider: settings.provider,
             model: settings.model,
             version: settings.version,
@@ -301,6 +431,13 @@ impl Gateway {
     }
 
     fn open(config: &GatewayConfig, scope: Option<Scope>) -> Outcome<Self> {
+        if let UpstreamAuth::PiCodex { project, .. } = &config.upstream_auth
+            && !scope
+                .as_ref()
+                .is_some_and(|scope| scope.project == *project)
+        {
+            return Err("The implementation subscription is authorized only for its configured Central project".into());
+        }
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let base_url = format!("http://{}/v1", listener.local_addr()?);
@@ -350,6 +487,8 @@ impl Gateway {
             .env_remove(SETTINGS)
             .env_remove(EXECUTOR_TOKEN)
             .env_remove(UPSTREAM_TOKEN)
+            .env_remove(SUBSCRIPTION_DIRECTORY)
+            .env_remove(SUBSCRIPTION_HELPER)
             .env_remove(ALLOW_LOCAL)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
@@ -532,7 +671,7 @@ impl Session {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Units {
     input: u64,
@@ -722,10 +861,25 @@ fn validated_request(bytes: &[u8], config: &GatewayConfig) -> Option<(Value, Uni
     ))
 }
 
+fn prepare_codex_request(payload: &mut Value) {
+    let object = payload.as_object_mut().expect("validated model request");
+    object.remove("client_metadata");
+    object.remove("prompt_cache_key");
+    let input = object.get_mut("input").expect("validated model input");
+    if let Some(text) = input.as_str() {
+        *input = json!([{"role":"user","content":text}]);
+    }
+    for item in input.as_array_mut().expect("normalized model input") {
+        if item["role"] == "system" {
+            item["role"] = json!("developer");
+        }
+    }
+}
+
 async fn relay(
     state: &Session,
     id: &str,
-    payload: Value,
+    mut payload: Value,
     estimate: Units,
     mut reply: oneshot::Sender<Response>,
 ) {
@@ -757,14 +911,29 @@ async fn relay(
             }
         }
     }
+    let subscription = matches!(&state.config.upstream_auth, UpstreamAuth::PiCodex { .. });
+    if subscription {
+        prepare_codex_request(&mut payload);
+    }
+    let request = state
+        .client
+        .post(state.config.upstream.clone())
+        .header(header::ACCEPT, "text/event-stream")
+        .json(&payload);
+    let request = match state.config.upstream_auth.authenticate(request).await {
+        Ok(request) => request,
+        Err(_) => {
+            state.settle(id, Some(Units::default()), None).await;
+            let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
+            return;
+        }
+    };
     let mut call = None;
     let upstream = tokio::select! {
         biased;
         _ = stopped_once(state.stopped.clone()) => None,
         _ = reply.closed() => None,
         result = async {
-            let request = state.client.post(state.config.upstream.clone()).bearer_auth(&state.config.upstream_token)
-                .header(header::ACCEPT, "text/event-stream").json(&payload);
             call = Some(ProviderCall::start());
             request.send().await
         } => Some(result),
@@ -787,8 +956,9 @@ async fn relay(
                         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
                 })
     }) else {
+        let known_unused = call.is_none().then(Units::default);
         let timing = call.and_then(|call| call.timing(Instant::now(), outcome, None));
-        state.settle(id, None, timing).await;
+        state.settle(id, known_unused, timing).await;
         let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
         return;
     };
@@ -805,7 +975,10 @@ async fn relay(
         state.settle(id, None, timing).await;
         return;
     }
-    let mut parser = Events::default();
+    let mut parser = Events {
+        normalized: subscription.then(Vec::new),
+        ..Default::default()
+    };
     let mut sent = 0;
     let mut settled = false;
     let mut broken = false;
@@ -846,6 +1019,11 @@ async fn relay(
             broken = true;
             break;
         }
+        let chunk = match parser.normalized.as_mut() {
+            Some(frames) if frames.is_empty() => continue,
+            Some(frames) => Bytes::from(std::mem::take(frames)),
+            None => chunk,
+        };
         let delivered = tokio::select! {
             _ = stopped_once(state.stopped.clone()) => false,
             result = sender.send(Ok(chunk)) => result.is_ok(),
@@ -874,6 +1052,7 @@ struct Events {
     terminal: Option<Terminal>,
     completed: bool,
     generation: Option<Generation>,
+    normalized: Option<Vec<u8>>,
 }
 
 struct Terminal {
@@ -901,9 +1080,18 @@ impl Events {
         let line = self.line.trim_ascii_end();
         if line.is_empty() {
             if !self.data.is_empty() && self.data != b"[DONE]" {
-                let value: Value = serde_json::from_slice(&self.data).map_err(|_| ())?;
+                let mut value: Value = serde_json::from_slice(&self.data).map_err(|_| ())?;
+                if let Some(frames) = &mut self.normalized {
+                    normalize_codex_event(&mut value)?;
+                    frames.extend_from_slice(b"data: ");
+                    serde_json::to_writer(&mut *frames, &value).map_err(|_| ())?;
+                    frames.extend_from_slice(b"\n\n");
+                }
                 let kind = value["type"].as_str();
                 let outcome = match kind {
+                    Some("response.completed") if value["response"]["status"] == "cancelled" => {
+                        Some(ModelOutcome::Cancelled)
+                    }
                     Some("response.completed") => Some(ModelOutcome::Succeeded),
                     Some("response.incomplete" | "response.failed") => Some(ModelOutcome::Failed),
                     _ => None,
@@ -957,6 +1145,26 @@ impl Events {
     }
 }
 
+fn normalize_codex_event(value: &mut Value) -> Result<(), ()> {
+    match value["type"].as_str().ok_or(())? {
+        "response.done" => {
+            let kind = match value["response"]["status"].as_str() {
+                Some("completed" | "cancelled") => "response.completed",
+                Some("incomplete") => "response.incomplete",
+                Some("failed") => "response.failed",
+                _ => return Err(()),
+            };
+            value["type"] = json!(kind);
+        }
+        "error" => *value = json!({"type":"response.failed"}),
+        _ => {}
+    }
+    if value["type"] == "response.failed" {
+        *value = json!({"type":"response.failed","response":{"status":"failed","usage":value["response"]["usage"]}});
+    }
+    Ok(())
+}
+
 fn usage(value: &Value) -> Option<Units> {
     let input = value.get("input_tokens")?.as_u64()?;
     let output = value.get("output_tokens")?.as_u64()?;
@@ -983,6 +1191,7 @@ mod tests {
         http::{HeaderMap, Method},
         routing::put,
     };
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::AtomicBool;
     use tokio::sync::Notify;
 
@@ -999,6 +1208,7 @@ mod tests {
     const TERMINAL_TAIL: &str = "data: \"response\":{\"usage\":{\"input_tokens\":37,\"output_tokens\":17,\"input_tokens_details\":{\"cached_tokens\":9}}}}\r\n\r\n";
     const INCOMPLETE: &str =
         "data: {\"type\":\"response.incomplete\",\"response\":{\"usage\":null}}\r\n\r\n";
+    const CODEX_DONE: &str = "event: response.done\r\ndata: {\"type\":\"response.done\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":37,\"output_tokens\":17,\"input_tokens_details\":{\"cached_tokens\":9}}}}\r\n\r\n";
 
     #[derive(Clone, Debug, PartialEq)]
     struct Call {
@@ -1014,6 +1224,7 @@ mod tests {
         denied: AtomicBool,
         reservation_uncertain: AtomicBool,
         incomplete: AtomicBool,
+        subscription: bool,
         release: Notify,
         finish: Notify,
     }
@@ -1062,6 +1273,10 @@ mod tests {
         headers: HeaderMap,
         Json(body): Json<Value>,
     ) -> Response {
+        if state.subscription {
+            assert_eq!(headers["chatgpt-account-id"], "fixture-account");
+            assert_eq!(headers["originator"], "pi");
+        }
         state.push("upstream".into(), headers, body);
         let body = Body::from_stream(stream::unfold((0, state), |(edge, state)| async move {
             let line = match edge {
@@ -1074,11 +1289,15 @@ mod tests {
                     state.finish.notified().await;
                     if state.incomplete.load(Ordering::Relaxed) {
                         INCOMPLETE
+                    } else if state.subscription {
+                        CODEX_DONE
                     } else {
                         TERMINAL_HEAD
                     }
                 }
-                3 if !state.incomplete.load(Ordering::Relaxed) => TERMINAL_TAIL,
+                3 if !state.subscription && !state.incomplete.load(Ordering::Relaxed) => {
+                    TERMINAL_TAIL
+                }
                 _ => return None,
             };
             Some((
@@ -1090,6 +1309,12 @@ mod tests {
     }
 
     async fn gateway_fixture() -> (Arc<Fixture>, Gateway, tokio::task::JoinHandle<()>) {
+        gateway_fixture_with_subscription(false).await
+    }
+
+    async fn gateway_fixture_with_subscription(
+        subscription: bool,
+    ) -> (Arc<Fixture>, Gateway, tokio::task::JoinHandle<()>) {
         let directory = env::temp_dir().join(format!(
             "pika-model-gateway-{}",
             random_hex::<16>().unwrap()
@@ -1097,7 +1322,8 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let settlements = Arc::new(SettlementJournal::new(&directory));
         let mut fixture = Fixture::default();
-        fixture.directory = Some(directory);
+        fixture.directory = Some(directory.clone());
+        fixture.subscription = subscription;
         let fixture = Arc::new(fixture);
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
@@ -1111,23 +1337,62 @@ mod tests {
             .route("/v1/responses", post(provider_fixture))
             .with_state(fixture.clone());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let authentication = if subscription {
+            Authentication::PiCodex {
+                project: WORK.into(),
+            }
+        } else {
+            Authentication::ApiKey
+        };
         let settings = Settings {
             central_url: origin.clone(),
-            upstream_url: format!("{origin}/v1/responses"),
+            upstream_url: if subscription {
+                CODEX_URL.into()
+            } else {
+                format!("{origin}/v1/responses")
+            },
             executor_id: "executor-1".into(),
-            provider: "fixture".into(),
+            provider: if subscription {
+                "openai-codex".into()
+            } else {
+                "fixture".into()
+            },
             model: "gpt-6.2-sol".into(),
             version: "v1".into(),
             context_window: 100_000,
             max_output_tokens: 2048,
+            authentication,
         };
-        let config = GatewayConfig::validated(
-            settings,
-            "central-secret".into(),
-            "provider-secret".into(),
-            true,
-        )
-        .unwrap();
+        let auth = if subscription {
+            let helper = directory.join("fixture-helper");
+            std::fs::write(&helper, "#!/bin/sh\nprintf '%s' '{\"token\":\"fixture-oauth\",\"account\":\"fixture-account\"}'\n").unwrap();
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+            UpstreamAuth::PiCodex {
+                helper,
+                directory,
+                project: WORK.into(),
+            }
+        } else {
+            UpstreamAuth::ApiKey("provider-secret".into())
+        };
+        let mut config =
+            GatewayConfig::validated(settings, "central-secret".into(), auth, true).unwrap();
+        if subscription {
+            assert_eq!(config.upstream.as_str(), CODEX_URL);
+            assert!(Gateway::start_local(&config).is_err());
+            assert!(
+                Gateway::start(
+                    &config,
+                    "other",
+                    SCOPED_REQUEST,
+                    INSTANCE,
+                    SESSION,
+                    &settlements
+                )
+                .is_err()
+            );
+            config.upstream = Url::parse(&format!("{origin}/v1/responses")).unwrap();
+        }
         let gateway = Gateway::start(
             &config,
             WORK,
@@ -1138,6 +1403,57 @@ mod tests {
         )
         .unwrap();
         (fixture, gateway, server)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn subscription_responses_are_scoped_and_settled_with_native_terminal_events() {
+        let (fixture, gateway, server) = gateway_fixture_with_subscription(true).await;
+        fixture.release.notify_one();
+        fixture.finish.notify_one();
+        let response = stream_request(&gateway).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let events = response.text().await.unwrap();
+        assert!(events.contains(r#""type":"response.completed""#));
+        assert!(!events.contains("response.done"));
+        assert!(!events.contains("fixture-oauth"));
+        let calls = fixture.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls[0].path.ends_with("/reservation"));
+        assert_eq!(calls[0].body["provider"], "openai-codex");
+        assert_eq!(calls[1].bearer, "Bearer fixture-oauth");
+        assert_eq!(
+            calls[1].body["input"],
+            json!([{"role":"user","content":"private prompt"}])
+        );
+        assert_eq!(calls[1].body["store"], false);
+        assert!(calls[2].path.ends_with("/settlement"));
+        assert_eq!(
+            calls[2].body["usage"],
+            json!({"input":28,"output":17,"cacheRead":9,"cacheWrite":0})
+        );
+        assert_eq!(calls[2].body["telemetry"]["outcome"], "succeeded");
+        drop(gateway);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_subscription_authorization_releases_the_reservation_at_zero_usage() {
+        let (fixture, gateway, server) = gateway_fixture_with_subscription(true).await;
+        let helper = fixture.directory.as_ref().unwrap().join("fixture-helper");
+        std::fs::write(helper, "#!/bin/sh\nexit 1\n").unwrap();
+        let response = stream_request(&gateway).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let calls = fixture.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].path.ends_with("/reservation"));
+        assert!(calls[1].path.ends_with("/settlement"));
+        assert_eq!(
+            calls[1].body["usage"],
+            json!({"input":0,"output":0,"cacheRead":0,"cacheWrite":0})
+        );
+        assert!(calls[1].body.get("telemetry").is_none());
+        drop(gateway);
+        server.abort();
     }
 
     fn local_request(gateway: &Gateway) -> reqwest::RequestBuilder {
@@ -1352,6 +1668,26 @@ mod tests {
         assert_eq!(calls[1].body["usage"], Value::Null);
         drop(gateway);
         server.abort();
+    }
+
+    #[test]
+    fn cancelled_codex_terminal_event_preserves_reported_usage() {
+        let mut events = Events {
+            normalized: Some(Vec::new()),
+            ..Events::default()
+        };
+        events.push(
+            b"data: {\"type\":\"response.done\",\"response\":{\"status\":\"cancelled\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\r\n\r\n",
+            Instant::now(),
+        ).unwrap();
+        let terminal = events.terminal.unwrap();
+        assert!(matches!(terminal.outcome, ModelOutcome::Cancelled));
+        assert_eq!(terminal.usage.unwrap().output, 1);
+        assert!(
+            String::from_utf8(events.normalized.unwrap())
+                .unwrap()
+                .contains(r#""type":"response.completed""#)
+        );
     }
 
     #[test]

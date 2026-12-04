@@ -234,6 +234,7 @@ function inspectProviderStream(responses, checkpointing = false) {
   let failed = false;
   let valid = true;
   let terminal = false;
+  let cancelled = false;
   let usage = null;
   let firstOutput;
   let lastOutput;
@@ -252,6 +253,7 @@ function inspectProviderStream(responses, checkpointing = false) {
     usage = eventUsage(event) ?? usage;
     if (responses) {
       failed ||= !object(event) || event.type === "error" || event.type === "response.failed" || Boolean(event.error);
+      cancelled ||= event?.type === "response.completed" && event.response?.status === "cancelled";
       terminal ||= (event?.type === "response.completed" && event.response?.status === "completed") ||
         (event?.type === "response.incomplete" && event.response?.status === "incomplete" &&
           event.response.incomplete_details?.reason === "max_output_tokens");
@@ -304,7 +306,7 @@ function inspectProviderStream(responses, checkpointing = false) {
         const pending = parseProviderEvent(data.join("\n"));
         usage = eventUsage(pending) ?? usage;
       }
-      return { succeeded: terminal && !failed, checkpointable: valid && checkpoint?.complete(), usage, firstOutput, lastOutput };
+      return { succeeded: terminal && !failed && !cancelled, cancelled, checkpointable: valid && checkpoint?.complete(), usage, firstOutput, lastOutput };
     },
   };
 }
@@ -380,7 +382,7 @@ function normalizeCodexStream(response) {
           throw new Error("Codex returned an invalid stream event");
         }
         if (event.type === "response.done") {
-          if (event.response?.status === "completed") event.type = "response.completed";
+          if (["completed", "cancelled"].includes(event.response?.status)) event.type = "response.completed";
           else if (event.response?.status === "incomplete") event.type = "response.incomplete";
           else throw new Error("Codex returned an invalid terminal event");
         }
@@ -427,16 +429,21 @@ async function loadModelProvider(env) {
     }
     const { openDeviceSubscription } = await import("../pi-runtime/device-subscription.mjs");
     const authorize = await openDeviceSubscription(subscription);
-    return {
-      ...descriptor, allowedProjects: new Set(allowedProjects),
-      async request(payload, signal, trackCredential) {
-        const { token, account } = await authorize(signal);
-        trackCredential?.(token);
-        const response = await fetch(url, { method: "POST", redirect: "error", signal,
+    async function prepare(signal, trackCredential) {
+      const { token, account } = await authorize(signal);
+      trackCredential?.(token);
+      return async (payload, lifetime) => {
+        const response = await fetch(url, { method: "POST", redirect: "error", signal: lifetime,
           headers: { authorization: "Bearer " + token, "chatgpt-account-id": account, originator: "pi",
             "openai-beta": "responses=experimental", accept: "text/event-stream", "content-type": "application/json" },
           body: JSON.stringify(payload) });
         return isProviderStream(response) ? normalizeCodexStream(response) : response;
+      };
+    }
+    return {
+      ...descriptor, allowedProjects: new Set(allowedProjects), prepare,
+      async request(payload, signal) {
+        return (await prepare(signal))(payload, signal);
       },
     };
   }
@@ -581,6 +588,15 @@ export async function loadModelBroker(state, env = process.env) {
             }
             if (found?.status !== 404) return brokerError(503, "Central could not verify the model checkpoint");
           }
+          let send = model.request;
+          if (model.prepare) {
+            try { send = await model.prepare(signal, (credential) => credentials.add(credential)); }
+            catch {
+              signal.throwIfAborted();
+              setupFailure = "model_provider_unauthorized";
+              return brokerError(502, "The Device subscription could not be authorized");
+            }
+          }
           const requestId = randomUUID();
           const requestPath = settlementPath(job.project, requestId);
           await flush(put);
@@ -623,7 +639,7 @@ export async function loadModelBroker(state, env = process.env) {
           };
           let response;
           try {
-            response = await model.request(payload, signal, (credential) => credentials.add(credential));
+            response = await send(payload, signal);
           } catch {
             await complete(signal.aborted ? "cancelled" : "failed", null);
             return brokerError(502, "Model provider is unavailable");
@@ -662,7 +678,7 @@ export async function loadModelBroker(state, env = process.env) {
                 yield chunk;
               }
               observed = observer.finish();
-              outcome = observed.succeeded ? "succeeded" : "failed";
+              outcome = observed.succeeded ? "succeeded" : observed.cancelled ? "cancelled" : "failed";
             } catch (error) {
               outcome = signal.aborted ? "cancelled" : "failed";
               throw error;

@@ -60,10 +60,11 @@
           imports = [ ./nix/modules/project-executor.nix ];
           services.pika-pi.project-executor.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.project-executor;
         };
-        project-service = { lib, pkgs, ... }: let
+        project-service = { config, lib, pkgs, ... }: let
           packages = self.packages.${pkgs.stdenv.hostPlatform.system};
         in {
           imports = [ ./nix/modules/project-service.nix ];
+          environment.systemPackages = lib.mkIf config.services.pika-pi.project-service.enable [ packages.device-subscription ];
           services.pika-pi.project-service = {
             package = lib.mkDefault packages.project-service;
             webPackage = lib.mkDefault packages.web;
@@ -232,11 +233,15 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             meta.mainProgram = "pika-pi-device-subscription";
           } ''
-            mkdir -p "$out/bin" "$out/lib"
+            mkdir -p "$out/bin" "$out/lib" "$out/libexec"
             cp ${./pi-runtime/device-subscription.mjs} "$out/lib/device-subscription.mjs"
+            cp ${./pi-runtime/device-codex-credential.mjs} "$out/lib/device-codex-credential.mjs"
             ln -s ${cliRuntime}/node_modules "$out/lib/node_modules"
             makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-device-subscription" \
               --add-flags "$out/lib/device-subscription.mjs" \
+              --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/libexec/pika-pi-device-codex-credential" \
+              --add-flags "$out/lib/device-codex-credential.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
           '';
           webAssets = pkgs.stdenvNoCC.mkDerivation {
@@ -336,6 +341,7 @@
             nativeCheckInputs = [ pkgs.git pkgs.sqlite ];
             postInstall = ''
               wrapProgram "$out/bin/pika-pi-service" \
+                --set-default PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER ${device-subscription}/libexec/pika-pi-device-codex-credential \
                 --set-default PIKA_PROJECT_PI_RUNTIME ${projectPi}/bin/pika-pi-project-turn \
                 --set-default PIKA_PROJECT_PI_BROKER ${projectPi}/bin/pika-pi-project-broker \
                 --set-default PIKA_PROJECT_PI_RUNTIME_CLOSURE ${projectPiClosure}/store-paths \

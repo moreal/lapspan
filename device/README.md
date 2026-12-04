@@ -231,8 +231,8 @@ Enable `services.pika-pi.device.modelSubscription` and leave
 `PIKA_DEVICE_SUBSCRIPTION_DIR` to the private sign-in directory. Register the
 model and version in the project's model settings so review calls can keep
 the same Central reservations and usage records. Provider limits still apply
-to the account's subscription. Implementation execution uses its own model
-gateway.
+to the account's subscription. The project executor can use its own
+[Pi subscription sign-in](../nix/README.md#project-executor).
 
 Metered reviewers read the supplied diff and submit structured findings.
 The runtime checks each finding against the quoted line in the artifact.

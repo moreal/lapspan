@@ -384,6 +384,23 @@ to show the same trace links in the local workspace.
 
 ## Project executor
 
+To use a Pi subscription for implementation, set the model gateway's
+`subscriptionDirectory` in place of `upstreamTokenFile`. Use a private
+directory outside the project's checkout and service database. Create it
+with mode `0700` and ownership matching the checkout owner. As that account,
+authorize the subscription with
+`pika-pi-device-subscription login /var/lib/pika-pi-executor-subscription`.
+Then run
+`pika-pi-device-subscription probe /var/lib/pika-pi-executor-subscription MODEL`
+to verify model access.
+
+In the gateway JSON, set `provider` to `openai-codex`, `upstreamUrl` to
+`https://chatgpt.com/backend-api/codex/responses`, and `authentication` to
+`{"type":"pi-codex","project":"app"}`, using the assigned Central project ID.
+The executor setup screen can generate this module. Central reservations
+and usage accounting still apply. Only implementation work scoped to the
+configured project can use this sign-in.
+
 Run the local implementation service for the project on a loopback address.
 Register the executor from the project's workspace or configure the executor ID
 and token in Central's `services.pika-pi.central.implementationExecutorsFile`.
@@ -425,8 +442,8 @@ before leaving the page. Use **Replace executor token** to recover a lost
 token or rotate one already in use. Install the replacement in the existing
 host's secret file and restart both the project service and the executor.
 Preserve the project service's state directory so the same executor can
-resume its work. Store both provider and executor credentials in the runtime
-secret files shown on the setup page.
+resume its work. The setup page shows where to store the executor token and
+how to configure the model authentication method.
 
 For deployments that manage grants in NixOS, expand **File-based executor
 configuration** to generate a token and the matching Central configuration.
@@ -436,10 +453,13 @@ to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to
 the checkout host and set its `pikaPiExecutor` fields. Set `centralUrl`,
 `executorId`, `project`, `checkout`, and `user`. The `model` object must contain
 `upstreamUrl`, `provider`, `model`, `version`, `contextWindow`, and
-`maxOutputTokens`. The checkout must exist and be writable by `user`.
+`maxOutputTokens`. For Pi subscription authentication, also include
+`authentication = { type = "pi-codex"; project = "<project>"; };` in the
+model object. The checkout must exist and be writable by `user`.
 
-Store `executor_token` and `model_token` in that host's SOPS file
-`secrets/hosts/<host>/pika-pi.yaml`. Add the matching executor ID and token to
+Store `executor_token` in that host's SOPS file
+`secrets/hosts/<host>/pika-pi.yaml`. Include `model_token` when using provider
+API authentication. Add the matching executor ID and token to
 Central's executor map. Check the connection under **Project executor** on
 the project's **Devices and workers** page.
 
