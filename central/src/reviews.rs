@@ -296,6 +296,7 @@ impl Reviews {
             (59, include_str!("../migrations/059_implementation_tool_events.sql")),
             (60, include_str!("../migrations/060_issue_keys.sql")),
             (61, include_str!("../migrations/061_issue_archive.sql")),
+            (62, include_str!("../migrations/062_team_issue_assignments.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",

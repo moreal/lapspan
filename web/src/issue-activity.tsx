@@ -44,7 +44,9 @@ function activityLabel(event: IssueActivityEvent): string {
     case "created": return "Issue created";
     case "edited": return editSummary(event.changes);
     case "comment": return event.editedAt ? "Comment · edited" : "Comment";
-    case "assignment": return event.assigned ? "Assigned issue to self" : "Unassigned issue from self";
+    case "assignment": return event.assigneeName
+      ? event.assigned ? `Assigned to ${event.assigneeName}` : `Unassigned ${event.assigneeName}`
+      : event.assigned ? "Assigned issue to self" : "Unassigned issue from self";
     case "relation": return `${event.added ? "Linked issue" : "Unlinked issue"} · ${issueRelationLabels[event.relationship]}`;
     case "review": return `Review · ${reviewPhases[event.phase] ?? event.phase}`;
     case "implementation": {
@@ -125,7 +127,7 @@ export function IssueActivity(props: {
   project: string;
   issue: string;
   issueVersion: number;
-  assigneeName: string | null;
+  assignmentVersion?: number;
   search: string;
   onFollow: (event: MouseEvent, path: string) => void;
   onNavigate: (path: string) => void;
@@ -151,8 +153,8 @@ export function IssueActivity(props: {
   const [postError, setPostError] = createSignal("");
   let commentId = crypto.randomUUID();
   let heading: HTMLHeadingElement | undefined;
-  const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number; assignee: string | null }>(
-    () => props.active && ({ query: query(), version: props.issueVersion, assignee: props.assigneeName }),
+  const [activity, { refetch }] = createResource<ActivityResult, { query: IssueActivityQuery; version: number; assignmentVersion?: number }>(
+    () => props.active && ({ query: query(), version: props.issueVersion, assignmentVersion: props.assignmentVersion }),
     async ({ query }, { value }) => {
       try {
         const page = await props.client.issueActivity(props.project, props.issue, query);

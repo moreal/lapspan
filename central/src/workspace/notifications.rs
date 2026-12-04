@@ -81,12 +81,16 @@ pub(super) struct NotificationsQuery {
     unread: bool,
     #[serde(default)]
     include_unblocked: bool,
+    #[serde(default)]
+    include_assignment: bool,
 }
 
 #[derive(Deserialize)]
 pub(super) struct UnreadCountQuery {
     #[serde(default)]
     include_unblocked: bool,
+    #[serde(default)]
+    include_assignment: bool,
 }
 
 fn notification_id(raw: &str) -> Result<i64, ApiError> {
@@ -115,12 +119,14 @@ pub(super) async fn list<Q: Queue + Clone>(
          WHERE n.account_key=$1 AND (NOT $2 OR n.read_at IS NULL)
            AND ($3::bigint IS NULL OR n.id<$3)
            AND ($4 OR n.kind<>'unblocked')
+           AND ($5 OR n.kind<>'assignment')
          ORDER BY n.id DESC LIMIT 51",
     )
     .bind(&account.key)
     .bind(query.unread)
     .bind(after)
     .bind(query.include_unblocked)
+    .bind(query.include_assignment)
     .fetch_all(central.reviews.pool())
     .await?;
     let next = if page.len() > 50 {
@@ -149,10 +155,11 @@ pub(super) async fn unread_count<Q: Queue + Clone>(
     };
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pika_workspace_notifications
-         WHERE account_key=$1 AND read_at IS NULL AND ($2 OR kind<>'unblocked')",
+         WHERE account_key=$1 AND read_at IS NULL AND ($2 OR kind<>'unblocked') AND ($3 OR kind<>'assignment')",
     )
     .bind(&account.key)
     .bind(query.include_unblocked)
+    .bind(query.include_assignment)
     .fetch_one(central.reviews.pool())
     .await?;
     Ok((

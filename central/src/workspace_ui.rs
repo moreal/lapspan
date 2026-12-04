@@ -119,7 +119,7 @@ async fn callback<Q>(
         .and_then(|ui| ui.oidc)
         .ok_or(ApiError::NotFound)?;
     let mut response = match (query.state, query.code) {
-        (Some(state), Some(code)) => match oidc.finish(&headers, &state, code).await {
+        (Some(state), Some(code)) => match oidc.finish(central.reviews.pool(), &headers, &state, code).await {
             Ok((destination, session)) => {
                 let mut response = redirect(&destination);
                 response.headers_mut().append(header::SET_COOKIE, session);

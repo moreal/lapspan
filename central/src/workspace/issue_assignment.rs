@@ -7,29 +7,71 @@ use axum::{
 use pika_pi_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
+use sqlx::{PgExecutor, PgPool, types::Json as DbJson};
 
 use super::lock_issue;
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, check_identifier};
 
+struct Owner {
+    key: String,
+    name: String,
+    id: Option<String>,
+}
+
+struct AssignmentState {
+    owner: Option<Owner>,
+    version: i64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Assignment {
+    assignee_id: Option<String>,
     assignee_name: Option<String>,
     assigned_to_me: bool,
     can_assign: bool,
+    version: i64,
 }
 
-impl Assignment {
-    fn from_owner(owner: Option<(String, String)>, account_key: Option<&str>) -> Self {
-        Self {
-            assigned_to_me: owner
-                .as_ref()
-                .is_some_and(|(key, _)| Some(key.as_str()) == account_key),
-            assignee_name: owner.map(|(_, name)| name),
+impl AssignmentState {
+    fn public_view(self, account_key: Option<&str>) -> Assignment {
+        let assigned_to_me = self
+            .owner
+            .as_ref()
+            .is_some_and(|owner| Some(owner.key.as_str()) == account_key);
+        let (assignee_id, assignee_name) = self
+            .owner
+            .map(|owner| (owner.id, Some(owner.name)))
+            .unwrap_or_default();
+        Assignment {
+            assignee_id,
+            assignee_name,
+            assigned_to_me,
             can_assign: account_key.is_some(),
+            version: self.version,
         }
     }
+}
+
+async fn state<'e>(
+    database: impl PgExecutor<'e>,
+    project: &str,
+    issue: &str,
+) -> Result<AssignmentState, ApiError> {
+    let (version, key, name, id) = sqlx::query_as::<_, (i64, Option<String>, Option<String>, Option<String>)>(
+        "SELECT i.assignment_version, a.account_key, COALESCE(m.display_name, a.assignee_name), m.id::text
+         FROM pika_issues i
+         LEFT JOIN pika_issue_assignments a ON (a.project_id, a.issue_id)=(i.project_id, i.id)
+         LEFT JOIN pika_workspace_members m ON m.account_key=a.account_key
+         WHERE i.project_id=$1 AND i.id=$2",
+    )
+    .bind(project)
+    .bind(issue)
+    .fetch_optional(database)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let owner = key.zip(name).map(|(key, name)| Owner { key, name, id });
+    Ok(AssignmentState { owner, version })
 }
 
 pub(super) async fn read(
@@ -38,18 +80,42 @@ pub(super) async fn read(
     issue: &str,
     principal: &WorkspacePrincipal,
 ) -> Result<Assignment, ApiError> {
-    let owner = sqlx::query_as::<_, (String, String)>(
-        "SELECT account_key, assignee_name FROM pika_issue_assignments WHERE project_id=$1 AND issue_id=$2",
-    )
-    .bind(project)
-    .bind(issue)
-    .fetch_optional(pool)
-    .await?;
     let key = match principal {
         WorkspacePrincipal::Account(account) => Some(account.key.as_str()),
         _ => None,
     };
-    Ok(Assignment::from_owner(owner, key))
+    Ok(state(pool, project, issue).await?.public_view(key))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MemberSelection {
+    Selected(String),
+    Unassigned(()),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TeamAssignment {
+    version: i64,
+    member_id: MemberSelection,
+}
+
+enum Change {
+    Claim,
+    Release,
+    Assign(TeamAssignment),
+}
+
+fn is_member_id(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(position, byte)| match position {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
 }
 
 pub(super) async fn claim<Q: Queue + Clone>(
@@ -57,7 +123,7 @@ pub(super) async fn claim<Q: Queue + Clone>(
     Path((project, issue)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Reply {
-    update(central, &project, &issue, &headers, true).await
+    update(central, &project, &issue, &headers, Change::Claim).await
 }
 
 pub(super) async fn release<Q: Queue + Clone>(
@@ -65,7 +131,23 @@ pub(super) async fn release<Q: Queue + Clone>(
     Path((project, issue)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Reply {
-    update(central, &project, &issue, &headers, false).await
+    update(central, &project, &issue, &headers, Change::Release).await
+}
+
+pub(super) async fn assign<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path((project, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(assignment): Json<TeamAssignment>,
+) -> Reply {
+    update(
+        central,
+        &project,
+        &issue,
+        &headers,
+        Change::Assign(assignment),
+    )
+    .await
 }
 
 async fn update<Q>(
@@ -73,71 +155,134 @@ async fn update<Q>(
     project: &str,
     issue: &str,
     headers: &HeaderMap,
-    assign: bool,
+    change: Change,
 ) -> Reply {
-    let WorkspacePrincipal::Account(account) = central.workspace_principal(headers)? else {
+    let principal = central.workspace_principal(headers)?;
+    let WorkspacePrincipal::Account(account) = &principal else {
         return Err(ApiError::Unauthorized);
     };
     check_identifier(project)?;
     check_identifier(issue)?;
     let mut tx = central.reviews.pool().begin().await?;
     lock_issue(&mut tx, project, issue).await?;
-    let owner = sqlx::query_as::<_, (String, String)>(
-        "SELECT account_key, assignee_name FROM pika_issue_assignments WHERE project_id=$1 AND issue_id=$2",
-    )
-    .bind(project)
-    .bind(issue)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if owner.as_ref().is_some_and(|(key, _)| key != &account.key) {
-        return Err(ApiError::Conflict);
-    }
-    let owner = match (assign, owner) {
-        (true, None) => {
+    let mut current = state(&mut *tx, project, issue).await?;
+    let current_key = current.owner.as_ref().map(|owner| owner.key.as_str());
+    let (owner, expected_version, actor) = match change {
+        Change::Assign(assignment) => {
+            if assignment.version < 0 {
+                return Err(ApiError::Invalid("invalid assignment version"));
+            }
+            let target = match assignment.member_id {
+                MemberSelection::Selected(id) => {
+                    if !is_member_id(&id) {
+                        return Err(ApiError::Invalid("invalid workspace member ID"));
+                    }
+                    let (key, name, id) = sqlx::query_as::<_, (String, String, String)>(
+                        "SELECT account_key, display_name, id::text FROM pika_workspace_members WHERE id=$1::text::uuid",
+                    )
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(ApiError::NotFound)?;
+                    Some(Owner {
+                        key,
+                        name,
+                        id: Some(id),
+                    })
+                }
+                MemberSelection::Unassigned(()) => None,
+            };
+            (
+                target,
+                Some(assignment.version),
+                Some(DbJson(principal.activity_actor())),
+            )
+        }
+        Change::Claim | Change::Release => {
+            if current_key.is_some_and(|key| key != account.key) {
+                return Err(ApiError::Conflict);
+            }
+            let target = if matches!(change, Change::Claim) {
+                let id = sqlx::query_scalar(
+                    "SELECT id::text FROM pika_workspace_members WHERE account_key=$1",
+                )
+                .bind(&account.key)
+                .fetch_optional(&mut *tx)
+                .await?;
+                Some(Owner {
+                    key: account.key.clone(),
+                    name: account.name.clone(),
+                    id,
+                })
+            } else {
+                None
+            };
+            (target, None, None)
+        }
+    };
+    if current_key != owner.as_ref().map(|owner| owner.key.as_str()) {
+        if expected_version.is_some_and(|version| version != current.version) {
+            return Err(ApiError::Conflict);
+        }
+        if let Some(target) = &owner {
             sqlx::query(
-                "INSERT INTO pika_issue_assignments (project_id, issue_id, account_key, assignee_name) VALUES ($1,$2,$3,$4)",
+                "INSERT INTO pika_issue_assignments (project_id, issue_id, account_key, assignee_name) VALUES ($1,$2,$3,$4)
+                 ON CONFLICT (project_id, issue_id) DO UPDATE
+                 SET account_key=EXCLUDED.account_key, assignee_name=EXCLUDED.assignee_name",
             )
             .bind(project)
             .bind(issue)
-            .bind(&account.key)
-            .bind(&account.name)
+            .bind(&target.key)
+            .bind(&target.name)
             .execute(&mut *tx)
             .await?;
-            record(&mut tx, project, issue, true, &account.name).await?;
-            Some((account.key.clone(), account.name.clone()))
-        }
-        (false, Some(_)) => {
+            if target.key != account.key {
+                sqlx::query(
+                    "INSERT INTO pika_workspace_notifications
+                        (account_key, project_id, issue_id, kind, created_at, actor_name)
+                     VALUES ($1,$2,$3,'assignment',clock_timestamp(),$4)",
+                )
+                .bind(&target.key)
+                .bind(project)
+                .bind(issue)
+                .bind(&account.name)
+                .execute(&mut *tx)
+                .await?;
+            }
+        } else {
             sqlx::query("DELETE FROM pika_issue_assignments WHERE project_id=$1 AND issue_id=$2")
                 .bind(project)
                 .bind(issue)
                 .execute(&mut *tx)
                 .await?;
-            record(&mut tx, project, issue, false, &account.name).await?;
-            None
         }
-        (_, owner) => owner,
-    };
+        let changed_name = owner
+            .as_ref()
+            .or(current.owner.as_ref())
+            .map(|member| member.name.as_str());
+        sqlx::query(
+            "INSERT INTO pika_issue_assignment_events (project_id, issue_id, assigned, assignee_name, actor)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(project)
+        .bind(issue)
+        .bind(owner.is_some())
+        .bind(changed_name.ok_or(ApiError::Storage)?)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+        current.version = sqlx::query_scalar(
+            "UPDATE pika_issues SET assignment_version=assignment_version+1
+             WHERE project_id=$1 AND id=$2 RETURNING assignment_version",
+        )
+        .bind(project)
+        .bind(issue)
+        .fetch_one(&mut *tx)
+        .await?;
+        current.owner = owner;
+    }
     tx.commit().await?;
-    Ok(Json(Assignment::from_owner(owner, Some(&account.key))).into_response())
-}
-
-async fn record(
-    tx: &mut Transaction<'_, Postgres>,
-    project: &str,
-    issue: &str,
-    assigned: bool,
-    name: &str,
-) -> Result<(), ApiError> {
-    sqlx::query(
-        "INSERT INTO pika_issue_assignment_events (project_id, issue_id, assigned, assignee_name) VALUES ($1,$2,$3,$4)",
-    )
-    .bind(project)
-    .bind(issue)
-    .bind(assigned)
-    .bind(name)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    Ok(Json(current.public_view(Some(&account.key))).into_response())
 }
 
 #[derive(Deserialize)]

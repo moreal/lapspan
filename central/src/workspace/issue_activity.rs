@@ -94,7 +94,8 @@ pub(super) async fn list<Q: Queue + Clone>(
             FROM pika_issue_comments WHERE project_id=$1 AND issue_id=$2 AND ($3 IS NULL OR $3='comment')
             UNION ALL
             SELECT created_at, 'assignment', cursor, jsonb_build_object('assigned', assigned,
-                'author', jsonb_build_object('kind','account','name',assignee_name))
+                'author', COALESCE(actor-'accountKey', jsonb_build_object('kind','account','name',assignee_name)))
+                || CASE WHEN actor IS NOT NULL THEN jsonb_build_object('assigneeName', assignee_name) ELSE '{}'::jsonb END
             FROM pika_issue_assignment_events WHERE project_id=$1 AND issue_id=$2 AND $3 IS NULL
             UNION ALL
             SELECT created_at, 'relation', cursor, jsonb_build_object(

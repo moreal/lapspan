@@ -18,6 +18,7 @@ mod issue_duplicates;
 mod issue_activity;
 mod issue_archive;
 mod issue_assignment;
+pub(crate) mod members;
 mod issue_labels;
 mod issue_relations;
 mod issue_templates;
@@ -226,6 +227,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
+        .route("/v1/workspace/members", get(members::list::<Q>))
         .route("/v1/workspace/notifications", get(notifications::list::<Q>))
         .route("/v1/workspace/notifications/unread-count", get(notifications::unread_count::<Q>))
         .route("/v1/workspace/notifications/{id}/read", put(notifications::mark_read::<Q>))
@@ -279,7 +281,9 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         )
         .route(
             "/v1/projects/{project}/issues/{issue}/assignee",
-            put(issue_assignment::claim::<Q>).delete(issue_assignment::release::<Q>),
+            put(issue_assignment::claim::<Q>)
+                .delete(issue_assignment::release::<Q>)
+                .patch(issue_assignment::assign::<Q>),
         )
         .route(
             "/v1/projects/{project}/issues/{issue}/follow",
@@ -573,10 +577,11 @@ async fn list_issues<Q: Queue + Clone>(
          ), cursor AS (
             SELECT CASE WHEN $12='id' THEN 0 ELSE (SELECT sort_key FROM ranked WHERE id=$2) END AS sort_key
          )
-         SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status'-'issue_number') || jsonb_build_object(
-            'assigneeName', a.assignee_name, 'openBlockerCount', dependencies.open_blockers,
+         SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status'-'issue_number'-'assignment_version') || jsonb_build_object(
+            'assigneeName', COALESCE(m.display_name, a.assignee_name), 'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM ranked i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
+         LEFT JOIN pika_workspace_members m ON m.account_key=a.account_key
          CROSS JOIN cursor
          CROSS JOIN LATERAL (SELECT pika_issue_open_blocker_count(i.project_id, i.id, i.status) AS open_blockers) dependencies
          CROSS JOIN (SELECT COALESCE($9::text::date, (statement_timestamp() AT TIME ZONE 'UTC')::date) AS today) calendar
@@ -584,7 +589,7 @@ async fn list_issues<Q: Queue + Clone>(
          AND (i.archived_at IS NOT NULL) = $13
          AND ($3::text IS NULL OR status = $3)
          AND ($4::text IS NULL OR priority = $4)
-         AND ($5::text IS NULL OR lower(i.issue_key) = lower($5) OR strpos(lower(id), lower($5)) > 0
+         AND ($5::text IS NULL OR lower(i.issue_key) = lower($5) OR strpos(lower(i.id), lower($5)) > 0
              OR strpos(lower(title), lower($5)) > 0 OR strpos(lower(description), lower($5)) > 0)
          AND ($6::boolean IS NULL OR (dependencies.open_blockers > 0) = $6)
          AND ($7::text IS NULL OR EXISTS (SELECT 1 FROM pika_issue_labels link
@@ -626,7 +631,7 @@ async fn list_issues<Q: Queue + Clone>(
 
 async fn read_issue(pool: &PgPool, project: &str, issue: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT (to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number') || jsonb_build_object(
+        "SELECT (to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'-'assignment_version') || jsonb_build_object(
             'labels', pika_labels_for_issue(i.project_id, i.id),
             'duplicateOf', CASE WHEN original.id IS NOT NULL THEN jsonb_build_object(
                 'project',original.project_id,'issue',original.id,'title',original.title,'status',original.status
@@ -688,7 +693,7 @@ async fn put_issue<Q: Queue + Clone>(
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_issues AS i (project_id, id, title, description, criteria, status, priority, created_by, parent_issue_id, due_date)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::date) ON CONFLICT (project_id,id) DO NOTHING
-         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'",
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'-'assignment_version'",
     )
     .bind(&project)
     .bind(&issue)
@@ -756,7 +761,7 @@ async fn edit_issue<Q: Queue + Clone>(
          version = version + 1, updated_at = clock_timestamp()
          WHERE project_id = $1 AND id = $2 AND version = $3
            AND (duplicate_of_issue_id IS NULL OR $7::text IS NULL OR $7='canceled')
-         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'",
+         RETURNING to_jsonb(i)-'created_by'-'duplicate_previous_status'-'issue_number'-'assignment_version'",
     )
     .bind(&project)
     .bind(&issue)

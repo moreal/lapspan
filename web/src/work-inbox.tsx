@@ -143,7 +143,7 @@ export function WorkInbox(props: {
           <h2 id="work-project-title">Filter by project</h2>
           <button type="button" onClick={() => projectDialog.close()}>Close</button>
         </div>
-        <div class="workspace-search-options project-filter-options">
+        <div class="workspace-search-options workspace-picker-options">
           <Show when={pickerOpen()}>
             <button type="button" class="review-action" onClick={() => chooseProject()}>All projects</button>
             <ProjectSearch client={props.client} projects={props.projects} onFirst={chooseProject}

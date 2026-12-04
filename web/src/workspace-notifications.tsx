@@ -17,6 +17,7 @@ function label(notification: WorkspaceNotification) {
     case "comment": return "New comment";
     case "edited": return "Issue updated";
     case "unblocked": return "Issue unblocked";
+    case "assignment": return "Assigned to you";
     case "review": return `Review · ${states[notification.state] ?? notification.state}`;
     case "implementation": return `Implementation · ${states[notification.state] ?? notification.state}`;
   }

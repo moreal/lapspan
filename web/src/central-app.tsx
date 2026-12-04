@@ -10,6 +10,7 @@ import { ModelBudget } from "./central-budget";
 import { ModelBudgetSettings } from "./model-budget-settings";
 import { DeviceInventory, RuntimeProjects } from "./central-devices";
 import { IssueBoard } from "./issue-board";
+import { IssueAssignee } from "./issue-assignee";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueHierarchyPanel } from "./issue-hierarchy";
 import { IssueDueDate } from "./issue-due-date";
@@ -684,7 +685,6 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   const [editingIssue, setEditingIssue] = createSignal(false);
   const [restored, setRestored] = createSignal(false);
   const triageDisabled = () => triageSave.busy() || save.busy() || editingIssue() || archiveSave.busy();
-  const assignmentSave = action();
   const followSave = action();
   const refresh = () => { void refetch(); };
   function updateTriage(change: Partial<IssueTriage>) {
@@ -724,20 +724,6 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         if (cause instanceof RunRequestError && cause.status === 409) {
           await refetch();
           throw new Error("The issue changed. Review its current state and try again.");
-        }
-        throw cause;
-      }
-    });
-  }
-  function updateAssignment(assign: boolean) {
-    void assignmentSave.run(async () => {
-      try {
-        const assignment = await props.client.assignIssue(props.project, props.id, assign);
-        mutate((current) => current?.data ? { data: { ...current.data, assignment } } : current);
-      } catch (cause) {
-        if (cause instanceof RunRequestError && cause.status === 409) {
-          refresh();
-          throw new Error("The assignee changed. Check the current assignee and try again.");
         }
         throw cause;
       }
@@ -788,12 +774,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           <IssueDueDate issue={current()} />
         </Show></dd></div>
         <div><dt>Assignee</dt><dd class="issue-assignee">
-          <bdi>{current().assignment.assigneeName ?? "Unassigned"}</bdi>
-          <Show when={current().assignment.canAssign && (!current().assignment.assigneeName || current().assignment.assignedToMe)}>
-            <button class="review-action" type="button" disabled={assignmentSave.busy()} onClick={() => updateAssignment(!current().assignment.assignedToMe)}>
-              {current().assignment.assignedToMe ? "Unassign me" : "Assign to me"}
-            </button>
-          </Show>
+          <IssueAssignee client={props.client} source={{ project: props.project, issue: props.id }}
+            assignment={current().assignment} refresh={async () => { await refetch(); }} />
         </dd></div>
       </dl>
       <Show when={triageSave.busy()}><p class="muted" role="status">Updating issue…</p></Show>
@@ -812,7 +794,6 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </div>
       <Show when={archiveSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={followSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-      <Show when={assignmentSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <nav class="issue-view-tabs" aria-label="Issue sections">
         <For each={issueSections}>{(section) => {
           const path = () => sectionLink(section.id);
@@ -851,7 +832,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={visited.activity}>
         <div hidden={!active("activity")}>
           <IssueActivity active={active("activity")} client={props.client} project={props.project} issue={props.id}
-            issueVersion={current().version} assigneeName={current().assignment.assigneeName}
+            issueVersion={current().version} assignmentVersion={current().assignment.version}
             search={activitySearch()} onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>

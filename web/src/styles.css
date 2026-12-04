@@ -650,10 +650,11 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--control-size); padding-inline: .75rem; border-radius: var(--radius-control); text-decoration: none; }
 .work-inbox-nav a[aria-current="page"] { background: var(--accent-soft); }
 .work-project-trigger { text-align: start; overflow-wrap: anywhere; cursor: pointer; }
-.project-filter-options { display: grid; align-content: start; justify-items: start; gap: .55rem; }
-.project-filter-options form, .project-filter-options ul { inline-size: 100%; }
-.project-filter-options li > button { display: block; inline-size: 100%; min-block-size: var(--control-size); padding: .55rem; border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
-.project-filter-options li > button:hover, .project-filter-options li > button:focus-visible { background: var(--surface-hover); }
+.workspace-picker-options { display: grid; align-content: start; justify-items: start; gap: .55rem; }
+.workspace-picker-options form, .workspace-picker-options ul { inline-size: 100%; }
+.workspace-picker-options li > button { display: block; inline-size: 100%; min-block-size: var(--control-size); padding: .55rem; border: 0; border-radius: var(--radius-control); background: transparent; color: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.workspace-picker-options li > button:hover, .workspace-picker-options li > button:focus-visible { background: var(--surface-hover); }
+.workspace-picker-options li > button[aria-pressed="true"] { background: var(--accent-soft); }
 .queued-runtime { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; border-block: 1px solid var(--line); padding-block: .75rem; }
 .queued-runtime h2 { font-size: .875rem; }
 .queued-runtime p[role="status"] { margin-block: .5rem; }
@@ -927,7 +928,8 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .issue-board-assignee { color: var(--muted); font-size: .75rem; }
 .issue-board-card select { padding: .25rem; font-size: .875rem; }
 .issue-table-assignee { overflow-wrap: anywhere; }
-.issue-assignee { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .6rem; overflow-wrap: anywhere; }
+.issue-assignee { min-inline-size: 0; overflow-wrap: anywhere; }
+.issue-assignee > button { max-inline-size: 100%; }
 .my-issues-filter { display: flex; align-items: center; gap: .5rem; font-size: .9rem; }
 .my-issues-filters { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; }
 .my-issues-filters .field { min-inline-size: min(100%, 10rem); }

@@ -121,9 +121,12 @@ interface ProjectIssue extends Issue {
 }
 export type IssueAssignment = {
   assigneeName: string | null;
+  assigneeId?: string | null;
   assignedToMe: boolean;
   canAssign: boolean;
+  version?: number;
 };
+export type WorkspaceMember = { id: string; name: string; handle?: string | null; isMe: boolean };
 export interface IssuePage extends Issue { reviews: ReviewSummary[]; assignment: IssueAssignment; following: boolean | null }
 export type AssignedIssue = Pick<Issue, "id" | "issue_key" | "title" | "status" | "priority"> & { projectId: string; projectName: string; openBlockerCount: number };
 export type MyIssuesQuery = { includeClosed: boolean; after?: string; blocked?: boolean };
@@ -137,7 +140,7 @@ export type WorkspaceNotification = {
   createdAt: string;
   read: boolean;
 } & (
-  | { kind: "comment" | "edited" | "unblocked"; taskId: null; state: null }
+  | { kind: "comment" | "edited" | "unblocked" | "assignment"; taskId: null; state: null }
   | { kind: "review" | "implementation"; taskId: string; state: string }
 );
 export type WorkspaceActor =
@@ -169,7 +172,7 @@ export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "created"; author?: WorkspaceActor | null }
   | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
   | { kind: "comment"; commentId: string; body: string; revision: number; editedAt: string | null; canEdit: boolean; author?: WorkspaceActor | null }
-  | { kind: "assignment"; assigned: boolean; author: WorkspaceActor }
+  | { kind: "assignment"; assigned: boolean; assigneeName?: string; author: WorkspaceActor }
   | { kind: "relation"; relationship: IssueRelationKind; added: boolean; target: IssueLocation & { title: string }; author: WorkspaceActor }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
@@ -472,7 +475,16 @@ const isAssignedIssue = (value: unknown): value is AssignedIssue => record(value
 
 const isIssueAssignment = (value: unknown): value is IssueAssignment =>
   record(value) && (value.assigneeName === null || typeof value.assigneeName === "string") &&
+  (value.assigneeId == null || isMemberId(value.assigneeId)) &&
+  (value.version === undefined || isNatural(value.version)) &&
   typeof value.assignedToMe === "boolean" && typeof value.canAssign === "boolean";
+
+const isMemberId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+
+const isWorkspaceMember = (value: unknown): value is WorkspaceMember =>
+  record(value) && isMemberId(value.id) && typeof value.name === "string" &&
+  (value.handle == null || typeof value.handle === "string") && typeof value.isMe === "boolean";
 
 function isChange<T>(value: unknown, check: (value: unknown) => value is T): value is Change<T> {
   return record(value) && check(value.from) && check(value.to);
@@ -503,7 +515,8 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
     case "comment": return typeof value.body === "string" && isReviewIdentifier(value.commentId) &&
       isNatural(value.revision) && value.revision > 0 && typeof value.canEdit === "boolean" &&
       (value.editedAt === null || typeof value.editedAt === "string" && Number.isFinite(Date.parse(value.editedAt)));
-    case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author);
+    case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author) &&
+      (value.assigneeName === undefined || typeof value.assigneeName === "string");
     case "relation":
       return typeof value.added === "boolean" && isIssueRelationKind(value.relationship) && isWorkspaceActor(value.author) &&
         record(value.target) && isReviewIdentifier(value.target.project) && isReviewIdentifier(value.target.issue) &&
@@ -527,7 +540,8 @@ const isWorkspaceNotification = (value: unknown): value is WorkspaceNotification
   typeof value.projectName === "string" && typeof value.issueId === "string" &&
   typeof value.issueTitle === "string" && (value.actorName === null || typeof value.actorName === "string") &&
   typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt)) && typeof value.read === "boolean" &&
-  ((value.kind === "comment" || value.kind === "edited" || value.kind === "unblocked") && value.taskId === null && value.state === null ||
+  ((value.kind === "comment" || value.kind === "edited" || value.kind === "unblocked" || value.kind === "assignment") &&
+    value.taskId === null && value.state === null ||
    (value.kind === "review" || value.kind === "implementation") && typeof value.taskId === "string" && typeof value.state === "string");
 
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
@@ -967,15 +981,20 @@ export function centralClient(token?: string) {
       }),
     clearIssueDuplicate: (source: IssueLocation, version: number) =>
       request(`${issuePath(source.project, source.issue)}/duplicate`, "DELETE", { version }),
-    assignIssue: async (project: string, id: string, assign: boolean) =>
-      decode(await request(`${issuePath(project, id)}/assignee`, assign ? "PUT" : "DELETE"), isIssueAssignment),
+    workspaceMembers: async (term: string, signal: AbortSignal) => {
+      const query = new URLSearchParams({ q: term });
+      const page = decode(await request(`/v1/workspace/members?${query}`, "GET", undefined, signal), record);
+      return list(page.members, isWorkspaceMember);
+    },
+    assignIssue: async (scope: IssueLocation, version: number, memberId: string | null) =>
+      decode(await request(`${issuePath(scope.project, scope.issue)}/assignee`, "PATCH", { version, memberId }), isIssueAssignment),
     followIssue: async (project: string, id: string, follow: boolean) => {
       const value = decode(await request(`${issuePath(project, id)}/follow`, follow ? "PUT" : "DELETE"), record);
       if (typeof value.following !== "boolean") throw new Error("Central returned an unexpected follow state.");
       return value.following;
     },
     notifications: async (query: { unread: boolean; after?: string }) => {
-      const params = new URLSearchParams({ include_unblocked: "true" });
+      const params = new URLSearchParams({ include_unblocked: "true", include_assignment: "true" });
       if (query.unread) params.set("unread", "true");
       if (query.after) params.set("after", query.after);
       const page = decode(await request(`/v1/workspace/notifications?${params}`), record);
@@ -985,7 +1004,7 @@ export function centralClient(token?: string) {
       return { notifications: list(page.notifications, isWorkspaceNotification), nextCursor: page.nextCursor };
     },
     unreadNotifications: async () => {
-      const value = decode(await request("/v1/workspace/notifications/unread-count?include_unblocked=true"), record);
+      const value = decode(await request("/v1/workspace/notifications/unread-count?include_unblocked=true&include_assignment=true"), record);
       if (typeof value.unread !== "number" || !Number.isSafeInteger(value.unread) || value.unread < 0) {
         throw new Error("Central returned an unexpected unread count.");
       }

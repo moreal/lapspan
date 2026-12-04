@@ -74,6 +74,7 @@ struct ActiveSession {
 pub(super) struct OperatorIdentity {
     pub key: String,
     pub name: String,
+    pub handle: Option<String>,
     pub can_manage_device_grants: bool,
     pub can_manage_model_settings: bool,
 }
@@ -188,12 +189,24 @@ impl WorkspaceAuth {
         Ok((url, cookie(PENDING_COOKIE, state.secret(), LOGIN_SECONDS)?))
     }
 
-    pub async fn finish(
+    pub(super) async fn finish(
         &self,
+        database: &sqlx::PgPool,
         headers: &HeaderMap,
         state: &str,
         code: String,
     ) -> Result<(String, HeaderValue), ApiError> {
+        let (destination, operator) = self.authenticate(headers, state, code).await?;
+        crate::workspace::members::register(database, &operator).await?;
+        Ok((destination, self.new_session(operator)?))
+    }
+
+    async fn authenticate(
+        &self,
+        headers: &HeaderMap,
+        state: &str,
+        code: String,
+    ) -> Result<(String, OperatorIdentity), ApiError> {
         let pending = self.consume(headers, state)?;
         let client = self.provider().await?;
         let tokens = client
@@ -232,14 +245,16 @@ impl WorkspaceAuth {
         if !groups.contains(&self.operator_group) {
             return Err(ApiError::Unauthorized);
         }
+        let handle = user
+            .preferred_username()
+            .and_then(|name| display_name(name.as_str()))
+            .filter(|name| !name.contains('@'));
         let name = user
             .name()
             .and_then(|name| name.get(None))
             .and_then(|name| display_name(name.as_str()))
-            .or_else(|| {
-                user.preferred_username()
-                    .and_then(|name| display_name(name.as_str()))
-            })
+            .filter(|name| !name.contains('@'))
+            .or_else(|| handle.clone())
             .unwrap_or_else(|| "Workspace member".into());
         let mut key = Sha256::new();
         key.update(self.issuer.as_str());
@@ -248,6 +263,7 @@ impl WorkspaceAuth {
         let operator = OperatorIdentity {
             key: hex::encode(key.finalize()),
             name,
+            handle,
             can_manage_device_grants: self
                 .device_management_group
                 .as_ref()
@@ -257,7 +273,7 @@ impl WorkspaceAuth {
                 .as_ref()
                 .is_some_and(|group| groups.contains(group)),
         };
-        Ok((pending.destination, self.new_session(operator)?))
+        Ok((pending.destination, operator))
     }
 
     fn consume(&self, headers: &HeaderMap, state: &str) -> Result<Pending, ApiError> {
@@ -465,6 +481,10 @@ mod tests {
                     if token != "Bearer allowed-username" {
                         user["name"] = json!("  Alice Example  ");
                     }
+                    if token == "Bearer allowed-email-username" {
+                        user["preferred_username"] = json!("alice@example.org");
+                        user["name"] = json!("alice@example.org");
+                    }
                     Json(user)
                 }))).await.unwrap()
         });
@@ -485,6 +505,7 @@ mod tests {
         for case in [
             "allowed",
             "allowed-username",
+            "allowed-email-username",
             "allowed-manager",
             "allowed-model-manager",
             "no-group",
@@ -516,17 +537,22 @@ mod tests {
             };
             let code = format!("{}.{}.{}", fields["code_challenge"], nonce, case);
             assert!(
-                auth.finish(&headers, "different-state", code.clone())
+                auth.authenticate(&headers, "different-state", code.clone())
                     .await
                     .is_err()
             );
-            let result = auth.finish(&headers, &fields["state"], code.clone()).await;
-            assert!(auth.finish(&headers, &fields["state"], code).await.is_err());
+            let result = auth.authenticate(&headers, &fields["state"], code.clone()).await;
+            assert!(auth.authenticate(&headers, &fields["state"], code).await.is_err());
             if !case.starts_with("allowed") {
                 assert!(result.is_err(), "{case}");
                 continue;
             }
-            let (path, session) = result.unwrap();
+            let (path, operator) = result.unwrap();
+            assert_eq!(
+                operator.handle.as_deref(),
+                (case != "allowed-email-username").then_some("alice")
+            );
+            let session = auth.new_session(operator).unwrap();
             assert_eq!(path, "/workspace/project/issue");
             let value = session.to_str().unwrap();
             assert!(value.contains("Path=/; Secure; HttpOnly; SameSite=Lax"));
@@ -535,10 +561,10 @@ mod tests {
                 value.split(';').next().unwrap().parse().unwrap(),
             );
             let actor = auth.operator(&headers).unwrap();
-            let expected = if case == "allowed-username" {
-                "alice"
-            } else {
-                "Alice Example"
+            let expected = match case {
+                "allowed-username" => "alice",
+                "allowed-email-username" => "Workspace member",
+                _ => "Alice Example",
             };
             assert_eq!(actor.name, expected);
             assert_eq!(actor.can_manage_device_grants, case == "allowed-manager");
@@ -598,22 +624,25 @@ mod tests {
         );
         let pool = service.reviews.pool().clone();
         let app = service.router();
-        let alice = auth
-            .new_session(OperatorIdentity {
-                name: "Alice Example".into(),
-                key: "alice-key".into(),
-                can_manage_device_grants: false,
-                can_manage_model_settings: false,
-            })
-            .unwrap();
-        let bob = auth
-            .new_session(OperatorIdentity {
-                name: "Bob Example".into(),
-                key: "bob-key".into(),
-                can_manage_device_grants: false,
-                can_manage_model_settings: false,
-            })
-            .unwrap();
+        let alice_identity = OperatorIdentity {
+            name: "Alice Example".into(),
+            key: "alice-key".into(),
+            handle: Some("alice".into()),
+            can_manage_device_grants: false,
+            can_manage_model_settings: false,
+        };
+        let bob_identity = OperatorIdentity {
+            name: "Bob Example".into(),
+            key: "bob-key".into(),
+            handle: Some("bclark".into()),
+            can_manage_device_grants: false,
+            can_manage_model_settings: false,
+        };
+        for identity in [&alice_identity, &bob_identity] {
+            crate::workspace::members::register(&pool, identity).await.unwrap();
+        }
+        let alice = auth.new_session(alice_identity).unwrap();
+        let bob = auth.new_session(bob_identity).unwrap();
         let issue = "/v1/projects/identity/issues/shared";
         let activity = format!("{issue}/activity");
         let comments = format!("{issue}/comments");
@@ -648,6 +677,22 @@ mod tests {
         };
         let (_, profile) = request("GET", "/v1/operator/profile", &alice, json!(null)).await;
         assert_eq!(profile, json!({"kind":"account","name":"Alice Example"}));
+        let members = "/v1/workspace/members";
+        let (_, directory) = request("GET", members, &alice, json!(null)).await;
+        let alice_member = &directory["members"][0];
+        let alice_id = alice_member["id"].as_str().unwrap();
+        assert_eq!(alice_member, &json!({"id":alice_id,"name":"Alice Example","handle":"alice","isMe":true}));
+        let bob_member = &directory["members"][1];
+        let bob_id = bob_member["id"].as_str().unwrap();
+        assert_eq!(bob_member, &json!({"id":bob_id,"name":"Bob Example","handle":"bclark","isMe":false}));
+        assert!(!directory.to_string().contains("-key"));
+        let (_, search) = request("GET", &format!("{members}?q=BClark"), &alice, json!(null)).await;
+        assert_eq!(search, json!({"members":[bob_member]}));
+        let token_directory = Request::get(members)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(token_directory).await.unwrap().status(), StatusCode::UNAUTHORIZED);
         request(
             "PUT",
             "/v1/projects/identity",
@@ -703,6 +748,7 @@ mod tests {
             .new_session(OperatorIdentity {
                 name: "Device Manager".into(),
                 key: "device-manager-key".into(),
+                handle: None,
                 can_manage_device_grants: true,
                 can_manage_model_settings: false,
             })
@@ -724,6 +770,7 @@ mod tests {
             .new_session(OperatorIdentity {
                 name: "Model Manager".into(),
                 key: "model-manager-key".into(),
+                handle: None,
                 can_manage_device_grants: false,
                 can_manage_model_settings: true,
             })
@@ -975,7 +1022,7 @@ mod tests {
         let (_, claimed) = request("PUT", &assignee, &alice, json!(null)).await;
         assert_eq!(
             claimed,
-            json!({"assigneeName":"Alice Example","assignedToMe":true,"canAssign":true})
+            json!({"assigneeId":alice_id,"assigneeName":"Alice Example","assignedToMe":true,"canAssign":true,"version":1})
         );
         assert_eq!(
             request("PUT", &assignee, &alice, json!(null)).await.1,
@@ -1201,6 +1248,87 @@ mod tests {
         .await;
         let (_, restored) = request("GET", &ready_path, &alice, json!(null)).await;
         assert_eq!(restored["issues"].as_array().unwrap().len(), 2);
+        let team_issue = "/v1/projects/other/issues/team";
+        let team_assignment = format!("{team_issue}/assignee");
+        request(
+            "PUT",
+            team_issue,
+            &alice,
+            json!({"title":"Team issue","description":"Assigned to a teammate","criteria":""}),
+        )
+        .await;
+        let assign_bob = json!({"version":0,"memberId":bob_id});
+        let token_assign = Request::patch(&team_assignment)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(assign_bob.to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(token_assign).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        let (_, delegated) = request("PATCH", &team_assignment, &alice, assign_bob.clone()).await;
+        assert_eq!(delegated, json!({"assigneeId":bob_id,"assigneeName":"Bob Example","assignedToMe":false,"canAssign":true,"version":1}));
+        assert_eq!(request("PATCH", &team_assignment, &alice, assign_bob.clone()).await.1, delegated);
+        let (_, assigned_to_bob) = request("GET", my_issues, &bob, json!(null)).await;
+        assert_eq!(assigned_to_bob["issues"][0]["id"], "team");
+        let (_, legacy_inbox) = request("GET", "/v1/workspace/notifications?unread=true", &bob, json!(null)).await;
+        assert!(legacy_inbox["notifications"].as_array().unwrap().iter()
+            .all(|notice| notice["kind"] != "assignment"));
+        let (_, legacy_count) = request("GET", "/v1/workspace/notifications/unread-count", &bob, json!(null)).await;
+        let (_, new_count) = request("GET", "/v1/workspace/notifications/unread-count?include_assignment=true", &bob, json!(null)).await;
+        assert_eq!(new_count["unread"].as_i64().unwrap(), legacy_count["unread"].as_i64().unwrap()+1);
+        let (_, inbox) = request("GET", "/v1/workspace/notifications?unread=true&include_assignment=true", &bob, json!(null)).await;
+        let notices: Vec<_> = inbox["notifications"].as_array().unwrap().iter()
+            .filter(|notice| notice["issueId"] == "team").collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["kind"], "assignment");
+        assert_eq!(notices[0]["actorName"], "Alice Example");
+        assert!(notices[0]["taskId"].is_null());
+        assert!(notices[0]["state"].is_null());
+        assert!(!inbox.to_string().contains("accountKey"));
+        let (_, cleared) = request("PATCH", &team_assignment, &alice, json!({"version":1,"memberId":null})).await;
+        assert_eq!(cleared["version"], 2);
+        assert!(cleared["assigneeId"].is_null());
+        assert_eq!(request("PATCH", &team_assignment, &alice, assign_bob).await.0, StatusCode::CONFLICT);
+        let (_, team_activity) = request("GET", &format!("{team_issue}/activity"), &bob, json!(null)).await;
+        let events = team_activity["events"].as_array().unwrap();
+        assert_eq!(events.len(), 3);
+        for (event, assigned) in events.iter().zip([false, true]) {
+            assert_eq!(event["kind"], "assignment");
+            assert_eq!(event["assigned"], assigned);
+            assert_eq!(event["assigneeName"], "Bob Example");
+            assert_eq!(event["author"], json!({"kind":"account","name":"Alice Example"}));
+        }
+        assert!(!team_activity.to_string().contains("accountKey"));
+        for (member_id, expected) in [
+            ("------------------------------------", StatusCode::BAD_REQUEST),
+            ("00000000-0000-0000-0000-000000000000", StatusCode::NOT_FOUND),
+        ] {
+            let invalid = Request::patch(&team_assignment)
+                .header(header::COOKIE, cookie_value(&alice))
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"version":2,"memberId":member_id}).to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(invalid).await.unwrap().status(), expected);
+        }
+        let (first, second) = tokio::join!(
+            request("PATCH", &team_assignment, &alice, json!({"version":2,"memberId":bob_id})),
+            request("PATCH", &team_assignment, &bob, json!({"version":2,"memberId":alice_id})),
+        );
+        let statuses = [first.0, second.0];
+        assert!(statuses.contains(&StatusCode::OK) && statuses.contains(&StatusCode::CONFLICT));
+        let (_, detail) = request("GET", team_issue, &alice, json!(null)).await;
+        assert_eq!(detail["assignment"]["version"], 3);
+        let identity = OperatorIdentity {
+            name: "Robert Example".into(),
+            key: "bob-key".into(),
+            handle: Some("bclark".into()),
+            can_manage_device_grants: false,
+            can_manage_model_settings: false,
+        };
+        let reconnected = sqlx::PgPool::connect(&url).await.unwrap();
+        crate::workspace::members::register(&reconnected, &identity).await.unwrap();
+        let (_, renamed) = request("GET", &format!("{members}?q=bclark"), &alice, json!(null)).await;
+        assert_eq!(renamed, json!({"members":[{"id":bob_id,"name":"Robert Example","handle":"bclark","isMe":false}]}));
         let token_claim = axum::http::Request::put(assignee.as_str())
             .header(header::AUTHORIZATION, format!("Bearer {admin}"))
             .body(Body::empty())
