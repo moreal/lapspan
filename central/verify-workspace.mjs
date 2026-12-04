@@ -448,8 +448,11 @@ try {
     await waitFor("location.pathname.includes('/sessions/') && document.activeElement.id === 'implementation-session'", "execution session route and focus");
     const currentSession = await evaluate("location.pathname");
     const sessionPanel = '[aria-labelledby="implementation-session"]';
+    const prepRows = `document.querySelectorAll(${JSON.stringify(sessionPanel + ' [aria-label="Preparation steps"] tbody th')})`;
+    const prepNames = () => evaluate(`[...${prepRows}].map(node => node.textContent)`);
     const toolRows = `document.querySelectorAll(${JSON.stringify(sessionPanel + ' [aria-label="Tool activity"] tbody tr')})`;
     await waitFor(`${toolRows}.length > 0`, "recorded tool activity in the session");
+    assert.deepEqual(await prepNames(), ["Prepare checkout"]);
     assert.ok(await evaluate(`[...${toolRows}].some(row => row.firstElementChild.textContent === 'Command')`));
     await fill(sessionPanel + " select", "read");
     await waitFor(bodyHas("No tool calls match these filters."), "filter hides other tools");
@@ -459,6 +462,14 @@ try {
     assert.equal(await evaluate("location.pathname"), currentSession);
     await click(`document.querySelector(${JSON.stringify(sessionPanel + " > a")})`);
     await waitFor(`location.pathname.endsWith(${JSON.stringify("/implementation/" + artifactTask)})`, "returned to original task");
+    await waitFor(`Boolean(${openAttempts})`, "reopened execution attempts");
+    if (!await evaluate(`(${openAttempts}).parentElement.open`)) await click(openAttempts);
+    const reviewSession = `[...document.querySelectorAll(${JSON.stringify(attempts + " tbody tr")})]
+      .find(row => row.firstElementChild.textContent === 'Correctness review')?.querySelector('a')`;
+    await click(reviewSession);
+    await waitFor(`${prepRows}.length === 2`, "review preparation includes both ordered steps");
+    assert.deepEqual(await prepNames(), ["Prepare checkout", "Apply patch for review"]);
+    await click(`document.querySelector(${JSON.stringify(sessionPanel + " > a")})`);
     console.log("PASS: Chrome opened a shareable execution session and filtered its recorded tools");
     await click("document.querySelector('#start-implementation-follow-up')");
     await waitFor("document.activeElement.matches('form[aria-label=\"Submit follow-up\"] [name=outcome]')", "follow-up composer focus");

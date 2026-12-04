@@ -1,6 +1,9 @@
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
-import type { CentralClient, ImplementationAttempt, ImplementationAttemptEvent, ImplementationDetail, ImplementationToolSpan } from "./central-api";
+import type {
+  CentralClient, ImplementationAttempt, ImplementationAttemptEvent, ImplementationDetail, ImplementationPreparationSpan,
+  ImplementationToolSpan, TimedImplementationStep,
+} from "./central-api";
 import { DataTable, StatusLabel } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 
@@ -26,6 +29,10 @@ const attemptLabels = {
 const toolLabels: Record<ImplementationToolSpan["name"], string> = {
   read: "Read", write: "Write", edit: "Edit", command: "Command", webfetch: "WebFetch",
 };
+const preparationLabels: Record<ImplementationPreparationSpan["name"], string> = {
+  checkout: "Prepare checkout",
+  apply_review_patch: "Apply patch for review",
+};
 
 function Timestamp(props: { ms: number }) {
   const date = () => new Date(props.ms);
@@ -36,6 +43,23 @@ function eventTimestamp(event: ProgressEvent) {
   if (event.kind !== "implementation_attempt") return event.createdAtMs;
   const instant = event.attempt.finishedAtMs ?? event.attempt.startedAtMs;
   return Number.isFinite(new Date(instant).getTime()) ? instant : event.createdAtMs;
+}
+
+function StepTable<Name extends string>(props: {
+  label: string;
+  firstColumn: string;
+  steps: readonly TimedImplementationStep<Name>[];
+  names: Record<Name, string>;
+}) {
+  return <DataTable label={props.label} columns={[props.firstColumn, "Status", "Started", "Finished", "Duration"]} numeric={["Duration"]}>
+    <For each={props.steps}>{(step) => <tr>
+      <th scope="row">{props.names[step.name]}</th>
+      <td><StatusLabel {...attemptLabels[step.state]} /></td>
+      <td><Timestamp ms={step.startedAtMs} /></td>
+      <td><Timestamp ms={step.finishedAtMs} /></td>
+      <td class="numeric">{(step.finishedAtMs - step.startedAtMs).toLocaleString()} ms</td>
+    </tr>}</For>
+  </DataTable>;
 }
 
 function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null; filterable?: boolean }) {
@@ -61,15 +85,7 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
         </div>
       </Show>
       <Show when={visible().length} fallback={<p class="muted">No tool calls match these filters.</p>}>
-      <DataTable label="Tool activity" columns={["Tool", "Status", "Started", "Finished", "Duration"]} numeric={["Duration"]}>
-        <For each={visible()}>{(tool) => <tr>
-          <th scope="row">{toolLabels[tool.name]}</th>
-          <td><StatusLabel {...attemptLabels[tool.state]} /></td>
-          <td><Timestamp ms={tool.startedAtMs} /></td>
-          <td><Timestamp ms={tool.finishedAtMs} /></td>
-          <td class="numeric">{(tool.finishedAtMs - tool.startedAtMs).toLocaleString()} ms</td>
-        </tr>}</For>
-      </DataTable>
+        <StepTable label="Tool activity" firstColumn="Tool" steps={visible()} names={toolLabels} />
       </Show>
     </Show>
   </div>;
@@ -117,6 +133,13 @@ export function ImplementationSession(props: {
         <><dt>Retry of</dt><dd><a {...props.link(id())}>{id()}</a></dd></>
       }</Show>
     </dl>
+    <Show when={recorded()?.preparationSpans}>{(steps) =>
+      <Show when={steps().length}>
+        <h3>Execution preparation</h3>
+        <StepTable label="Preparation steps" firstColumn="Step"
+          steps={[...steps()].sort((left, right) => left.startedAtMs - right.startedAtMs)} names={preparationLabels} />
+      </Show>
+    }</Show>
     <h3>Recorded tool activity</h3>
     <Show when={current().state !== "running"} fallback={<p class="muted">Tool activity is available after the attempt finishes.</p>}>
       <ToolActivity spans={recorded()?.toolSpans} filterable />

@@ -238,14 +238,18 @@ const implementationRoles = ["operator", "implementation", "correctness", "tests
 const terminalStates = ["succeeded", "failed", "cancelled"] as const;
 const finishedAttemptStates = [...terminalStates, "interrupted"] as const;
 const toolNames = ["read", "write", "edit", "command", "webfetch"] as const;
+const preparationNames = ["checkout", "apply_review_patch"] as const;
 const maxToolSpans = 16;
 
-export interface ImplementationToolSpan {
-  name: (typeof toolNames)[number];
+export interface TimedImplementationStep<Name extends string> {
+  name: Name;
   state: "succeeded" | "failed";
   startedAtMs: number;
   finishedAtMs: number;
 }
+
+export type ImplementationToolSpan = TimedImplementationStep<(typeof toolNames)[number]>;
+export type ImplementationPreparationSpan = TimedImplementationStep<(typeof preparationNames)[number]>;
 
 export interface ImplementationAttempt {
   role: (typeof implementationRoles)[number];
@@ -254,9 +258,13 @@ export interface ImplementationAttempt {
   startedAtMs: number;
   finishedAtMs: number;
   toolSpans?: ImplementationToolSpan[] | null;
+  preparationSpans?: ImplementationPreparationSpan[] | null;
 }
 
-type ObservedImplementationAttempt = Omit<ImplementationAttempt, "toolSpans"> & { toolSpans?: unknown };
+type ObservedImplementationAttempt = Omit<ImplementationAttempt, "toolSpans" | "preparationSpans"> & {
+  toolSpans?: unknown;
+  preparationSpans?: unknown;
+};
 
 export type ImplementationAttemptEvent = Pick<ImplementationAttempt, "role" | "sessionId" | "startedAtMs"> & {
   slotId: string | null;
@@ -524,22 +532,35 @@ const isDevice = (value: unknown): value is Device =>
   isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
   Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
 
-const isImplementationToolSpan = (value: unknown): value is ImplementationToolSpan =>
-  record(value) && toolNames.some((name) => name === value.name) &&
-  (value.state === "succeeded" || value.state === "failed") &&
-  isTimestamp(value.startedAtMs) && isTimestamp(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs;
-
 const isImplementationAttempt = (value: unknown): value is ObservedImplementationAttempt =>
   record(value) && implementationRoles.some((role) => role === value.role) &&
   typeof value.sessionId === "string" && terminalStates.some((state) => state === value.state) &&
   isTimestamp(value.startedAtMs) && isTimestamp(value.finishedAtMs) && value.finishedAtMs >= value.startedAtMs;
 
-function projectToolSpans({ toolSpans, ...attempt }: ObservedImplementationAttempt): ImplementationAttempt {
-  const tools = Array.isArray(toolSpans) ? toolSpans.slice(0, maxToolSpans)
-    .filter((tool): tool is ImplementationToolSpan => isImplementationToolSpan(tool) &&
-      tool.startedAtMs >= attempt.startedAtMs && tool.finishedAtMs <= attempt.finishedAtMs)
-    .map(({ name, state, startedAtMs, finishedAtMs }) => ({ name, state, startedAtMs, finishedAtMs })) : [];
-  return { ...attempt, ...(tools.length && { toolSpans: tools }) };
+function projectTimedSteps<Name extends string>(
+  value: unknown,
+  names: readonly Name[],
+  limit: number,
+  attempt: Pick<ImplementationAttempt, "startedAtMs" | "finishedAtMs">,
+): TimedImplementationStep<Name>[] {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, limit).flatMap((step: unknown) => {
+    if (!record(step)) return [];
+    const name = names.find((entry) => entry === step.name);
+    const { state, startedAtMs, finishedAtMs } = step;
+    if (!name || (state !== "succeeded" && state !== "failed") || !isTimestamp(startedAtMs) || !isTimestamp(finishedAtMs) ||
+        startedAtMs < attempt.startedAtMs || finishedAtMs < startedAtMs || finishedAtMs > attempt.finishedAtMs) return [];
+    return [{ name, state, startedAtMs, finishedAtMs }];
+  });
+}
+
+function projectAttempt(attempt: ObservedImplementationAttempt): ImplementationAttempt {
+  const { role, sessionId, state, startedAtMs, finishedAtMs } = attempt;
+  return {
+    role, sessionId, state, startedAtMs, finishedAtMs,
+    toolSpans: projectTimedSteps(attempt.toolSpans, toolNames, maxToolSpans, attempt),
+    preparationSpans: projectTimedSteps(attempt.preparationSpans, preparationNames, preparationNames.length, attempt),
+  };
 }
 
 const isAttemptSessionId = (value: unknown): value is string =>
@@ -647,7 +668,7 @@ const isImplementationDetail = (value: unknown): value is ObservedImplementation
 function parseImplementationDetail(value: unknown): ImplementationDetail {
   const task = decode(value, isImplementationDetail);
   const spans = task.implementationSpans;
-  return { ...task, implementationSpans: spans == null ? spans : spans.map(projectToolSpans) };
+  return { ...task, implementationSpans: spans == null ? spans : spans.map(projectAttempt) };
 }
 
 const nonnegativeDecimal = (value: unknown): value is string =>
