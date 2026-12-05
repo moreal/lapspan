@@ -3,6 +3,7 @@ import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, SavedIssueView } from "./central-api";
 import { boardLink, projectLink } from "./central-routes";
 import { issueQuery, type IssueFilters } from "./issue-triage";
+import { ActionButton } from "./ui/action";
 
 export function SavedIssueViews(props: {
   client: CentralClient;
@@ -51,12 +52,12 @@ export function SavedIssueViews(props: {
             const path = (view.mode === "board" ? boardLink(props.project) : projectLink(props.project)) + issueQuery(view.filters);
             return <li>
               <a href={path} onClick={(event) => props.onFollow(event, path)}><bdi>{view.name}</bdi></a>
-              <button class="issue-clear-filters" type="button" disabled={busy()} aria-label={`Remove saved view ${view.name}`}
+              <ActionButton variant="tertiary" disabled={busy()} aria-label={`Remove saved view ${view.name}`}
                 onClick={() => void change(async () => {
                   await props.client.removeIssueView(props.project, view.id);
                   nameInput.focus();
                   return `Removed ${view.name}.`;
-                })}>Remove</button>
+                })}>Remove</ActionButton>
             </li>;
           }}</For>
         </ul>

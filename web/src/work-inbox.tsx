@@ -7,6 +7,8 @@ import { ProjectSearch } from "./project-search";
 import { QueuedRuntime } from "./queued-runtime";
 import { refreshWhenVisible } from "./visible-refresh";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
+import { ActionButton } from "./ui/action";
+import { CollectionToolbar } from "./ui/collection-toolbar";
 import { EmptyState } from "./ui/empty-state";
 
 function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
@@ -105,6 +107,20 @@ export function WorkInbox(props: {
     setAnswered("");
     props.onFilterChange(workViews[props.mode] + queryString(next));
   }
+  const activeFilters = () => {
+    const filters = query();
+    return [
+      ...(filters.project ? [`Project: ${projectName()}`] : []),
+      ...(filters.kind ? [`Task type: ${filters.kind === "implementation" ? "Implementation" : "Review"}`] : []),
+      ...(filters.assignee ? ["Issue assignee: Assigned to me"] : []),
+      ...(filters.state ? [`Status: ${workspaceTaskStates[filters.state]}`] : []),
+    ];
+  };
+  const clearFilters = () => {
+    setPicked(undefined);
+    setProjectId("");
+    change({});
+  };
 
   const alternate = (view: WorkView) => {
     const { project, kind, assignee } = query();
@@ -117,40 +133,46 @@ export function WorkInbox(props: {
         onClick={(event) => props.onFollow(event, alternate(view.id))}>{view.label}</a>}</For>
     </nav>
     <section class="card issue-detail work-inbox" aria-label={attention() ? "Tasks needing an answer" : queued() ? "Queued tasks" : "Workspace tasks"}>
-      <form aria-label="Filter work" class="issue-filters" onSubmit={(event) => {
-        event.preventDefault();
-        const form = new FormData(event.currentTarget);
-        const project = form.get("project");
-        const state = form.get("state");
-        change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
-          state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
-          assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
-      }}>
-        <div class="field">
+      <CollectionToolbar label="Filter work" activeFilters={activeFilters()} onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          const project = form.get("project");
+          const state = form.get("state");
+          change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
+            state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
+            assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
+        }}
+        primary={<div class="field">
           <label for="work-project-trigger">Project</label>
           <button type="button" id="work-project-trigger" class="input work-project-trigger" ref={projectTrigger}
             aria-haspopup="dialog" aria-label={`Project: ${projectName()}`} onClick={openProjectPicker}>{projectName()}</button>
           <input name="project" type="hidden" value={projectId()} />
-        </div>
-        <label class="field">Task type<select class="input" name="kind" value={query().kind ?? ""}>
-          <option value="">All types</option>
-          <option value="implementation">Implementation</option>
-          <option value="review">Review</option>
-        </select></label>
-        <Show when={props.personalAccount || query().assignee}>
-          <label class="field">Issue assignee<select class="input" name="assignee" value={query().assignee ?? ""}>
-            <option value="">All assignments</option>
-            <option value="me" disabled={!props.personalAccount}>Assigned to me</option>
+        </div>}
+        filters={<>
+          <label class="field">Task type<select class="input" name="kind" value={query().kind ?? ""}>
+            <option value="">All types</option>
+            <option value="implementation">Implementation</option>
+            <option value="review">Review</option>
           </select></label>
-        </Show>
-        <Show when={props.mode === "all"}>
-          <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
-            <option value="">All states</option>
-            <For each={taskStates}>{(state) => <option value={state}>{workspaceTaskStates[state]}</option>}</For>
-          </select></label>
-        </Show>
-        <div><button class="review-action" type="submit">Apply filters</button></div>
-      </form>
+          <Show when={props.personalAccount || query().assignee}>
+            <label class="field">Issue assignee<select class="input" name="assignee" value={query().assignee ?? ""}>
+              <option value="">All assignments</option>
+              <option value="me" disabled={!props.personalAccount}>Assigned to me</option>
+            </select></label>
+          </Show>
+          <Show when={props.mode === "all"}>
+            <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
+              <option value="">All states</option>
+              <For each={taskStates}>{(state) => <option value={state}>{workspaceTaskStates[state]}</option>}</For>
+            </select></label>
+          </Show>
+        </>}
+        actions={<>
+          <ActionButton variant="primary" type="submit">Apply filters</ActionButton>
+          <Show when={activeFilters().length}>
+            <ActionButton variant="tertiary" type="button" onClick={clearFilters}>Clear all</ActionButton>
+          </Show>
+        </>} />
       <dialog class="workspace-search-dialog project-filter-dialog" aria-labelledby="work-project-title" ref={projectDialog}
         onClose={() => { setPickerOpen(false); projectTrigger.focus(); }}>
         <div class="workspace-search-header">

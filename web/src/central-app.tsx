@@ -39,6 +39,7 @@ import { refreshWhenVisible } from "./visible-refresh";
 import { createTaskUpdates } from "./task-updates";
 import { byteLimitMessage } from "./display-values";
 import { ActionButton, ActionLink } from "./ui/action";
+import { CollectionToolbar } from "./ui/collection-toolbar";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -467,39 +468,58 @@ function ProjectView(props: {
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
     props.onReplaceView(`${routePath()}${issueQuery(filters, after)}`);
   };
+  const activeFilters = () => {
+    const filters = view().filters;
+    const label = labels()?.data?.find(({ id }) => id === filters.label)?.name ?? filters.label;
+    return [
+      ...(filters.q ? [`Search: ${filters.q}`] : []),
+      ...(filters.status ? [`Status: ${issueStatuses[filters.status]}`] : []),
+      ...(filters.priority ? [`Priority: ${issuePriorities[filters.priority]}`] : []),
+      ...(filters.blocked === undefined ? [] : [filters.blocked ? "Dependencies: Blocked" : "Dependencies: No open blockers"]),
+      ...(filters.assignee ? [`Assignee: ${issueAssigneeFilters[filters.assignee]}`] : []),
+      ...(label ? [`Label: ${label}`] : []),
+      ...(filters.due ? [`Due: ${issueDueFilters[filters.due]}`] : []),
+      ...(filters.sort ? [`Sort: ${issueSorts[filters.sort]}`] : []),
+    ];
+  };
   const resetFilters = (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
     event.currentTarget.form?.reset();
     updateView({});
   };
-  const filterForm = () => <form class="issue-filters" aria-label="Filter issues" onSubmit={(event) => updateView(issueFilters(formData(event)))}>
-    <label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""} maxlength={200} placeholder="Title, description or issue key" /></label>
-    <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
-    <IssueDependencyFilter blocked={view().filters.blocked} />
-    <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
-      <option value="">Any assignee</option>
-      <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
-        <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
-      }</For>
-    </select></label>
-    <label class="field">Label<select class="input" name="label">
-      <option value="" selected={!view().filters.label}>All labels</option>
-      <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
-        <option value={label()} selected>Selected label</option>}
+  const filterForm = () => <CollectionToolbar label="Filter issues" activeFilters={activeFilters()}
+    onSubmit={(event) => updateView(issueFilters(formData(event)))}
+    primary={<label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""}
+      maxlength={200} enterkeyhint="search" placeholder="Title, description or issue key" /></label>}
+    filters={<>
+      <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
+      <IssueDependencyFilter blocked={view().filters.blocked} />
+      <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
+        <option value="">Any assignee</option>
+        <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
+          <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
+        }</For>
+      </select></label>
+      <label class="field">Label<select class="input" name="label">
+        <option value="" selected={!view().filters.label}>All labels</option>
+        <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
+          <option value={label()} selected>Selected label</option>}
+        </Show>
+        <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
+      </select></label>
+      <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
+        <option value="">Any due date</option>
+        <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+      </select></label>
+      <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
+        <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
+      </select></label>
+    </>}
+    actions={<>
+      <ActionButton variant="primary" type="submit">Apply filters</ActionButton>
+      <Show when={activeFilters().length}>
+        <ActionButton variant="tertiary" type="button" onClick={resetFilters}>Clear all</ActionButton>
       </Show>
-      <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
-    </select></label>
-    <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
-      <option value="">Any due date</option>
-      <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-    </select></label>
-    <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
-      <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-    </select></label>
-    <div class="issue-list-actions">
-      <button class="review-action" type="submit">Apply filters</button>
-      <button class="issue-clear-filters" type="button" onClick={resetFilters}>Clear</button>
-    </div>
-  </form>;
+    </>} />;
   return <>
     <header class="page-heading issue-create-heading">
       <h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1>
@@ -526,12 +546,7 @@ function ProjectView(props: {
         <SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
           filters={view().filters} onFollow={props.onFollow} />
       </Show>
-      <Show when={archived()} fallback={filterForm()}>
-        <details>
-          <summary>{tabs() ? "Filters applied" : "Filters"}</summary>
-          {filterForm()}
-        </details>
-      </Show>
+      {filterForm()}
       <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
         <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
       <Show when={board()} fallback={<>

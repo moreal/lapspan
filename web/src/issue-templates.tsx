@@ -5,6 +5,7 @@ import { issueTemplatesLink, newIssueLink, projectLink } from "./central-routes"
 import { DataTable, textColumn } from "./data-table";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 import { Markdown } from "./markdown";
+import { ActionButton } from "./ui/action";
 
 type Follow = (event: MouseEvent, path: string) => void;
 export type TemplateApplyMode = "fill" | "replace";
@@ -259,8 +260,8 @@ function IssueTemplateEditor(props: {
       </div>
       <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
       <div class="issue-list-actions">
-        <button class="review-action" type="submit" disabled={props.busy}>{props.busy ? "Saving…" : "Save template"}</button>
-        <button class="issue-clear-filters" type="button" disabled={props.busy} onClick={props.onCancel}>Cancel</button>
+        <ActionButton variant="primary" type="submit" disabled={props.busy}>{props.busy ? "Saving…" : "Save template"}</ActionButton>
+        <ActionButton variant="tertiary" disabled={props.busy} onClick={props.onCancel}>Cancel</ActionButton>
       </div>
     </form>
   </section>;

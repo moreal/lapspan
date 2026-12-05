@@ -3,6 +3,7 @@ import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueLocation } from "./central-api";
 import { issueLink, newSubIssueLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
+import { ActionButton } from "./ui/action";
 
 export function IssueHierarchyPanel(props: {
   active: boolean;
@@ -63,8 +64,8 @@ export function IssueHierarchyPanel(props: {
         return <div class="runtime-actions">
           <span class="muted">Parent issue</span>
           <a href={path()} onClick={(event) => props.onFollow(event, path())}>{parent().title}</a>
-          <button class="issue-clear-filters" type="button" disabled={busy()}
-            onClick={() => void change(parent().id, issue, false)}>Remove parent</button>
+          <ActionButton variant="tertiary" disabled={busy()}
+            onClick={() => void change(parent().id, issue, false)}>Remove parent</ActionButton>
         </div>;
       }}</Show>
       <Show when={data().total} fallback={<p class="muted">No sub-issues.</p>}>
@@ -75,8 +76,8 @@ export function IssueHierarchyPanel(props: {
             return <li>
               <a href={path} onClick={(event) => props.onFollow(event, path)}><strong>{child.title}</strong><small>{child.id}</small></a>
               <span class="issue-status" data-status={child.status}>{issueStatuses[child.status]}</span>
-              <button class="issue-clear-filters" type="button" disabled={busy()} aria-label={`Remove sub-issue ${child.title}`}
-                onClick={() => void change(issue, child.id, false)}>Remove</button>
+              <ActionButton variant="tertiary" disabled={busy()} aria-label={`Remove sub-issue ${child.title}`}
+                onClick={() => void change(issue, child.id, false)}>Remove</ActionButton>
             </li>;
           }}</For>
         </ul>

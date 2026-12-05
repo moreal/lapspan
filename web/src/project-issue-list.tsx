@@ -9,6 +9,7 @@ import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueLabelBadges } from "./issue-labels";
 import { isCalendarDate, IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
+import { ActionButton } from "./ui/action";
 
 export function IssueStatusLabel(props: { issue: Issue }) {
   return <span class="issue-status" data-status={props.issue.status}>
@@ -173,7 +174,7 @@ export function ProjectIssueList(props: {
           <button class="review-action" type="button" disabled={!canUpdate()} onClick={() => void changeArchive()}>
             {props.archived ? "Restore selected" : "Archive selected"}
           </button>
-          <button class="issue-clear-filters" type="button" disabled={saving()} onClick={() => setSelected(new Map())}>Clear selection</button>
+          <ActionButton variant="tertiary" disabled={saving()} onClick={() => setSelected(new Map())}>Clear selection</ActionButton>
         </Show>
         <Show when={!props.archived && props.personal && (selected().size || assignmentTargets())}>
           <AssigneePicker client={props.client} label="Change assignee for selected issues" title="Change assignee for selected issues"

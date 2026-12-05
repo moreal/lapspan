@@ -653,9 +653,25 @@ try {
     const listIds = () => evaluate(`[...document.querySelectorAll('${row}')].map(link => link.pathname.split('/').at(-1))`);
     await waitFor(`document.querySelectorAll('${row}').length === 100`, "first issue page");
     assert.equal((await listIds())[0], issueId(0));
+    const filterDisclosure = `${filters} .collection-filter-disclosure`;
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(filterDisclosure)})?.open`), false);
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(filters + " [name=q]")}).getBoundingClientRect().height >= 44`), true);
+    const listTop = await evaluate("document.querySelector('.data-table-region').getBoundingClientRect().top");
+    await click(`document.querySelector(${JSON.stringify(filterDisclosure + " > summary")})`);
+    await waitFor(`document.querySelector(${JSON.stringify(filterDisclosure)})?.open`, "issue filter disclosure");
+    assert.equal(Math.abs((await evaluate("document.querySelector('.data-table-region').getBoundingClientRect().top")) - listTop) < 1, true);
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await evaluate(`(() => {
+      const panel = document.querySelector(${JSON.stringify(filters + " .collection-filter-panel")}).getBoundingClientRect();
+      return panel.left >= 0 && panel.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+    })()`), true);
+    await send("Emulation.clearDeviceMetricsOverride");
+    await click(`document.querySelector(${JSON.stringify(filterDisclosure + " > summary")})`);
     await fill(filters + " [name=sort]", "priority");
     await submit(filters);
     await waitFor(`document.querySelector('${row}')?.pathname.endsWith('/issue-104')`, "priority sort changes list order");
+    assert.equal(await evaluate(`document.querySelector(${JSON.stringify(filterDisclosure + " > summary")}).textContent`), "Filters (1)");
+    assert.equal(await evaluate("document.querySelector('.collection-filter-chip').textContent"), "Sort: Highest priority");
     const firstPage = await listIds();
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Next issues')");
     await waitFor(`document.querySelectorAll('${row}').length === 5`, "next priority-sorted page");
@@ -1900,7 +1916,7 @@ try {
   assert.equal(await evaluate("new URLSearchParams(location.search).get('priority')"), "urgent");
   assert.equal(await evaluate("new URLSearchParams(location.search).get('due')"), "overdue");
   assert.equal(await evaluate("document.querySelector('.issue-board-card .issue-due')?.dateTime"), "2021-03-01");
-  await click("document.querySelector('.issue-clear-filters')");
+  await click("[...document.querySelectorAll('form[aria-label=\"Filter issues\"] button')].find((button) => button.textContent === 'Clear all')");
   const boardCard = (status) => `document.querySelector('[data-board-status=${status}] a[href$="/board-fixture"]')`;
   await waitFor(`Boolean(${boardCard("todo")})`, "unfiltered board card");
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
