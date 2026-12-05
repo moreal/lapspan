@@ -1,5 +1,7 @@
 :root {
+  --scale-color-black: #111612;
   --scale-color-white: #ffffff;
+  --scale-color-neutral-0: #ffffff;
   --scale-color-neutral-50: #f8f7f3;
   --scale-color-neutral-100: #f0f1ea;
   --scale-color-neutral-200: #e4e6df;
@@ -8,23 +10,31 @@
   --scale-color-neutral-600: #59665f;
   --scale-color-neutral-800: #303a35;
   --scale-color-neutral-900: #202a26;
+  --scale-color-neutral-950: #141a17;
   --scale-color-brand-50: #f1f8f4;
   --scale-color-brand-100: #dfede5;
   --scale-color-brand-200: #cce2d6;
+  --scale-color-brand-300: #a9cfba;
+  --scale-color-brand-400: #78ad94;
   --scale-color-brand-600: #2a6b58;
   --scale-color-brand-700: #205748;
   --scale-color-brand-800: #174438;
   --scale-color-blue-100: #e3ecff;
+  --scale-color-blue-300: #a9c4f2;
   --scale-color-blue-700: #28528d;
   --scale-color-amber-100: #fff1c7;
+  --scale-color-amber-300: #e7c96c;
   --scale-color-amber-800: #755600;
   --scale-color-green-100: #dff1e6;
+  --scale-color-green-300: #9fd2b2;
   --scale-color-green-800: #226546;
   --scale-color-red-100: #f8e2e4;
+  --scale-color-red-300: #e9aeb4;
   --scale-color-red-700: #b43842;
   --scale-color-red-800: #8b3039;
   --scale-color-red-900: #72262e;
 
+  --scale-space-0: 0px;
   --scale-space-0-5: 2px;
   --scale-space-1: 4px;
   --scale-space-1-5: 6px;
@@ -38,6 +48,15 @@
   --scale-space-12: 48px;
   --scale-space-16: 64px;
 
+  --scale-size-5: 20px;
+  --scale-size-6: 24px;
+  --scale-size-8: 32px;
+  --scale-size-9: 36px;
+  --scale-size-10: 40px;
+  --scale-size-11: 44px;
+  --scale-size-12: 48px;
+
+  --scale-radius-0: 0px;
   --scale-radius-1: 4px;
   --scale-radius-1-5: 6px;
   --scale-radius-2: 8px;
@@ -74,10 +93,17 @@
   --scale-ease-out: cubic-bezier(.23, 1, .32, 1);
   --scale-ease-standard: ease;
 
-  --layout-sidebar-width: 208px;
+  --scale-z-base: 0;
+  --scale-z-sticky: 10;
+  --scale-z-overlay: 20;
+  --scale-z-modal: 30;
+  --scale-z-tooltip: 40;
+
+  --layout-sidebar-width: 224px;
   --layout-content-low: 720px;
   --layout-content-middle: 1040px;
   --layout-content-wide: 1280px;
+  --layout-identity-column: 12rem;
   --layout-gutter-mobile: 16px;
   --layout-gutter-desktop: 32px;
 }

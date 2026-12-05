@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { Run, Session, Span, ToolEvent } from "./api";
-import { CodeBlock } from "./code-block";
 import { Markdown } from "./markdown";
+import { ToolCall as ToolCallPattern } from "./patterns/tool-call";
 
 import { entityLink, runLink, sessionLink } from "./routes";
 import { TraceReference } from "./trace-reference";
@@ -38,21 +38,18 @@ function ToolCall(props: {
     });
     onCleanup(() => cancelAnimationFrame(frame));
   });
-  return <details class="tool-card" open={props.expanded}>
-    <summary ref={summary}>
-      <span class="tool-name">{props.event.name}</span>
-      <span class="muted">{props.event.ok ? "Succeeded" : "Failed"} · {spanTime(props.event.span)}</span>
-    </summary>
-    <div class="tool-detail">
+  return <ToolCallPattern name={props.event.name} state={props.event.ok ? "succeeded" : "failed"}
+    durationMs={props.event.span.durationMs} summary={props.event.ok ? "Tool call completed." : "Tool call failed."}
+    request={payload(props.event.request)} response={payload(props.event.response)} defaultOpen={props.expanded}
+    summaryRef={(element) => { summary = element; }}>
+    <div class="tool-detail pattern-tool-links">
       <a href={props.link}>Link to this tool call</a>
       <Show when={props.child}>{(child) =>
         <a href={sessionLink(child().runId, child().id)}>Open {child().name} subagent session</a>
       }</Show>
-      <CodeBlock source={payload(props.event.request)} label="Request" language="json" />
-      <CodeBlock source={payload(props.event.response)} label="Response" language="json" />
       <details><summary>Tool span</summary><SpanDetail span={props.event.span} /></details>
     </div>
-  </details>;
+  </ToolCallPattern>;
 }
 
 type SessionMessage = NonNullable<Session["messages"]>[number];

@@ -5,6 +5,9 @@ import { executorSetupLink, reviewWorkerSetupLink } from "./central-routes";
 import { CodeBlock } from "./code-block";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
+import { ActionButton } from "./ui/action";
+import { Field } from "./ui/field";
+import { Input } from "./ui/input";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
 const profileId = new RegExp(`^${idPattern}$`);
@@ -89,23 +92,29 @@ export function DeviceRegistration(props: {
       <form onSubmit={register} autocomplete="off">
         <p class="muted">Register a trusted macOS or Linux host to run jobs for {props.project}. For implementation tasks, <a
           href={executor()} onClick={(event) => props.onFollow(event, executor())}>connect a project executor</a>.</p>
-        <label class="field">Device ID
-          <input class="input" name="deviceId" required pattern={idPattern} />
-          <span class="field-description">Use the ID configured on the host. NixOS uses its hostname by default.</span>
-        </label>
-        <label class="field">Profiles
-          <input class="input" name="profiles" required value={[...bundledReviewProfiles].join(", ")} />
-          <span class="field-description">Use the profiles installed on the Device, separated by commas.</span>
-        </label>
-        <label class="field">Concurrent slots<input class="input" name="capacity" type="number" required min={1} max={256} value={1} /></label>
+        <Field>
+          <Field.Label>Device ID</Field.Label>
+          <Input name="deviceId" required pattern={idPattern} />
+          <Field.Description>Use the ID configured on the host. NixOS uses its hostname by default.</Field.Description>
+        </Field>
+        <Field>
+          <Field.Label>Profiles</Field.Label>
+          <Input name="profiles" required value={[...bundledReviewProfiles].join(", ")} />
+          <Field.Description>Use the profiles installed on the Device, separated by commas.</Field.Description>
+        </Field>
+        <Field>
+          <Field.Label>Concurrent slots</Field.Label>
+          <Input name="capacity" type="number" required min={1} max={256} value={1} />
+        </Field>
         <Show when={!props.grantManager}>
-          <label class="field">Central admin token
-            <input class="input" name="adminToken" required type="password" />
-            <span class="field-description">Use the deployment administrator’s API token or sign in with an Authentik account in Pika Pi Device Managers.</span>
-          </label>
+          <Field>
+            <Field.Label>Central admin token</Field.Label>
+            <Input name="adminToken" required type="password" />
+            <Field.Description>Use the deployment administrator’s API token or sign in with an Authentik account in Pika Pi Device Managers.</Field.Description>
+          </Field>
         </Show>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-        <div><button class="review-action" type="submit" disabled={busy()}>{busy() ? "Registering…" : "Register Device"}</button></div>
+        <div><ActionButton variant="primary" type="submit" busy={busy()} busyLabel="Registering…">Register Device</ActionButton></div>
       </form>
     }>{(grant) => {
       const device = () => props.device(grant.id);
@@ -125,10 +134,12 @@ export function DeviceRegistration(props: {
       return <div class="device-registration-result">
         <p role="status"><strong>Device registered.</strong> {grant.id} · {connection()}</p>
         <Show when={token()}>
-          <label class="field">Enrollment token
-            <input class="input mono" aria-label="Enrollment token" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
-            <span class="field-description">Save this token before leaving this page.</span>
-          </label>
+          <Field>
+            <Field.Label>Enrollment token</Field.Label>
+            <Input class="mono" aria-label="Enrollment token" readOnly value={token()}
+              onFocus={(event: FocusEvent & { currentTarget: HTMLInputElement }) => event.currentTarget.select()} />
+            <Field.Description>Save this token before leaving this page.</Field.Description>
+          </Field>
         </Show>
         <h2>Connect the Device</h2>
         <ol class="runtime-steps">
@@ -158,10 +169,10 @@ export function DeviceRegistration(props: {
           <p>Keep the same state directory. Set <code>PIKA_DEVICE_PROFILES_FILE</code> to the absolute path to the configuration for <code>{grant.profiles.join(", ")}</code>, then run <code>pika-pi-device</code> without <code>--enroll-only</code>.</p>
         </details>
         <div class="runtime-actions">
-          <button class="review-action" type="button" onClick={() => downloadDeviceModule(grant)}>Download NixOS module</button>
-          <button class="review-action" type="button" onClick={() => downloadDeviceModule(grant, true)}>Download enrollment-only module</button>
-          <Show when={token()}><button class="review-action" type="button" onClick={() => setToken("")}>Hide token</button></Show>
-          <button class="review-action" type="button" onClick={() => { setToken(""); setRegistered(undefined); }}>Register another Device</button>
+          <ActionButton variant="secondary" onClick={() => downloadDeviceModule(grant)}>Download NixOS module</ActionButton>
+          <ActionButton variant="secondary" onClick={() => downloadDeviceModule(grant, true)}>Download enrollment-only module</ActionButton>
+          <Show when={token()}><ActionButton variant="tertiary" onClick={() => setToken("")}>Hide token</ActionButton></Show>
+          <ActionButton variant="tertiary" onClick={() => { setToken(""); setRegistered(undefined); }}>Register another Device</ActionButton>
         </div>
       </div>;
     }}</Show>

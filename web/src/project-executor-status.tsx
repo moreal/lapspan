@@ -1,6 +1,7 @@
 import { createResource, onCleanup, Show } from "solid-js";
 import type { CentralClient, ProjectExecutorPresence } from "./central-api";
 import { modelCheckMessages } from "./model-check-reasons";
+import { Status } from "./ui/status";
 
 const messages: Record<ProjectExecutorPresence["state"], { label: string; detail: string }> = {
   unconfigured: { label: "Not configured", detail: "Connect a project executor before submitting implementation work." },
@@ -36,7 +37,9 @@ export function ExecutorStatus(props: {
   return <div class="executor-status">
     <Show when={message()} fallback={<p class="muted">{props.unavailable ? "Executor status unavailable." : "Checking executor status…"}</p>}>{(current) => <>
       <div class="executor-status-line">
-        <strong data-executor-state={props.presence?.state}>{current().label}</strong>
+        <span data-executor-state={props.presence?.state}>
+          <Status phase={props.presence?.state ?? "unconfigured"} label={current().label} />
+        </span>
         <p class="muted">{props.unavailable ? "Showing the last status received from Central." : current().detail}</p>
       </div>
       <Show when={props.showLastPoll && props.presence?.lastPollAtMs}>{(lastPoll) =>

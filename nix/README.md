@@ -1,5 +1,13 @@
 # NixOS deployment
 
+## Design catalog
+
+Build the production Storybook catalog with `nix build .#design-catalog`. The
+result is a static directory that can be served by any internal HTTP server;
+for example, run `nix run nixpkgs#miniserve -- result` for a local preview.
+The package uses the same `web/src` tokens, components, patterns, and screens
+as the product and contains deterministic fixtures rather than live API data.
+
 The flake exports `nixosModules.central` and `nixosModules.device`. Import the
 modules independently on the hosts that run each service. Both services
 start at boot, restart on failure, and keep their state across restarts.

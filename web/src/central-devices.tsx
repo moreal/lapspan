@@ -1,7 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
-import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
@@ -10,7 +9,9 @@ import { createProjectDevices } from "./project-devices-data";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ReviewWorkerSetup } from "./review-worker-setup";
-import { compactValues } from "./display-values";
+import { DeviceWorkerScreen } from "./screens/device-worker-screen";
+import { issueCollectionState } from "./screens/screen-model";
+import { ActionButton, ActionLink } from "./ui/action";
 
 type Follow = (event: MouseEvent, path: string) => void;
 const setupTitles: Record<RuntimeSetup, string> = {
@@ -18,15 +19,6 @@ const setupTitles: Record<RuntimeSetup, string> = {
   executor: "Connect project executor",
   "review-workers": "Configure review workers",
 };
-
-function CompactProfiles(props: { profiles?: string[] }) {
-  const compact = () => compactValues(props.profiles, 4);
-  const complete = () => props.profiles?.join(", ") || "—";
-  return <span class="compact-values" aria-label={complete()} title={complete()}>
-    {compact().visible.join(", ") || "—"}
-    <Show when={compact().hidden}>{(hidden) => <span class="compact-values-more"> +{hidden()}</span>}</Show>
-  </span>;
-}
 
 export function RuntimeProjects(props: {
   projects?: Project[];
@@ -55,9 +47,9 @@ export function RuntimeProjects(props: {
         </For>
       </ul>
       <div class="runtime-actions">
-        <Show when={props.paged}><button class="review-action" type="button" onClick={props.onFirst}>First page</button></Show>
+        <Show when={props.paged}><ActionButton variant="tertiary" onClick={props.onFirst}>First page</ActionButton></Show>
         <Show when={props.projects?.length === 100}>
-          <button class="review-action" type="button" onClick={props.onNext}>Next projects</button>
+          <ActionButton variant="tertiary" onClick={props.onNext}>Next projects</ActionButton>
         </Show>
       </div>
     </section>
@@ -73,13 +65,6 @@ function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
     <a href={register()} onClick={(event) => props.onFollow(event, register())}>{setupTitles.register}</a>
     <a href={workers()} onClick={(event) => props.onFollow(event, workers())}>{setupTitles["review-workers"]}</a>
   </>;
-}
-
-function deviceStatusLabel(device: Device) {
-  if (device.status === "pending") return "Awaiting enrollment";
-  if (device.status === "disconnected" && device.setup?.runtime?.mode === "enrollment_only") return "Enrollment only";
-  if (device.status === "disconnected" && !device.workers.length) return "Enrolled · awaiting first worker";
-  return undefined;
 }
 
 function reviewConnectionStatus(device: Device): string {
@@ -110,16 +95,14 @@ export function DeviceInventory(props: {
   const { devices, loaded, error, refresh } = createProjectDevices(props.client, props.project);
   const [revoked, setRevoked] = createSignal("");
   const [checking, setChecking] = createSignal(false);
-  let devicesHeading!: HTMLHeadingElement;
+  let devicesHeading!: HTMLElement;
 
-  const empty = (message: string) => loaded() ? message : error() ? "Unavailable" : "Loading…";
   const inventory = () => devicesLink(props.project);
   const selected = () => devices().find(({ id }) => id === props.setupDevice);
   const selectedIsUsable = () => {
     const device = selected();
     return device && device.status !== "revoked" && device.profiles?.some((profile) => bundledReviewProfiles.has(profile));
   };
-  const workerDevices = () => props.setupDevice ? devices().filter(({ id }) => id === props.setupDevice) : devices();
   const connectionStatus = () => {
     if (checking()) return "Checking connection with Central…";
     if (error()) return "Could not check the Device connection.";
@@ -139,6 +122,38 @@ export function DeviceInventory(props: {
       setChecking(false);
     }
   }
+  const runtimeState = () => issueCollectionState({
+    loading: !loaded(),
+    rows: devices().length,
+    error: error(),
+    emptyLabel: "No Devices registered for this project",
+  });
+  const deviceActions = (device: Device) => <>
+    <Show when={!error() && device.status !== "revoked" && device.id !== props.setupDevice
+      && device.profiles?.some((profile) => bundledReviewProfiles.has(profile))}>
+      <a href={reviewSetup(device.id)} aria-label={`Configure review workers on ${device.id}`}
+        onClick={(event) => props.onFollow(event, reviewSetup(device.id))}>Configure review workers</a>
+    </Show>
+    <Show when={!error() && device.status !== "revoked" && device.profiles}>{(profiles) =>
+      <ActionButton variant="tertiary" aria-label={`Download NixOS module for ${device.id}`}
+        onClick={() => downloadDeviceModule({ id: device.id, capacity: device.capacity, profiles: profiles() })}>
+        Download NixOS module
+      </ActionButton>
+    }</Show>
+    <Show when={props.setup !== "register"}>
+      <DeviceEnrollmentToken device={device}
+        grantManager={props.canManageDeviceGrants ? props.client : undefined}
+        onGrantChanged={() => { void refresh(); }} />
+    </Show>
+    <DeviceRevocation device={device}
+      grantManager={props.canManageDeviceGrants ? props.client : undefined}
+      onGrantChanged={() => { void refresh(); }}
+      onRevoked={(id) => {
+        setRevoked(id);
+        devicesHeading.focus();
+        void refresh();
+      }} />
+  </>;
   return <>
     <header class="page-heading runtime-heading">
       <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
@@ -166,7 +181,7 @@ export function DeviceInventory(props: {
         <section class="card issue-detail" aria-labelledby="setup-device-heading">
           <h2 id="setup-device-heading">{props.setupDevice}</h2>
           <p role="status">{connectionStatus()}</p>
-          <button class="review-action" type="button" disabled={checking()} onClick={checkConnection}>Check connection</button>
+          <ActionButton variant="tertiary" busy={checking()} busyLabel="Checking connection…" onClick={checkConnection}>Check connection</ActionButton>
           <Show when={selected()}>{(device) => <>
             <Show when={device().status === "online" || device().status === "disconnected"}>
               <dl class="issue-properties" aria-label="Device setup status">
@@ -214,89 +229,18 @@ export function DeviceInventory(props: {
           onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
     </section>
-    <Show when={error()}>{(message) => <p class="error" role="alert">{message()}
-      {loaded() && " Showing the last successful update."}
-    </p>}</Show>
-    <section class="card issue-detail inventory" aria-labelledby="device-heading">
-      <h2 id="device-heading" tabindex={-1} ref={devicesHeading}>Devices</h2>
-      <p class="muted">Review workers run on enrolled Devices and advertise their installed profiles.</p>
-      <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
-      <DataTable label="Device capacity" columns={[
-        textColumn("Device"), textColumn("State"), textColumn("Granted profiles"), numericColumn("Used slots"),
-        numericColumn("Available slots"), numericColumn("Capacity"), textColumn("Actions"),
-      ]} density="high">
-        <For each={devices()} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}
-          <Show when={loaded() && !error() && props.setup !== "register"}>
-            {" "}<a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register your first Device</a>
-          </Show>
-        </td></tr>}>{(device) =>
-          <tr><th class="mono wrap-path" scope="row">{device.id}</th>
-            <td><StatusLabel phase={device.status} label={deviceStatusLabel(device)} />
-              <Show when={device.setup?.provider?.outcome === "failed"}>
-                <div class="muted">Model check failed</div>
-              </Show>
-            </td>
-            <td class="wrap-path"><CompactProfiles profiles={device.profiles} /></td>
-            <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
-            <td class="numeric">{device.capacity}</td>
-            <td><div class="runtime-actions">
-              <Show when={!error() && device.status !== "revoked" && device.id !== props.setupDevice
-                && device.profiles?.some((profile) => bundledReviewProfiles.has(profile))}>
-                <a href={reviewSetup(device.id)} aria-label={`Configure review workers on ${device.id}`}
-                  onClick={(event) => props.onFollow(event, reviewSetup(device.id))}>Configure review workers</a>
-              </Show>
-              <Show when={!error() && device.status !== "revoked" && device.profiles}>{(profiles) =>
-                <button class="review-action" type="button" aria-label={`Download NixOS module for ${device.id}`}
-                  onClick={() => downloadDeviceModule({ id: device.id, capacity: device.capacity, profiles: profiles() })}>
-                  Download NixOS module
-                </button>
-              }</Show>
-              <Show when={props.setup !== "register"}>
-                <DeviceEnrollmentToken device={device}
-                  grantManager={props.canManageDeviceGrants ? props.client : undefined}
-                  onGrantChanged={() => { void refresh(); }} />
-              </Show>
-              <DeviceRevocation device={device}
-              grantManager={props.canManageDeviceGrants ? props.client : undefined}
-              onGrantChanged={() => { void refresh(); }}
-              onRevoked={(id) => {
-                setRevoked(id);
-                devicesHeading.focus();
-                void refresh();
-              }} />
-            </div></td>
-          </tr>
-        }</For>
-      </DataTable>
-    </section>
-    <section class="card issue-detail inventory" aria-labelledby="workers-heading">
-      <h2 id="workers-heading">Workers</h2>
-      <div class="runtime-actions">
+    <DeviceWorkerScreen devices={devices()} selectedDeviceId={props.setupDevice} state={runtimeState()}
+      devicesHeadingRef={(element) => { devicesHeading = element; }}
+      notices={<Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>}
+      registrationAction={<Show when={loaded() && !error() && props.setup !== "register"}>
+        <ActionLink variant="primary" href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register Device</ActionLink>
+      </Show>}
+      workerActions={<div class="runtime-actions">
         <Show when={props.setup !== "review-workers" && loaded() && !devices().some((device) => device.workers.some((worker) => worker.status === "online"))}>
-          <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>
-            Configure review workers
-          </a>
+          <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>Configure review workers</a>
         </Show>
         <a href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</a>
-      </div>
-      <DataTable label="Worker availability" columns={[
-        textColumn("Worker"), textColumn("Device"), textColumn("Device state"), textColumn("Worker contact"),
-        textColumn("Project lease"), textColumn("Last seen"), textColumn("Advertised profiles"),
-      ]} density="high">
-        <Show when={workerDevices().some((device) => device.workers.length)}
-          fallback={<tr><td colspan={7}>{empty("Workers appear when an enrolled Device starts polling Central.")}</td></tr>}>
-          <For each={workerDevices()}>{(device) => <For each={device.workers}>{(worker) =>
-            <tr><th class="mono wrap-path" scope="row">{worker.id}</th><td class="mono">{device.id}</td>
-              <td><StatusLabel phase={device.status} /></td><td><StatusLabel phase={worker.status} /></td>
-              <td>{worker.active ? "Running for this project" : "No project lease"}</td>
-              <td><time datetime={new Date(worker.lastSeenAtMs).toISOString()}>{new Date(worker.lastSeenAtMs).toLocaleString()}</time></td>
-              <td><For each={Object.entries(worker.profileCapabilities)} fallback="None">{([profile, capabilities]) =>
-                <div><strong>{profile}</strong>{capabilities.length > 0 && ` (${capabilities.join(", ")})`}</div>
-              }</For></td>
-            </tr>
-          }</For>}</For>
-        </Show>
-      </DataTable>
-    </section>
+      </div>}
+      deviceActions={deviceActions} />
   </>;
 }

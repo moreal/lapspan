@@ -244,21 +244,22 @@
               --add-flags "$out/lib/device-codex-credential.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
           '';
+          webYarnOfflineCache = yarn.fetchYarnBerryDeps {
+            yarnLock = ./web/yarn.lock;
+            missingHashes = ./web/missing-hashes.json;
+            hash = "sha256-VSYWs6ZwVkXzZsz6UL+BZ1EbS3G7eHl5S7wcq7npS0k=";
+          };
           webAssets = pkgs.stdenvNoCC.mkDerivation {
             pname = "pika-pi-web";
             version = "1";
             src = pkgs.lib.fileset.toSource {
               root = ./web;
               fileset = pkgs.lib.fileset.unions [
-                ./web/src ./web/index.html ./web/central.html ./web/vite.config.ts
-                ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
+                ./web/src ./web/.storybook ./web/index.html ./web/central.html ./web/vite.config.ts
+                ./web/vitest.config.ts ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
               ];
             };
-            yarnOfflineCache = yarn.fetchYarnBerryDeps {
-              yarnLock = ./web/yarn.lock;
-              missingHashes = ./web/missing-hashes.json;
-              hash = "sha256-kh3JWpkEr6V0nq9ftO5Y1M3UpJGFYHXBFeF26Kv1Ftk=";
-            };
+            yarnOfflineCache = webYarnOfflineCache;
             missingHashes = ./web/missing-hashes.json;
             nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yarn-berry_4 yarn.yarnBerryConfigHook ];
             buildPhase = ''
@@ -270,6 +271,31 @@
               runHook preInstall
               mkdir -p "$out"
               cp -R dist/. "$out/"
+              runHook postInstall
+            '';
+          };
+          designCatalog = pkgs.stdenvNoCC.mkDerivation {
+            pname = "pika-pi-design-catalog";
+            version = "1";
+            src = pkgs.lib.fileset.toSource {
+              root = ./web;
+              fileset = pkgs.lib.fileset.unions [
+                ./web/src ./web/.storybook ./web/vite.config.ts
+                ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
+              ];
+            };
+            yarnOfflineCache = webYarnOfflineCache;
+            missingHashes = ./web/missing-hashes.json;
+            nativeBuildInputs = [ pkgs.nodejs_24 pkgs.yarn-berry_4 yarn.yarnBerryConfigHook ];
+            buildPhase = ''
+              runHook preBuild
+              yarn build-storybook
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out"
+              cp -R storybook-static/. "$out/"
               runHook postInstall
             '';
           };
@@ -466,6 +492,7 @@
           inherit central device device-subscription project-executor;
           project-service = projectService;
           web = webAssets;
+          design-catalog = designCatalog;
         }
           // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
             lima-device-runtime = limaDeviceRuntime false;

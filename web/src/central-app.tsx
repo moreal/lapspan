@@ -1,7 +1,6 @@
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
-import { TextField } from "@kobalte/core/text-field";
 import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type IssueTemplate, type TaskPage, type WorkspaceTask } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
@@ -40,6 +39,11 @@ import { createTaskUpdates } from "./task-updates";
 import { byteLimitMessage } from "./display-values";
 import { ActionButton, ActionLink } from "./ui/action";
 import { CollectionToolbar } from "./ui/collection-toolbar";
+import { LoginScreen } from "./screens/login-screen";
+import { IssueCollectionScreen } from "./screens/issue-collection-screen";
+import { IssueDetailScreen } from "./screens/issue-detail-screen";
+import { issueCollectionState } from "./screens/screen-model";
+import { AppShell, type AppShellNavigationGroup } from "./patterns/app-shell";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -133,35 +137,19 @@ function WorkspaceApp() {
   const next = window.location.pathname + (destinationQuery.size ? `?${destinationQuery}` : "");
   const oidcLogin = `/v1/operator/oidc/start?${new URLSearchParams({ next })}`;
   return <Show when={client()} fallback={
-    <main class="page central-login">
-      <header class="page-heading"><h1>Central workspace</h1></header>
-      <section class="card" aria-label="Operator sign-in">
-        <Show when={signIn()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-        <Show when={signIn()?.data?.oidc}>
-          <Show when={oidcFailed}><p class="error" role="alert">Sign-in failed. Try again or check your operator access.</p></Show>
-          <ActionLink variant="primary" href={oidcLogin}>Sign in with Authentik</ActionLink>
-        </Show>
-        <Show when={signIn()?.data?.token}>
-          <form aria-label="Sign in" onSubmit={(event) => {
-            event.preventDefault();
-            void login.run(async () => {
-              const connection = centralClient(token().trim());
-              await connection.login();
-              discardSavedWorkspaceDrafts();
-              setToken("");
-              setClient(() => connection);
-            });
-          }}>
-            <TextField class="field" required value={token()} onChange={setToken}>
-              <TextField.Label>Operator token</TextField.Label>
-              <TextField.Input class="input" type="password" autocomplete="off" />
-            </TextField>
-            <Show when={login.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-            <ActionButton variant="primary" type="submit" busy={login.busy()} busyLabel="Signing in…">Sign in</ActionButton>
-          </form>
-        </Show>
-      </section>
-    </main>
+    <LoginScreen loading={signIn.loading}
+      methods={signIn()?.data ? { oidc: signIn()?.data?.oidc === true, token: signIn()?.data?.token === true } : undefined}
+      oidcHref={oidcLogin} oidcFailed={oidcFailed} token={token()} busy={login.busy()}
+      error={signIn()?.error ?? login.error()} onTokenChange={setToken} onSubmit={(event) => {
+        event.preventDefault();
+        void login.run(async () => {
+          const connection = centralClient(token().trim());
+          await connection.login();
+          discardSavedWorkspaceDrafts();
+          setToken("");
+          setClient(() => connection);
+        });
+      }} />
   }>{(connection) => <TraceViewerProvider load={connection().traceViewer}>
     <Workspace client={connection()} signOutError={login.error()} onSignOut={() => {
       void login.run(async () => {
@@ -286,61 +274,46 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     }
   }
 
-  return <TaskAnswerDraftProvider value={drafts.answer}><div class="console-shell">
-    <a class="skip-link" href="#main-content">Skip to content</a>
-    <aside class="console-sidebar" classList={{ "workspace-menu-open": menuOpen() }}>
-      <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
-        <span class="brand-mark" aria-hidden="true">π</span>pika-pi
-      </a>
-      <WorkspaceSearch client={props.client} location={route()} navigate={navigate} />
-      <ActionLink variant="primary" class="workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
-        onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</ActionLink>
-      <button class="workspace-menu-toggle" type="button" aria-controls="workspace-sidebar-links" aria-expanded={menuOpen()}
-        onClick={() => setMenuOpen(!menuOpen())}>Workspace menu</button>
-      <div class="workspace-sidebar-links" id="workspace-sidebar-links">
-        <nav class="workspace-nav" aria-label="Workspace">
-          <div class="nav-group">
-            <span class="nav-label">Work</span>
-            <a href={attentionLink} aria-current={route().work ? "page" : undefined} aria-label={workInboxLabel()}
-              onClick={(event) => follow(event, attentionLink)}>Work inbox
-              <Show when={questionCount() > 0}><span class="workspace-nav-count" aria-hidden="true">{questionBadge()}</span></Show>
-            </a>
-            <a href={notificationsLink} aria-current={route().notifications ? "page" : undefined}
-              onClick={(event) => follow(event, notificationsLink)}>Notifications
-              <Show when={unreadCount() > 0}>
-                <span class="workspace-nav-count" aria-label={`${unreadCount()} unread notifications`}>
-                  {unreadCount() > 99 ? "99+" : unreadCount()}
-                </span>
-              </Show>
-            </a>
-            <a href={myIssuesLink} aria-current={route().myIssues ? "page" : undefined}
-              onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
-            <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
-              onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
-          </div>
-          <div class="nav-group">
-            <span class="nav-label">Runtime</span>
-            <a href={runtime()} aria-current={route().devices ? "page" : undefined}
-              onClick={(event) => follow(event, runtime())}>Devices and workers</a>
-          </div>
-          <div class="nav-group workspace-project-links"><span class="nav-label">Projects</span>
-            <For each={projects()?.data}>{(project) => <a href={projectLink(project.id)}
-              aria-current={route().project === project.id && !route().devices && !route().issue && !route().newIssue ? "page" : undefined}
-              onClick={(event) => follow(event, projectLink(project.id))}>{project.name}</a>}</For>
-            <Show when={projects()?.data?.length === 100}>
-              <button type="button" onClick={nextProjects}>Next projects</button>
-            </Show>
-            <Show when={projectPage()}><button type="button" onClick={firstProjects}>First page</button></Show>
-          </div>
-        </nav>
-        <div class="workspace-account" aria-label="Workspace account">
-          <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
-          <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
-        </div>
-        <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
-      </div>
-    </aside>
-    <main id="main-content" class="page central-workspace" tabindex={-1}>
+  const workspaceNavigation = (): AppShellNavigationGroup[] => [{
+    label: "Work",
+    items: [
+      { label: "Work inbox", href: attentionLink, current: Boolean(route().work), badge: questionCount() ? questionBadge() : undefined,
+        ariaLabel: workInboxLabel(), onClick: (event) => follow(event, attentionLink) },
+      { label: "Notifications", href: notificationsLink, current: Boolean(route().notifications),
+        badge: unreadCount() ? unreadCount() > 99 ? "99+" : String(unreadCount()) : undefined,
+        ariaLabel: unreadCount() ? `Notifications, ${unreadCount()} unread` : undefined,
+        onClick: (event) => follow(event, notificationsLink) },
+      { label: "My issues", href: myIssuesLink, current: Boolean(route().myIssues), onClick: (event) => follow(event, myIssuesLink) },
+      { label: "Task groups", href: taskGroupsLink, current: Boolean(route().taskGroups), onClick: (event) => follow(event, taskGroupsLink) },
+    ],
+  }, {
+    label: "Runtime",
+    items: [{ label: "Devices and workers", href: runtime(), current: Boolean(route().devices), onClick: (event) => follow(event, runtime()) }],
+  }, {
+    label: "Projects",
+    items: (projects()?.data ?? []).map((project) => ({
+      label: project.name,
+      href: projectLink(project.id),
+      current: route().project === project.id && !route().devices && !route().issue && !route().newIssue,
+      onClick: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => follow(event, projectLink(project.id)),
+    })),
+  }];
+
+  return <TaskAnswerDraftProvider value={drafts.answer}><AppShell brandHref={workspaceRoot}
+    brandOnClick={(event) => follow(event, workspaceRoot)} navigation={workspaceNavigation()}
+    menuOpen={menuOpen()} onMenuToggle={() => setMenuOpen(!menuOpen())}
+    primaryAction={{ label: "New issue", href: newIssueLink(route().project), current: Boolean(route().newIssue),
+      onClick: (event) => follow(event, newIssueLink(route().project)) }}
+    utility={<WorkspaceSearch client={props.client} location={route()} navigate={navigate} />}
+    navigationExtra={<div class="pattern-app-pagination">
+      <Show when={projects()?.data?.length === 100}><ActionButton variant="tertiary" onClick={nextProjects}>Next projects</ActionButton></Show>
+      <Show when={projectPage()}><ActionButton variant="tertiary" onClick={firstProjects}>First page</ActionButton></Show>
+    </div>}
+    account={<div aria-label="Workspace account">
+      <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
+      <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
+      <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
+    </div>} mainClass="page central-workspace">
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">
@@ -434,8 +407,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           }</Show>
         </Match>
       </Switch>
-    </main>
-  </div></TaskAnswerDraftProvider>;
+  </AppShell></TaskAnswerDraftProvider>;
 }
 
 function ProjectView(props: {
@@ -520,41 +492,41 @@ function ProjectView(props: {
         <ActionButton variant="tertiary" type="button" onClick={resetFilters}>Clear all</ActionButton>
       </Show>
     </>} />;
+  const collectionState = () => board() ? { kind: "ready" as const } : issueCollectionState({
+    loading: issues.loading,
+    rows: visibleIssues()?.data?.length ?? 0,
+    filtered: Boolean(tabs()),
+    error: visibleIssues()?.error,
+    emptyLabel: archived() ? "No archived issues" : "No issues yet",
+  });
   return <>
-    <header class="page-heading issue-create-heading">
-      <h1 tabindex={-1}>{project()?.data?.name ?? props.project}</h1>
-      <Show when={!archived()}>
-        <div class="issue-list-actions">
-          <a class="review-action" href={issueTemplatesLink(props.project)}
-            onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</a>
-          <a class="review-action" href={devicesLink(props.project)}
-            onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</a>
-        </div>
-      </Show>
-    </header>
-    <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-    <section class="card issue-detail issue-collection" aria-labelledby="issue-list">
-      <div class="issue-create-heading">
-        <h2 id="issue-list">{archived() ? "Archived issues" : "Issues"}</h2>
-        <Show when={!archived()}>
-          <a class="review-action" href={newIssueLink(props.project)}
-            onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</a>
-        </Show>
-      </div>
-      <ProjectIssueNavigation project={props.project} mode={props.mode} issueSearch={tabs()} onFollow={props.onFollow} />
-      <Show when={props.personal && !archived()}>
-        <SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
-          filters={view().filters} onFollow={props.onFollow} />
-      </Show>
-      {filterForm()}
-      <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
-        <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
+    <IssueCollectionScreen title={project()?.data?.name ?? props.project} count={visibleIssues()?.data?.length}
+      description={archived() ? "Archived issues" : "Issues"} state={collectionState()}
+      actions={<Show when={!archived()}><>
+        <ActionLink variant="secondary" href={issueTemplatesLink(props.project)}
+          onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</ActionLink>
+        <ActionLink variant="secondary" href={devicesLink(props.project)}
+          onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</ActionLink>
+        <ActionLink variant="primary" href={newIssueLink(props.project)}
+          onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</ActionLink>
+      </></Show>}
+      navigation={<ProjectIssueNavigation project={props.project} mode={props.mode} issueSearch={tabs()} onFollow={props.onFollow} />}
+      toolbar={<>
+        <Show when={project()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+        <Show when={props.personal && !archived()}><SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
+          filters={view().filters} onFollow={props.onFollow} /></Show>
+        {filterForm()}
+        <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
+          <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
+      </>}
+      stateAction={collectionState().kind === "error"
+        ? <ActionButton variant="secondary" onClick={() => void refetch()}>Retry issues</ActionButton>
+        : !archived() ? <ActionLink variant="primary" href={newIssueLink(props.project)}
+          onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>Create issue</ActionLink> : undefined}>
       <Show when={board()} fallback={<>
-        <Show when={visibleIssues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
         <Show when={view()} keyed>{(_scope) =>
           <ProjectIssueList client={props.client} project={props.project} issues={visibleIssues()?.data}
-            personal={props.personal}
-            loading={issues.loading && !visibleIssues()?.data} failed={Boolean(visibleIssues()?.error)} filtered={Boolean(tabs())} archived={archived()}
+            personal={props.personal} loading={false} failed={false} filtered={Boolean(tabs())} archived={archived()}
             reload={() => void refetch()} onFollow={props.onFollow} />
         }</Show>
         <div class="issue-list-actions">
@@ -568,7 +540,7 @@ function ProjectView(props: {
           <IssueBoard client={props.client} project={props.project} filters={view().filters} onFollow={props.onFollow} />
         }</Show>
       </Show>
-    </section>
+    </IssueCollectionScreen>
     <Show when={!archived()}>
       <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} onManage={props.onFollow} />
     </Show>
@@ -839,9 +811,8 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       }
     });
   }
-  return <>
-    <header class="page-heading">
-      <div class="issue-heading-context">
+  return <IssueDetailScreen title={issue()?.data?.title ?? props.id} error={issue()?.error} retry={refresh}
+    context={<div class="issue-heading-context">
         <Show when={issue()?.data?.archived_at} fallback={
           <a class="back-link" href={projectLink(props.project)} onClick={(event) => props.onFollow(event, projectLink(props.project))}>‹ Issues</a>
         }>
@@ -852,10 +823,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         <Show when={issue()?.data}>
           <CopyLink path={issueLink(props.project, props.id)} label="Copy issue link" />
         </Show>
-      </div>
-      <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
-    </header>
-    <Show when={issue()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={refresh}>Retry</button></p>}</Show>
+      </div>}>
     <Show when={issue()?.data}>{(current) => <>
       <Show when={current().duplicateOf}>{(original) => {
         const path = () => issueLink(original().project, original().issue);
@@ -992,7 +960,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
         </div>
       </Show>
     </>}</Show>
-  </>;
+  </IssueDetailScreen>;
 }
 
 const root = document.getElementById("app");

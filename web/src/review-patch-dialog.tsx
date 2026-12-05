@@ -1,7 +1,7 @@
 import { createResource, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { PatchCitation } from "./patch-files";
-import { ResultDiff } from "./result-diff";
+import { Diff } from "./patterns/diff";
 
 export function ReviewPatchDialog(props: {
   id: string;
@@ -30,7 +30,7 @@ export function ReviewPatchDialog(props: {
       <p role="alert" class="error">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
     }</Show>
     <Show when={patch()?.source}>{(source) =>
-      <ResultDiff source={source()} filename={`${props.id}.patch`} citation={props.citation} />
+      <Diff source={source()} filename={`${props.id}.patch`} citation={props.citation} />
     }</Show>
   </dialog>;
 }

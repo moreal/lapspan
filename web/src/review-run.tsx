@@ -6,7 +6,7 @@ import { StatusLabel } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 import { ProjectOperatorSession } from "./project-operator";
 import { entityLink, sessionLink } from "./routes";
-import { ResultDiff } from "./result-diff";
+import { Diff } from "./patterns/diff";
 import { RunMetrics } from "./run-metrics";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
@@ -288,7 +288,7 @@ function ImplementationResult(props: { run: Run; error: string }) {
         <section class="card" aria-labelledby="implementation-diff">
           <div class="card-header"><h2 id="implementation-diff">Result diff</h2></div>
           <div class="report-content">
-            <ResultDiff source={patch} filename={`${props.run.id}.patch`} checksum={props.run.patchSha256} />
+            <Diff source={patch} filename={`${props.run.id}.patch`} checksum={props.run.patchSha256} />
           </div>
         </section>
       }</Show>

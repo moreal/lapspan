@@ -2,7 +2,7 @@ import { createEffect, Show } from "solid-js";
 import type { CentralClient, ImplementationDetail } from "./central-api";
 import { StatusLabel } from "./data-table";
 import { Markdown } from "./markdown";
-import { ResultDiff } from "./result-diff";
+import { Diff } from "./patterns/diff";
 import { VerificationResults } from "./verification-results";
 
 export function ImplementationResult(props: {
@@ -39,7 +39,7 @@ export function ImplementationResult(props: {
       }</Show>
       <Show when={props.task.resultDiff} keyed>{(patch) => <details ref={diffDetails} open={props.requestedFile !== undefined}>
         <summary>Result diff</summary>
-        <ResultDiff source={patch} filename={`${props.task.id}.patch`} checksum={props.task.patchSha256}
+        <Diff source={patch} filename={`${props.task.id}.patch`} checksum={props.task.patchSha256}
           requestedFile={props.requestedFile} fileLink={props.fileLink} />
       </details>}</Show>
       <Show when={props.task.implementationVerification}>{(verification) =>

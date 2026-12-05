@@ -3,23 +3,13 @@ import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, Issue } from "./central-api";
 import { issueLink } from "./central-routes";
-import { DataTable, textColumn } from "./data-table";
+import { EmptyState } from "./ui/empty-state";
+import { IssueRow } from "./patterns/issue-row";
 import { AssigneePicker } from "./issue-assignee";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
-import { IssueLabelBadges } from "./issue-labels";
 import { isCalendarDate, IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 import { ActionButton } from "./ui/action";
-
-export function IssueStatusLabel(props: { issue: Issue }) {
-  return <span class="issue-status" data-status={props.issue.status}>
-    {props.issue.duplicate_of_issue_id ? "Duplicate" : issueStatuses[props.issue.status]}
-  </span>;
-}
-
-export function IssuePriorityLabel(props: { issue: Issue }) {
-  return <span class="issue-priority" data-priority={props.issue.priority}>{issuePriorities[props.issue.priority]}</span>;
-}
 
 const selectionFor = ({ version, duplicate_of_issue_id, assignmentVersion }: Issue) => ({ version, duplicate_of_issue_id, assignmentVersion });
 type DueDateAction = "keep" | "set" | "clear";
@@ -231,41 +221,15 @@ export function ProjectIssueList(props: {
     </Show>
     <Show when={notice()}><p class="muted" role="status">{notice()}</p></Show>
     <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-    <div aria-busy={props.loading || saving()}>
-      <DataTable label={props.archived ? "Archived issues" : "Project issues"} columns={[
-        textColumn("Issue"), textColumn("Status"), textColumn("Priority"), textColumn("Assignee"),
-      ]} scroll="page">
-        <For each={issues()} fallback={<tr><td colspan={4}><span role="status">
-          {props.loading ? "Loading issues…" : props.failed ? "Issues unavailable." : props.filtered ? "No matching issues." :
-            props.archived ? "No archived issues." : "No issues yet."}
-        </span></td></tr>}>{(issue) => {
-          const path = issueLink(props.project, issue.id);
-          return <tr data-selected={selected().has(issue.id) || undefined}>
-            <th scope="row">
-              <div class="issue-row-heading">
-                <label class="issue-select-toggle">
-                  <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
-                    onChange={(event) => select(issue, event.currentTarget.checked)} />
-                </label>
-                <div class="issue-row-content">
-                  <a class="issue-row-link" href={path} onClick={(event) => props.onFollow(event, path)}>
-                    <span>{issue.title}</span><small>{issue.issue_key ?? issue.id}</small>
-                  </a>
-                  <IssueBlockerBadge count={issue.openBlockerCount} />
-                  <IssueLabelBadges labels={issue.labels} />
-                  <IssueDueDate issue={issue} />
-                  <div class="issue-row-mobile-triage"><IssueStatusLabel issue={issue} /><IssuePriorityLabel issue={issue} />
-                    <Show when={issue.assigneeName}>{(name) => <bdi>{name()}</bdi>}</Show>
-                  </div>
-                </div>
-              </div>
-            </th>
-            <td><IssueStatusLabel issue={issue} /></td>
-            <td><IssuePriorityLabel issue={issue} /></td>
-            <td class="issue-table-assignee"><bdi>{issue.assigneeName ?? "Unassigned"}</bdi></td>
-          </tr>;
-        }}</For>
-      </DataTable>
+    <div class="project-issue-rows" aria-busy={props.loading || saving()}>
+      <For each={issues()} fallback={<EmptyState compact role={props.loading ? "status" : props.failed ? "alert" : undefined}
+        title={props.loading ? "Loading issues…" : props.failed ? "Issues unavailable" : props.filtered ? "No matching issues" :
+        props.archived ? "No archived issues" : "No issues yet"} />}>{(issue) => {
+        const path = issueLink(props.project, issue.id);
+        return <IssueRow issue={issue} href={path} selected={selected().has(issue.id)} checked={selected().has(issue.id)} disabled={saving()}
+          onChecked={(checked) => select(issue, checked)} onFollow={(event) => props.onFollow(event, path)}
+          actions={<div class="issue-row-support"><IssueBlockerBadge count={issue.openBlockerCount} /><IssueDueDate issue={issue} /></div>} />;
+      }}</For>
     </div>
   </>;
 }

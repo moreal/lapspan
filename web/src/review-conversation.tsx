@@ -1,6 +1,8 @@
-import { createResource, For, onCleanup, Show } from "solid-js";
+import { createResource, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { Markdown } from "./markdown";
+import { Conversation } from "./patterns/conversation";
+import type { ConversationEntry } from "./patterns/pattern-model";
 
 export interface ReviewConversation {
   sessionId: string;
@@ -21,6 +23,22 @@ export type LoadReviewConversation = (
   attempt: ReviewAttemptRef,
   signal: AbortSignal,
 ) => Promise<ReviewConversation>;
+
+function conversationEntries(conversation: ReviewConversation): ConversationEntry[] {
+  return conversation.transcript.messages.map((message, index) => message.role === "user" ? {
+    kind: "message",
+    id: `review-message-${index}`,
+    role: "user",
+    label: "User",
+    content: message.text,
+  } : {
+    kind: "message",
+    id: `review-message-${index}`,
+    role: "assistant",
+    label: "Reviewer",
+    content: message.text,
+  });
+}
 
 export function ReviewConversationPanel(props: {
   id: string;
@@ -52,11 +70,8 @@ export function ReviewConversationPanel(props: {
     <Show when={result()?.conversation}>{(conversation) => <>
       <dl class="metadata"><dt>Session ID</dt><dd><code>{conversation().sessionId}</code></dd></dl>
       <Show when={conversation().transcript.truncated}><p class="muted">This conversation reached its recording limit.</p></Show>
-      <ol class="session-messages">
-        <For each={conversation().transcript.messages}>{(message) =>
-          <li><strong>{message.role === "user" ? "User" : "Reviewer"}</strong><Markdown source={message.text} /></li>
-        }</For>
-      </ol>
+      <Conversation label={`${props.heading} conversation`} entries={conversationEntries(conversation())}
+        renderMessage={(message) => <Markdown source={message.content} />} />
     </>}</Show>
   </section>;
 }
