@@ -1,3 +1,4 @@
+import type { JSX } from "solid-js";
 import type { ImplementationDetail } from "./central-api";
 import { Markdown } from "./markdown";
 import { TaskQuestionHistory } from "./task-question-history";
@@ -7,6 +8,8 @@ export function ImplementationConversation(props: {
   canAnswer: boolean;
   busy: boolean;
   requestedQuestion?: string;
+  activity: JSX.Element;
+  result: JSX.Element;
   questionLink: (id: string) => string;
   onAnswer: (questionId: string, answer: string) => Promise<boolean>;
 }) {
@@ -17,5 +20,7 @@ export function ImplementationConversation(props: {
     <TaskQuestionHistory kind="implementation" taskId={props.task.id} history={props.task.clarifications ?? []}
       pending={props.task.question} requested={props.requestedQuestion} questionLink={props.questionLink} busy={props.busy}
       canAnswer={props.canAnswer} answerPending={props.task.answerPending} onAnswer={props.onAnswer} />
+    {props.activity}
+    {props.result}
   </section>;
 }

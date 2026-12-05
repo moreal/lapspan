@@ -444,7 +444,7 @@ try {
   } else if (liveSession.length) {
     const [, , , id, ready] = liveSession;
     await signIn();
-    const timeline = "[...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Progress timeline')";
+    const timeline = "document.querySelector('.implementation-thread-progress')";
     const link = `document.querySelector('section[aria-labelledby=active-implementation-sessions] a[href$="/sessions/${id}"]')`;
     await waitFor(`Boolean(${link})`, "running session link above the conversation");
     const candidate = "document.querySelector('section[aria-labelledby=implementation-result-title]')";
@@ -452,7 +452,10 @@ try {
       "candidate summary appears before application");
     assert.equal(await evaluate(`${candidate}.textContent.includes('Applied')`), false);
     assert.match(await evaluate(`${link}.textContent`), /Test coverage review/);
-    assert.equal(await evaluate(`(${timeline}).parentElement.open`), false);
+    assert.equal(await evaluate(`${timeline}?.querySelector('.implementation-thread-heading strong').textContent`), "Pi activity");
+    assert.equal(await evaluate(`${timeline}?.querySelector('.central-progress').getAttribute('role')`), "log");
+    assert.equal(await evaluate(`document.querySelector('.implementation-conversation').contains(${candidate})`), true);
+    assert.equal(await evaluate(`Boolean((${timeline}).compareDocumentPosition(${candidate}) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
     await click(link);
     const status = "document.querySelector('[aria-labelledby=implementation-session] [data-phase]')";
     await waitFor(`${status}?.textContent === 'Running'`, "live session running");
@@ -2616,6 +2619,15 @@ try {
     await reportWorkspaceExecutorModelCheck("failed");
     await send("Page.navigate", { url: origin + `${projectHome}/file-stays-open/implementation/${task.id}` });
     await signIn();
+    const conversation = "document.querySelector('.implementation-conversation')";
+    const activity = `${conversation}?.querySelector('.implementation-thread-progress')`;
+    await waitFor(`Boolean(${activity})`, "implementation activity inside the conversation");
+    assert.equal(await evaluate(`${activity}.querySelector('.implementation-thread-heading strong').textContent`), "Pi activity");
+    assert.equal(await evaluate(`${activity}.querySelector('.central-progress').getAttribute('role')`), "log");
+    assert.equal(await evaluate(`${conversation}.querySelector('.task-question-answer').textContent.includes('Show why this implementation waits')`), true);
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+    await send("Emulation.clearDeviceMetricsOverride");
     const upgrade = bodyHas("Its last poll did not support task skills.");
     await waitFor(upgrade, "queued implementation explains missing executor capability");
     await waitFor("Boolean(document.querySelector('[aria-label=\"Implementation task details\"] [data-executor-model-check=failed]'))", "queued implementation shows a failed model check even while connected");

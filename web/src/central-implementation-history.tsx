@@ -5,6 +5,7 @@ import type {
   ImplementationToolEvent, ImplementationToolSpan, TimedImplementationStep,
 } from "./central-api";
 import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
+import { visibleProgress } from "./implementation-progress-model";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 
 type EventPage = Awaited<ReturnType<CentralClient["implementationEvents"]>>;
@@ -305,6 +306,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   loadPage: (cursor?: number) => Promise<{ events: T[]; finished: boolean }>;
   active?: boolean;
   initiallyOpen?: boolean;
+  presentation?: "disclosure" | "thread";
   subject?: (event: T) => string;
   attempts?: readonly ImplementationAttempt[];
   sessionLink?: SessionLink;
@@ -316,7 +318,8 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   const [error, setError] = createSignal("");
   const [visibleLimit, setVisibleLimit] = createSignal(visibleMilestones);
   const milestones = createMemo(() => events().filter((event) => event.kind !== "implementation_tool"));
-  const visible = () => milestones().slice(-visibleLimit()).reverse();
+  const thread = () => props.presentation === "thread";
+  const visible = () => visibleProgress(milestones(), visibleLimit(), thread() ? "chronological" : "newest-first");
   const pageVisible = () => props.active !== false && !document.hidden;
   let disposed = false;
 
@@ -353,15 +356,18 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
     document.removeEventListener("visibilitychange", refresh);
   });
 
-  return <details open={props.initiallyOpen}>
-    <summary>Progress timeline</summary>
+  const showEarlier = () => <Show when={visibleLimit() < milestones().length}>
+    <button type="button" onClick={() => setVisibleLimit((limit) => limit + visibleMilestones)}>Show earlier events</button>
+  </Show>;
+  const content = () => <>
     <Show when={!caughtUp() && !error()}>
       <p class="muted" role="status">Loading progress…</p>
     </Show>
     <Show when={caughtUp() && !milestones().length && !error()}>
       <p class="muted" role="status">{finished() ? "No progress recorded." : "Waiting for the first progress update."}</p>
     </Show>
-    <ol class="central-progress">
+    <Show when={thread()}>{showEarlier()}</Show>
+    <ol class="central-progress" role={thread() ? "log" : undefined} aria-live={thread() ? "polite" : undefined}>
       <For each={visible()}>{(event) =>
         <li>
           <Show when={props.subject}>{(subject) => <strong>{subject()(event)}</strong>}</Show>
@@ -370,12 +376,22 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
         </li>
       }</For>
     </ol>
-    <Show when={visibleLimit() < milestones().length}>
-      <button type="button" onClick={() => setVisibleLimit((limit) => limit + visibleMilestones)}>Show earlier events</button>
-    </Show>
+    <Show when={!thread()}>{showEarlier()}</Show>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={error()}>
       <button type="button" disabled={loading()} onClick={refresh}>Retry loading progress</button>
     </Show>
-  </details>;
+  </>;
+  return <Show when={thread()} fallback={<details open={props.initiallyOpen}>
+    <summary>Progress timeline</summary>
+    {content()}
+  </details>}>
+    <section class="implementation-thread-progress" aria-label="Implementation activity">
+      <div class="implementation-thread-heading">
+        <strong>Pi activity</strong>
+        <StatusLabel phase={finished() ? "completed" : "running"} label={finished() ? "Finished" : "Live"} />
+      </div>
+      {content()}
+    </section>
+  </Show>;
 }

@@ -517,12 +517,15 @@ export function IssueImplementationPanel(props: {
         </Show>
         <ImplementationConversation task={current()} canAnswer={!cancelling(current()) && current().state === "waiting"}
           requestedQuestion={props.requestedQuestion} questionLink={(id) => taskQuestionLink(taskLink(current().id), id)}
+          activity={<ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(current().id, cursor)}
+            active={props.active && !props.sessionId} presentation="thread" attempts={current().implementationSpans ?? []}
+            sessionLink={(id) => sessionAnchor(current().id, id)} />}
+          result={<ImplementationResult task={current()} client={props.client} requestedFile={props.requestedPatchFile}
+            fileLink={(file) => taskLink(current().id) + "?" + new URLSearchParams({ file })} />}
           busy={busy()} onAnswer={(questionId, answer) => {
             const id = current().id;
             return apply(() => props.client.answerImplementation(id, questionId, answer));
           }} />
-        <ImplementationResult task={current()} client={props.client} requestedFile={props.requestedPatchFile}
-          fileLink={(file) => taskLink(current().id) + "?" + new URLSearchParams({ file })} />
         <Show when={current().executionInstructions}>{(instructions) =>
           <Show when={instructions().constraints.length || instructions().criteria.length}>
             <details>
@@ -559,11 +562,6 @@ export function IssueImplementationPanel(props: {
             </div>;
           }}</Show>
         </dl>
-        <Show when={current().id} keyed>{(taskId) =>
-          <ImplementationProgress loadPage={(cursor) => props.client.implementationEvents(taskId, cursor)}
-            active={props.active && !props.sessionId} attempts={current().implementationSpans ?? []}
-            sessionLink={(id) => sessionAnchor(taskId, id)} />
-        }</Show>
         <ImplementationAttempts task={current()} sessionLink={(id) => sessionLink(current().id, id)} onFollow={props.onFollow} />
         <Show when={current().inputArtifacts?.length}>
           <details>

@@ -747,7 +747,7 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 @media (hover: hover) and (pointer: fine) {
   .implementation-task-link:hover { background: var(--surface-hover); }
 }
-.implementation-conversation { display: grid; gap: .8rem; margin-block: .85rem 1.25rem; }
+.implementation-conversation { display: grid; gap: .8rem; inline-size: 100%; max-inline-size: 52rem; margin: .85rem auto 1.25rem; }
 .task-question-history { display: grid; gap: .8rem; margin: 0; padding: 0; list-style: none; }
 .task-question-history > li { display: grid; gap: .55rem; min-inline-size: 0; padding: .35rem; border-radius: var(--radius-panel); }
 .task-question-history > li[data-linked] { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -757,6 +757,18 @@ button.secondary-submit { color: var(--accent); background: var(--accent-soft); 
 .task-question-message strong { font-size: .8rem; }
 .task-question-message > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-question-message .markdown-copy + p { margin-block-start: .3rem; }
+.implementation-thread-progress {
+  display: grid;
+  gap: var(--scale-space-2);
+  min-inline-size: 0;
+  padding: var(--scale-space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--surface-subtle);
+}
+.implementation-thread-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--scale-space-2); }
+.implementation-thread-heading > strong { font-size: var(--type-label-size); }
+.implementation-thread-progress .central-progress { margin-block: 0; }
 .implementation-result { display: grid; min-inline-size: 0; gap: .65rem; border: 1px solid var(--line); border-radius: var(--radius-panel); padding: .8rem; }
 .work-inbox-nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .85rem; }
 .work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--control-size); padding-inline: .75rem; border-radius: var(--radius-control); text-decoration: none; }
