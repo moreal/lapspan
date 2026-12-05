@@ -1,6 +1,6 @@
 import { For } from "solid-js";
 import type { ImplementationReview, ImplementationReviewPlan } from "./api";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, StatusLabel, textColumn } from "./data-table";
 
 interface ReviewRosterProps {
   plan: ImplementationReviewPlan;
@@ -34,7 +34,9 @@ export function ImplementationReviewRoster(props: ReviewRosterProps) {
       <div><dt>Workflow</dt><dd><code>{props.plan.name}</code></dd></div>
       <div><dt>Max concurrent reviews</dt><dd>{props.plan.concurrency}</dd></div>
     </dl>
-    <DataTable label="Planned reviewers" columns={["Slot", "Role", "Approval"]}>
+    <DataTable label="Planned reviewers" columns={[
+      textColumn("Slot"), textColumn("Role"), textColumn("Approval"),
+    ]} density="high">
       <For each={props.plan.slots}>{(slot) =>
         <tr>
           <th scope="row"><code>{slot.id}</code></th>

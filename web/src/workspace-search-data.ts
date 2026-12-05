@@ -6,7 +6,7 @@ type SearchState<T> = { kind: "idle" | "loading" }
   | { kind: "error"; message: string }
   | { kind: "ready"; result: T };
 
-export function createSearch<T>(load: (term: string, signal: AbortSignal) => Promise<T>, query: () => string | undefined) {
+export function createSearch<T, Query = string>(load: (term: Query, signal: AbortSignal) => Promise<T>, query: () => Query | undefined) {
   const [attempt, setAttempt] = createSignal(0);
   const [state, setState] = createSignal<SearchState<T>>({ kind: "idle" });
 
@@ -39,6 +39,10 @@ export function createSearch<T>(load: (term: string, signal: AbortSignal) => Pro
 }
 
 export function createWorkspaceSearch(load: CentralClient["searchWorkspace"], query: () => string,
-  kind?: Parameters<CentralClient["searchWorkspace"]>[2]) {
-  return createSearch((term, signal) => load(term, signal, kind), () => query().trim() || undefined);
+  kind: () => Parameters<CentralClient["searchWorkspace"]>[2] = () => undefined,
+  project: () => string | undefined = () => undefined) {
+  return createSearch(({ term, kind, project }, signal) => load(term, signal, kind, project), () => {
+    const term = query().trim();
+    return term ? { term, kind: kind(), project: project() } : undefined;
+  });
 }

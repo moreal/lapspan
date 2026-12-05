@@ -2,10 +2,13 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { formatNanoUsd } from "./budget";
 import type { CentralClient, ModelRateCursor } from "./central-api";
-import { DataTable } from "./data-table";
+import { DataTable, numericColumn, textColumn } from "./data-table";
 
 const price = (perToken: number) => formatNanoUsd(String(BigInt(perToken) * 1_000_000n));
-const prices = ["Input", "Output", "Cache read", "Cache write"];
+const rateColumns = [
+  textColumn("Provider"), textColumn("Model"), textColumn("Version"),
+  numericColumn("Input"), numericColumn("Output"), numericColumn("Cache read"), numericColumn("Cache write"),
+];
 
 export function ModelRateCatalog(props: { client: CentralClient; revision: number }) {
   const [query, setQuery] = createSignal<{ q: string; after?: ModelRateCursor }>({ q: "" });
@@ -32,7 +35,7 @@ export function ModelRateCatalog(props: { client: CentralClient; revision: numbe
     }</Show>
     <Show when={!result.loading && result()?.page}>{(page) =>
       <Show when={page().rates.length} fallback={<p class="muted">{query().q ? "No rates match this search." : "No model rates registered."}</p>}>
-        <DataTable label="Model rates in USD per million tokens" columns={["Provider", "Model", "Version", ...prices]} numeric={prices}>
+        <DataTable label="Model rates in USD per million tokens" columns={rateColumns} density="high">
           <For each={page().rates}>{(rate) => <tr>
             <td class="mono wrap-path">{rate.provider}</td>
             <th scope="row" class="mono wrap-path">{rate.model}</th>

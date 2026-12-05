@@ -4,7 +4,7 @@ import type { CentralClient, Project, TaskGroup, TaskGroupTargetRequest, TaskSta
 import { ImplementationProgress } from "./central-implementation-history";
 import { implementationLink, taskGroupLink, taskGroupsLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, StatusLabel, textColumn } from "./data-table";
 import { beginTaskRequest } from "./task-requests";
 
 const labels: Record<TaskState, string> = {
@@ -252,7 +252,9 @@ export function TaskGroupView(props: { client: CentralClient; id: string; onFoll
         <Show when={planning().error}>{(reason) => <p class="error" role="alert">{reason()}</p>}</Show>
       </div>}</Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-      <DataTable label="Project tasks" columns={["Project", "Task", "Prerequisites", "Status"]}>
+      <DataTable label="Project tasks" columns={[
+        textColumn("Project"), textColumn("Task"), textColumn("Prerequisites"), textColumn("Status"),
+      ]}>
         <For each={group().targets}>{(target) => {
           const waiting = () => target.state === "queued" && target.dependsOn?.some((project) =>
             group().targets.find((candidate) => candidate.project === project)?.state !== "succeeded");

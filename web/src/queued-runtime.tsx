@@ -15,7 +15,7 @@ function QueuedExecutor(props: RuntimeProps) {
   const setup = () => executorSetupLink(props.project);
   return <section aria-label="Project executor status">
     <h2>Project executor</h2>
-    <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
+    <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll showModelCheck />
     <a href={setup()} onClick={(event) => props.onFollow(event, setup())}>Connect project executor</a>
   </section>;
 }

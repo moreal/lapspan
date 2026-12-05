@@ -1,11 +1,13 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, Issue } from "./central-api";
 import { issueLink } from "./central-routes";
-import { DataTable } from "./data-table";
+import { DataTable, textColumn } from "./data-table";
+import { AssigneePicker } from "./issue-assignee";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueLabelBadges } from "./issue-labels";
-import { IssueDueDate } from "./issue-due-date";
+import { isCalendarDate, IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 
 export function IssueStatusLabel(props: { issue: Issue }) {
@@ -18,10 +20,14 @@ export function IssuePriorityLabel(props: { issue: Issue }) {
   return <span class="issue-priority" data-priority={props.issue.priority}>{issuePriorities[props.issue.priority]}</span>;
 }
 
+const selectionFor = ({ version, duplicate_of_issue_id, assignmentVersion }: Issue) => ({ version, duplicate_of_issue_id, assignmentVersion });
+type DueDateAction = "keep" | "set" | "clear";
+
 export function ProjectIssueList(props: {
   client: CentralClient;
   project: string;
   issues?: Awaited<ReturnType<CentralClient["issues"]>>;
+  personal: boolean;
   loading: boolean;
   failed: boolean;
   filtered: boolean;
@@ -29,16 +35,35 @@ export function ProjectIssueList(props: {
   reload: () => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  const [selected, setSelected] = createSignal(new Map<string, Pick<Issue, "version" | "duplicate_of_issue_id">>());
+  const [selected, setSelected] = createSignal(new Map<string, ReturnType<typeof selectionFor>>());
+  const [assignmentTargets, setAssignmentTargets] = createSignal<{ id: string; assignmentVersion: number }[]>();
   const [status, setStatus] = createSignal<Issue["status"]>();
   const [priority, setPriority] = createSignal<Issue["priority"]>();
+  const [dueDateAction, setDueDateAction] = createSignal<DueDateAction>("keep");
+  const [dueDate, setDueDate] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   const [error, setError] = createSignal("");
   const [selectAll, setSelectAll] = createSignal<HTMLInputElement>();
-  const issues = () => props.loading ? [] : props.issues ?? [];
+  const [rows, setRows] = createStore<{ issues: NonNullable<typeof props.issues> }>({ issues: [] });
+  const issues = () => rows.issues;
+  createEffect(() => {
+    if (!props.issues) return;
+    setRows("issues", reconcile(props.issues, { key: "id" }));
+    const visible = new Set(props.issues.map(({ id }) => id));
+    setSelected((current) => {
+      const retained = [...current].filter(([id]) => visible.has(id));
+      return retained.length === current.size ? current : new Map(retained);
+    });
+  });
   const allSelected = () => issues().length > 0 && issues().every((issue) => selected().has(issue.id));
   const duplicateSelected = () => Array.from(selected().values()).some((issue) => issue.duplicate_of_issue_id);
+  const nextStatus = () => duplicateSelected() ? undefined : status();
+  const nextDueDate = () => dueDateAction() === "clear" ? null : dueDateAction() === "set" ? dueDate() : undefined;
+  const canUpdate = () => !saving() && !props.loading && selected().size > 0;
+  const canApply = () => canUpdate() &&
+    (dueDateAction() !== "set" || isCalendarDate(dueDate())) &&
+    (nextStatus() !== undefined || priority() !== undefined || nextDueDate() !== undefined);
   createEffect(() => {
     const input = selectAll();
     if (input) input.indeterminate = selected().size > 0 && !allSelected();
@@ -48,26 +73,58 @@ export function ProjectIssueList(props: {
 
   function select(issue: Issue, checked: boolean) {
     const next = new Map(selected());
-    if (checked) next.set(issue.id, issue);
+    if (checked) next.set(issue.id, selectionFor(issue));
     else next.delete(issue.id);
     setSelected(next);
     setNotice("");
   }
 
-  async function apply() {
-    const nextStatus = duplicateSelected() ? undefined : status();
-    if (saving() || props.loading || !selected().size || (!nextStatus && !priority())) return;
+  function prepareAssignment() {
+    const targets = [];
+    for (const [id, { assignmentVersion }] of selected()) {
+      if (assignmentVersion === undefined) return;
+      targets.push({ id, assignmentVersion });
+    }
+    setAssignmentTargets(targets);
+  }
+
+  async function assignSelected(memberId: string | null) {
+    const targets = assignmentTargets();
+    if (!targets?.length) throw new Error("Select the issues again before assigning them.");
+    try {
+      const count = await props.client.assignIssues(props.project, targets, memberId);
+      if (disposed) return;
+      setNotice(count === 0 ? "The selected issues already have this assignee."
+        : count === 1 ? "Updated the assignee on 1 issue." : `Updated the assignee on ${count} issues.`);
+      props.reload();
+    } catch (cause) {
+      if (disposed) return;
+      if (cause instanceof RunRequestError && cause.status === 409) {
+        setSelected(new Map());
+        props.reload();
+        throw new Error("The selected assignments changed. Close this dialog and select the issues again.");
+      }
+      throw cause;
+    }
+  }
+
+  async function updateSelected(
+    save: (targets: Pick<Issue, "id" | "version">[]) => Promise<number>,
+    completed: (count: number) => string,
+  ) {
+    if (!canUpdate()) return;
     setSaving(true);
     setError("");
     const targets = Array.from(selected(), ([id, { version }]) => ({ id, version }));
     try {
-      const updated = await props.client.updateIssueTriage(props.project, targets, { status: nextStatus, priority: priority() });
+      const updated = await save(targets);
       if (disposed) return;
       setSelected(new Map());
       setStatus(undefined);
       setPriority(undefined);
-      setNotice(updated === 0 ? "The selected issues already have these values."
-        : updated === 1 ? "Updated 1 issue." : `Updated ${updated} issues.`);
+      setDueDateAction("keep");
+      setDueDate("");
+      setNotice(completed(updated));
       props.reload();
     } catch (cause) {
       if (disposed) return;
@@ -81,21 +138,54 @@ export function ProjectIssueList(props: {
     }
   }
 
+  function apply() {
+    if (!canApply()) return;
+    return updateSelected(
+      (targets) => props.client.updateIssueTriage(props.project, targets, {
+        status: nextStatus(), priority: priority(), dueDate: nextDueDate(),
+      }),
+      (count) => count === 0 ? "The selected issues already have these values."
+        : count === 1 ? "Updated 1 issue." : `Updated ${count} issues.`,
+    );
+  }
+
+  function changeArchive() {
+    const archived = !props.archived;
+    const action = archived ? "Archived" : "Restored";
+    return updateSelected(
+      (targets) => props.client.setIssuesArchived(props.project, targets, archived),
+      (count) => count === 0 ? `The selected issues are already ${archived ? "archived" : "restored"}.`
+        : `${action} ${count} ${count === 1 ? "issue" : "issues"}.`,
+    );
+  }
+
   return <>
-    <Show when={!props.archived && issues().length}>
+    <Show when={issues().length}>
       <div class="issue-list-actions">
         <label class="issue-select-toggle"><input type="checkbox" checked={allSelected()}
           ref={(input) => setSelectAll(input)} disabled={saving()}
           onChange={(event) => {
-            setSelected(new Map(event.currentTarget.checked ? issues().map((issue) => [issue.id, issue]) : []));
+            setSelected(new Map(event.currentTarget.checked ? issues().map((issue) => [issue.id, selectionFor(issue)]) : []));
             setNotice("");
           }} />Select visible issues</label>
         <Show when={selected().size}>
           <span>{selected().size} selected</span>
+          <button class="review-action" type="button" disabled={!canUpdate()} onClick={() => void changeArchive()}>
+            {props.archived ? "Restore selected" : "Archive selected"}
+          </button>
           <button class="issue-clear-filters" type="button" disabled={saving()} onClick={() => setSelected(new Map())}>Clear selection</button>
         </Show>
+        <Show when={!props.archived && props.personal && (selected().size || assignmentTargets())}>
+          <AssigneePicker client={props.client} label="Change assignee for selected issues" title="Change assignee for selected issues"
+            disabled={saving() || props.loading || [...selected().values()].some(({ assignmentVersion }) => assignmentVersion === undefined)}
+            choose={assignSelected} unassignLabel="Unassign selected issues" onOpen={prepareAssignment}
+            onClose={() => { setAssignmentTargets(undefined); if (!selected().size) selectAll()?.focus(); }}
+            onSaved={() => { setSelected(new Map()); }}>
+            Change assignee
+          </AssigneePicker>
+        </Show>
       </div>
-      <Show when={selected().size}>
+      <Show when={!props.archived && selected().size}>
         <form class="issue-filters" aria-label="Update selected issues" onSubmit={(event) => {
           event.preventDefault();
           void apply();
@@ -119,7 +209,20 @@ export function ProjectIssueList(props: {
             <option value="">Keep priority</option>
             <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
           </select></label>
-          <div><button class="review-action" type="submit" disabled={saving() || ((!status() || duplicateSelected()) && !priority())}>
+          <label class="field">Due date<select class="input" name="dueDateAction" value={dueDateAction()} disabled={saving()}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setDueDateAction(value === "set" || value === "clear" ? value : "keep");
+            }}>
+            <option value="keep">Keep due date</option>
+            <option value="set">Set due date</option>
+            <option value="clear">Clear due date</option>
+          </select></label>
+          <Show when={dueDateAction() === "set"}>
+            <label class="field">New due date<input class="input" type="date" name="dueDate" required max="9999-12-31"
+              value={dueDate()} disabled={saving()} onInput={(event) => setDueDate(event.currentTarget.value)} /></label>
+          </Show>
+          <div><button class="review-action" type="submit" disabled={!canApply()}>
             {saving() ? "Updating…" : "Apply to selected"}
           </button></div>
         </form>
@@ -128,7 +231,9 @@ export function ProjectIssueList(props: {
     <Show when={notice()}><p class="muted" role="status">{notice()}</p></Show>
     <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
     <div aria-busy={props.loading || saving()}>
-      <DataTable label={props.archived ? "Archived issues" : "Project issues"} columns={["Issue", "Status", "Priority", "Assignee"]}>
+      <DataTable label={props.archived ? "Archived issues" : "Project issues"} columns={[
+        textColumn("Issue"), textColumn("Status"), textColumn("Priority"), textColumn("Assignee"),
+      ]} scroll="page">
         <For each={issues()} fallback={<tr><td colspan={4}><span role="status">
           {props.loading ? "Loading issues…" : props.failed ? "Issues unavailable." : props.filtered ? "No matching issues." :
             props.archived ? "No archived issues." : "No issues yet."}
@@ -137,12 +242,10 @@ export function ProjectIssueList(props: {
           return <tr data-selected={selected().has(issue.id) || undefined}>
             <th scope="row">
               <div class="issue-row-heading">
-                <Show when={!props.archived}>
-                  <label class="issue-select-toggle">
-                    <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
-                      onChange={(event) => select(issue, event.currentTarget.checked)} />
-                  </label>
-                </Show>
+                <label class="issue-select-toggle">
+                  <input type="checkbox" aria-label={`Select ${issue.title}`} checked={selected().has(issue.id)} disabled={saving()}
+                    onChange={(event) => select(issue, event.currentTarget.checked)} />
+                </label>
                 <div class="issue-row-content">
                   <a class="issue-row-link" href={path} onClick={(event) => props.onFollow(event, path)}>
                     <span>{issue.title}</span><small>{issue.issue_key ?? issue.id}</small>

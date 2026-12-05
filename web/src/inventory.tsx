@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Session } from "./api";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
 import { CodeBlock } from "./code-block";
 import { RuntimeLogo } from "./runtime-logo";
 import { entityLink, runLink, sections, sessionLink, type Section } from "./routes";
 import { IssueRefinement, type Draft, type Requirements } from "./issue-refinement";
 import { IssueReviews } from "./issue-reviews";
+import type { TableColumn } from "./ui/table-model";
 
 export interface Issue {
   id: string; title: string; goal?: string; criteria?: string;
@@ -33,15 +34,15 @@ export interface Inventory {
   workers: { key: string; id: string; deviceId: string; profile: string; attemptId: string; latestRunId: string }[];
 }
 
-const columns: Record<Section, string[]> = {
-  issues: ["Issue", "Latest status", "Runs", "Actions"],
-  runs: ["Run", "Review prompt", "Revision", "Status"],
-  devices: ["Device", "Observed workers", "Latest run"],
-  workers: ["Worker", "Device", "Profile", "Latest attempt", "Latest run"],
-  profiles: ["Profile", "Role", "Skills", "Tools", "Nix environment"],
-  sessions: ["Session", "Stage", "Profile", "Worker", "Messages", "Source"],
-  agents: ["Agent", "Role", "Recorded sessions"],
-  toolCalls: ["Tool", "Agent", "Status", "Duration", "Session"],
+const columns: Record<Section, readonly TableColumn[]> = {
+  issues: [textColumn("Issue"), textColumn("Latest status"), numericColumn("Runs"), textColumn("Actions")],
+  runs: [textColumn("Run"), textColumn("Review prompt"), textColumn("Revision"), textColumn("Status")],
+  devices: [textColumn("Device"), numericColumn("Observed workers"), textColumn("Latest run")],
+  workers: [textColumn("Worker"), textColumn("Device"), textColumn("Profile"), textColumn("Latest attempt"), textColumn("Latest run")],
+  profiles: [textColumn("Profile"), textColumn("Role"), textColumn("Skills"), textColumn("Tools"), textColumn("Nix environment")],
+  sessions: [textColumn("Session"), textColumn("Stage"), textColumn("Profile"), textColumn("Worker"), numericColumn("Messages"), textColumn("Source")],
+  agents: [textColumn("Agent"), textColumn("Role"), numericColumn("Recorded sessions")],
+  toolCalls: [textColumn("Tool"), textColumn("Agent"), textColumn("Status"), numericColumn("Duration"), textColumn("Session")],
 };
 
 export function InventoryPanel(props: {
@@ -165,7 +166,7 @@ export function InventoryPanel(props: {
               <tr><td colSpan={columns[props.section].length}>No records yet.</td></tr>
             </DataTable>}>
               <Show when={props.section === "issues"}>
-                <DataTable label={sections[props.section]} columns={columns[props.section]} numeric={["Runs"]}>
+                <DataTable label={sections[props.section]} columns={columns[props.section]} density="high">
                   <For each={visible()?.issues} fallback={<tr><td colSpan={4}>No matching issues.</td></tr>}>{(issue) =>
                     <tr><th scope="row"><a href={entityLink("issues", { issue: issue.id })}>{issue.title}</a></th><td><StatusLabel phase={issue.phase} kind={issue.latestRunKind} commitSha={issue.latestRunCommitSha} /></td><td class="numeric"><a href={entityLink("runs", { issue: issue.id })}>{issue.runCount}</a></td>
                       <td class="inventory-actions">
@@ -183,7 +184,7 @@ export function InventoryPanel(props: {
                 </DataTable>
               </Show>
               <Show when={props.section === "devices"}>
-                <DataTable label={sections[props.section]} columns={columns[props.section]} numeric={["Observed workers"]}>
+                <DataTable label={sections[props.section]} columns={columns[props.section]} density="high">
                   <For each={visible()?.devices} fallback={<tr><td colSpan={3}>No matching devices.</td></tr>}>{(device) =>
                     <tr><th scope="row" class="mono">{device.id}</th>
                       <td class="numeric"><a href={entityLink("workers", { device: device.id })}>{inventory().workers.filter((worker) => worker.deviceId === device.id).length} workers</a></td>
@@ -201,7 +202,7 @@ export function InventoryPanel(props: {
                 </DataTable>
               </Show>
               <Show when={props.section === "sessions"}>
-                <DataTable label={sections[props.section]} columns={columns[props.section]} numeric={["Messages"]}>
+                <DataTable label={sections[props.section]} columns={columns[props.section]} density="high">
                   <For each={visible()?.sessions} fallback={<tr><td colSpan={6}>No matching sessions.</td></tr>}>{(session) =>
                     <tr data-selected={filter("session") === session.id}><th scope="row" class="mono"><a aria-current={filter("session") === session.id ? "true" : undefined}
                       href={sessionLink(session.runId, session.id)}>{session.id}</a></th>
@@ -219,7 +220,7 @@ export function InventoryPanel(props: {
                 </DataTable>
               </Show>
               <Show when={props.section === "agents"}>
-                <DataTable label="Agents" columns={columns.agents} numeric={["Recorded sessions"]}>
+                <DataTable label="Agents" columns={columns.agents} density="high">
                   <For each={visible()?.agents} fallback={<tr><td colSpan={3}>No matching agents.</td></tr>}>{(agent) =>
                     <tr><th scope="row"><a href={entityLink("profiles", { profile: agent }) + "#record-detail"}>{agent}</a></th>
                       <td>{inventory().profiles.find(({ id }) => id === agent)?.role ?? agent}</td>
@@ -230,7 +231,7 @@ export function InventoryPanel(props: {
                 </DataTable>
               </Show>
               <Show when={props.section === "toolCalls"}>
-                <DataTable label="Tool calls" columns={columns.toolCalls} numeric={["Duration"]}>
+                <DataTable label="Tool calls" columns={columns.toolCalls} density="high">
                   <For each={visible()?.toolCalls} fallback={<tr><td colSpan={5}>No matching tool calls.</td></tr>}>{(call) =>
                     <tr><th scope="row"><a href={sessionLink(call.runId, call.sessionId, call.toolId)}>{call.name}</a></th>
                       <td><a href={entityLink("agents", { profile: call.profile })}>{call.profile}</a></td>

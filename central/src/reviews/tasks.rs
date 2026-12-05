@@ -3,7 +3,7 @@ use std::fmt::Write;
 use axum::{
     Json, Router,
     extract::{FromRequest, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -19,12 +19,13 @@ use super::{
     Request, authorize_review, cancel_review, require_review_issue, review_detail, submit_review,
 };
 use crate::implementation_tasks::{self, ImplementationRequest};
-use crate::{ApiError, Central, Reply, WorkspaceAccess, check_identifier};
+use crate::{ApiError, Central, Reply, WorkspaceAccess, WorkspacePrincipal, check_identifier};
 
 pub(crate) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
         .route("/v1/tasks", get(list::<Q>).post(submit::<Q>))
         .route("/v1/tasks/{id}", get(detail::<Q>))
+        .route("/v1/tasks/{id}/review-patch", get(review_patch::<Q>))
         .route("/v1/tasks/{id}/events", get(events::<Q>))
         .route(
             "/v1/tasks/{id}/sessions/{session}",
@@ -282,11 +283,42 @@ async fn detail<Q: Queue + Clone>(
     Ok(Json(review_detail(&central, &headers, &id, true).await?).into_response())
 }
 
+async fn review_patch<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorize_review(&central, &headers, &id).await?;
+    let patch = sqlx::query_scalar::<_, String>(
+        "SELECT request->>'patch' FROM pika_review_workflows
+         WHERE id=$1 AND jsonb_typeof(request->'patch')='string'",
+    )
+    .bind(id)
+    .fetch_optional(central.reviews.pool())
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        patch,
+    )
+        .into_response())
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum TaskKind {
     Review,
     Implementation,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskAssignee {
+    Me,
 }
 
 #[derive(Deserialize)]
@@ -296,6 +328,7 @@ struct TaskFilters {
     issue: Option<String>,
     state: Option<TaskState>,
     kind: Option<TaskKind>,
+    assignee: Option<TaskAssignee>,
     after: Option<String>,
     limit: Option<u8>,
     #[serde(default)]
@@ -310,7 +343,19 @@ async fn list<Q: Queue + Clone>(
     headers: HeaderMap,
 ) -> Reply {
     let access = central.workspace_access(&headers)?;
-    let restricted = access == WorkspaceAccess::Operator || filters.issue_linked;
+    let assignee = match filters.assignee {
+        Some(TaskAssignee::Me) => match central.workspace_principal(&headers)? {
+            WorkspacePrincipal::Account(account) => Some(account),
+            _ => {
+                return Err(ApiError::Invalid(
+                    "Sign in with Authentik to filter by your assignments.",
+                ));
+            }
+        },
+        None => None,
+    };
+    let restricted =
+        access == WorkspaceAccess::Operator || filters.issue_linked || assignee.is_some();
     let limit = usize::from(filters.limit.unwrap_or(50));
     if !(1..=50).contains(&limit) {
         return Err(ApiError::Invalid("task limit must be between 1 and 50"));
@@ -341,7 +386,7 @@ async fn list<Q: Queue + Clone>(
         .collect();
     let (anchor_visible, DbJson(mut tasks)) = sqlx::query_as::<_, (bool, DbJson<Vec<Value>>)>(
         "WITH visible AS NOT MATERIALIZED (
-            SELECT review.id, review.request->>'project' AS project, review.issue_id, review.phase,
+            SELECT review.id, review.request->>'project' AS project, review.issue_project, review.issue_id, review.phase,
                    review.created_at, review.request->>'revision' AS revision,
                    COALESCE(review.request->'task'->>'outcome', review.request->>'prompt') AS outcome,
                    'review' AS kind, NULL::text AS state, review.phase = 'cancelling' AS cancel_requested,
@@ -355,7 +400,7 @@ async fn list<Q: Queue + Clone>(
               AND (NOT $3 OR EXISTS (SELECT 1 FROM pika_issues AS issue
                   WHERE issue.project_id = review.issue_project AND issue.id = review.issue_id))
             UNION ALL
-            SELECT implementation.id, implementation.project, implementation.issue_id, implementation.phase,
+            SELECT implementation.id, implementation.project, implementation.project, implementation.issue_id, implementation.phase,
                    implementation.created_at, implementation.observation->>'revision', implementation.request->>'outcome',
                    'implementation', implementation.state, implementation.cancel_requested,
                    implementation.observation->'budgetHold', false,
@@ -372,6 +417,9 @@ async fn list<Q: Queue + Clone>(
          ), anchor AS (SELECT created_at, id FROM visible WHERE id = $5), page AS (
             SELECT * FROM visible WHERE ($6::text IS NULL OR state = $6 OR (kind = 'review' AND phase = ANY($4)))
               AND (NOT $9 OR needs_answer)
+              AND ($11::text IS NULL OR EXISTS (SELECT 1 FROM pika_issue_assignments AS assignment
+                  WHERE (assignment.project_id, assignment.issue_id) = (visible.issue_project, visible.issue_id)
+                    AND assignment.account_key = $11))
               AND ($5::text IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
             ORDER BY created_at DESC, id DESC LIMIT $10
          )
@@ -391,7 +439,7 @@ async fn list<Q: Queue + Clone>(
     ).bind(filters.project).bind(filters.issue).bind(restricted).bind(phases).bind(filters.after)
         .bind(filters.state.map(TaskState::as_str))
         .bind(filters.kind != Some(TaskKind::Implementation)).bind(filters.kind != Some(TaskKind::Review))
-        .bind(filters.needs_answer).bind(limit as i64 + 1)
+        .bind(filters.needs_answer).bind(limit as i64 + 1).bind(assignee.as_ref().map(|account| &account.key))
         .fetch_one(central.reviews.pool()).await?;
     if !anchor_visible {
         return Err(ApiError::NotFound);
@@ -426,7 +474,14 @@ async fn events<Q: Queue + Clone>(
     headers: HeaderMap,
 ) -> Reply {
     if is_implementation(&central, &headers, &id).await? {
-        return implementation_tasks::events(&central, &headers, &id, query.after, query.progress_only).await;
+        return implementation_tasks::events(
+            &central,
+            &headers,
+            &id,
+            query.after,
+            query.progress_only,
+        )
+        .await;
     }
     authorize_review(&central, &headers, &id).await?;
     if query.after < 0 {

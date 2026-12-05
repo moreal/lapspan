@@ -101,7 +101,6 @@ export function ProjectExecutorSetup(props: {
   client: CentralClient;
   presence?: ProjectExecutorPresence;
   canManageGrants: boolean;
-  modelManager?: CentralClient;
   onGrantChanged: () => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
@@ -199,7 +198,7 @@ export function ProjectExecutorSetup(props: {
             <input class="input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
           </label>
         </Show>
-        <ModelRateFields client={props.modelManager} provider={subscription() ? "openai-codex" : undefined} onRateSelected={() => setFormError("")} />
+        <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={() => setFormError("")} />
         <label class="field">Context window<input class="input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
         <label class="field">Maximum output tokens<input class="input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
       </Show>
@@ -248,6 +247,7 @@ export function ProjectExecutorSetup(props: {
       </Show>
       <li>Deploy the checkout host. In <a href={budgetLink(props.project)}
         onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Model settings</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
+      <li>On hosts with a model gateway, run <code>sudo systemctl start pika-pi-project-model-check.service</code> to report a short model check. See the result under Last model check.</li>
     </ol>
   </>;
 }

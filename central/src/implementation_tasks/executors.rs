@@ -14,7 +14,7 @@ use subtle::ConstantTimeEq;
 
 use super::reviewer_assignment_id;
 use crate::{
-    ApiError, Central, Reply, StartupError, bearer, check_identifier, digest,
+    ApiError, Central, Reply, StartupError, bearer, check_identifier, digest, model_check,
     workspace::require_project,
 };
 
@@ -27,31 +27,72 @@ pub(crate) async fn presence<Q>(
     check_identifier(&project)?;
     let pool = central.reviews.pool();
     crate::workspace::require_project(pool, &project).await?;
-    let (state, last_poll) = match central.implementation_executors.id(pool, &project).await? {
-        None => ("unconfigured", None),
-        Some(executor_id) => {
-            let poll = sqlx::query_as::<_, (i64, bool)>(
-                "SELECT (extract(epoch FROM last_poll_at)*1000)::bigint,
-                        last_poll_at > clock_timestamp()-interval '120 seconds'
-                 FROM pika_implementation_executor_bindings
-                 WHERE project=$1 AND executor_id=$2 AND last_poll_at IS NOT NULL",
-            )
-            .bind(&project)
-            .bind(executor_id)
-            .fetch_optional(pool)
-            .await?;
-            match poll {
-                None => ("awaiting_connection", None),
-                Some((time, true)) => ("online", Some(time)),
-                Some((time, false)) => ("stale", Some(time)),
-            }
-        }
+    let configured = central.implementation_executors.0.get(&project);
+    let active = sqlx::query_as::<_, (Option<i64>, bool, Option<sqlx::types::Json<serde_json::Value>>)>(
+        "WITH active_grant AS (
+            SELECT $1::text AS project,$2::text AS executor_id,$3::bytea AS credential_digest WHERE $2 IS NOT NULL
+            UNION ALL
+            SELECT project,executor_id,credential_digest FROM pika_implementation_executor_grants WHERE project=$1 AND $2 IS NULL
+         )
+         SELECT (extract(epoch FROM binding.last_poll_at)*1000)::bigint,
+                COALESCE(binding.last_poll_at > clock_timestamp()-interval '120 seconds',false),
+                CASE WHEN checkup.project IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+                    'outcome',checkup.outcome,'reason',checkup.reason,
+                    'checkedAtMs',(extract(epoch FROM checkup.checked_at)*1000)::bigint)) END
+         FROM active_grant
+         LEFT JOIN pika_implementation_executor_bindings binding USING (project,executor_id)
+         LEFT JOIN pika_implementation_executor_model_checks checkup
+            ON (checkup.project,checkup.executor_id,checkup.credential_digest)=
+               (active_grant.project,active_grant.executor_id,active_grant.credential_digest)",
+    ).bind(&project).bind(configured.map(|executor| executor.id.as_str()))
+        .bind(configured.map(|executor| executor.credential.as_slice())).fetch_optional(pool).await?;
+    let (state, last_poll, model_check) = match active {
+        None => ("unconfigured", None, None),
+        Some((None, _, check)) => ("awaiting_connection", None, check),
+        Some((poll, true, check)) => ("online", poll, check),
+        Some((poll, false, check)) => ("stale", poll, check),
     };
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"state":state,"lastPollAtMs":last_poll})),
-    )
-        .into_response())
+    let mut result = json!({"state":state,"lastPollAtMs":last_poll});
+    if let Some(sqlx::types::Json(check)) = model_check {
+        result["modelCheck"] = check;
+    }
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ModelCheckReport {
+    executor_id: String,
+    outcome: model_check::Outcome,
+    reason: Option<model_check::Reason>,
+}
+
+pub(crate) async fn report_model_check<Q>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    headers: HeaderMap,
+    Json(report): Json<ModelCheckReport>,
+) -> Reply {
+    check_identifier(&project)?;
+    check_identifier(&report.executor_id)?;
+    let mut tx = central.reviews.pool().begin().await?;
+    let authentication = central
+        .implementation_executors
+        .authorize(&mut *tx, &project, &report.executor_id, &headers)
+        .await?;
+    let credential = authentication.credential_digest();
+    let (outcome, reason) = report.outcome.report(report.reason)?;
+    let changed = sqlx::query(
+        "INSERT INTO pika_implementation_executor_model_checks(project,executor_id,credential_digest,outcome,reason,checked_at)
+         SELECT id,$2,$3,$4,$5,clock_timestamp() FROM pika_projects WHERE id=$1
+         ON CONFLICT(project) DO UPDATE SET executor_id=EXCLUDED.executor_id,
+             credential_digest=EXCLUDED.credential_digest,outcome=EXCLUDED.outcome,reason=EXCLUDED.reason,checked_at=EXCLUDED.checked_at",
+    ).bind(project).bind(report.executor_id).bind(credential.as_slice()).bind(outcome).bind(reason).execute(&mut *tx).await?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Clone, Default)]
@@ -62,12 +103,19 @@ pub(crate) enum ExecutorAuthentication {
         credential: [u8; 32],
     },
     Workspace {
+        credential: [u8; 32],
         billing_owner: [u8; 32],
         version: i32,
     },
 }
 
 impl ExecutorAuthentication {
+    pub(super) fn credential_digest(&self) -> &[u8; 32] {
+        match self {
+            Self::File { credential } | Self::Workspace { credential, .. } => credential,
+        }
+    }
+
     pub(crate) fn billing_owner(&self) -> &[u8; 32] {
         match self {
             Self::File { credential } => credential,
@@ -172,6 +220,30 @@ impl Executors {
         .await?)
     }
 
+    pub(super) async fn model_check_blocks_task(
+        &self,
+        db: &sqlx::PgPool,
+        project: &str,
+        task: &str,
+    ) -> Result<bool, ApiError> {
+        let configured = self.0.get(project);
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(pika_executor_model_check_blocks_dispatch(task.project, task.executor_id,
+                CASE WHEN $3::text IS NOT NULL AND task.executor_id=$3 THEN $4::bytea
+                     WHEN $3 IS NULL THEN grant_row.credential_digest END),false)
+             FROM pika_implementation_tasks task
+             LEFT JOIN pika_implementation_executor_grants grant_row USING (project,executor_id)
+             WHERE task.project=$1 AND task.id=$2",
+        )
+        .bind(project)
+        .bind(task)
+        .bind(configured.map(|executor| executor.id.as_str()))
+        .bind(configured.map(|executor| executor.credential.as_slice()))
+        .fetch_optional(db)
+        .await?
+        .unwrap_or(false))
+    }
+
     pub(super) fn permits_remote_review(&self, project: &str, workflow: &str) -> bool {
         self.0
             .get(project)
@@ -214,6 +286,7 @@ impl Executors {
             return Err(ApiError::Unauthorized);
         }
         Ok(ExecutorAuthentication::Workspace {
+            credential,
             billing_owner: billing_owner.try_into().map_err(|_| ApiError::Storage)?,
             version,
         })

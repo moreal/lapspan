@@ -41,7 +41,7 @@ export function IssueRelations(props: {
       return { error: errorMessage(cause, "Could not load linked issues.") };
     }
   });
-  const search = createWorkspaceSearch(props.client.searchWorkspace, () => props.active && open() ? term() : "", "issue");
+  const search = createWorkspaceSearch(props.client.searchWorkspace, () => props.active && open() ? term() : "", () => "issue");
   const canChooseOriginal = () => links()?.data !== undefined &&
     !links()?.data?.some((link) => link.kind === "has_duplicate");
   const choices = (): LinkChoice[] => canChooseOriginal() ? [...editableKinds, "duplicate_of"] : editableKinds;

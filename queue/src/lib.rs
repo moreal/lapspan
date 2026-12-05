@@ -219,6 +219,9 @@ pub trait Queue: Send + Sync {
         }
     }
     fn occupied_slots(&self) -> impl Future<Output = Result<i64, QueueError>> + Send;
+    fn live_occupied_slots(&self) -> impl Future<Output = Result<Option<i64>, QueueError>> + Send {
+        async { Ok(None) }
+    }
     fn active_workers(
         &self,
         devices: &[&str],

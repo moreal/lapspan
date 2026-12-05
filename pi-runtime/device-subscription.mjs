@@ -1,4 +1,5 @@
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -44,6 +45,20 @@ function openRuntime(authPath) {
   return ModelRuntime.create({
     authPath, modelsPath: null, refreshOnCreate: false, allowModelNetwork: false,
   }).catch(() => { throw new Error("Pi could not open the Device subscription credential."); });
+}
+
+async function listModels(signal) {
+  const scratch = await mkdtemp(join(tmpdir(), "pika-subscription-models-"));
+  try {
+    const runtime = await openRuntime(join(scratch, "auth.json"));
+    signal.throwIfAborted();
+    const models = runtime.getModels(provider)
+      .map(({ id, contextWindow, maxTokens }) => ({ id, contextWindow, maxOutputTokens: maxTokens }))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    console.log(JSON.stringify({ provider, models }, null, 2));
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 export async function openDeviceSubscription(path) {
@@ -93,9 +108,10 @@ async function probe(runtime, modelId, signal) {
 }
 
 async function run([action, path, ...extra], signal) {
+  if (action === "models" && path === undefined) return listModels(signal);
   if (!["login", "status", "logout", "probe"].includes(action) || !path || !isAbsolute(path) ||
       extra.length !== (action === "probe" ? 1 : 0)) {
-    throw new Error("Usage: pika-pi-device-subscription login|status|logout ABSOLUTE_STATE_DIRECTORY or probe ABSOLUTE_STATE_DIRECTORY MODEL");
+    throw new Error("Usage: pika-pi-device-subscription models, login|status|logout DIRECTORY, or probe DIRECTORY MODEL. Use an absolute directory.");
   }
   const directory = await subscriptionDirectory(path);
   if (action === "login") {

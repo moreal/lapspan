@@ -28,10 +28,17 @@ async function deviceFixture(context, statusFor) {
   await writeFile(enrollment, token, { mode: 0o600 });
 
   const requests = [];
+  const reports = [];
   const server = createServer(async (request, reply) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    requests.push({ path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    const received = { path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) };
+    if (request.url.endsWith("/setup-status")) {
+      reports.push(received);
+      reply.writeHead(204).end();
+      return;
+    }
+    requests.push(received);
     const status = statusFor(requests.at(-1));
     if (status === "timeout") return;
     if (status === "disconnect") request.socket.destroy();
@@ -55,7 +62,7 @@ async function deviceFixture(context, statusFor) {
     PIKA_DEVICE_PROFILES_FILE: enrollmentOnly ? "" : profiles,
     PIKA_ENROLLMENT_TOKEN_FILE: enrollment,
   } });
-  return { start, state, origin, enrollment, requests };
+  return { start, state, origin, enrollment, requests, reports };
 }
 
 test("checking the model uses the configured provider without enrolling or printing provider data", async (t) => {
@@ -65,12 +72,19 @@ test("checking the model uses the configured provider without enrolling or print
   const config = join(directory, "model.json");
   const credential = join(directory, "model-token");
   const requests = [];
+  const reports = [];
   let status = 200;
   let frames = [];
   const server = createServer(async (request, reply) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    requests.push({ path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    const received = { path: request.url, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) };
+    if (request.url.endsWith("/setup-status")) {
+      reports.push(received);
+      reply.writeHead(204).end();
+      return;
+    }
+    requests.push(received);
     reply.writeHead(status, { "content-type": "text/event-stream" }).end(frames.join(""));
   });
   t.after(() => {
@@ -84,9 +98,10 @@ test("checking the model uses the configured provider without enrolling or print
     endpoint: `http://127.0.0.1:${server.address().port}/v1/chat/completions`, id: "fixture",
     provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 40,
   }));
-  const check = () => run(process.execPath, [daemon, "--check-model"], { timeout: 5_000, env: {
+  const check = (report = {}) => run(process.execPath, [daemon, "--check-model"], { timeout: 5_000, env: {
     STATE_DIRECTORY: state, PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: credential,
     PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+    ...report,
   } });
   const output = 'data: {"choices":[{"delta":{"content":"fixture-private-output"}}]}\n\n';
   const usage = 'data: {"usage":{"prompt_tokens":8,"completion_tokens":1}}\n\n';
@@ -117,10 +132,33 @@ test("checking the model uses the configured provider without enrolling or print
   frames = [output, usage];
   await assert.rejects(check(), /did not complete a response/);
   await assert.rejects(readFile(join(state, "identity.json")), { code: "ENOENT" });
+  assert.deepEqual(reports, []);
+
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const deviceToken = "3".repeat(64);
+  await mkdir(state);
+  await writeFile(join(state, "identity.json"), JSON.stringify({ origin, device: "worker", token: deviceToken }));
+  const reporting = { PIKA_CENTRAL_URL: origin, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1", PIKA_DEVICE_ID: "worker" };
+  frames = [output, usage, terminal];
+  await check(reporting);
+  status = 401;
+  await assert.rejects(check(reporting), /rejected authentication or access/);
+  status = 429;
+  await assert.rejects(check(reporting), /limited the request/);
+  await assert.rejects(check({ ...reporting, PIKA_DEVICE_MODEL_TOKEN_FILE: join(directory, "missing-token") }),
+    /token file could not be read/);
+  assert.deepEqual(reports, [
+    { outcome: "passed" },
+    { outcome: "failed", reason: "access_denied" },
+    { outcome: "failed", reason: "rate_limited" },
+    { outcome: "failed", reason: "credentials" },
+  ].map((report) => ({
+    path: "/v1/devices/worker/setup-status", auth: `Bearer ${deviceToken}`, body: { kind: "provider_check", ...report },
+  })));
 });
 
 test("enrollment-only mode provisions and rotates credentials without polling for work", async context => {
-  const { start, state, enrollment, requests } = await deviceFixture(context, ({ path }) =>
+  const { start, state, enrollment, requests, reports } = await deviceFixture(context, ({ path }) =>
     path.endsWith("/enroll") ? 204 : 401);
   await start(true);
   const identityPath = join(state, "identity.json");
@@ -128,6 +166,9 @@ test("enrollment-only mode provisions and rotates credentials without polling fo
   assert.deepEqual(requests, [{
     path: "/v1/devices/worker/enroll", auth: `Bearer ${token}`, body: { credential: identity.token },
   }]);
+  assert.deepEqual(reports[0], {
+    path: "/v1/devices/worker/setup-status", auth: `Bearer ${identity.token}`, body: { kind: "runtime", mode: "enrollment_only" },
+  });
   await start(true);
   assert.equal(requests.length, 1);
   const freshGrant = "4".repeat(64);
@@ -145,6 +186,9 @@ test("enrollment-only mode provisions and rotates credentials without polling fo
     assert.equal(requests.at(-1).path, "/v1/devices/worker/claim");
     assert.equal(requests.at(-1).auth, `Bearer ${rotated.token}`);
     assert.equal(requests.length, 3);
+    assert.deepEqual(reports.at(-1), {
+      path: "/v1/devices/worker/setup-status", auth: `Bearer ${rotated.token}`, body: { kind: "runtime", mode: "workers" },
+    });
   }
 });
 

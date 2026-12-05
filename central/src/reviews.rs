@@ -1,4 +1,7 @@
-use std::{borrow::Cow, collections::BTreeMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use axum::{
     Json,
@@ -14,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as DbJson};
 
+use crate::registry::OnlineWorker;
 use crate::telemetry::TraceSender;
 use crate::{
     ApiError, Central, Reply, StartupError, WorkspaceAccess, check_identifier, review_snapshots,
@@ -297,6 +301,20 @@ impl Reviews {
             (60, include_str!("../migrations/060_issue_keys.sql")),
             (61, include_str!("../migrations/061_issue_archive.sql")),
             (62, include_str!("../migrations/062_team_issue_assignments.sql")),
+            (63, include_str!("../migrations/063_comment_mentions.sql")),
+            (64, include_str!("../migrations/064_workspace_comment_search.sql")),
+            (65, include_str!("../migrations/065_task_question_notifications.sql")),
+            (66, include_str!("../migrations/066_project_work_activity.sql")),
+            (67, include_str!("../migrations/067_notification_questions.sql")),
+            (68, include_str!("../migrations/068_executor_model_check.sql")),
+            (69, include_str!("../migrations/069_executor_poll_capabilities.sql")),
+            (70, include_str!("../migrations/070_issue_task_updates.sql")),
+            (71, include_str!("../migrations/071_workspace_task_result_search.sql")),
+            (72, include_str!("../migrations/072_executor_model_check_reason.sql")),
+            (73, include_str!("../migrations/073_executor_model_check_dispatch.sql")),
+            (74, include_str!("../migrations/074_device_model_check_dispatch.sql")),
+            (75, include_str!("../migrations/075_workspace_notification_updates.sql")),
+            (76, include_str!("../migrations/076_implementation_question_updates.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_review_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -1789,6 +1807,8 @@ struct UncoveredStage<'a> {
     stage: &'a str,
     profile: &'a str,
     capabilities: Vec<String>,
+    #[serde(rename = "modelCheckFailed", skip_serializing_if = "std::ops::Not::not")]
+    model_check_failed: bool,
 }
 
 #[derive(Serialize)]
@@ -1796,26 +1816,71 @@ struct UncoveredStage<'a> {
 enum WorkerWait {
     NoOnlineWorkers,
     NoMatchingWorker,
+    ModelCheckFailed,
+    MatchingWorkersBusy,
+    CentralCapacity,
     AwaitingClaim,
 }
 
-fn worker_wait(
-    workers: &[BTreeMap<String, Vec<String>>],
-    profile: &str,
-    capabilities: &[String],
-) -> WorkerWait {
-    if workers.is_empty() {
-        WorkerWait::NoOnlineWorkers
-    } else if workers.iter().any(|worker| {
-        worker.get(profile).is_some_and(|advertised| {
-            capabilities
-                .iter()
-                .all(|required| advertised.contains(required))
+fn matches_review(worker: &OnlineWorker, profile: &str, capabilities: &[String]) -> bool {
+    worker.profiles.get(profile).is_some_and(|advertised| {
+        capabilities.iter().all(|required| advertised.contains(required))
+    })
+}
+
+struct ReviewWorkerAvailability {
+    online: Vec<OnlineWorker>,
+    occupied: BTreeMap<String, BTreeSet<String>>,
+    central_full: bool,
+}
+
+impl ReviewWorkerAvailability {
+    async fn load<Q: Queue>(central: &Central<Q>, project: &str) -> Result<Self, ApiError> {
+        let online = central.registry.online_workers(project, central.ttl).await?;
+        let devices = online
+            .iter()
+            .map(|worker| worker.device.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut occupied = BTreeMap::<String, BTreeSet<String>>::new();
+        if !devices.is_empty() {
+            let device_ids = devices.into_iter().collect::<Vec<_>>();
+            for (device, worker, _) in central.queue.active_workers(&device_ids, project).await? {
+                occupied.entry(device).or_default().insert(worker);
+            }
+        }
+        let central_full = !online.is_empty()
+            && central.live_execution_slots().await?.shared_remaining == 0;
+        Ok(Self {
+            online,
+            occupied,
+            central_full,
         })
-    }) {
-        WorkerWait::AwaitingClaim
-    } else {
-        WorkerWait::NoMatchingWorker
+    }
+
+    fn wait(&self, profile: &str, capabilities: &[String]) -> WorkerWait {
+        if self.online.is_empty() {
+            return WorkerWait::NoOnlineWorkers;
+        }
+        let mut matching = self.online.iter()
+            .filter(|worker| matches_review(worker, profile, capabilities))
+            .peekable();
+        if matching.peek().is_none() {
+            return WorkerWait::NoMatchingWorker;
+        }
+        let mut ready = matching.filter(|worker| worker.can_run(profile)).peekable();
+        if ready.peek().is_none() {
+            WorkerWait::ModelCheckFailed
+        } else if ready.any(|worker| self.occupied.get(&worker.device).is_none_or(|active| {
+            active.len() < worker.capacity as usize && !active.contains(&worker.id)
+        })) {
+            if self.central_full {
+                WorkerWait::CentralCapacity
+            } else {
+                WorkerWait::AwaitingClaim
+            }
+        } else {
+            WorkerWait::MatchingWorkersBusy
+        }
     }
 }
 
@@ -1836,7 +1901,7 @@ pub(super) async fn workflow_coverage<Q: Queue + Clone>(
         .ok_or(ApiError::NotFound)?;
     let workers = central
         .registry
-        .online_worker_profiles(&project, central.ttl)
+        .online_workers(&project, central.ttl)
         .await?;
     let missing: Vec<_> = schedule
         .stages()
@@ -1846,12 +1911,15 @@ pub(super) async fn workflow_coverage<Q: Queue + Clone>(
                 slot => schedule.agent(slot),
             };
             let capabilities = schedule.job_capabilities(stage, profile, query.source_only);
-            let waiting = worker_wait(&workers, profile, &capabilities);
-            (!matches!(waiting, WorkerWait::AwaitingClaim)).then_some(UncoveredStage {
-                stage,
-                profile,
-                capabilities,
-            })
+            let mut matching = workers.iter()
+                .filter(|worker| matches_review(worker, profile, &capabilities))
+                .peekable();
+            let has_match = matching.peek().is_some();
+            if matching.any(|worker| worker.can_run(profile)) {
+                None
+            } else {
+                Some(UncoveredStage { stage, profile, capabilities, model_check_failed: has_match })
+            }
         })
         .collect();
     Ok((
@@ -1967,7 +2035,8 @@ async fn review_detail<Q: Queue>(
          CROSS JOIN LATERAL (
              SELECT jsonb_build_object(
                  'pending', (jsonb_agg(document) FILTER (WHERE workflow.phase='waiting' AND round=workflow.plan_round+1 AND answer IS NULL))->0,
-                 'answered', COALESCE(jsonb_agg(document ORDER BY round) FILTER (WHERE answer IS NOT NULL),'[]'::jsonb)) AS details
+                 'answered', COALESCE(jsonb_agg(document ORDER BY round) FILTER (WHERE answer IS NOT NULL),'[]'::jsonb),
+                 'history', COALESCE(jsonb_agg(document ORDER BY round),'[]'::jsonb)) AS details
              FROM (
                  SELECT round, answer, jsonb_strip_nulls(jsonb_build_object('id', 'question-' || round,
                         'question', question, 'reason', reason, 'answer', answer)) AS document
@@ -1982,7 +2051,7 @@ async fn review_detail<Q: Queue>(
     if access == WorkspaceAccess::Operator {
         require_review_issue(central.reviews.pool(), &project, issue.as_deref()).await?;
     }
-    let DbJson(questions::Details { pending, answered }) = review_data;
+    let DbJson(questions::Details { pending, answered, history }) = review_data;
     let source_only = progress.0["sourceOnly"] == true;
     let mut stages = serde_json::Map::new();
     let cancelled = phase == "cancelled";
@@ -1995,7 +2064,7 @@ async fn review_detail<Q: Queue>(
     } else {
         Default::default()
     };
-    let mut online_workers = None;
+    let mut workers = None;
     for stage in &stage_order {
         if let Some(job) = central.queue.inspect(&child_id(id, stage)).await? {
             if cancelled {
@@ -2018,17 +2087,12 @@ async fn review_detail<Q: Queue>(
             if job.state == JobState::Queued
                 && matches!(phase.as_str(), "planning" | "reviewing" | "synthesizing")
             {
-                if online_workers.is_none() {
-                    online_workers = Some(
-                        central
-                            .registry
-                            .online_worker_profiles(&project, central.ttl)
-                            .await?,
-                    );
+                if workers.is_none() {
+                    workers = Some(ReviewWorkerAvailability::load(central, &project).await?);
                 }
-                if let Some(workers) = &online_workers {
+                if let Some(workers) = &workers {
                     detail["workerWait"] = json!({
-                        "state": worker_wait(workers, &job.job.profile, &job.job.required_capabilities),
+                        "state": workers.wait(&job.job.profile, &job.job.required_capabilities),
                         "profile": job.job.profile,
                         "requiredCapabilities": job.job.required_capabilities,
                     });
@@ -2066,7 +2130,7 @@ async fn review_detail<Q: Queue>(
         "id":id,"project":project,"issueId":issue,"revision":revision,"prompt":prompt,"workflow":schedule.name,
         "traceId":workflow_trace_id(id, upstream.as_deref().and_then(TraceParent::parse).as_ref()),"phase":phase,
         "findings":findings.map(|value|value.0),"error":error,"stages":stages,"stageOrder":stage_order,
-        "cancellationCleanup":cancellation_cleanup,"question":pending,"clarifications":answered,
+        "cancellationCleanup":cancellation_cleanup,"question":pending,"clarifications":answered,"questionHistory":history,
         "criteria":progress.0["authored"],"effectiveCriteria":progress.0["effective"],"criterionResults":progress.0["results"],
         "waitingOn":progress.0["waitingOn"],
     });

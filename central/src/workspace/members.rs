@@ -10,6 +10,17 @@ use sqlx::PgPool;
 
 use crate::{ApiError, Central, Reply, WorkspacePrincipal, workspace_auth::OperatorIdentity};
 
+pub(super) fn is_member_id(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(position, byte)| match position {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+}
+
 pub(crate) async fn register(
     database: &PgPool,
     account: &OperatorIdentity,

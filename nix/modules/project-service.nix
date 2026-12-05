@@ -16,6 +16,16 @@ let
       (_: packages: "${pkgs.closureInfo { rootPaths = packages; }}/store-paths")
       cfg.projectPiToolchains));
   writablePath = value: lib.replaceStrings [ "%" ] [ "%%" ] (builtins.toJSON value);
+  modelEnvironment = lib.optionalAttrs (cfg.modelGateway != null) {
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
+  } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.subscriptionDirectory != null) {
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY = cfg.modelGateway.subscriptionDirectory;
+  } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.upstreamTokenFile != null) {
+    PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
+  };
+  modelCredentials = [ "model-executor-token:${cfg.modelGateway.executorTokenFile}" ]
+    ++ lib.optional (cfg.modelGateway.upstreamTokenFile != null) "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}";
   serviceArgs = [
     "${cfg.package}/bin/pika-pi-service"
     "serve" "127.0.0.1:${toString cfg.port}"
@@ -261,14 +271,7 @@ in
         PIKA_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
       } // lib.optionalAttrs (cfg.projectPiToolchains != {}) {
         PIKA_PROJECT_PI_TOOLCHAINS_FILE = toString projectPiToolchainsFile;
-      } // lib.optionalAttrs (cfg.modelGateway != null) {
-        PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
-        PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
-      } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.subscriptionDirectory != null) {
-        PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY = cfg.modelGateway.subscriptionDirectory;
-      } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.upstreamTokenFile != null) {
-        PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
-      };
+      } // modelEnvironment;
 
       preStart = lib.optionalString (!cfg.projectPiResourceLimits) ''
         ${currentCgroup}
@@ -303,8 +306,23 @@ in
         Delegate = "cpu memory pids";
         DelegateSubgroup = "daemon";
       } // lib.optionalAttrs (cfg.modelGateway != null) {
-        LoadCredential = [ "model-executor-token:${cfg.modelGateway.executorTokenFile}" ]
-          ++ lib.optional (cfg.modelGateway.upstreamTokenFile != null) "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}";
+        LoadCredential = modelCredentials;
+      };
+    };
+
+    systemd.services.pika-pi-project-model-check = lib.mkIf (cfg.modelGateway != null) {
+      description = "Check the pika-pi implementation model provider";
+      environment = { PIKA_PROJECT_ID = cfg.project; PIKA_PROJECT_ROOT = cfg.checkout; } // modelEnvironment;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${cfg.package}/bin/pika-pi-service check-model";
+        User = cfg.user;
+        LoadCredential = modelCredentials;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        PrivateTmp = true;
+        ReadWritePaths = lib.optional (cfg.modelGateway.subscriptionDirectory != null) (writablePath "-${cfg.modelGateway.subscriptionDirectory}");
+        TimeoutStartSec = "35s";
       };
     };
   };

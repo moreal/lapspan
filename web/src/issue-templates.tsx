@@ -2,7 +2,7 @@ import { createResource, createSignal, For, onCleanup, onMount, Show } from "sol
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueTemplate, IssueTemplateInput } from "./central-api";
 import { issueTemplatesLink, newIssueLink, projectLink } from "./central-routes";
-import { DataTable } from "./data-table";
+import { DataTable, textColumn } from "./data-table";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 import { Markdown } from "./markdown";
 
@@ -177,7 +177,9 @@ export function ProjectIssueTemplates(props: { client: CentralClient; project: s
       <Show when={notice()}>{(message) => <p class="muted" role="status">{message()}</p>}</Show>
       <Show when={!editor() && error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={catalog.error()} fallback={
-        <DataTable label="Issue templates" columns={["Template", "Default status", "Default priority", "Actions"]}>
+        <DataTable label="Issue templates" columns={[
+          textColumn("Template"), textColumn("Default status"), textColumn("Default priority"), textColumn("Actions"),
+        ]}>
           <For each={catalog.templates()} fallback={<tr><td colspan={4}>
             {catalog.loading() ? "Loading templates…" : "No templates yet."}
           </td></tr>}>{(template) => <tr>

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import type { CentralClient, WorkspaceSearchHit } from "./central-api";
-import { implementationLink, issueLink, projectLink, reviewLink } from "./central-routes";
+import { implementationLink, issueActivityEventLink, issueLink, projectLink, reviewLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
 import { matchingWorkspaceActions, workspaceActions } from "./workspace-actions";
 import { createWorkspaceSearch } from "./workspace-search-data";
@@ -9,6 +9,7 @@ function destination(hit: WorkspaceSearchHit) {
   switch (hit.kind) {
     case "project": return projectLink(hit.id);
     case "issue": return issueLink(hit.projectId, hit.id);
+    case "comment": return issueActivityEventLink(hit.projectId, hit.issueId, hit.id);
     case "task": return (hit.taskKind === "review" ? reviewLink : implementationLink)(hit.projectId, hit.issueId, hit.id);
   }
 }
@@ -18,8 +19,17 @@ function resultType(hit: WorkspaceSearchHit) {
     case "project": return "Project";
     case "issue": return hit.archived ? `Archived · ${issueStatuses[hit.status]}` : issueStatuses[hit.status];
     case "task": return hit.taskKind === "review" ? "Review" : "Implementation";
+    case "comment": return "Comment";
   }
 }
+
+const resultFilters = [
+  { label: "All", kind: undefined },
+  { label: "Issues", kind: "issue" },
+  { label: "Tasks", kind: "task" },
+  { label: "Comments", kind: "comment" },
+  { label: "Projects", kind: "project" },
+] satisfies { label: string; kind: WorkspaceSearchHit["kind"] | undefined }[];
 
 export function WorkspaceSearch(props: {
   client: CentralClient;
@@ -28,13 +38,15 @@ export function WorkspaceSearch(props: {
 }) {
   const [term, setTerm] = createSignal("");
   const [open, setOpen] = createSignal(false);
+  const [kind, setKind] = createSignal<WorkspaceSearchHit["kind"]>();
+  const [currentProject, setCurrentProject] = createSignal(false);
   const query = () => term().trim();
   const actionsOnly = () => query().startsWith(">");
   const actions = createMemo(() => workspaceActions(props.location));
-  const matches = createMemo(() => matchingWorkspaceActions(actions(),
+  const matches = createMemo(() => (kind() || currentProject()) && !actionsOnly() ? [] : matchingWorkspaceActions(actions(),
     (actionsOnly() ? query().slice(1).trim() : query()).toLowerCase()));
   const { state, found, error, retry } = createWorkspaceSearch(props.client.searchWorkspace,
-    () => open() && !actionsOnly() ? query() : "");
+    () => open() && !actionsOnly() ? query() : "", kind, () => currentProject() ? props.location.project || undefined : undefined);
   let dialog!: HTMLDialogElement;
   let input!: HTMLInputElement;
   let trigger!: HTMLButtonElement;
@@ -47,6 +59,8 @@ export function WorkspaceSearch(props: {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     restoreFocus = true;
     setTerm("");
+    setKind(undefined);
+    setCurrentProject(false);
     dialog.showModal();
     setOpen(true);
     input.focus();
@@ -124,9 +138,25 @@ export function WorkspaceSearch(props: {
         <button type="button" onClick={() => dialog.close()}>Close</button>
       </div>
       <div role="search">
-        <input class="input" type="search" aria-label="Search projects and issues or find a task" placeholder="Search by title, issue key or commit SHA" maxlength={200}
-          aria-describedby="workspace-search-hint" autocomplete="off" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
+        <input class="input" type="search" aria-label="Search workspace" placeholder={kind() === "comment" ? "Search comment text" :
+          kind() === "task" ? "Search task requests, results or commits" : "Search issues, comments, projects or tasks"} maxlength={200}
+          aria-describedby="workspace-search-hint" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
+          enterkeyhint="search" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
         <p class="workspace-search-hint muted" id="workspace-search-hint">Type <kbd>&gt;</kbd> to search actions only.</p>
+        <Show when={!actionsOnly()}>
+          <div class="workspace-search-filters">
+            <div class="issue-view-tabs" role="group" aria-label="Search scope">
+              <For each={resultFilters}>{(filter) => <button type="button" aria-pressed={kind() === filter.kind}
+                onClick={() => setKind(filter.kind)}>{filter.label}</button>}</For>
+            </div>
+            <Show when={props.location.project}>
+              <label class="issue-select-toggle">
+                <input type="checkbox" checked={currentProject()} onChange={(event) => setCurrentProject(event.currentTarget.checked)} />
+                This project
+              </label>
+            </Show>
+          </div>
+        </Show>
       </div>
       <div class="workspace-search-options">
         <Show when={state().kind === "loading"}><p class="muted" role="status">Searching…</p></Show>
@@ -136,15 +166,16 @@ export function WorkspaceSearch(props: {
         <Show when={found()}>{(page) => <>
           <Show when={!matches().length || page().results.length}>
             <p class="muted" role="status">{page().hasMore ? `First ${page().results.length} results. Refine your search to narrow them down.` :
-              page().results.length === 0 ? "No matching projects, issues or tasks." : `${page().results.length} ${page().results.length === 1 ? "result" : "results"}`}</p>
+              page().results.length === 0 ? kind() === "comment" ? "No matching comments." : "No matching results." :
+              `${page().results.length} ${page().results.length === 1 ? "result" : "results"}`}</p>
           </Show>
           <Show when={page().results.length}>
             <ul class="workspace-search-results" aria-label="Search results">
               <For each={page().results}>{(hit) => <li><a href={destination(hit)} onClick={follow}>
-                <span><strong>{hit.title}</strong><small>
-                  {hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.issueKey ?? (hit.kind === "task" ? hit.issueId : hit.id)}`}
+                <span><strong class="search-result-title">{hit.title}</strong><small>
+                  {hit.kind === "project" ? hit.id : `${hit.projectName} / ${hit.issueKey ?? ("issueId" in hit ? hit.issueId : hit.id)}`}
                   {hit.kind === "task" && hit.commitSha && <> · <code>{hit.commitSha.slice(0, 12)}</code></>}
-                </small></span>
+                </small>{"excerpt" in hit && hit.excerpt && <small class="workspace-comment-excerpt">{hit.excerpt}</small>}</span>
                 <small>{resultType(hit)}</small>
               </a></li>}</For>
             </ul>

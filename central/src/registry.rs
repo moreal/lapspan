@@ -1,7 +1,7 @@
 use axum::{
     Json as ResponseJson,
     extract::{Path, State},
-    http::{HeaderMap, header},
+    http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
 };
 use pika_pi_queue::Queue;
@@ -11,7 +11,7 @@ use sqlx::{PgPool, Postgres, Transaction, types::Json};
 use std::{collections::BTreeMap, time::Duration};
 use subtle::ConstantTimeEq;
 
-use crate::{ApiError, Central, Reply, check_identifier, workspace};
+use crate::{ApiError, Central, Reply, check_identifier, model_check, workspace};
 
 #[derive(Clone)]
 pub struct Registry {
@@ -30,22 +30,38 @@ pub struct DeviceAccess {
     lock: Transaction<'static, Postgres>,
 }
 
+pub(crate) fn uses_model_broker(capabilities: &[String]) -> bool {
+    capabilities.iter().any(|capability| capability == "model.broker")
+}
+
 impl DeviceAccess {
+    pub(crate) async fn model_check_blocks_claim(&mut self, device: &str) -> Result<bool, ApiError> {
+        Ok(sqlx::query_scalar("SELECT pika_model_check_needs_repair(provider_outcome, provider_reason)
+            FROM pika_device_setup_status WHERE device=$1")
+            .bind(device)
+            .fetch_optional(&mut *self.lock)
+            .await?
+            .unwrap_or(false))
+    }
+
     pub async fn record_worker(
         &mut self,
         device: &str,
         worker: &str,
         profiles: &BTreeMap<String, Vec<String>>,
+        capacity: i32,
     ) -> Result<(), ApiError> {
         sqlx::query(
-            "INSERT INTO pika_device_workers (device,worker,profile_capabilities) VALUES ($1,$2,$3)
+            "INSERT INTO pika_device_workers (device,worker,profile_capabilities,advertised_capacity) VALUES ($1,$2,$3,$4)
              ON CONFLICT (device,worker) DO UPDATE SET
-                profile_capabilities=EXCLUDED.profile_capabilities,last_seen_at=EXCLUDED.last_seen_at
+                profile_capabilities=EXCLUDED.profile_capabilities,last_seen_at=EXCLUDED.last_seen_at,
+                advertised_capacity=EXCLUDED.advertised_capacity
              WHERE pika_device_workers.last_seen_at <= EXCLUDED.last_seen_at",
         )
         .bind(device)
         .bind(worker)
         .bind(Json(profiles))
+        .bind(capacity)
         .execute(&mut *self.lock)
         .await?;
         sqlx::query(
@@ -91,6 +107,9 @@ impl Registry {
                 3,
                 include_str!("../migrations/003_device_grant_version.sql"),
             ),
+            (4, include_str!("../migrations/004_device_setup_status.sql")),
+            (5, include_str!("../migrations/005_device_worker_capacity.sql")),
+            (6, include_str!("../migrations/006_device_model_check_reason.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_device_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -146,6 +165,10 @@ impl Registry {
                 return Err(ApiError::Conflict);
             }
             sqlx::query("DELETE FROM pika_device_workers WHERE device=$1")
+                .bind(device)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM pika_device_setup_status WHERE device=$1")
                 .bind(device)
                 .execute(&mut *tx)
                 .await?;
@@ -299,14 +322,17 @@ fn worker_staleness_ms(ttl: Duration) -> i64 {
 }
 
 impl Registry {
-    pub async fn online_worker_profiles(
+    pub(crate) async fn online_workers(
         &self,
         project: &str,
         ttl: Duration,
-    ) -> Result<Vec<BTreeMap<String, Vec<String>>>, ApiError> {
-        let profiles = sqlx::query_scalar::<_, Json<BTreeMap<String, Vec<String>>>>(
-            "SELECT w.profile_capabilities FROM pika_device_workers w
+    ) -> Result<Vec<OnlineWorker>, ApiError> {
+        let workers = sqlx::query_as::<_, (String, String, i32, Json<BTreeMap<String, Vec<String>>>, bool)>(
+            "SELECT w.device,w.worker,LEAST(d.capacity,COALESCE(w.advertised_capacity,d.capacity)),w.profile_capabilities,
+                    pika_model_check_needs_repair(setup.provider_outcome, setup.provider_reason)
+             FROM pika_device_workers w
              JOIN pika_device_registry d ON d.id = w.device
+             LEFT JOIN pika_device_setup_status setup ON setup.device = d.id
              WHERE $1 = ANY(d.projects) AND d.revoked_at IS NULL
                AND d.credential_digest IS NOT NULL
                AND w.last_seen_at > statement_timestamp() - $2 * interval '1 millisecond'",
@@ -315,10 +341,24 @@ impl Registry {
         .bind(worker_staleness_ms(ttl))
         .fetch_all(&self.pool)
         .await?;
-        Ok(profiles
+        Ok(workers
             .into_iter()
-            .map(|Json(profiles)| profiles)
+            .map(|(device, id, capacity, Json(profiles), model_blocked)| OnlineWorker { device, id, capacity, profiles, model_blocked })
             .collect())
+    }
+}
+
+pub(crate) struct OnlineWorker {
+    pub device: String,
+    pub id: String,
+    pub capacity: i32,
+    pub profiles: BTreeMap<String, Vec<String>>,
+    pub model_blocked: bool,
+}
+
+impl OnlineWorker {
+    pub(crate) fn can_run(&self, profile: &str) -> bool {
+        !self.model_blocked || !self.profiles.get(profile).is_some_and(|capabilities| uses_model_broker(capabilities))
     }
 }
 
@@ -340,6 +380,53 @@ struct WorkerPresence {
     profile_capabilities: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RuntimeMode {
+    EnrollmentOnly,
+    Workers,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum SetupReport {
+    Runtime { mode: RuntimeMode },
+    ProviderCheck { outcome: model_check::Outcome, reason: Option<model_check::Reason> },
+}
+
+pub(super) async fn report_setup<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(device): Path<String>,
+    headers: HeaderMap,
+    ResponseJson(report): ResponseJson<SetupReport>,
+) -> Reply {
+    check_identifier(&device)?;
+    let token = central.device_token(&headers)?;
+    let mut access = central.registry.authorize(&device, &token).await?;
+    let update = match report {
+        SetupReport::Runtime { mode } => sqlx::query(
+            "INSERT INTO pika_device_setup_status(device,runtime_mode,runtime_reported_at)
+             VALUES ($1,$2,clock_timestamp()) ON CONFLICT(device) DO UPDATE
+             SET runtime_mode=EXCLUDED.runtime_mode,runtime_reported_at=EXCLUDED.runtime_reported_at",
+        ).bind(&device).bind(match mode {
+            RuntimeMode::EnrollmentOnly => "enrollment_only",
+            RuntimeMode::Workers => "workers",
+        }),
+        SetupReport::ProviderCheck { outcome, reason } => {
+            let (outcome, reason) = outcome.report(reason)?;
+            sqlx::query(
+                "INSERT INTO pika_device_setup_status(device,provider_outcome,provider_reason,provider_checked_at)
+                 VALUES ($1,$2,$3,clock_timestamp()) ON CONFLICT(device) DO UPDATE
+                 SET provider_outcome=EXCLUDED.provider_outcome,provider_reason=EXCLUDED.provider_reason,
+                     provider_checked_at=EXCLUDED.provider_checked_at",
+            ).bind(&device).bind(outcome).bind(reason)
+        }
+    };
+    update.execute(&mut *access.lock).await?;
+    access.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 pub(super) async fn project_devices<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path(project): Path<String>,
@@ -349,7 +436,7 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
     check_identifier(&project)?;
     workspace::require_project(central.reviews.pool(), &project).await?;
     let stale_after_ms = worker_staleness_ms(central.ttl);
-    let devices = sqlx::query_as::<_, (String, i32, i32, Vec<String>, bool, bool, Json<Vec<WorkerPresence>>)>(
+    let devices = sqlx::query_as::<_, (String, i32, i32, Vec<String>, bool, bool, Json<Vec<WorkerPresence>>, Option<Json<Value>>)>(
         "SELECT d.id,d.capacity,d.grant_version,d.profiles,d.credential_digest IS NOT NULL,d.revoked_at IS NOT NULL,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',w.worker,
                 'status',CASE WHEN d.revoked_at IS NULL
@@ -357,8 +444,15 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
                     THEN 'online' ELSE 'stale' END,
                 'lastSeenAtMs',(extract(epoch FROM w.last_seen_at)*1000)::bigint,
                 'profileCapabilities',w.profile_capabilities) ORDER BY w.worker)
-              FROM pika_device_workers w WHERE w.device=d.id),'[]'::jsonb)
-         FROM pika_device_registry d WHERE $1=ANY(d.projects) ORDER BY d.id",
+              FROM pika_device_workers w WHERE w.device=d.id),'[]'::jsonb),
+            CASE WHEN setup.device IS NOT NULL AND d.revoked_at IS NULL THEN jsonb_strip_nulls(jsonb_build_object(
+                'runtime', CASE WHEN setup.runtime_mode IS NOT NULL THEN jsonb_build_object(
+                    'mode', setup.runtime_mode, 'reportedAtMs', (extract(epoch FROM setup.runtime_reported_at)*1000)::bigint) END,
+                'provider', CASE WHEN setup.provider_outcome IS NOT NULL THEN jsonb_build_object(
+                    'outcome', setup.provider_outcome, 'reason', setup.provider_reason,
+                    'checkedAtMs', (extract(epoch FROM setup.provider_checked_at)*1000)::bigint) END)) END
+         FROM pika_device_registry d LEFT JOIN pika_device_setup_status setup ON setup.device=d.id
+         WHERE $1=ANY(d.projects) ORDER BY d.id",
     )
     .bind(&project)
     .bind(stale_after_ms)
@@ -373,7 +467,9 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
             .insert(worker, in_project);
     }
     let mut result = Vec::with_capacity(devices.len());
-    for (id, capacity, grant_version, profiles, enrolled, revoked, Json(mut workers)) in devices {
+    for (id, capacity, grant_version, profiles, enrolled, revoked, Json(mut workers), setup) in
+        devices
+    {
         let active = occupied.remove(&id).unwrap_or_default();
         let mut online = 0;
         let mut idle = 0;
@@ -400,8 +496,12 @@ pub(super) async fn project_devices<Q: Queue + Clone>(
         } else {
             0
         };
-        result.push(serde_json::json!({"id":id,"status":status,"capacity":capacity,"grantVersion":grant_version,"profiles":profiles,"activeSlots":active_slots,
-            "availableSlots":available_slots,"workers":workers}));
+        let mut device = serde_json::json!({"id":id,"status":status,"capacity":capacity,"grantVersion":grant_version,"profiles":profiles,"activeSlots":active_slots,
+            "availableSlots":available_slots,"workers":workers});
+        if let Some(Json(setup)) = setup {
+            device["setup"] = setup;
+        }
+        result.push(device);
     }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],

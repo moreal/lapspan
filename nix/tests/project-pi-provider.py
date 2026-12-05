@@ -366,8 +366,18 @@ class ProjectPiProvider(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         try:
-            phase, reply, restored_read = next_call(self.json_body(), self.server.tools_under_test,
-                                                    self.server.parallel_review)
+            body = self.json_body()
+            if self.server.live_central and body == {
+                "model": MODEL, "input": "Verify model access.", "instructions": "Reply with OK.",
+                "stream": True, "store": False, "max_output_tokens": 64,
+            }:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b"".join(chunk for chunk, _ in response_chunks(MODEL, "check", "OK", False)))
+                return
+            phase, reply, restored_read = next_call(body, self.server.tools_under_test,
+                                                   self.server.parallel_review)
         except (AssertionError, AttributeError, KeyError, TypeError, ValueError) as error:
             failure = extract_tb(error.__traceback__)[-1]
             self.log_error("Fixture request failed in %s at line %d (%s)", failure.name, failure.lineno,

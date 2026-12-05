@@ -327,6 +327,16 @@ impl Queue for PgQueue {
         )
     }
 
+    async fn live_occupied_slots(&self) -> Result<Option<i64>, QueueError> {
+        let count = sqlx::query_scalar(
+            "SELECT count(*) FROM pika_queue_attempts
+             WHERE state='leased' AND expires_at > statement_timestamp()",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Some(count))
+    }
+
     async fn active_workers(
         &self,
         devices: &[&str],

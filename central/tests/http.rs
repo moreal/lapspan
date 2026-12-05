@@ -16,6 +16,150 @@ const DEVICE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 const OTHER: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 const REPLACEMENT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn issue_task_updates_signal_committed_changes_across_central_replicas() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let producer = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let replica = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .router();
+    let project = "/v1/projects/task-updates";
+    call(
+        &producer,
+        "PUT",
+        project,
+        ADMIN,
+        json!({"name":"Task updates"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    for id in ["relevant", "other"] {
+        call(
+            &producer,
+            "PUT",
+            &format!("{project}/issues/{id}"),
+            ADMIN,
+            json!({"title":id,"description":"A test issue","criteria":""}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    let subscribe = async |path: String, token| {
+        replica
+            .clone()
+            .oneshot(
+                Request::get(path)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let issue_stream = |issue| format!("{project}/issues/{issue}/task-updates");
+    let inbox_stream = "/v1/workspace/task-updates";
+    assert_eq!(
+        subscribe(issue_stream("relevant"), OTHER).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        subscribe(inbox_stream.into(), OTHER).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        subscribe(issue_stream("missing"), ADMIN).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let mut relevant = subscribe(issue_stream("relevant"), ADMIN).await;
+    let mut other = subscribe(issue_stream("other"), ADMIN).await;
+    let mut inbox = subscribe(inbox_stream.into(), ADMIN).await;
+    for stream in [&mut relevant, &mut other, &mut inbox] {
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        assert_eq!(stream.headers()["x-accel-buffering"], "no");
+        let data = stream
+            .body_mut()
+            .frame()
+            .await
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(data.as_ref(), b"data: refresh\n\n");
+    }
+    call(&producer, "POST", "/v1/reviews", ADMIN, json!({
+        "id":"update-review","project":"task-updates","issueId":"relevant","revision":"a".repeat(40),
+        "patch":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n","prompt":"Review the test issue",
+    }), StatusCode::CREATED).await;
+    async fn changed(body: &mut Body) {
+        let data = tokio::time::timeout(Duration::from_secs(1), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert_eq!(data.as_ref(), b"data: refresh\n\n");
+    }
+    changed(relevant.body_mut()).await;
+    changed(inbox.body_mut()).await;
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    sqlx::query("UPDATE pika_review_workflows SET phase='completed' WHERE id='update-review'")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    for stream in [&mut relevant, &mut inbox] {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), stream.body_mut().frame())
+                .await
+                .is_err()
+        );
+    }
+    transaction.commit().await.unwrap();
+    changed(relevant.body_mut()).await;
+    changed(inbox.body_mut()).await;
+    let question = json!({"id":"target","question":"Which setting?","reason":"Set the scope."});
+    sqlx::query(
+        "INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,
+            state,phase,trace_id,observation)
+         VALUES ('implementation-update','task-updates','relevant','test','{\"outcome\":\"Set option\"}',
+            '{}','waiting','waiting',repeat('a',32),$1)",
+    )
+    .bind(sqlx::types::Json(json!({"question":question})))
+    .execute(&pool)
+    .await
+    .unwrap();
+    changed(relevant.body_mut()).await;
+    changed(inbox.body_mut()).await;
+    sqlx::query(
+        "INSERT INTO pika_implementation_task_questions(task_id,question_id,question,reason)
+         VALUES ('implementation-update','target','Which setting?','Set the scope.')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    changed(relevant.body_mut()).await;
+    changed(inbox.body_mut()).await;
+    let answered = call(
+        &producer, "POST", "/v1/tasks/implementation-update/answer", ADMIN,
+        json!({"questionId":"target","answer":"Use the existing option."}), StatusCode::ACCEPTED,
+    ).await;
+    assert_eq!(answered["phase"], "waiting");
+    assert_eq!(answered["answerPending"], true);
+    changed(relevant.body_mut()).await;
+    changed(inbox.body_mut()).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), other.body_mut().frame())
+            .await
+            .is_err()
+    );
+}
+
 fn review_brief(slot: &str, scope: &str) -> Value {
     json!({
         "slot": slot,
@@ -4163,6 +4307,31 @@ async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
     );
 
     sqlx::query(
+        "INSERT INTO pika_issue_assignment_events (project_id, issue_id, assigned, assignee_name, actor)
+         VALUES ('activity', 'sibling', true, 'Sam', '{\"kind\":\"account\",\"name\":\"Robin\",\"accountKey\":\"private\"}')",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let another_project = "/v1/projects/activity-outside";
+    call(&app, "PUT", another_project, ADMIN, json!({"name":"Outside"}), StatusCode::CREATED).await;
+    call(&app, "PUT", &format!("{another_project}/issues/sibling"), ADMIN, draft, StatusCode::CREATED).await;
+    let project_activity = format!("{project}/activity");
+    let aggregate = call(&app, "GET", &project_activity, ADMIN, Value::Null, StatusCode::OK).await;
+    let aggregate = aggregate["events"].as_array().unwrap();
+    assert_eq!(aggregate[0]["kind"], "assignment");
+    assert_eq!(aggregate[0]["author"], json!({"kind":"account","name":"Robin"}));
+    assert_eq!(aggregate[0]["assigneeName"], "Sam");
+    assert_eq!(aggregate[1]["id"], events[0]["id"]);
+    assert_eq!(aggregate[2]["id"], events[1]["id"]);
+    assert_eq!(aggregate[3]["issueId"], "sibling");
+    assert_eq!(aggregate[3]["excerpt"], "Sibling discussion");
+    assert_eq!(aggregate[4]["id"], events[2]["id"]);
+    assert_eq!(aggregate[4]["issueId"], "main-issue");
+    assert_eq!(aggregate[5]["changes"], events[3]["changes"]);
+    assert_eq!(aggregate.iter().filter(|event| event["kind"] == "created").count(), 2);
+
+    sqlx::query(
         "INSERT INTO pika_issue_comments(project_id,issue_id,id,body,created_at)
          SELECT 'activity','main-issue','more-'||n,'Additional comment '||n, clock_timestamp()
          FROM generate_series(1, 33) n",
@@ -4193,6 +4362,21 @@ async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
     assert_eq!(rest["events"].as_array().unwrap().len(), 4);
     assert!(rest["nextCursor"].is_null());
     assert_eq!(rest["events"][3]["body"], "Keep the initial scope.");
+    let first_project = call(
+        &app, "GET", &format!("{project_activity}?kind=comment"), ADMIN, Value::Null, StatusCode::OK,
+    ).await;
+    assert_eq!(first_project["events"].as_array().unwrap().len(), 30);
+    let project_cursor = first_project["nextCursor"].as_str().unwrap();
+    let rest_project = call(
+        &app, "GET", &format!("{project_activity}?kind=comment&before={project_cursor}"), ADMIN, Value::Null, StatusCode::OK,
+    ).await;
+    assert_eq!(rest_project["events"].as_array().unwrap().len(), 5);
+    assert_eq!(rest_project["events"][3]["issueId"], "sibling");
+    assert_eq!(rest_project["events"][4]["id"], events[2]["id"]);
+    assert!(rest_project["nextCursor"].is_null());
+    call(
+        &app, "GET", &format!("{another_project}/activity?before={project_cursor}"), ADMIN, Value::Null, StatusCode::NOT_FOUND,
+    ).await;
     let old_comment = rest["events"][3]["id"].as_str().unwrap();
     let shared = call(&app, "GET", &format!("{activity}?kind=comment&at={old_comment}"),
         ADMIN, Value::Null, StatusCode::OK).await;
@@ -4200,6 +4384,21 @@ async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
     let work = call(&app, "GET", &format!("{activity}?kind=work"),
         ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(work["events"], json!([events[0], events[1]]));
+    sqlx::query(
+        "INSERT INTO pika_implementation_task_events(task_id,event) VALUES
+         ('impl-activity','{\"phase\":\"delegated\",\"state\":\"running\",\"kind\":\"implementation_tool\"}'),
+         ('impl-activity','{\"phase\":\"delegated\",\"state\":\"running\",\"kind\":\"review_progress\"}'),
+         ('impl-activity','{\"phase\":\"waiting\",\"state\":\"waiting\",\"kind\":\"answer_accepted\",\"questionId\":\"private-question\"}')",
+    ).execute(&db).await.unwrap();
+    let project_work = call(
+        &app, "GET", &format!("{project_activity}?kind=work"), ADMIN, Value::Null, StatusCode::OK,
+    ).await;
+    let project_work = project_work["events"].as_array().unwrap();
+    assert_eq!(project_work.len(), 3);
+    assert_eq!(project_work[0]["action"], "answer_accepted");
+    assert_eq!(project_work[1]["id"], events[0]["id"]);
+    assert_eq!(project_work[2]["id"], events[1]["id"]);
+    assert!(project_work.iter().all(|event| event.get("error").is_none() && event.get("questionId").is_none()));
     for (path, status) in [
         (format!("{sibling}/activity?at={old_comment}"), StatusCode::NOT_FOUND),
         (format!("{activity}?kind=work&at={old_comment}"), StatusCode::NOT_FOUND),
@@ -4575,15 +4774,80 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
         let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
         assert_eq!(result, json!({"results":[expected],"hasMore":false}));
     }
+    for (project, id) in [
+        ("search-north", "implementation-search-fixture"),
+        ("search-south", "task-review-search-fixture"),
+    ] {
+        let tasks = call(
+            &app,
+            "GET",
+            &format!("{search}?q=THE%20PARSER%20CHANGES&kind=task&project={project}"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(tasks["results"].as_array().unwrap().len(), 1);
+        assert_eq!(tasks["results"][0]["id"], id);
+        assert_eq!(tasks["results"][0]["projectId"], project);
+    }
     for query in [
         "q=implementation-search-fixture",
         "q=implementation-search-fixture&kind=project&include_tasks=true",
         "q=implementation-unlinked-fixture&include_tasks=true",
+        "q=Unlinked%20task&kind=task",
+        "q=24B1E03&kind=task&project=search-south",
         "q=24b1e0&kind=task",
     ] {
         let result = call(&app, "GET", &format!("{search}?{query}"), ADMIN, Value::Null, StatusCode::OK).await;
         assert_eq!(result, json!({"results":[],"hasMore":false}));
     }
+
+    sqlx::query(
+        "UPDATE pika_implementation_tasks SET state='succeeded', phase='completed',
+           observation=observation || $1 WHERE id='implementation-search-fixture'",
+    )
+    .bind(sqlx::types::Json(json!({
+        "patchSha256":"3".repeat(64),
+        "resultSummary":{"patchSha256":"3".repeat(64),"markdown":"The parser now preserves Unicode clipboard delimiters."}
+    })))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE pika_review_workflows SET phase='partial', findings=$1 WHERE id='task-review-search-fixture'",
+    )
+    .bind(sqlx::types::Json(json!([{
+        "message":"Unicode delimiters expose a clipboard expansion regression.",
+        "file":"parser.rs","line":9,"evidence":"Unindexed raw snippet","severity":"moderate"
+    }])))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let result_search = async |query| {
+        call(&app, "GET", &format!("{search}?q={query}"), ADMIN, Value::Null, StatusCode::OK).await
+    };
+    let found = result_search("clipboard%20delimiters&kind=task").await;
+    let hits = found["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    for (id, excerpt) in [
+        ("implementation-search-fixture", "preserves Unicode clipboard delimiters"),
+        ("task-review-search-fixture", "clipboard expansion regression"),
+    ] {
+        let hit = hits.iter().find(|hit| hit["id"] == id).unwrap();
+        assert!(hit["excerpt"].as_str().unwrap().contains(excerpt), "{hit}");
+    }
+    let deduplicated = result_search("parser&kind=task&project=search-north").await;
+    assert_eq!(deduplicated["results"].as_array().unwrap().len(), 1);
+    for query in ["Unindexed%20raw%20snippet&kind=task", "not%20part%20of%20search&kind=task",
+                  "clipboard%20delimiters&kind=issue"] {
+        assert_eq!(result_search(query).await, json!({"results":[],"hasMore":false}));
+    }
+    sqlx::query("UPDATE pika_issues SET archived_at=now() WHERE project_id='search-south' AND id='parser'")
+        .execute(&pool).await.unwrap();
+    let after_archive = result_search("clipboard%20delimiters&kind=task").await;
+    assert_eq!(after_archive["results"].as_array().unwrap().len(), 1);
+    assert_eq!(after_archive["results"][0]["id"], "implementation-search-fixture");
 
     let input = json!({"title":"Stable reference","description":"An issue to replay","criteria":""});
     let first = "/v1/projects/search-south/issues/new-first";
@@ -4728,6 +4992,46 @@ async fn issue_archive_hides_issues_without_losing_work_or_original_links() {
     assert_eq!(edits[0]["changes"], json!({"archived":false}));
     assert_eq!(edits[1]["changes"], json!({"archived":true}));
     assert_eq!(edits[1]["author"], json!({"kind":"administrator_token"}));
+
+    let second = format!("{list}/second-issue");
+    call(&app, "PUT", &second, ADMIN, json!({
+        "title":"Second issue","description":"Retained description","criteria":"",
+    }), StatusCode::CREATED).await;
+    let batch_path = format!("{project}/issue-archive");
+    let batch = |first, second, archived| json!({
+        "issues":[{"id":"second-issue","version":second},{"id":"kept-issue","version":first}],
+        "archived":archived,
+    });
+    call(&app, "PUT", &batch_path, OTHER, batch(3, 1, true), StatusCode::UNAUTHORIZED).await;
+    call(&app, "PUT", &batch_path, ADMIN, batch(2, 1, true), StatusCode::CONFLICT).await;
+    let active = call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(active.as_array().unwrap().len(), 2);
+
+    let (first, second_replay) = tokio::join!(
+        call(&app, "PUT", &batch_path, ADMIN, batch(3, 1, true), StatusCode::OK),
+        call(&app, "PUT", &batch_path, ADMIN, batch(3, 1, true), StatusCode::OK),
+    );
+    let mut counts = [first["updated"].as_u64().unwrap(), second_replay["updated"].as_u64().unwrap()];
+    counts.sort();
+    assert_eq!(counts, [0, 2]);
+    assert_eq!(call(&app, "GET", &list, ADMIN, Value::Null, StatusCode::OK).await, json!([]));
+
+    call(&app, "PUT", &archive, ADMIN, json!({"version":4,"archived":false}), StatusCode::OK).await;
+    call(&app, "PUT", &batch_path, ADMIN, batch(4, 2, false), StatusCode::CONFLICT).await;
+    assert!(call(&app, "GET", &second, ADMIN, Value::Null, StatusCode::OK).await["archived_at"].is_string());
+    assert_eq!(
+        call(&app, "PUT", &batch_path, ADMIN, batch(5, 2, false), StatusCode::OK).await,
+        json!({"updated":1}),
+    );
+    assert_eq!(
+        call(&app, "PUT", &batch_path, ADMIN, batch(5, 2, false), StatusCode::OK).await,
+        json!({"updated":0}),
+    );
+    let history = call(&app, "GET", &format!("{second}/activity"), ADMIN, Value::Null, StatusCode::OK).await;
+    let archive_events = history["events"].as_array().unwrap().iter().filter_map(|event|
+        event["changes"]["archived"].as_bool()
+    ).collect::<Vec<_>>();
+    assert_eq!(archive_events, [false, true]);
 }
 
 #[tokio::test]
@@ -5320,6 +5624,50 @@ async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications()
             assert_eq!(issue["version"], 3);
         }
     }
+    let selection = json!([{"id":"first","version":3},{"id":"second","version":3}]);
+    let set_date = |selection: &Value, date: Value| json!({"issues":selection,"dueDate":date});
+    call(
+        &app, "PATCH", path, ADMIN, set_date(&selection, json!("2027-02-29")), StatusCode::BAD_REQUEST,
+    ).await;
+    let mut stale_dates = selection.clone();
+    stale_dates[0]["version"] = json!(2);
+    call(
+        &app, "PATCH", path, ADMIN, set_date(&stale_dates, json!("2028-02-29")), StatusCode::CONFLICT,
+    ).await;
+    assert_eq!(call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await, after_race);
+    assert_eq!(
+        call(&app, "PATCH", path, ADMIN, set_date(&selection, json!("2028-02-29")), StatusCode::OK).await,
+        json!({"updated":2})
+    );
+    let selection = json!([{"id":"first","version":4},{"id":"second","version":4}]);
+    assert_eq!(
+        call(&app, "PATCH", path, ADMIN, set_date(&selection, json!("2028-02-29")), StatusCode::OK).await,
+        json!({"updated":0})
+    );
+    let scheduled = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    for issue in scheduled.as_array().unwrap() {
+        if issue["id"] == "closed-together" {
+            assert!(issue["due_date"].is_null());
+            assert_eq!(issue["version"], 2);
+        } else {
+            assert_eq!(issue["due_date"], "2028-02-29");
+            assert_eq!(issue["priority"], winning_priority);
+            assert_eq!(issue["version"], 4);
+        }
+    }
+    assert_eq!(
+        call(&app, "PATCH", path, ADMIN, set_date(&selection, Value::Null), StatusCode::OK).await,
+        json!({"updated":2})
+    );
+    let recorded: Vec<Value> = sqlx::query_scalar(
+        "SELECT changes->'dueDate' FROM pika_issue_edits
+         WHERE project_id='batch' AND issue_id='first' AND changes ? 'dueDate'
+         ORDER BY version",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(recorded, [
+        json!({"from":null,"to":"2028-02-29"}),
+        json!({"from":"2028-02-29","to":null}),
+    ]);
 }
 
 #[tokio::test]
@@ -6130,6 +6478,9 @@ async fn review_tasks_share_durable_state_and_operator_permissions() {
     assert_eq!(created["outcome"], "# Audit behavior");
     assert_eq!(created["constraints"], request["constraints"]);
     assert_eq!(created["criteria"], request["criteria"]);
+    let patch_path = "/v1/tasks/task-review-run/review-patch";
+    assert_eq!(call(&app, "GET", patch_path, OTHER, Value::Null, StatusCode::OK).await, request["review"]["patch"]);
+    call(&app, "GET", patch_path, DEVICE, Value::Null, StatusCode::UNAUTHORIZED).await;
     assert_eq!(
         call(
             &app,
@@ -6285,6 +6636,7 @@ async fn review_tasks_share_durable_state_and_operator_permissions() {
     for (method, suffix) in [
         ("GET", ""),
         ("GET", "/events"),
+        ("GET", "/review-patch"),
         ("POST", "/answer"),
         ("POST", "/cancel"),
     ] {
@@ -7793,6 +8145,84 @@ aggregation = "review-findings"
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn review_wait_reports_matching_workers_without_free_device_slots() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await.unwrap().with_execution_concurrency(1).unwrap();
+    let app = service.router();
+    for project in ["review-project", "other-project"] {
+        call(&app, "PUT", &format!("/v1/projects/{project}"), ADMIN,
+            json!({"name":project}), StatusCode::CREATED).await;
+    }
+    let device = "/v1/devices/shared-worker";
+    let claim = format!("{device}/claim");
+    call(&app, "PUT", "/v1/admin/devices/shared-worker", ADMIN, json!({
+        "enrollment_token":GRANT,"projects":["review-project","other-project"],
+        "profiles":["orchestrator","tests"],"capacity":3,
+    }), StatusCode::CREATED).await;
+    call(&app, "POST", &format!("{device}/enroll"), GRANT,
+        json!({"credential":DEVICE}), StatusCode::NO_CONTENT).await;
+    call(&app, "POST", "/v1/jobs", ADMIN, json!({
+        "id":"unrelated-lease","project":"other-project","profile":"tests","input":{},"max_attempts":1,
+    }), StatusCode::CREATED).await;
+    call(&app, "POST", &claim, DEVICE, json!({
+        "worker":"unrelated","profiles":["tests"],"capacity":1,
+    }), StatusCode::OK).await;
+    for review in ["busy-review", "second-review"] {
+        call(&app, "POST", "/v1/reviews", ADMIN, json!({
+            "id":review,"project":"review-project","revision":"d".repeat(40),
+            "patch":"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n",
+            "prompt":"Review a change while compatible workers are busy.",
+        }), StatusCode::CREATED).await;
+    }
+    service.advance_reviews().await.unwrap();
+    let organizer = json!({"worker":"organizer","profiles":["orchestrator"],"capacity":1,
+        "profile_capabilities":{"orchestrator":["model.broker"]}});
+    call(&app, "POST", &claim, DEVICE, organizer.clone(), StatusCode::NO_CONTENT).await;
+    let read = async |review| {
+        call(&app, "GET", &format!("/v1/reviews/{review}"), ADMIN, Value::Null, StatusCode::OK)
+            .await["stages"]["plan"]["workerWait"]["state"].clone()
+    };
+    assert_eq!(read("busy-review").await, "matching_workers_busy");
+    let mut larger_capacity = organizer;
+    larger_capacity["capacity"] = json!(2);
+    call(&app, "POST", &claim, DEVICE, larger_capacity.clone(), StatusCode::NO_CONTENT).await;
+    assert_eq!(read("busy-review").await, "central_capacity");
+    call(&app, "POST", "/v1/jobs/unrelated-lease/cancel", ADMIN, Value::Null, StatusCode::NO_CONTENT).await;
+    assert_eq!(read("busy-review").await, "awaiting_claim");
+    let check = format!("{device}/setup-status");
+    call(&app, "POST", &check, DEVICE,
+        json!({"kind":"provider_check","outcome":"failed","reason":"credentials"}), StatusCode::NO_CONTENT).await;
+    let mixed = json!({"worker":"organizer","profiles":["orchestrator","tests"],"capacity":2,
+        "profile_capabilities":{"orchestrator":["model.broker"]}});
+    call(&app, "POST", &claim, DEVICE, mixed.clone(), StatusCode::NO_CONTENT).await;
+    assert_eq!(read("busy-review").await, "model_check_failed");
+    let coverage = "/v1/projects/review-project/review-workflows/review/coverage";
+    let held = call(&app, "GET", coverage, ADMIN, Value::Null, StatusCode::OK).await;
+    assert!(held["missing"].as_array().unwrap().iter().any(|stage|
+        stage["stage"] == "plan" && stage["modelCheckFailed"] == true));
+    call(&app, "POST", "/v1/jobs", ADMIN, json!({
+        "id":"model-independent","project":"other-project","profile":"tests","input":{},"max_attempts":1,
+    }), StatusCode::CREATED).await;
+    let independent = call(&app, "POST", &claim, DEVICE, mixed, StatusCode::OK).await;
+    assert_eq!(independent["job"]["id"], "model-independent");
+    call(&app, "POST", "/v1/jobs/model-independent/cancel", ADMIN, Value::Null, StatusCode::NO_CONTENT).await;
+    call(&app, "POST", &check, DEVICE,
+        json!({"kind":"provider_check","outcome":"passed"}), StatusCode::NO_CONTENT).await;
+    assert_eq!(read("busy-review").await, "awaiting_claim");
+    let ready = call(&app, "GET", coverage, ADMIN, Value::Null, StatusCode::OK).await;
+    assert!(ready["missing"].as_array().unwrap().iter().all(|stage| stage["stage"] != "plan"));
+    let active = call(&app, "POST", &claim, DEVICE, larger_capacity, StatusCode::OK).await;
+    let states = [read("busy-review").await, read("second-review").await];
+    assert!(states.contains(&Value::Null) && states.contains(&json!("matching_workers_busy")));
+    call(&app, "POST", &check, DEVICE,
+        json!({"kind":"provider_check","outcome":"failed","reason":"access_denied"}), StatusCode::NO_CONTENT).await;
+    call(&app, "POST", &format!("{device}/renew"), DEVICE,
+        active["key"].clone(), StatusCode::NO_CONTENT).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -9251,8 +9681,13 @@ async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_rest
         request["targets"][0]["dependsOn"]
     );
     assert_eq!(group["targets"][3]["dependsOn"], json!([]));
+    let read_target = async |app: &Router, target: usize| {
+        let id = group["targets"][target]["id"].as_str().unwrap();
+        call(app, "GET", &format!("/v1/tasks/{id}"), ADMIN, Value::Null, StatusCode::OK).await
+    };
     for target in 0..3 {
         assert!(assignments(&app, target).await.is_empty());
+        assert_eq!(read_target(&app, target).await["queueBlock"], json!({"reason":"prerequisites"}));
     }
     let schema = assignments(&app, 3).await;
     assert_eq!(schema.len(), 1);
@@ -9292,6 +9727,7 @@ async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_rest
     changed["targets"][0]["dependsOn"] = json!([PROJECTS[2].0]);
     call(&app, "POST", GROUPS, ADMIN, changed, StatusCode::CONFLICT).await;
     observe(&app, &group, 3, 1, committed(), StatusCode::NO_CONTENT).await;
+    assert!(read_target(&app, 1).await.get("queueBlock").is_none());
     let (api, worker) = tokio::join!(assignments(&app, 1), assignments(&app, 2));
     for (branch, assignment) in [(1, api), (2, worker)] {
         assert_eq!(assignment.len(), 1);
@@ -9303,6 +9739,7 @@ async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_rest
     }
     observe(&app, &group, 1, 0, committed(), StatusCode::NO_CONTENT).await;
     assert!(assignments(&app, 0).await.is_empty());
+    assert_eq!(read_target(&app, 0).await["queueBlock"], json!({"reason":"prerequisites"}));
     observe(&app, &group, 2, 0, committed(), StatusCode::NO_CONTENT).await;
     let release = assignments(&app, 0).await;
     assert_eq!(release.len(), 1);
@@ -10141,10 +10578,24 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
         )
         .await;
     }
+    let check_path = "/v1/projects/grant-primary/executor/model-check";
+    let poll_path = "/v1/project-executor/grant-primary/poll";
+    let task_path = format!("/v1/tasks/{}", implementation["id"].as_str().unwrap());
+    call(&app, "POST", check_path, &replacement,
+        json!({"executorId":"fixture","outcome":"failed","reason":"credentials"}), StatusCode::NO_CONTENT).await;
+    assert_eq!(
+        call(&app, "POST", poll_path, &replacement, poll.clone(), StatusCode::OK).await["tasks"],
+        json!([])
+    );
+    let held = call(&app, "GET", &task_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(held["queueBlock"], json!({"reason":"executor_model_check_failed"}));
+    assert_eq!(held["state"], "queued");
+    call(&app, "POST", check_path, &replacement,
+        json!({"executorId":"fixture","outcome":"failed","reason":"rate_limited"}), StatusCode::NO_CONTENT).await;
     let task = call(
         &app,
         "POST",
-        "/v1/project-executor/grant-primary/poll",
+        poll_path,
         &replacement,
         poll.clone(),
         StatusCode::OK,
@@ -10154,6 +10605,19 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
     let status = call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(status["state"], "online");
     assert!(status["lastPollAtMs"].as_i64().is_some());
+    let check = json!({"executorId":"fixture","outcome":"passed"});
+    call(&app, "POST", check_path, ADMIN, check.clone(), StatusCode::UNAUTHORIZED).await;
+    let failed = call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(failed["modelCheck"]["reason"], "rate_limited");
+    call(&app, "POST", check_path, &replacement,
+        json!({"executorId":"fixture","outcome":"passed","reason":"rate_limited"}), StatusCode::BAD_REQUEST).await;
+    call(&app, "POST", check_path, &replacement, check.clone(), StatusCode::NO_CONTENT).await;
+    let checked = call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(checked["state"], status["state"]);
+    assert_eq!(checked["lastPollAtMs"], status["lastPollAtMs"]);
+    assert_eq!(checked["modelCheck"]["outcome"], "passed");
+    assert!(checked["modelCheck"].get("reason").is_none());
+    assert!(checked["modelCheck"]["checkedAtMs"].as_i64().is_some());
     assert_eq!(
         call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await,
         json!({"executorId":"fixture","version":2,"canReplaceToken":true})
@@ -10178,7 +10642,6 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
         .execute(&mut *admission)
         .await
         .unwrap();
-    let poll_path = "/v1/project-executor/grant-primary/poll";
     let old_poll = tokio::spawn({
         let app = app.clone();
         let replacement = replacement.clone();
@@ -10234,6 +10697,7 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
     }
     admission.commit().await.unwrap();
     old_poll.await.unwrap();
+    call(&app, "POST", check_path, &replacement, check, StatusCode::UNAUTHORIZED).await;
     assert_eq!(
         call(&app, "GET", presence, ADMIN, Value::Null, StatusCode::OK).await,
         json!({"state":"awaiting_connection","lastPollAtMs":null})
@@ -10501,6 +10965,11 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
     let (first, second) = (&executors[winner], &executors[1 - winner]);
     let (first_id, second_id) = (&ids[winner], &ids[1 - winner]);
     assert_eq!(first_assignment[0]["id"], first_id.as_str());
+    let second_path = format!("/v1/tasks/{second_id}");
+    assert_eq!(
+        call(&app, "GET", &second_path, ADMIN, Value::Null, StatusCode::OK).await["queueBlock"],
+        json!({"reason":"implementation_capacity"}),
+    );
     let public = call(
         &app,
         "GET",
@@ -10611,6 +11080,7 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
     let admitted = second.poll(&app).await;
     assert_eq!(admitted.len(), 1);
     assert_eq!(admitted[0]["id"], second_id.as_str());
+    assert!(call(&app, "GET", &second_path, ADMIN, Value::Null, StatusCode::OK).await.get("queueBlock").is_none());
     assert_ne!(admitted[0]["resumeToken"], resume_token);
     second
         .sync(
@@ -11558,6 +12028,11 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
     )
     .await;
     assert_eq!(blocked["tasks"], json!([]));
+    let task_path = format!("/v1/tasks/{id}");
+    assert_eq!(
+        call(&primary, "GET", &task_path, ADMIN, Value::Null, StatusCode::OK).await["queueBlock"],
+        json!({"reason":"shared_capacity"}),
+    );
 
     let database = sqlx::PgPool::connect(&url).await.unwrap();
     sqlx::query("UPDATE pika_queue_attempts SET expires_at = clock_timestamp() WHERE job_id = $1")
@@ -11565,6 +12040,10 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
         .execute(&database)
         .await
         .unwrap();
+    assert!(call(&primary, "GET", &task_path, ADMIN, Value::Null, StatusCode::OK).await.get("queueBlock").is_none());
+    let expired_state: String = sqlx::query_scalar("SELECT state FROM pika_queue_attempts WHERE job_id=$1")
+        .bind(lease["key"]["job"].as_str().unwrap()).fetch_one(&database).await.unwrap();
+    assert_eq!(expired_state, "leased");
     let admitted = call(
         &replica,
         "POST",
@@ -14295,6 +14774,21 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
     )
     .await;
     let claim = "/v1/devices/presence-visible/claim";
+    let setup_path = "/v1/devices/presence-visible/setup-status";
+    let runtime = json!({"kind":"runtime","mode":"enrollment_only"});
+    call(&app, "POST", setup_path, &grant, runtime.clone(), StatusCode::UNAUTHORIZED).await;
+    call(&app, "POST", setup_path, &credential, runtime, StatusCode::NO_CONTENT).await;
+    call(&app, "POST", setup_path, &credential,
+        json!({"kind":"provider_check","outcome":"failed","reason":"credentials"}), StatusCode::NO_CONTENT).await;
+    let failed = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(failed["devices"][0]["setup"]["provider"]["reason"], "credentials");
+    call(&app, "POST", setup_path, &credential,
+        json!({"kind":"provider_check","outcome":"passed"}), StatusCode::NO_CONTENT).await;
+    let setup = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(setup["devices"][0]["status"], "disconnected");
+    assert_eq!(setup["devices"][0]["setup"]["runtime"]["mode"], "enrollment_only");
+    assert_eq!(setup["devices"][0]["setup"]["provider"]["outcome"], "passed");
+    assert!(setup["devices"][0]["setup"]["provider"].get("reason").is_none());
     let advert = |worker| json!({"worker":worker,"profiles":["tests"],"capacity":2,"profile_capabilities":{"tests":["platform.linux"]}});
     call(
         &app,
@@ -14386,6 +14880,9 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
     .await;
     let revoked = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
     assert_eq!(revoked["devices"][0]["status"], "revoked");
+    assert!(revoked["devices"][0]["setup"].is_null());
+    call(&app, "POST", setup_path, &credential,
+        json!({"kind":"provider_check","outcome":"failed"}), StatusCode::UNAUTHORIZED).await;
     let replacement = "a6".repeat(32);
     let replacement_grant = json!({"enrollment_token":replacement,"projects":[project, other],"profiles":["tests"],"capacity":2});
     call(
@@ -14679,12 +15176,19 @@ async fn project_skill_selections_survive_idempotent_admission_and_executor_disp
     .await
     .unwrap();
     assert_eq!(filtered, (false, false));
+    let task_path = format!("/v1/tasks/{}", result["id"].as_str().unwrap());
+    let detail = async || call(&app, "GET", &task_path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(detail().await["queueBlock"], json!({"reason":"executor_upgrade","features":["skills"]}));
+    sqlx::query("UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp()-interval '3 minutes' WHERE project=$1")
+        .bind(project).execute(&database).await.unwrap();
+    assert!(detail().await.get("queueBlock").is_none());
 
     let assignments = poll("?projectTaskSkills=true").await;
     let tasks = assignments["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);
     let local = |id: &Value| &tasks.iter().find(|task| &task["id"] == id).unwrap()["localRequest"];
     assert_eq!(local(&result["id"])["skills"], skills);
+    assert!(detail().await.get("queueBlock").is_none());
     assert!(local(&original["id"]).get("skills").is_none());
     let old = poll("").await;
     let entries = old["tasks"].as_array().unwrap();

@@ -4,7 +4,7 @@ import type {
   CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationPreparationSpan,
   ImplementationToolEvent, ImplementationToolSpan, TimedImplementationStep,
 } from "./central-api";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
 
 type EventPage = Awaited<ReturnType<CentralClient["implementationEvents"]>>;
@@ -73,7 +73,9 @@ function StepTable<Name extends string>(props: {
   steps: readonly TimedImplementationStep<Name>[];
   names: Record<Name, string>;
 }) {
-  return <DataTable label={props.label} columns={[props.firstColumn, "Status", "Started", "Finished", "Duration"]} numeric={["Duration"]}>
+  return <DataTable label={props.label} columns={[
+    textColumn(props.firstColumn), textColumn("Status"), textColumn("Started"), textColumn("Finished"), numericColumn("Duration"),
+  ]} density="high">
     <For each={props.steps}>{(step) => <tr>
       <th scope="row">{props.names[step.name]}</th>
       <td><StatusLabel {...attemptLabels[step.state]} /></td>
@@ -220,7 +222,9 @@ export function ImplementationAttempts(props: {
     <Show when={props.task.implementationSpans?.length}>
       <details>
         <summary>Execution attempts ({props.task.implementationSpans?.length})</summary>
-        <DataTable label="Implementation execution attempts" columns={["Role", "Session", "Status", "Started", "Finished"]}>
+        <DataTable label="Implementation execution attempts" columns={[
+          textColumn("Role"), textColumn("Session"), textColumn("Status"), textColumn("Started"), textColumn("Finished"),
+        ]} density="high">
           <For each={props.task.implementationSpans}>{(attempt) =>
             <tr>
               <th scope="row">{roleLabels[attempt.role]}</th>

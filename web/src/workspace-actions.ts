@@ -1,6 +1,6 @@
 import {
   attentionLink, boardLink, budgetLink, deviceSetupLink, devicesLink, executorSetupLink, issueSectionLink,
-  issueTemplatesLink, myIssuesLink, newIssueLink, newSubIssueLink, notificationsLink, projectLink, queuedWorkLink,
+  issueTemplatesLink, myIssuesLink, newIssueLink, newSubIssueLink, notificationsLink, projectActivityLink, projectLink, queuedWorkLink,
   reviewWorkerSetupLink, runtimeLink, taskGroupsLink, workspaceRoot,
 } from "./central-routes";
 
@@ -24,6 +24,7 @@ export function workspaceActions({ project, issue }: { project: string; issue: s
     ...(project ? [
       { label: "Project issues", path: projectLink(project), scope: "Project", keywords: "list backlog" },
       { label: "Issue board", path: boardLink(project), scope: "Project", keywords: "kanban columns status" },
+      { label: "Project activity", path: projectActivityLink(project), scope: "Project", keywords: "recent changes comments history" },
       { label: "Issue templates", path: issueTemplatesLink(project), scope: "Project", keywords: "manage reusable defaults" },
       { label: "Model settings", path: budgetLink(project), scope: "Project", keywords: "budget rates usage" },
       { label: "Register Device", path: deviceSetupLink(project), scope: "Project", keywords: "enroll hardware host worker" },

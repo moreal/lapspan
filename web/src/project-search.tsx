@@ -10,7 +10,7 @@ export function ProjectSearch(props: {
 }) {
   const [term, setTerm] = createSignal("");
   const query = () => term().trim();
-  const search = createWorkspaceSearch(props.client.searchWorkspace, query, "project");
+  const search = createWorkspaceSearch(props.client.searchWorkspace, query, () => "project");
   const choices = () => query() ? search.found()?.results.flatMap((hit) =>
     hit.kind === "project" ? [{ id: hit.id, name: hit.title }] : []) ?? [] : props.projects?.slice(0, 8) ?? [];
   return <>

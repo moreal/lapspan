@@ -1,9 +1,9 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { budgetHoldMessage } from "./budget";
-import type { CentralClient, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
+import type { CentralClient, ExecutorTaskFeature, ImplementationDetail, ImplementationTask, Issue } from "./central-api";
 import { ActiveImplementationSessions, ImplementationAttempts, ImplementationProgress, ImplementationSession } from "./central-implementation-history";
-import { budgetLink, executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink } from "./central-routes";
+import { budgetLink, executorSetupLink, implementationLink, implementationSessionLink, reviewLink, taskGroupLink, taskQuestionLink } from "./central-routes";
 import { createTaskDetail } from "./central-task-detail";
 import { createTaskHistory } from "./central-task-history";
 import { readInputArtifacts, type InputArtifactReference } from "./input-artifacts";
@@ -21,6 +21,29 @@ const labels: Record<ImplementationTask["state"], string> = {
   queued: "Queued", running: "Running", waiting: "Waiting",
   succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
 };
+
+const featureLabels: Record<ExecutorTaskFeature, string> = {
+  skills: "task skills",
+  sandbox: "task sandbox settings",
+  followUp: "follow-up implementations",
+};
+
+const instructionLimit = 16 * 1024;
+const instructionLimitMessage = "The outcome, constraints, and completion criteria must fit within 16 KiB total.";
+type InstructionFeedback =
+  | { kind: "reading" }
+  | { kind: "imported"; filename: string }
+  | { kind: "error"; message: string };
+
+function validateInstructions(...parts: string[]) {
+  if (parts.some((part) => part.includes("\0"))) {
+    throw new Error("Task instructions cannot contain NUL characters.");
+  }
+  const encoder = new TextEncoder();
+  if (parts.reduce((bytes, part) => bytes + encoder.encode(part.trim()).length, 0) > instructionLimit) {
+    throw new Error(instructionLimitMessage);
+  }
+}
 
 function active(task: Pick<ImplementationTask, "state">) {
   return task.state === "queued" || task.state === "running" || task.state === "waiting";
@@ -41,12 +64,16 @@ function status(task: ImplementationTask, hasQuestion = false) {
 
 export function IssueImplementationPanel(props: {
   active: boolean;
+  taskRevision: number;
   client: CentralClient;
   drafts: WorkspaceDrafts["implementation"];
+  restoringDraft: boolean;
   project: string;
   issue: Issue;
   taskId?: string;
   sessionId?: string;
+  requestedPatchFile?: string;
+  requestedQuestion?: string;
   onFollow: (event: MouseEvent, path: string) => void;
   onNavigate: (path: string) => void;
 }) {
@@ -61,13 +88,17 @@ export function IssueImplementationPanel(props: {
   const [error, setError] = createSignal("");
   const [pendingInput, setPendingInput] = createSignal<"download" | "reuse">();
   const [inputError, setInputError] = createSignal("");
+  const [instructionFeedback, setInstructionFeedback] = createSignal<InstructionFeedback>();
+  const readingInstructions = () => instructionFeedback()?.kind === "reading";
   const [followUpSource, setFollowUpSource] = createSignal<ImplementationDetail>();
   const followUp = () => followUpSource()?.id === selected() ? followUpSource() : undefined;
   const draftKey = (source?: string) => JSON.stringify([props.project, props.issue.id, source ?? null]);
   const draft = () => props.drafts.get(draftKey(followUp()?.id));
+  const draftLoading = () => props.restoringDraft || props.drafts.loading();
   function updateDraft(change: ImplementationDraft) {
     if (followUp() && "files" in change) cancelCopy();
     props.drafts.set(draftKey(followUp()?.id), { ...draft(), ...change });
+    if (!readingInstructions()) setInstructionFeedback(undefined);
   }
   let composer: HTMLDetailsElement | undefined;
   let outcomeInput: HTMLTextAreaElement | undefined;
@@ -80,6 +111,7 @@ export function IssueImplementationPanel(props: {
     const state = executorState();
     return state !== undefined && state !== "online";
   };
+  const executorModelFailed = () => !executor.unavailable() && executor.presence()?.modelCheck?.outcome === "failed";
   const runtimeLink = () => executorSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks", () => props.active);
   const detail = createTaskDetail({
@@ -91,11 +123,23 @@ export function IssueImplementationPanel(props: {
     const task = detail.data();
     return task?.state === "queued" && !cancelling(task);
   };
+  const executorUpgrade = () => {
+    const block = detail.data()?.queueBlock;
+    return block?.reason === "executor_upgrade" ? block : undefined;
+  };
   const copyingInputs = () => Boolean(followUp()) && pendingInput() === "reuse";
+  createEffect(on(() => props.taskRevision, () => {
+    if (!props.active || busy()) return;
+    void history.refetch();
+    if (selected()) void detail.refetch();
+  }, { defer: true }));
   createEffect(on([selected, () => props.active, () => props.sessionId], () => {
     inputRequest?.abort();
     setPendingInput(undefined);
     setInputError("");
+  }));
+  createEffect(on([selected, () => props.active, () => followUp()?.id], () => {
+    setInstructionFeedback(undefined);
   }));
 
   const timer = window.setInterval(() => {
@@ -111,7 +155,7 @@ export function IssueImplementationPanel(props: {
   });
 
   async function apply(change: () => Promise<ImplementationDetail | void>, fallback = "Could not update the implementation task.") {
-    if (busy()) return;
+    if (busy()) return false;
     setBusy(true);
     setError("");
     try {
@@ -120,8 +164,10 @@ export function IssueImplementationPanel(props: {
         if (updated) detail.replace(updated);
         void history.refetch();
       }
+      return true;
     } catch (cause) {
       if (!disposed) setError(errorMessage(cause, fallback));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -199,6 +245,33 @@ export function IssueImplementationPanel(props: {
     }, "Could not reuse the original files.");
   }
 
+  async function importInstructions(file: File) {
+    const reading: InstructionFeedback = { kind: "reading" };
+    setInstructionFeedback(reading);
+    try {
+      if (file.size > instructionLimit) throw new Error(instructionLimitMessage);
+      const bytes = await file.arrayBuffer();
+      let markdown: string;
+      try {
+        markdown = new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r\n?/g, "\n").trim();
+      } catch {
+        throw new Error("Choose a UTF-8 Markdown file.");
+      }
+      if (!markdown) throw new Error("The Markdown file is empty.");
+      if (disposed || instructionFeedback() !== reading) return;
+      const current = draft();
+      const existing = current?.outcome?.trim();
+      const outcome = existing ? existing + "\n\n" + markdown : markdown;
+      validateInstructions(outcome, current?.constraints ?? "", current?.criteria ?? "");
+      updateDraft({ outcome });
+      setInstructionFeedback({ kind: "imported", filename: file.name });
+    } catch (cause) {
+      if (!disposed && instructionFeedback() === reading) {
+        setInstructionFeedback({ kind: "error", message: errorMessage(cause, "Could not read the Markdown file.") });
+      }
+    }
+  }
+
   return <>
   <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title" hidden={Boolean(props.sessionId)}>
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
@@ -206,9 +279,10 @@ export function IssueImplementationPanel(props: {
     <Show when={inputError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <details ref={composer} hidden={Boolean(props.issue.duplicateOf)} open={!selected() || Boolean(followUp())}>
       <summary>{followUp() ? "New follow-up" : "New implementation"}</summary>
+      <Show when={!draftLoading()} fallback={<p class="muted" role="status">Loading task draft…</p>}>
       <form aria-label={followUp() ? "Submit follow-up" : "Submit implementation"} onSubmit={(event) => {
         event.preventDefault();
-        if (props.issue.duplicateOf || executorMissing() || copyingInputs()) return;
+        if (props.issue.duplicateOf || executorMissing() || copyingInputs() || readingInstructions()) return;
         const form = event.currentTarget;
         const data = new FormData(form);
         const value = data.get("outcome");
@@ -216,6 +290,12 @@ export function IssueImplementationPanel(props: {
         const outcome = value.trim();
         const constraints = String(data.get("constraints") ?? "").trim();
         const criteria = String(data.get("criteria") ?? "").trim();
+        try {
+          validateInstructions(outcome, constraints, criteria);
+        } catch (cause) {
+          setInstructionFeedback({ kind: "error", message: errorMessage(cause, instructionLimitMessage) });
+          return;
+        }
         const { project, issue } = props;
         const issueId = issue.id;
         const source = followUp();
@@ -246,6 +326,7 @@ export function IssueImplementationPanel(props: {
             <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect project executor</a>
           </Show>
         </div>
+        <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this task draft for reload.</p></Show>
         <Show when={followUp()}>{(source) =>
           <div class="implementation-follow-up-context">
             <strong>Previous implementation</strong>
@@ -260,17 +341,38 @@ export function IssueImplementationPanel(props: {
         <label class="field">Desired outcome
           <textarea ref={outcomeInput} name="outcome" class="input" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
             onInput={(event) => updateDraft({ outcome: event.currentTarget.value })} disabled={busy()}
-            placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={16_384} />
+            placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={instructionLimit} />
         </label>
+        <label class="field">Import Markdown
+          <input name="instructionFile" type="file" accept=".md,.markdown,text/markdown"
+            aria-describedby="implementation-instruction-limit" disabled={busy() || readingInstructions()} onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void importInstructions(file);
+            }} />
+        </label>
+        <p id="implementation-instruction-limit" class="field-description">Adds to any outcome you have edited. Instructions share a 16 KiB limit.</p>
+        <Show when={instructionFeedback()}>{(feedback) => {
+          const message = () => {
+            const current = feedback();
+            switch (current.kind) {
+              case "reading": return "Reading Markdown…";
+              case "imported": return `Imported ${current.filename} into the draft.`;
+              case "error": return current.message;
+            }
+          };
+          return <p role={feedback().kind === "error" ? "alert" : "status"}
+            class={feedback().kind === "error" ? "error wrap-path" : "muted wrap-path"}>{message()}</p>;
+        }}</Show>
         <details open={Boolean(draft()?.constraints || draft()?.criteria)}>
           <summary>Task instructions</summary>
           <p class="field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
           <label class="field">Additional constraints
-            <textarea name="constraints" class="input" rows={3} maxlength={16_384} disabled={busy()} value={draft()?.constraints ?? ""}
+            <textarea name="constraints" class="input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.constraints ?? ""}
               onInput={(event) => updateDraft({ constraints: event.currentTarget.value })} />
           </label>
           <label class="field">Additional completion criteria
-            <textarea name="criteria" class="input" rows={3} maxlength={16_384} disabled={busy()} value={draft()?.criteria ?? ""}
+            <textarea name="criteria" class="input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.criteria ?? ""}
               onInput={(event) => updateDraft({ criteria: event.currentTarget.value })} />
           </label>
         </details>
@@ -299,17 +401,19 @@ export function IssueImplementationPanel(props: {
         </Show>
         <Show when={draft()}>
           <div class="task-draft-actions">
-            <p class="muted">Draft kept while you navigate in this tab.</p>
-            <button type="button" disabled={busy()} onClick={() => {
+            <p class="muted">Task draft in this tab.</p>
+            <button type="button" disabled={busy() || readingInstructions()} onClick={() => {
               if (followUp()) cancelCopy();
               props.drafts.set(draftKey(followUp()?.id), undefined);
+              setInstructionFeedback(undefined);
             }}>Discard draft</button>
           </div>
         </Show>
-        <button class="review-action" type="submit" disabled={busy() || executorMissing() || copyingInputs()}>
+        <button class="review-action" type="submit" disabled={busy() || executorMissing() || copyingInputs() || readingInstructions()}>
           {followUp() ? "Submit follow-up" : "Submit implementation"}
         </button>
       </form>
+      </Show>
     </details>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <ul class="central-review-list">
@@ -342,15 +446,31 @@ export function IssueImplementationPanel(props: {
             <Show when={current().dispatched === true}>
               <p class="muted">Central assigned the task and is waiting for the project executor to report progress.</p>
             </Show>
-            <Show when={current().dispatched === false}>
+            <Show when={current().queueBlock?.reason === "prerequisites"}>
+              <p class="muted">Waiting for prerequisite tasks to succeed.</p>
+            </Show>
+            <Show when={current().queueBlock?.reason === "shared_capacity"}>
+              <p class="muted">Waiting for an execution slot in Central. Reviews and implementations share this limit.</p>
+            </Show>
+            <Show when={current().queueBlock?.reason === "implementation_capacity"}>
+              <p class="muted">Waiting for an implementation slot in Central.</p>
+            </Show>
+            <Show when={current().queueBlock?.reason === "executor_model_check_failed"}>
+              <p class="muted">Waiting for the project executor to pass its model check.</p>
+            </Show>
+            <Show when={executorUpgrade()}>
+              {(block) => <p class="muted">Update the project executor to run this task. Its last poll did not support {block().features.map((feature) => featureLabels[feature]).join(", ")}.</p>}
+            </Show>
+            <Show when={current().dispatched === false && !current().queueBlock}>
               <p class="muted">Waiting for the project executor to pick up this task.</p>
             </Show>
-            <Show when={executorDisconnected()}>
-              <ExecutorStatus presence={executor.presence()} unavailable={false} showLastPoll />
+            <Show when={executorDisconnected() || executorModelFailed()}>
+              <ExecutorStatus presence={executor.presence()} unavailable={false} showLastPoll showModelCheck={executorModelFailed()} />
             </Show>
           </Show>
         </div>
-        <Show when={waitingToStart() && executorDisconnected()}>
+        <Show when={waitingToStart() && (executorDisconnected() || executorModelFailed() || executorUpgrade() ||
+          current().queueBlock?.reason === "executor_model_check_failed")}>
           <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
         </Show>
         <Show when={current().activeSessions?.length ? current().activeSessions : undefined}>{(sessions) =>
@@ -396,11 +516,13 @@ export function IssueImplementationPanel(props: {
           </ul>
         </Show>
         <ImplementationConversation task={current()} canAnswer={!cancelling(current()) && current().state === "waiting"}
+          requestedQuestion={props.requestedQuestion} questionLink={(id) => taskQuestionLink(taskLink(current().id), id)}
           busy={busy()} onAnswer={(questionId, answer) => {
             const id = current().id;
-            void apply(() => props.client.answerImplementation(id, questionId, answer));
+            return apply(() => props.client.answerImplementation(id, questionId, answer));
           }} />
-        <ImplementationResult task={current()} client={props.client} />
+        <ImplementationResult task={current()} client={props.client} requestedFile={props.requestedPatchFile}
+          fileLink={(file) => taskLink(current().id) + "?" + new URLSearchParams({ file })} />
         <Show when={current().executionInstructions}>{(instructions) =>
           <Show when={instructions().constraints.length || instructions().criteria.length}>
             <details>

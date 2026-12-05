@@ -2,10 +2,12 @@ import { createMemo, createResource, createSignal, createUniqueId, For, onCleanu
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import { CodeBlock, languageForFile } from "./code-block";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, StatusLabel, textColumn } from "./data-table";
+import type { PatchCitation } from "./patch-files";
 import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewConversationPanel, type LoadReviewConversation, type ReviewAttemptRef, type ReviewConversation } from "./review-conversation";
-import { TaskAnswerForm } from "./task-answer-form";
+import { ReviewPatchDialog } from "./review-patch-dialog";
+import { TaskQuestionHistory } from "./task-question-history";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
 
@@ -75,6 +77,7 @@ export interface ReviewSummary {
 export interface TaskQuestion { id: string; question: string; reason: string }
 
 interface ReviewClarification extends TaskQuestion { answer: string }
+interface ReviewQuestionTurn extends TaskQuestion { answer?: string }
 
 interface Finding {
   file: string;
@@ -128,10 +131,13 @@ interface ReviewStage {
 const workerWaitLabels = {
   no_online_workers: "No review workers online",
   no_matching_worker: "No online worker matches the requirements",
+  model_check_failed: "Waiting for a matching Device to pass its model check",
+  matching_workers_busy: "Matching workers are busy or their Device has no free slots",
+  central_capacity: "Waiting for an execution slot in Central",
   awaiting_claim: "Waiting for a matching worker to claim this stage",
 };
 
-type WorkerSetupState = Exclude<keyof typeof workerWaitLabels, "awaiting_claim">;
+type WorkerSetupState = "no_online_workers" | "no_matching_worker" | "model_check_failed";
 
 interface ReviewWorkerWait {
   state: keyof typeof workerWaitLabels;
@@ -149,6 +155,7 @@ export interface ReviewDetail extends ReviewSummary {
   error: string | null;
   question?: TaskQuestion | null;
   clarifications?: ReviewClarification[];
+  questionHistory?: ReviewQuestionTurn[];
   effectiveCriteria?: ReviewCriterion[] | null;
   criterionResults?: CriterionResult[] | null;
   cancellationCleanup?: "unconfirmed" | "confirmed" | "not_required" | null;
@@ -176,6 +183,10 @@ export function isTaskQuestion(value: unknown): value is TaskQuestion {
 
 function isReviewClarification(value: unknown): value is ReviewClarification {
   return record(value) && isTaskQuestion(value) && typeof value.answer === "string";
+}
+
+function isReviewQuestionTurn(value: unknown): value is ReviewQuestionTurn {
+  return record(value) && isTaskQuestion(value) && (value.answer === undefined || typeof value.answer === "string");
 }
 
 export function summary(value: unknown): value is ReviewSummary {
@@ -305,6 +316,7 @@ export function detail(value: unknown): value is ReviewDetail {
     (value.phase === "waiting" ? isTaskQuestion(value.question) : value.question == null) &&
     (value.waitingOn == null || (value.phase === "reviewing" && isReviewWait(value.waitingOn))) &&
     (value.clarifications === undefined || (Array.isArray(value.clarifications) && value.clarifications.every(isReviewClarification))) &&
+    (value.questionHistory === undefined || (Array.isArray(value.questionHistory) && value.questionHistory.every(isReviewQuestionTurn))) &&
     (value.effectiveCriteria == null || (Array.isArray(value.effectiveCriteria) && value.effectiveCriteria.every(isReviewCriterion))) &&
     (value.criterionResults == null || (Array.isArray(value.criterionResults) && value.criterionResults.every(isCriterionResult))) &&
     (value.stageOrder === undefined || (Array.isArray(value.stageOrder) && value.stageOrder.length >= 3 &&
@@ -424,7 +436,7 @@ export function IssueReviews(props: { issueId: string }) {
   }
 
   async function answer(id: string, questionId: string, answer: string) {
-    if (busy()) return;
+    if (busy()) return false;
     setBusy(true);
     setActionError("");
     try {
@@ -438,8 +450,10 @@ export function IssueReviews(props: { issueId: string }) {
         void refreshReview();
       }
       void refreshHistory();
+      return true;
     } catch (error) {
       setActionError(errorMessage(error, "Could not answer the review question."));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -483,7 +497,7 @@ export function IssueReviews(props: { issueId: string }) {
           <Show when={selectedReview()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
           <Show when={selectedReview()?.review}>{(current) =>
             <ReviewDetails review={current()} busy={busy()} onCancel={(id) => void cancel(id)}
-              onAnswer={(id, questionId, response) => void answer(id, questionId, response)} loadTranscript={loadTranscript} />
+              onAnswer={answer} loadTranscript={loadTranscript} />
           }</Show>
         </Show>
       </section>
@@ -491,7 +505,10 @@ export function IssueReviews(props: { issueId: string }) {
   );
 }
 
-const attemptColumns = ["Stage", "Attempt", "Status", "Device", "Worker", "Timing"];
+const attemptColumns = [
+  textColumn("Stage"), textColumn("Attempt"), textColumn("Status"),
+  textColumn("Device"), textColumn("Worker"), textColumn("Timing"),
+];
 const attemptDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
 
 function reviewStageLabel(stage: string) {
@@ -533,7 +550,7 @@ function ReviewAttemptHistory(props: { reviewId: string; review: ReviewDetail; l
         if (!event.currentTarget.open) setSelected(undefined);
       }}>
         <summary ref={summaryElement}>Attempt history ({attempts().length})</summary>
-        <DataTable label="Review attempt history" columns={attemptColumns}>
+        <DataTable label="Review attempt history" columns={attemptColumns} density="high">
           <For each={attempts()}>{({ stage, attempt }) => {
             const generation = attempt.transcriptAvailable && props.loadTranscript ? attempt.key.generation : undefined;
             const expanded = () => selected()?.attempt.stage === stage && selected()?.attempt.generation === generation;
@@ -610,14 +627,20 @@ function groupCitations<T>(items: readonly T[], cite: (item: T) => Citation) {
   return [...groups.values()];
 }
 
-function ReviewCitation(props: { citation: Citation }) {
+type OpenPatch = (opener: HTMLElement, citation?: PatchCitation) => void;
+
+function ReviewCitation(props: { citation: Citation; openPatch?: OpenPatch }) {
   const location = () => `${props.citation.file}:${props.citation.line}`;
-  return <Show when={props.citation.excerpt} fallback={<code class="wrap-path">{location()}</code>}>{(excerpt) =>
+  return <Show when={props.citation.excerpt} fallback={<code class="wrap-path">{location()}</code>}>{(excerpt) => <>
     <CodeBlock source={excerpt()} label={location()} language={languageForFile(props.citation.file)} />
-  }</Show>;
+    <Show when={props.openPatch}>{(open) =>
+      <button type="button" aria-label={`View ${location()} in patch`} onClick={(event) => open()(event.currentTarget,
+        { file: props.citation.file, line: props.citation.line, excerpt: excerpt() })}>View in patch</button>
+    }</Show>
+  </>}</Show>;
 }
 
-function ReviewCriterionResults(props: { results: CriterionResult[] }) {
+function ReviewCriterionResults(props: { results: CriterionResult[]; openPatch?: OpenPatch }) {
   return <ol class="review-criteria">
     <For each={props.results}>{(result) => <li>
       <div class="review-criterion-heading">
@@ -628,7 +651,7 @@ function ReviewCriterionResults(props: { results: CriterionResult[] }) {
       <Show when={result.evidence.length}>
         <ul aria-label="Evidence">
           <For each={groupCitations(result.evidence, (item) => item)}>{({ citation, items }) => <li>
-            <ReviewCitation citation={citation} />
+            <ReviewCitation citation={citation} openPatch={props.openPatch} />
             <p class="muted">Cited by {[...new Set(items.map((item) => reviewStageLabel(item.slot)))].join(", ")}</p>
           </li>}</For>
         </ul>
@@ -663,18 +686,28 @@ export function ReviewDetails(props: {
   review: ReviewDetail;
   busy: boolean;
   onCancel: (id: string) => void;
-  onAnswer: (id: string, questionId: string, answer: string) => void;
+  onAnswer: (id: string, questionId: string, answer: string) => Promise<boolean>;
   loadTranscript?: LoadReviewConversation;
+  loadPatch?: (id: string, signal: AbortSignal) => Promise<string>;
+  requestedQuestion?: string;
+  questionLink?: (id: string) => string;
   workerSetup?: (state: WorkerSetupState) => JSX.Element;
   modelSetup?: (failure: ReviewModelFailure) => JSX.Element;
 }) {
   const current = () => props.review;
+  const questionHistory = createMemo(() => (current().questionHistory ?? current().clarifications ?? [])
+    .map((turn) => ({ ...turn, answer: turn.answer ?? null })));
+  const [patchPreview, setPatchPreview] = createSignal<{ id: string; opener: HTMLElement; citation?: PatchCitation }>();
+  const openPatch: OpenPatch = (opener, citation) => setPatchPreview({ id: current().id, opener, citation });
+  const patchTarget = () => patchPreview()?.id === current().id ? patchPreview() : undefined;
+  const patchLoader = () => current().sourceOnly ? undefined : props.loadPatch;
   const findingCitations = createMemo(() => groupCitations((current().findings ?? []).map((finding, index) => ({
     finding, group: current().synthesisSummary?.evidenceGroups[index],
   })), ({ finding }) => ({ file: finding.file, line: finding.line, excerpt: finding.evidence })));
   const budgetBlocked = () => Object.values(current().stages).some((stage) => stage.state === "blocked");
   const workerSetupState = (): WorkerSetupState | undefined => {
     const waiting = Object.values(current().stages).map((stage) => stage.workerWait?.state);
+    if (waiting.includes("model_check_failed")) return "model_check_failed";
     if (waiting.includes("no_online_workers")) return "no_online_workers";
     if (waiting.includes("no_matching_worker")) return "no_matching_worker";
   };
@@ -704,6 +737,15 @@ export function ReviewDetails(props: {
           <div><dt>Cancellation cleanup</dt><dd>{cleanupLabels[cleanup()]}</dd></div>
         }</Show>
       </dl>
+      <Show when={patchLoader()}>{(load) => <>
+        <button type="button" class="review-action" onClick={(event) => openPatch(event.currentTarget)}>Open submitted patch</button>
+        <Show when={patchTarget()} keyed>{({ id, opener, citation }) =>
+          <ReviewPatchDialog id={id} citation={citation} load={load()} onClose={() => {
+            setPatchPreview(undefined);
+            if (opener.isConnected) opener.focus();
+          }} />
+        }</Show>
+      </>}</Show>
       <ul class="central-review-stages">
         <For each={current().stageOrder ?? defaultStageOrder}>{(id) => {
           const entry = () => reviewStage(current(), id);
@@ -720,8 +762,9 @@ export function ReviewDetails(props: {
               return <><span>{description().label}</span><Show when={description().reason}>{(reason) => <small>{reason()}</small>}</Show></>;
             }}</Show>
             <Show when={entry()?.workerWait}>{(wait) => <>
-              <small class="wrap-path">{workerWaitLabels[wait().state]}</small>
-              <Show when={wait().state !== "awaiting_claim"}>
+              <small class="wrap-path" data-review-worker-wait={wait().state}>{workerWaitLabels[wait().state]}</small>
+              <Show when={wait().state === "no_online_workers" || wait().state === "no_matching_worker" ||
+                wait().state === "model_check_failed" || wait().state === "matching_workers_busy"}>
                 <small class="wrap-path">Requires <code>{wait().profile}</code>
                   {wait().requiredCapabilities.length > 0 && ` · ${wait().requiredCapabilities.join(", ")}`}
                 </small>
@@ -741,25 +784,15 @@ export function ReviewDetails(props: {
         <ReviewAttemptHistory reviewId={reviewId} review={current()} loadTranscript={props.loadTranscript} />
       }</Show>
       <Show when={current().id} keyed>{(reviewId) =>
-        <Show when={current().phase === "waiting" && current().question?.id} keyed>{(questionId) => <>
-          <h4 class="central-copy">{current().question?.question}</h4>
-          <p class="central-copy">{current().question?.reason}</p>
-          <TaskAnswerForm label="Answer review question" busy={props.busy}
-            onAnswer={(answer) => props.onAnswer(reviewId, questionId, answer)} />
-        </>}</Show>
+        <Show when={questionHistory().length || current().question || props.requestedQuestion}>
+          <section aria-label="Review conversation">
+            <h4>Conversation</h4>
+            <TaskQuestionHistory kind="review" taskId={reviewId} history={questionHistory()} pending={current().question}
+              requested={props.requestedQuestion} questionLink={props.questionLink} canAnswer={current().phase === "waiting"}
+              busy={props.busy} onAnswer={(questionId, answer) => props.onAnswer(reviewId, questionId, answer)} />
+          </section>
+        </Show>
       }</Show>
-      <Show when={current().clarifications?.length}>
-        <details>
-          <summary>Answered questions ({current().clarifications?.length})</summary>
-          <ol>
-            <For each={current().clarifications}>{(entry) => <li>
-              <strong class="central-copy">{entry.question}</strong>
-              <p class="central-copy">{entry.reason}</p>
-              <p class="central-copy"><strong>Answer</strong>{" "}{entry.answer}</p>
-            </li>}</For>
-          </ol>
-        </details>
-      </Show>
       <Show when={budgetBlocked()}>
         <p role="status">The project budget cannot cover the next model request. Work resumes when funds are available.</p>
       </Show>
@@ -769,7 +802,7 @@ export function ReviewDetails(props: {
           <h4>Acceptance criteria</h4>
           <Show when={criterionResults()} fallback={<ol class="review-criteria">
             <For each={current().effectiveCriteria}>{(item) => <li class="central-copy">{item.criterion}</li>}</For>
-          </ol>}>{(results) => <ReviewCriterionResults results={results()} />}</Show>
+          </ol>}>{(results) => <ReviewCriterionResults results={results()} openPatch={patchLoader() && openPatch} />}</Show>
         </section>
       </Show>
       <Show when={current().synthesisSummary?.limitations.length}>
@@ -790,7 +823,7 @@ export function ReviewDetails(props: {
           <Show when={findings().length} fallback={<p>No findings.</p>}>
             <ul class="review-criteria">
               <For each={findingCitations()}>{({ citation, items }) => <li>
-                <ReviewCitation citation={citation} />
+                <ReviewCitation citation={citation} openPatch={patchLoader() && openPatch} />
                 <ul class="review-citation-findings">
                   <For each={items}>{({ finding, group }) => <li>
                     <p><strong>{finding.severity}</strong>{" "}{finding.message}</p>

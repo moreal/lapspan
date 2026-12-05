@@ -1,4 +1,4 @@
-import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { CentralClient, ReviewTaskInput } from "./central-api";
 import { errorMessage } from "./api";
 import { labels, refreshesReview, ReviewDetails, type ReviewDetail } from "./issue-reviews";
@@ -9,19 +9,22 @@ import { ReviewCriteriaField, reviewCriteria } from "./review-criteria-field";
 import { ReviewWorkerCoverage } from "./review-worker-coverage";
 import type { ReviewDraft, WorkspaceDrafts } from "./task-drafts";
 import { beginTaskRequest } from "./task-requests";
-import { budgetLink, devicesLink, deviceSetupLink, reviewLink, reviewWorkerSetupLink } from "./central-routes";
+import { budgetLink, devicesLink, deviceSetupLink, reviewLink, reviewWorkerSetupLink, taskQuestionLink } from "./central-routes";
 
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
 
 export function IssueReviewPanel(props: {
   active: boolean;
+  taskRevision: number;
   client: CentralClient;
   drafts: WorkspaceDrafts["review"];
+  restoringDraft: boolean;
   project: string;
   issue: string;
   duplicate: boolean;
   reviewId?: string;
+  requestedQuestion?: string;
   onNavigate: (path: string) => void;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
@@ -32,7 +35,11 @@ export function IssueReviewPanel(props: {
   const draft = () => props.drafts.get(draftKey());
   const updateDraft = (change: ReviewDraft) => props.drafts.set(draftKey(), { ...draft(), ...change });
   const sourceOnly = () => draft()?.sourceOnly ?? false;
+  const draftLoading = () => props.restoringDraft || props.drafts.loading();
   const [composerOpen, setComposerOpen] = createSignal(Boolean(draft()));
+  createEffect(on(draftLoading, (loading) => {
+    if (!loading && draft()) setComposerOpen(true);
+  }));
   const registerDevice = () => deviceSetupLink(props.project);
   let disposed = false;
   const history = createTaskHistory((cursor) => props.client.reviews(props.project, props.issue, cursor), "reviews", () => props.active);
@@ -54,10 +61,15 @@ export function IssueReviewPanel(props: {
     load: (id) => props.client.review(id, { project: props.project, issueId: props.issue }),
     failureMessage: "Could not load the review.",
   });
+  createEffect(on(() => props.taskRevision, () => {
+    if (!props.active || busy()) return;
+    void history.refetch();
+    if (selected()) void review.refetch();
+  }, { defer: true }));
 
   createEffect(() => {
-    if (props.active && selected()) queueMicrotask(() => {
-      if (!disposed && props.active) document.getElementById("central-selected-review")?.focus();
+    if (props.active && selected() && !props.requestedQuestion) queueMicrotask(() => {
+      if (!disposed && props.active && !props.requestedQuestion) document.getElementById("central-selected-review")?.focus();
     });
   });
 
@@ -81,16 +93,21 @@ export function IssueReviewPanel(props: {
   }
 
   async function apply(action: ReviewAction, save: () => Promise<void>) {
-    if (busy()) return;
+    if (busy()) return false;
     setBusy(true);
     setError(undefined);
-    try { await save(); }
-    catch (cause) { setError({ action, message: errorMessage(cause, "Could not update review.") }); }
+    try {
+      await save();
+      return true;
+    } catch (cause) {
+      setError({ action, message: errorMessage(cause, "Could not update review.") });
+      return false;
+    }
     finally { setBusy(false); }
   }
 
   function updateReview(id: string, change: () => Promise<ReviewDetail>) {
-    void apply("detail", async () => {
+    return apply("detail", async () => {
       const updated = await change();
       if (updated.id !== id) throw new Error("Central returned a different review.");
       if (selected() === id) {
@@ -149,7 +166,9 @@ export function IssueReviewPanel(props: {
             </Show>
           </div>
         </Show>
-        <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript}
+        <ReviewDetails review={current()} busy={busy()} loadTranscript={props.client.reviewTranscript} loadPatch={props.client.reviewPatch}
+          requestedQuestion={props.requestedQuestion}
+          questionLink={(id) => taskQuestionLink(reviewLink(props.project, props.issue, current().id), id)}
           onCancel={(id) => updateReview(id, () => props.client.cancelReview(id))}
           onAnswer={(id, questionId, answer) => updateReview(id, () => props.client.answerReview(id, questionId, answer))}
           modelSetup={(failure) => {
@@ -173,6 +192,7 @@ export function IssueReviewPanel(props: {
     </section>
     <details hidden={props.duplicate} open={composerOpen()} onToggle={(event) => setComposerOpen(event.currentTarget.open)}>
       <summary>New review</summary>
+      <Show when={!draftLoading()} fallback={<p class="muted" role="status">Loading review draft…</p>}>
       <form aria-label="Submit review" onSubmit={(event) => {
         event.preventDefault();
         if (props.duplicate) return;
@@ -221,6 +241,7 @@ export function IssueReviewPanel(props: {
           void history.refetch();
         });
       }}>
+        <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this review draft for reload.</p></Show>
         <label class="field">Workflow<select name="workflow" class="input"
           disabled={busy() || workflows.loading || !workflows()?.names?.length} required
           onChange={(event) => updateDraft({ workflow: event.currentTarget.value })}>
@@ -271,13 +292,14 @@ export function IssueReviewPanel(props: {
         <ReviewCriteriaField disabled={busy()} value={draft()?.criteria ?? ""} onInput={(criteria) => updateDraft({ criteria })} />
         <Show when={draft()}>
           <div class="task-draft-actions">
-            <p class="muted">Draft kept while you navigate in this tab.</p>
+            <p class="muted">Review draft in this tab.</p>
             <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(), undefined)}>Discard draft</button>
           </div>
         </Show>
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <button class="review-action" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</button>
       </form>
+      </Show>
     </details>
   </section>;
 }

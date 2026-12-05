@@ -295,6 +295,9 @@ fn main() -> Outcome<()> {
         return cancellation::supervise(&env::args_os().skip(2).collect::<Vec<_>>());
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args == ["check-model"] {
+        return implementation::check_model();
+    }
     if let [operation, address, state, assets, profiles] = args.as_slice()
         && operation == "serve"
     {

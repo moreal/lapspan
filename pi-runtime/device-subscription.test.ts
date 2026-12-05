@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,6 +47,26 @@ const authFixture = `
     throw new Error("Unexpected OAuth operation");
   };
 `;
+
+test("Model discovery lists the packaged Codex catalog without accessing local credentials or the network", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pika-codex-catalog-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const authPath = join(directory, "auth.json");
+  const fixture = 'globalThis.fetch = () => { throw new Error("Model discovery tried to use the network"); };';
+  await writeFile(authPath, "invalid credential file", { mode: 0o600 });
+
+  const { stdout } = await exec(process.execPath, [
+    "--import", "data:text/javascript," + encodeURIComponent(fixture), command, "models",
+  ], { env: { ...process.env, PI_CODING_AGENT_DIR: directory, TMPDIR: directory }, timeout: 12_000 });
+
+  const catalog = JSON.parse(stdout);
+  assert.equal(catalog.provider, provider);
+  const selected = catalog.models.find((entry: { id: string }) => entry.id === model);
+  assert(Number.isInteger(selected?.contextWindow) && selected.contextWindow > 0);
+  assert(Number.isInteger(selected.maxOutputTokens) && selected.maxOutputTokens > 0);
+  assert.deepEqual(await readdir(directory), ["auth.json"]);
+  assert.equal(await readFile(authPath, "utf8"), "invalid credential file");
+});
 
 test("Device subscription credentials are created by Pi, shown only as status, and removed by logout", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pika-device-subscription-"));

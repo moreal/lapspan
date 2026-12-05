@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,6 +12,11 @@ import { loadModelBroker } from "../device/model-broker.mjs";
 const [origin, credentialFile, adminFile, ...fixtureArgs] = process.argv.slice(2);
 const taskGroupProjects = fixtureArgs[0] === "--task-group" ? fixtureArgs.slice(1) : [];
 if (fixtureArgs[0] === "--task-group") assert.equal(taskGroupProjects.length, 2);
+const capacityProjects = fixtureArgs[0] === "--execution-capacity" ? fixtureArgs.slice(1) : [];
+if (fixtureArgs[0] === "--execution-capacity") {
+  assert.equal(capacityProjects.length, 2);
+  assert.ok(adminFile);
+}
 const reviewQuestionFixture = fixtureArgs[0] === "--review-question";
 const reviewCriteriaFixture = fixtureArgs[0] === "--review-criteria";
 if (reviewQuestionFixture || reviewCriteriaFixture) {
@@ -21,8 +27,13 @@ const liveSession = fixtureArgs[0] === "--live-session" ? fixtureArgs.slice(1) :
 if (liveSession.length) assert.equal(liveSession.length, 5);
 const implementationQuestion = fixtureArgs[0] === "--implementation-question" ? fixtureArgs.slice(1) : [];
 if (implementationQuestion.length) assert.equal(implementationQuestion.length, 4);
+const taskUpdates = fixtureArgs[0] === "--task-updates" ? fixtureArgs.slice(1) : [];
+if (fixtureArgs[0] === "--task-updates") {
+  assert.equal(taskUpdates.length, 2);
+  assert.ok(adminFile);
+}
 const attentionPath = "/workspace/-/-/work/attention";
-const artifactArgs = taskGroupProjects.length || reviewQuestionFixture || reviewCriteriaFixture || liveSession.length || implementationQuestion.length ? [] : fixtureArgs;
+const artifactArgs = taskGroupProjects.length || capacityProjects.length || reviewQuestionFixture || reviewCriteriaFixture || liveSession.length || implementationQuestion.length || taskUpdates.length ? [] : fixtureArgs;
 const [artifactProject, artifactIssue, artifactOutcome, artifactTask, artifactDigest] = artifactArgs;
 if (artifactArgs.length) {
   assert.equal(artifactArgs.length, 5);
@@ -127,6 +138,37 @@ try {
     input.dispatchEvent(new Event("change", {bubbles:true}));
   })()`);
   const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
+  async function verifySubscriptionRateSetup(form) {
+    const mode = form + ' select:has(option[value="subscription"])';
+    const hint = bodyHas("pika-pi-device-subscription models");
+    assert.equal(await evaluate(hint), false);
+    await fill(mode, "subscription");
+    await waitFor(hint, "Pi model catalog command in subscription setup");
+    const value = (name) => evaluate(`document.querySelector(${JSON.stringify(form + ` [name=${name}]`)}).value`);
+    assert.equal(await value("provider"), "openai-codex");
+    if (admin) {
+      const model = `fixture/${project}`;
+      for (const provider of ["openai-codex", "openai-codex-preview"]) {
+        await central("/v1/admin/model-rates", {
+          provider, model, version: "registered", nanoUsdPerToken: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+        });
+      }
+      const picker = form + " .registered-rate-picker";
+      await click(`document.querySelector(${JSON.stringify(picker + " summary")})`);
+      await fill(picker + ' input[type="search"]', model);
+      await click(`[...document.querySelectorAll(${JSON.stringify(picker + " button")})].find((button) => button.textContent === "Search rates")`);
+      const selector = JSON.stringify(picker + " select");
+      await waitFor(`document.querySelector(${selector})?.options[1]?.textContent === ${JSON.stringify(`openai-codex · ${model} · registered`)}`, "registered Codex rate matches the search");
+      assert.equal(await evaluate(`document.querySelector(${selector}).options.length`), 2);
+      await fill(picker + " select", "1");
+      assert.equal(await value("model"), model);
+      assert.equal(await value("version"), "registered");
+    }
+    await fill(mode, "api-key");
+    await waitFor(`!(${hint})`, "hide Pi model catalog command for API key setup");
+    assert.equal(await value("model"), "");
+    assert.equal(await value("version"), "");
+  }
   async function chooseWorkProject(term, id, keyboard = false) {
     const dialog = ".project-filter-dialog[open]";
     const input = dialog + " input[type=search]";
@@ -156,7 +198,51 @@ try {
     await fill("input[type=password]", token);
     await submit("form[aria-label='Sign in']");
   }
-  async function answerInboxTask(id, question, reason, answer) {
+  async function verifyDesignFoundation() {
+    await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await waitFor("Boolean(document.querySelector('.workspace-account button'))", "signed-in workspace shell");
+    const foundation = await evaluate(`(() => {
+      const root = getComputedStyle(document.documentElement);
+      const main = document.querySelector('main');
+      const accountButton = document.querySelector('.workspace-account button');
+      return {
+        viewport: document.querySelector('meta[name=viewport]')?.content ?? '',
+        themeColor: document.querySelector('meta[name=theme-color]')?.content ?? '',
+        mainWidth: main?.getBoundingClientRect().width ?? 0,
+        mainTabIndex: main?.tabIndex,
+        accountButtonHeight: accountButton?.getBoundingClientRect().height ?? 0,
+        labels: [...document.querySelectorAll('.nav-label')].map((label) => label.textContent),
+        waiting: root.getPropertyValue('--waiting-bg').trim(),
+        active: root.getPropertyValue('--active-bg').trim(),
+        success: root.getPropertyValue('--success-bg').trim(),
+        danger: root.getPropertyValue('--danger-bg').trim(),
+        designSystem: {
+          scaleSpace4: root.getPropertyValue('--scale-space-4').trim(),
+          semanticSurface: root.getPropertyValue('--color-bg-surface').trim(),
+          semanticText: root.getPropertyValue('--color-fg-primary').trim(),
+          bodySize: root.getPropertyValue('--type-body-size').trim(),
+          controlHeight: root.getPropertyValue('--control-height-md').trim(),
+          surfaceRadius: root.getPropertyValue('--surface-radius-base').trim(),
+        },
+      };
+    })()`);
+    assert.match(foundation.viewport, /viewport-fit=cover/);
+    assert.match(foundation.viewport, /interactive-widget=resizes-content/);
+    assert.ok(foundation.themeColor);
+    assert.ok(foundation.mainWidth >= 1100, `workspace uses only ${foundation.mainWidth}px at 1440px`);
+    assert.equal(foundation.mainTabIndex, -1);
+    assert.ok(foundation.accountButtonHeight >= 44, `account action is only ${foundation.accountButtonHeight}px tall`);
+    assert.ok(foundation.labels.includes('Work'));
+    assert.ok(foundation.labels.includes('Runtime'));
+    assert.equal(new Set([foundation.waiting, foundation.active, foundation.success, foundation.danger]).size, 4);
+    assert.deepEqual(foundation.designSystem, {
+      scaleSpace4: '16px', semanticSurface: '#ffffff', semanticText: '#202a26', bodySize: '1rem',
+      controlHeight: '44px', surfaceRadius: '10px',
+    });
+    await send("Emulation.clearDeviceMetricsOverride");
+    console.log("PASS: shared product shell has semantic status colors, full-width workspace, mobile metadata, focusable content, and 44px controls");
+  }
+  async function answerInboxTask(id, question, reason, answer, expectedDraft) {
     const entry = `document.querySelector('.work-inbox-entry[href$="/${id}"]')`;
     const disclosure = `(${entry}).parentElement.querySelector('.inbox-task-question summary')`;
     await waitFor(`Boolean(${entry}) && Boolean(${disclosure})`, "question disclosure");
@@ -165,17 +251,196 @@ try {
     await waitFor(bodyHas(reason), "inbox question reason");
     assert.equal(await evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), true);
     const form = `.work-inbox-entry[href$="/${id}"] + details form[aria-label="Answer task question"]`;
-    await fill(form + " [name=answer]", answer);
-    await evaluate(`document.querySelector(${JSON.stringify(form + " [name=answer]")}).focus()`);
-    await submit(form);
+    const input = form + " [name=answer]";
+    if (expectedDraft !== undefined) {
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(input)}).value`), expectedDraft);
+    }
+    await fill(input, answer);
+    await evaluate(`document.querySelector(${JSON.stringify(input)}).focus()`);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 2 });
+    await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 2 });
     await waitFor(bodyHas("Answer sent for"), "inbox answer accepted");
     await waitFor(`!(${entry})`, "answered task leaves the inbox");
     assert.equal(await evaluate("document.activeElement.textContent"), "Work inbox");
   }
-  if (implementationQuestion.length) {
+  if (taskUpdates.length) {
+    const [project, executorFile] = taskUpdates;
+    const { executorId, token: executorToken } = JSON.parse(await readFile(executorFile, "utf8"))[project];
+    const issue = "task-update-check";
+    await central(`/v1/projects/${project}`, { name: project });
+    await central(`/v1/projects/${project}/issues/${issue}`, { title: "Watch task completion", description: "Verify the live status.", criteria: "" });
+    const submitTask = (name) => post("/v1/tasks", {
+      requestId: `browser-task-update-${name}`, project, issueId: issue, outcome: `Complete the ${name} task`,
+    }, admin, [202]);
+    const task = await submitTask("implementation");
+    const executor = { executorId, localInstance: randomBytes(16).toString("hex") };
+    const root = `/v1/project-executor/${project}`;
+    const claim = () => post(root + "/poll", executor, executorToken, [200]);
+    const complete = (id, markdown) => {
+      const patchSha256 = "3".repeat(64);
+      const observation = {
+        phase: "completed", state: "succeeded", commitSha: "d".repeat(40),
+        ...(markdown && { patchSha256, resultSummary: { patchSha256, markdown } }),
+      };
+      return post(`${root}/${id}/sync`, {
+        ...executor, after: 0, observation,
+        events: [{ phase: observation.phase, state: observation.state, commitSha: observation.commitSha, cursor: 1 }],
+      }, executorToken, [204]);
+    };
+    await claim();
+    const path = `/workspace/${project}/${issue}/implementation/${task.id}`;
+    await send("Page.navigate", { url: origin + path });
+    await waitFor(`location.pathname === ${JSON.stringify(path)} && Boolean(document.querySelector('input[type=password]'))`, "task sign-in page");
+    await evaluate(`(() => {
+      window.taskUpdateStatuses = [];
+      const interval = window.setInterval.bind(window);
+      window.setInterval = (callback, delay, ...args) => interval(callback, Math.max(delay, 60000), ...args);
+      const fetch = window.fetch.bind(window);
+      window.fetch = async (input, options) => {
+        if (!String(input).endsWith("/task-updates")) return fetch(input, options);
+        return fetch(input, options).then((response) => {
+          window.taskUpdateStatuses.push([input, response.status]);
+          return response;
+        }, (error) => {
+          window.taskUpdateStatuses.push([input, error.name]);
+          throw error;
+        });
+      };
+    })()`);
     await signIn();
-    await answerInboxTask(...implementationQuestion);
-    console.log("PASS: Chrome answered an implementation question directly in the work inbox");
+    const state = "document.querySelector('[aria-label=\"Implementation task details\"] [role=status] p')?.textContent";
+    await waitFor(`Boolean(${state})`, "implementation details are open");
+    const waitForStream = (route) => waitFor(
+      `window.taskUpdateStatuses.some(([path, status]) => path === ${JSON.stringify(route)} && status === 200)`,
+      `${route} stream responds`,
+    );
+    await waitForStream(`/v1/projects/${project}/issues/${issue}/task-updates`);
+    assert.notEqual(await evaluate(state), "Succeeded");
+    const resultSummary = "The parser now preserves Unicode clipboard delimiters.";
+    await complete(task.id, resultSummary);
+    await waitFor(`${state} === 'Succeeded'`, "committed completion appears without polling");
+    assert.equal(await evaluate("location.pathname"), path);
+    const queued = await submitTask("queued");
+    const inbox = `/workspace/-/-/work/queued?project=${project}&kind=implementation`;
+    await evaluate(`history.pushState(null, '', ${JSON.stringify(inbox)}); window.dispatchEvent(new PopStateEvent('popstate'))`);
+    await waitForStream("/v1/workspace/task-updates");
+    const entry = `document.querySelector('.work-inbox-entry[href$="/${queued.id}"]')`;
+    await waitFor(`Boolean(${entry})`, "queued task is visible in the filtered inbox");
+    await claim();
+    await complete(queued.id);
+    await waitFor(`!(${entry})`, "completed task leaves the filtered queue");
+    assert.equal(await evaluate("location.pathname + location.search"), inbox);
+    assert.equal(await evaluate("window.taskUpdateStatuses.length"), 2);
+    console.log("PASS: task detail and filtered Work inbox reflected completion with polling delayed");
+    await click("document.querySelector('.workspace-search-trigger')");
+    const search = "dialog[aria-labelledby=workspace-search-title]";
+    const input = search + " input[type=search]";
+    await click(`[...document.querySelectorAll('${search} [aria-label="Search scope"] button')].find(button => button.textContent === 'Tasks')`);
+    await fill(input, "delimiters clipboard");
+    const hit = `document.querySelector('${search} [aria-label="Search results"] a[href="${path}"]')`;
+    await waitFor(`${hit}?.textContent.includes('Unicode clipboard delimiters')`, "task result excerpt is searchable");
+    await evaluate(`document.querySelector('${input}').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+    await waitFor(`location.pathname === ${JSON.stringify(path)} && ${bodyHas(resultSummary)}`, "search opens the applied implementation result");
+    console.log("PASS: searching result text showed an excerpt and opened the completed task");
+    const device = "provider-check-browser";
+    const enrollment = randomBytes(32).toString("hex");
+    const deviceToken = randomBytes(32).toString("hex");
+    await central(`/v1/admin/devices/${device}`, {
+      enrollment_token: enrollment, projects: [project], profiles: ["orchestrator"], capacity: 1,
+    });
+    await post(`/v1/devices/${device}/enroll`, { credential: deviceToken }, enrollment, [204]);
+    await post(`/v1/devices/${device}/setup-status`, { kind: "provider_check", outcome: "failed", reason: "credentials" }, deviceToken, [204]);
+    const devices = `/workspace/${project}/-/devices`;
+    const openSetup = async (path) => {
+      await send("Page.navigate", { url: origin + path });
+      await signIn();
+    };
+    await openSetup(`${devices}/review-workers/${device}`);
+    await waitFor(bodyHas("sign in to ChatGPT again on the host"), "Device setup explains the missing sign-in");
+    const executorCheck = `/v1/projects/${project}/executor/model-check`;
+    await post(executorCheck, { executorId, outcome: "failed", reason: "rate_limited" }, executorToken, [204]);
+    await openSetup(`${devices}/executor`);
+    await waitFor(bodyHas("The provider limited the request."), "executor setup explains the rate limit");
+    await post(executorCheck, { executorId, outcome: "passed" }, executorToken, [204]);
+    await waitFor("Boolean(document.querySelector('[data-executor-model-check=passed]'))", "executor setup shows the next successful check");
+    assert.equal(await evaluate(bodyHas("The provider limited the request.")), false);
+    console.log("PASS: runtime setup showed specific model failures and cleared the executor warning on recovery");
+    await post(executorCheck, { executorId, outcome: "failed", reason: "access_denied" }, executorToken, [204]);
+    const held = await submitTask("credential-blocked");
+    assert.deepEqual((await claim()).tasks, []);
+    await openSetup(`/workspace/${project}/${issue}/implementation/${held.id}`);
+    const waiting = bodyHas("Waiting for the project executor to pass its model check.");
+    await waitFor(waiting, "queued implementation shows its model check hold");
+    await post(executorCheck, { executorId, outcome: "passed" }, executorToken, [204]);
+    assert.equal((await claim()).tasks[0]?.id, held.id);
+    await complete(held.id);
+    await waitFor(`${state} === 'Succeeded' && !(${waiting})`, "the same task completes after the check passes");
+    console.log("PASS: an executor credential failure held queued work until a passing check");
+  } else if (capacityProjects.length) {
+    const [workProject, otherProject] = capacityProjects;
+    const issue = "capacity-check";
+    for (const id of capacityProjects) await central(`/v1/projects/${id}`, { name: id });
+    await central(`/v1/projects/${workProject}/issues/${issue}`, { title: "Check execution capacity", description: "Exercise the shared queue.", criteria: "" });
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    const device = "shared-capacity-browser";
+    await central(`/v1/admin/devices/${device}`, {
+      enrollment_token: enrollment, projects: capacityProjects, profiles: ["orchestrator", "capacity-fixture"], capacity: 3,
+    });
+    await post(`/v1/devices/${device}/enroll`, { credential }, enrollment, [204]);
+    const hold = "browser-capacity-hold";
+    await post("/v1/jobs", { id: hold, project: otherProject, profile: "capacity-fixture", input: {}, max_attempts: 1 }, admin, [201]);
+    const claim = `/v1/devices/${device}/claim`;
+    await post(claim, { worker: "holding", profiles: ["capacity-fixture"], capacity: 3 }, credential, [200]);
+    const reviewWorker = { worker: "review", profiles: ["orchestrator"], capacity: 3,
+      profile_capabilities: { orchestrator: ["model.broker"] } };
+    await post(claim, reviewWorker, credential, [204]);
+    const implementation = await post("/v1/tasks", {
+      requestId: "browser-implementation-capacity", project: workProject, issueId: issue, outcome: "Wait for a shared execution slot",
+    }, admin, [202]);
+    const review = "browser-review-capacity";
+    await post("/v1/reviews", {
+      id: review, project: workProject, issueId: issue, revision: "a".repeat(40),
+      patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n", prompt: "Review with Central at capacity.",
+    }, admin, [201]);
+    const base = `/workspace/${workProject}/${issue}`;
+    const go = async (path) => {
+      await send("Page.navigate", { url: origin + path });
+      await signIn();
+    };
+    const taskPath = base + "/implementation/" + implementation.id;
+    const notice = bodyHas("Waiting for an execution slot in Central.");
+    await go(taskPath);
+    await waitFor(notice, "implementation explains shared Central capacity");
+    await go(base + "/review/" + review);
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=central_capacity]'))", "idle matching review worker waits for Central capacity");
+    await post(`/v1/jobs/${hold}/cancel`, null, admin, [204]);
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=awaiting_claim]'))", "review sees freed global capacity");
+    const deviceCheck = `/v1/devices/${device}/setup-status`;
+    await post(deviceCheck, { kind: "provider_check", outcome: "failed", reason: "access_denied" }, credential, [204]);
+    await post(claim, reviewWorker, credential, [204]);
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=model_check_failed]'))", "queued review explains the failed model check");
+    await post(deviceCheck, { kind: "provider_check", outcome: "passed" }, credential, [204]);
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=awaiting_claim]'))", "queued review is eligible after a passing check");
+    await go(taskPath);
+    await waitFor(bodyHas("Waiting for the project executor to pick up this task."), "implementation sees freed global capacity");
+    assert.equal(await evaluate(notice), false);
+    console.log("PASS: implementation and review details explain shared Central capacity and clear the reason after release");
+    const assignment = await post(claim, reviewWorker, credential, [200]);
+    assert.equal(assignment.job.profile, "orchestrator");
+    console.log("PASS: review wait and Device claims reflected model check failure and recovery");
+  } else if (implementationQuestion.length) {
+    await signIn();
+    const [id, question, reason, answer] = implementationQuestion;
+    const entry = `document.querySelector('.work-inbox-entry[href$="/${id}"]')`;
+    await waitFor(`Boolean(${entry})`, "waiting implementation task");
+    await click(entry);
+    const input = "form[aria-label='Answer implementation question'] [name=answer]";
+    await waitFor(`Boolean(document.querySelector(${JSON.stringify(input)}))`, "implementation question form");
+    await fill(input, answer);
+    await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
+    await answerInboxTask(id, question, reason, answer, answer);
+    console.log("PASS: Chrome carried the implementation answer draft from its task into the work inbox and sent it");
   } else if (liveSession.length) {
     const [, , , id, ready] = liveSession;
     await signIn();
@@ -252,6 +517,11 @@ try {
     const first = await until(claim, "initial planner");
     await ask(first, question);
     await send("Page.navigate", { url: origin + attentionPath });
+    await waitFor(`location.pathname === ${JSON.stringify(attentionPath)} && Boolean(document.querySelector('input[type=password]'))`, "inbox sign-in");
+    await evaluate(`(() => {
+      const interval = window.setInterval.bind(window);
+      window.setInterval = (callback, delay, ...args) => interval(callback, delay === 6000 ? 60000 : delay, ...args);
+    })()`);
     await signIn();
     const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
       link.querySelector('strong')?.textContent === ${JSON.stringify(outcome)})`;
@@ -278,7 +548,7 @@ try {
     const other = await until(claim, "another review planner");
     const otherQuestion = "Does this other request allow redirects?";
     await ask(other, otherQuestion);
-    await waitFor(`${inboxBadge}?.textContent === '2'`, "sidebar badge updates with a question from the worker without navigating");
+    await waitFor(`${inboxBadge}?.textContent === '2'`, "sidebar badge updates with a question from another worker without polling");
     await fill(form + " [name=answer]", "Draft for the original review");
     await openIssueSection("Overview");
     const recentReview = `document.querySelector('.issue-recent-work a[href$="/review/${review.id}"]')`;
@@ -298,18 +568,21 @@ try {
     assert.equal((await central(taskPath, undefined, token)).phase, "waiting");
     await fill(form + " [name=answer]", "한".repeat(1400));
     await submit(form);
-    await waitFor(bodyHas("answer up to 4 KiB"), "visible answer size error");
+    await waitFor(bodyHas("The answer exceeds 4 KiB."), "visible answer size error");
+    assert.equal((await central(taskPath, undefined, token)).phase, "waiting");
+    await fill(form + " [name=answer]", answer);
     await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
     await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
-    await answerInboxTask(review.id, question, reason, answer);
+    await answerInboxTask(review.id, question, reason, answer, answer);
     assert.equal(await evaluate("document.documentElement.scrollWidth"), 320);
     await send("Emulation.clearDeviceMetricsOverride");
     await waitFor(`${inboxBadge}?.textContent === '1'`, "answer reduces the sidebar count");
     await evaluate("history.back()");
     await selectReview(title);
-    await waitFor(bodyHas("Answered questions (1)"), "answer accepted");
-    await click("[...document.querySelectorAll('summary')].find((item) => item.textContent === 'Answered questions (1)')");
-    await waitFor(bodyHas(answer), "saved answer in history");
+    const answeredTurn = "document.querySelector('section[aria-label=\"Review conversation\"] [data-question-id=\"question-1\"]')";
+    await waitFor(`${answeredTurn}?.textContent.includes(${JSON.stringify(answer)})`, "saved answer below its original question");
+    await evaluate(`history.pushState(null, '', location.pathname + '?question=question-1'); window.dispatchEvent(new PopStateEvent('popstate'))`);
+    await waitFor(`document.activeElement === ${answeredTurn}`, "shareable question URL focuses the answer in conversation history");
     assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(form)}))`), false);
     await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
     await waitFor(`Boolean(${inboxEntry(otherTitle)}) && !(${inboxEntry(title)})`, "answered review left the work inbox");
@@ -450,22 +723,42 @@ try {
     const editableInstructions = `document.querySelector(${JSON.stringify(implementationForm + " details summary")})`;
     await waitFor(`Boolean(${editableInstructions})`, "task instruction fields");
     await click(editableInstructions);
-    await fill(implementationForm + " [name=outcome]", "Change the project settings");
+    const draftField = (name) => `document.querySelector(${JSON.stringify(implementationForm + ' [name=' + name + ']')})`;
+    const typedOutcome = "Change the project settings";
+    await fill(implementationForm + " [name=outcome]", typedOutcome);
+    await fill(implementationForm + " [name=constraints]", "가".repeat(5460));
+    await submit(implementationForm);
+    await waitFor(bodyHas("must fit within 16 KiB total."), "combined UTF-8 instruction limit enforced before submission");
+    assert.equal(await evaluate("location.pathname"), implementationPath);
     await fill(implementationForm + " [name=constraints]", "- Keep the **existing format**.");
     await fill(implementationForm + " [name=criteria]", "Confirm settings **reload**.");
+    const selectTaskFile = async (field, path) => {
+      const { root } = await send("DOM.getDocument");
+      const { nodeId } = await send("DOM.querySelector", {
+        nodeId: root.nodeId, selector: implementationForm + ` [name=${field}]`,
+      });
+      await send("DOM.setFileInputFiles", { nodeId, files: [path] });
+    };
+    const malformed = join(directory, "invalid.md");
+    await writeFile(malformed, Buffer.from([0xc3, 0x28]));
+    await selectTaskFile("instructionFile", malformed);
+    await waitFor(bodyHas("Choose a UTF-8 Markdown file."), "invalid Markdown encoding reported");
+    assert.equal(await evaluate(`${draftField("outcome")}.value`), typedOutcome);
+    const instructions = join(directory, "instructions.md");
+    const markdown = "## 변경 범위\n\n- Keep existing defaults.";
+    const desiredOutcome = typedOutcome + "\n\n" + markdown;
+    await writeFile(instructions, "\uFEFF" + markdown.replaceAll("\n", "\r\n") + "\r\n");
+    await selectTaskFile("instructionFile", instructions);
+    await waitFor(bodyHas("Imported instructions.md into the draft."), "Markdown entered the editable task draft");
+    assert.equal(await evaluate(`${draftField("outcome")}.value`), desiredOutcome);
     const notes = join(directory, "task-notes.txt");
     await writeFile(notes, "\uFEFFSettings fixture evidence.\r\n");
-    const { root: implementationDocument } = await send("DOM.getDocument");
-    const { nodeId: implementationUpload } = await send("DOM.querySelector", {
-      nodeId: implementationDocument.nodeId, selector: implementationForm + ' [name=inputArtifacts]',
-    });
-    await send("DOM.setFileInputFiles", { nodeId: implementationUpload, files: [notes] });
+    await selectTaskFile("inputArtifacts", notes);
     await waitFor(bodyHas("task-notes.txt"), "selected implementation file");
     await click(`document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`);
     await waitFor("location.pathname.endsWith('/work/attention') && !document.querySelector('#implementation-tasks-title')", "implementation editor unmounted");
     await evaluate("history.back()");
-    const draftField = (name) => `document.querySelector(${JSON.stringify(implementationForm + ' [name=' + name + ']')})`;
-    await waitFor(`${draftField("outcome")}?.value === "Change the project settings"`, "implementation outcome after returning");
+    await waitFor(`${draftField("outcome")}?.value === ${JSON.stringify(desiredOutcome)}`, "imported Markdown remained in the draft after returning");
     assert.equal(await evaluate(`${draftField("constraints")}.value`), "- Keep the **existing format**.");
     assert.equal(await evaluate(`${draftField("criteria")}.value`), "Confirm settings **reload**.");
     await waitFor(bodyHas("task-notes.txt"), "attachment restored without selecting it again");
@@ -478,11 +771,12 @@ try {
       criteria: ["Confirm settings **reload**.", "Check the result."],
     };
     const submittedImplementation = await central(`/v1/tasks/${implementationTask}`, undefined, token);
+    assert.equal(submittedImplementation.outcome, desiredOutcome);
     assert.deepEqual(submittedImplementation.executionInstructions, executionInstructions);
     assert.equal(submittedImplementation.inputArtifacts[0].name, "task-notes.txt");
     assert.equal(await evaluate(`${draftField("constraints")}.value`), "");
     assert.equal(await evaluate("Boolean(document.querySelector('.task-draft-actions'))"), false);
-    console.log("PASS: implementation draft restored instructions and attachment across workspace navigation and cleared after submission");
+    console.log("PASS: Markdown import preserved edits and attachments across navigation and submitted the complete draft");
     const issuePath = `${projectPath}/issues/${issue}`;
     const { version } = await central(issuePath, undefined, token);
     const edited = await fetch(origin + issuePath, {
@@ -722,6 +1016,10 @@ try {
     })()`);
     await waitFor(`(${preview}).textContent.includes('+body { color: indigo; }') &&
       !(${preview}).textContent.includes('+Indigo fixture')`, "selected stylesheet diff");
+    const rowGutters = (kind) => `[...document.querySelector('[data-kind=${kind}]').querySelectorAll('.patch-code-gutter')].map(cell => cell.textContent)`;
+    assert.deepEqual(await evaluate(rowGutters("removed")), ["1", ""]);
+    assert.deepEqual(await evaluate(rowGutters("added")), ["", "1"]);
+    assert.equal(await evaluate("document.querySelector('.patch-code-header > span').getAttribute('aria-label')"), "1 addition, 1 deletion");
     await click("document.querySelector('.result-diff button')");
     const patch = await until(async () => {
       try { return await readFile(join(directory, artifactTask + ".patch")); }
@@ -729,7 +1027,19 @@ try {
     }, "complete patch download");
     assert.match(patchSha256, /^[a-f0-9]{64}$/);
     assert.equal(createHash("sha256").update(patch).digest("hex"), patchSha256);
-    console.log("PASS: Chrome found the task, opened one changed file, and downloaded the complete patch with matching SHA-256");
+    await send("Browser.grantPermissions", { origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] });
+    const copyFileLink = "document.querySelector('.result-diff .copy-link button')";
+    await fill(".result-diff select", "0");
+    await click(copyFileLink);
+    await waitFor("document.querySelector('.result-diff .copy-link [role=status]')?.textContent === 'Link copied'", "copied file permalink");
+    const clipboard = await send("Runtime.evaluate", { expression: "navigator.clipboard.readText()", awaitPromise: true, returnByValue: true });
+    const filePermalink = new URL(clipboard.result.value);
+    assert.equal(filePermalink.searchParams.get("file"), "café color.txt");
+    await send("Page.navigate", { url: filePermalink.href });
+    await signIn();
+    await waitFor(`${select}?.value === '0' && ${preview}?.checkVisibility() && ${preview}.textContent.includes('+Indigo fixture')`, "file permalink restored and opened the correct diff");
+    assert.equal(await evaluate(`document.activeElement === ${preview}`), true);
+    console.log("PASS: Chrome opened a linked Unicode filename, read original and modified line numbers, and downloaded a byte-identical complete patch");
     const download = `[...document.querySelectorAll('[aria-label="Implementation task details"] button')]
       .find((button) => button.textContent === "Download verification artifact")`;
     await waitFor(`Boolean(${download})`, "verification artifact download");
@@ -796,6 +1106,7 @@ try {
   }
   await signIn();
   await waitFor(bodyHas("Register project"), "workspace");
+  await verifyDesignFoundation();
   await waitFor("document.querySelector('.workspace-account-name')?.textContent === 'Operator token'", "signed-in workspace profile");
   await click("document.querySelector('nav a[href=\"/workspace/-/-/notifications\"]')");
   await waitFor(bodyHas("Sign in with Authentik to follow issues and receive notifications."), "notifications require a personal account");
@@ -850,6 +1161,7 @@ try {
   assert.deepEqual(centralGrant, { [project]: { executorId: "browser-builder", token: generated } });
   await rm(moduleFile);
   await click(`document.querySelector(${JSON.stringify(executorForm + ' input[type="checkbox"]')})`);
+  await verifySubscriptionRateSetup(executorForm);
   for (const [name, value] of Object.entries({
     upstreamUrl: "https://secrettest@models.example.org/v1/responses", provider: "test-provider",
     model: "provider/test-model", version: "rates-1", contextWindow: "4096", maxOutputTokens: "8192",
@@ -872,6 +1184,8 @@ try {
   assert.ok(!completeModule.includes("builtins.readFile") && !completeModule.includes("secrettest") && !completeModule.includes(generated));
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Clear generated token')");
   assert.equal(await evaluate("document.querySelector('.executor-setup input[readonly]')"), null);
+  let pollWorkspaceExecutor;
+  let reportWorkspaceExecutorModelCheck;
   if (admin) {
     const registration = 'form[aria-label="Executor registration"]';
     const registrationToken = registration + " [name=adminToken]";
@@ -909,16 +1223,25 @@ try {
     await post(pollPath, poll, first, [401]);
     await post(pollPath, poll, replacement, [200]);
     await waitFor("document.querySelector('[data-executor-state=online]')?.textContent === 'Connected'", "registered executor connects");
+    const modelCheckPath = `/v1/projects/${project}/executor/model-check`;
+    await post(modelCheckPath, { executorId: "browser-builder", outcome: "failed" }, replacement, [204]);
+    await waitFor("Boolean(document.querySelector('[data-executor-model-check=failed]'))", "failed executor model check is visible while connected");
+    await post(modelCheckPath, { executorId: "browser-builder", outcome: "passed" }, replacement, [204]);
+    await waitFor("Boolean(document.querySelector('[data-executor-model-check=passed]'))", "passed executor model check replaces failure");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide host token')");
     assert.equal(await evaluate("document.querySelector('[aria-label=\"Host token\"]')"), null);
     const rotated = await replace();
     assert.match(rotated, /^pxe_[a-f0-9]{64}$/);
     assert.notEqual(rotated, replacement);
     await waitFor(bodyHas("Waiting for first poll"), "only the replacement token can refresh executor presence");
+    assert.equal(await evaluate("document.querySelector('[data-executor-model-check]')"), null);
     await post(pollPath, poll, replacement, [401]);
     await post(pollPath, { ...poll, localInstance: randomBytes(16).toString("hex") }, rotated, [409]);
     await post(pollPath, poll, rotated, [200]);
     await waitFor("document.querySelector('[data-executor-state=online]')?.textContent === 'Connected'", "existing checkout reconnects with rotated token");
+    pollWorkspaceExecutor = (query = "") => post(pollPath + query, poll, rotated, [200]);
+    reportWorkspaceExecutorModelCheck = (outcome) =>
+      post(modelCheckPath, { executorId: poll.executorId, outcome }, rotated, [204]);
     console.log("PASS: workspace executor registration, pending token recovery, and token rotation on the connected host");
   }
   await followPath(runtimePath);
@@ -926,6 +1249,7 @@ try {
   await followPath(runtimePath + "/review-workers");
   const reviewModelForm = 'form[aria-label="Review model configuration"]';
   await waitFor(`Boolean(document.querySelector(${JSON.stringify(reviewModelForm)}))`, "review model setup");
+  await verifySubscriptionRateSetup(reviewModelForm);
   assert.equal(await evaluate("location.pathname"), runtimePath + "/review-workers");
   const expectedReviewModel = {
     endpoint: "https://models.example.org/gateway/v1/chat/completions",
@@ -1048,7 +1372,10 @@ try {
     const enrolled = (await central(`/v1/projects/${project}/devices`, undefined, token)).devices[0];
     assert.equal(enrolled.availableSlots, 0);
     assert.deepEqual(enrolled.workers, []);
+    await post(device + "/setup-status", { kind: "runtime", mode: "enrollment_only" }, credential, [204]);
+    await waitFor("document.querySelector('[aria-label=\"Device capacity\"] [data-phase=disconnected]')?.textContent === 'Enrollment only'", "explicit enrollment-only mode");
     await post(device + "/claim", { worker: "browser-worker", profiles: ["orchestrator"], capacity: 1 }, credential, [204]);
+    await post(device + "/setup-status", { kind: "runtime", mode: "workers" }, credential, [204]);
     await waitFor(bodyHas("1 worker online"), "first worker poll in registration view");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Hide token')");
     await waitFor(bodyHas("Configure review workers"), "Device registration provides a worker setup link");
@@ -1070,6 +1397,46 @@ try {
     assert.equal(await evaluate("document.querySelector('#setup-device-heading').textContent"), project + "-device");
     await waitFor("document.querySelector('[aria-label=\"Worker availability\"]')?.textContent.includes('browser-worker')", "selected Device worker visible");
     assert.equal(await evaluate("location.pathname"), deviceSetup);
+    const setupStatus = "document.querySelector('[aria-label=\"Device setup status\"]')";
+    await waitFor(`${setupStatus}?.innerText.includes('Workers enabled') && ${setupStatus}?.innerText.includes('Awaiting host report')`, "setup separates worker status and model check");
+    let providerStatus = 401;
+    const provider = createServer((request, response) => {
+      request.resume();
+      response.writeHead(providerStatus, { "content-type": "text/event-stream" });
+      response.end(providerStatus === 200 ?
+        'data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: {"usage":{"prompt_tokens":8,"completion_tokens":1}}\n\ndata: [DONE]\n\n' : "Unauthorized");
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    try {
+      const state = join(directory, "device-model-check");
+      await mkdir(state, { mode: 0o700 });
+      await writeFile(join(state, "identity.json"), JSON.stringify({ origin, device: `${project}-device`, token: credential }), { mode: 0o600 });
+      const model = join(state, "model.json");
+      const modelToken = join(state, "token");
+      await writeFile(modelToken, "fixture-provider-token", { mode: 0o600 });
+      await writeFile(model, JSON.stringify({ endpoint: `http://127.0.0.1:${provider.address().port}/v1/chat/completions`,
+        id: "fixture", provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 40 }));
+      const checkHost = async (expected) => {
+        const child = spawn(process.execPath, ["device/daemon.mjs", "--check-model"], { stdio: "ignore", env: {
+          PIKA_CENTRAL_URL: origin, PIKA_DEVICE_ID: `${project}-device`, STATE_DIRECTORY: state,
+          PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1", PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+          PIKA_DEVICE_MODEL_CONFIG_FILE: model, PIKA_DEVICE_MODEL_TOKEN_FILE: modelToken,
+        } });
+        const [exitCode] = await once(child, "exit");
+        assert.equal(exitCode, expected);
+      };
+      await checkHost(1);
+      await waitFor(`${setupStatus}?.innerText.includes('Failed')`, "host model rejection reaches the browser");
+      providerStatus = 200;
+      await checkHost(0);
+      await waitFor(`${setupStatus}?.innerText.includes('Passed')`, "successful host preflight replaces the failure");
+      assert.equal(await evaluate(`${setupStatus}.querySelectorAll('time').length`), 2);
+    } finally {
+      provider.closeAllConnections();
+      await new Promise((resolve) => provider.close(resolve));
+    }
+    console.log("PASS: actual Device provider checks reported failed and passed outcomes through Central without changing worker presence");
     await send("Page.reload");
     await signIn();
     await waitFor(bodyHas("Review model configuration"), "Device worker setup opens by direct URL");
@@ -1261,12 +1628,18 @@ try {
   await waitFor(`document.activeElement === document.querySelector(${JSON.stringify(searchInput)})`, "search panel focus");
   await fill(searchInput, `${searchProject}/${remoteIssue}`);
   await waitFor(bodyHas("Find the remote issue"), "cross-project search result");
+  const projectScope = `document.querySelector('${searchDialog} input[type=checkbox]')`;
+  await click(projectScope);
+  await waitFor(bodyHas("No matching results."), "current project excludes the remote issue");
+  await click(projectScope);
+  await waitFor(bodyHas("Find the remote issue"), "clearing the project filter restores the result");
   await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
   await waitFor(`(() => {
     const rect = document.querySelector('${searchDialog}').getBoundingClientRect();
     return document.documentElement.clientWidth === 320 && rect.left >= 0 && rect.right <= 320;
   })()`, "search dialog fits a 320px viewport");
   await send("Emulation.clearDeviceMetricsOverride");
+  await evaluate(`document.querySelector(${JSON.stringify(searchInput)}).focus()`);
   await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))");
   assert.equal(await evaluate("document.activeElement.matches('.workspace-search-results a')"), true);
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -1443,11 +1816,28 @@ try {
   await submit("section[aria-labelledby=discussion] form");
   await waitFor(`${activity}?.querySelector('[data-activity-kind=comment]')?.innerText.includes('Verify the draft stays editable.')`, "comment in Activity");
   assert.equal(await evaluate(`${activity}.querySelector('[data-activity-kind=comment] .issue-activity-author').textContent`), "Operator token");
-  assert.equal(await evaluate(`Boolean(${activity}.querySelector('[data-activity-kind=comment] button'))`), false);
+  const commentActions = `[...${activity}.querySelectorAll('[data-activity-kind=comment] button')].map(button => button.textContent.trim())`;
+  assert.deepEqual(await evaluate(commentActions), ["Copy comment link"]);
   await click(activityFilter("Comments"));
   await waitFor(`${activity}?.children.length === 1 && ${activity}?.firstElementChild.dataset.activityKind === 'comment'`, "comments-only Activity");
   await click(activityFilter("All activity"));
   await waitFor(`${activity}?.innerText.includes('Issue created')`, "all Activity restored");
+  await click(`document.querySelector('nav[aria-label="Workspace"] a[href="/workspace/${project}"]')`);
+  const projectActivityPath = `/workspace/${project}/-/project-activity`;
+  await followPath(projectActivityPath);
+  const feed = `document.querySelector('.project-activity-list')`;
+  await waitFor(`${feed}?.innerText.includes('Verify the draft stays editable.') && ${feed}?.innerText.includes('Issue created')`, "project activity combines issues and comments");
+  await followPath(projectActivityPath + "?kind=comment");
+  await waitFor(`${feed}?.innerText.includes('Verify the draft stays editable.') && !${feed}?.innerText.includes('Issue created')`, "project activity comments filter");
+  const commentEntry = `[...${feed}.querySelectorAll('li')].find(row => row.textContent.includes('Verify the draft stays editable.')).querySelector('a')`;
+  const targetEvent = await evaluate(`new URL(${commentEntry}.href).searchParams.get('at')`);
+  assert.ok(targetEvent.startsWith("comment:"));
+  await click(commentEntry);
+  await waitFor(`document.activeElement.id === ${JSON.stringify("activity-" + targetEvent)}`, "project activity link focuses the issue comment");
+  const recentActivity = `[...document.querySelectorAll('main button')].find(button => button.textContent === 'Recent activity')`;
+  await click(recentActivity);
+  await waitFor("location.search === ''", "return from the pinned comment to recent issue activity");
+  console.log("PASS: project activity filters comments and opens the original event in the issue timeline");
   const reviewSetup = "document.querySelector('section[aria-labelledby=central-review-title] details > summary')";
   await openIssueSection("Reviews");
   await click(reviewSetup);
@@ -1751,6 +2141,18 @@ try {
     const findingPanel = "document.querySelector('section[aria-label=Findings]')";
     await waitFor(`${findingPanel}?.querySelectorAll('pre[aria-label="settings:2"]').length === 1`, "one excerpt for two findings at the same citation");
     for (const { message } of findings) assert.equal(await evaluate(`${findingPanel}.innerText.includes(${JSON.stringify(message)})`), true);
+    const inPatch = `${findingPanel}.querySelector('button[aria-label="View settings:2 in patch"]')`;
+    await click(inPatch);
+    const patchDialog = "document.querySelector('.review-patch-dialog[open]')";
+    const citedLine = `${patchDialog}?.querySelector('[data-cited]')`;
+    await waitFor(`${citedLine} && document.activeElement === ${citedLine}`, "patch opens and focuses the cited change");
+    assert.equal(await evaluate(`${citedLine}.getAttribute('data-kind')`), "added");
+    assert.deepEqual(await evaluate(`[...${citedLine}.querySelectorAll('.patch-code-gutter')].map(cell => cell.textContent)`), ["", "2"]);
+    await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+    await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth === 320", "patch dialog fits a 320px viewport");
+    await send("Emulation.clearDeviceMetricsOverride");
+    await click(`${patchDialog}.querySelector('header button')`);
+    await waitFor(`!${patchDialog} && document.activeElement === ${inPatch}`, "closing the patch returns focus to the finding");
     console.log("PASS: Chrome submitted ordered acceptance criteria and displayed all three result states and their review evidence");
   } else {
     await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Cancel review')");
@@ -2136,6 +2538,112 @@ try {
   await followPath(projectHome);
   await waitFor(`Boolean(${issueRow})`, "restored issue returns to the active list");
   console.log("PASS: archive, lost receipt with a peer edit, Activity, original key and link, and restoration");
+
+  const dueTargets = ["file-stays-open", "from-project-template"];
+  const dueSelection = 'form[aria-label="Update selected issues"]';
+  const dueRow = (id) => `document.querySelector(${JSON.stringify(`.issue-row-link[href="${projectHome}/${id}"]`)})?.closest("tr")`;
+  const selectDueTargets = async () => {
+    for (const id of dueTargets) {
+      await waitFor(`Boolean(${dueRow(id)})`, "issue available for bulk due date edit");
+      await click(`${dueRow(id)}.querySelector('input[type=checkbox]')`);
+    }
+    await waitFor(bodyHas("2 selected"), "two issues selected");
+  };
+  await selectDueTargets();
+  await fill(dueSelection + " [name=dueDateAction]", "set");
+  assert.equal(await evaluate(`document.querySelector(${JSON.stringify(dueSelection + ' button[type=submit]')}).disabled`), true);
+  await fill(dueSelection + " [name=dueDate]", "2028-02-29");
+  await send("Emulation.setDeviceMetricsOverride", { width: 320, height: 750, deviceScaleFactor: 1, mobile: true });
+  await waitFor("document.documentElement.clientWidth === 320 && document.documentElement.scrollWidth <= 320", "bulk due date controls fit at 320px");
+  await submit(dueSelection);
+  for (const id of dueTargets) {
+    await waitFor(`Boolean(${dueRow(id)}?.querySelector('time[datetime="2028-02-29"]'))`, "issue due date refreshes in the list");
+    assert.equal((await central(`/v1/projects/${project}/issues/${id}`, undefined, token)).due_date, "2028-02-29");
+  }
+  await selectDueTargets();
+  await fill(dueSelection + " [name=dueDateAction]", "clear");
+  await submit(dueSelection);
+  for (const id of dueTargets) {
+    await waitFor(`Boolean(${dueRow(id)}) && !${dueRow(id)}?.querySelector('.issue-due')`, "cleared due date disappears from the list");
+    assert.equal((await central(`/v1/projects/${project}/issues/${id}`, undefined, token)).due_date, null);
+  }
+  await send("Emulation.clearDeviceMetricsOverride");
+  console.log("PASS: bulk due dates can be set and cleared at 320px");
+
+  await selectDueTargets();
+  const listAction = (name) => `[...document.querySelectorAll('.issue-list-actions button')].find(button => button.textContent.trim() === ${JSON.stringify(name)})`;
+  await click(listAction("Archive selected"));
+  await waitFor(bodyHas("Archived 2 issues."), "bulk archival confirmation");
+  for (const id of dueTargets) {
+    await waitFor(`!${dueRow(id)}`, "archived issue leaves the active list");
+    assert.ok((await central(`/v1/projects/${project}/issues/${id}`, undefined, token)).archived_at);
+  }
+  await followPath(archivePage);
+  await selectDueTargets();
+  assert.equal(await evaluate(`Boolean(document.querySelector(${JSON.stringify(dueSelection)}))`), false);
+  await click(listAction("Restore selected"));
+  await waitFor(bodyHas("Restored 2 issues."), "bulk restoration confirmation");
+  await waitFor(bodyHas("No archived issues."), "restored issues leave the archive");
+  await followPath(projectHome);
+  for (const id of dueTargets) {
+    await waitFor(`Boolean(${dueRow(id)})`, "restored issue returns to its original URL");
+    assert.equal((await central(`/v1/projects/${project}/issues/${id}`, undefined, token)).archived_at, null);
+  }
+  console.log("PASS: selected issues can be archived and restored from the list");
+
+  if (pollWorkspaceExecutor) {
+    const task = await post("/v1/tasks", {
+      requestId: "browser-executor-features", project, issueId: "file-stays-open", outcome: "Show why this implementation waits",
+      skills: { implementation: ["small-patch"] },
+    }, admin, [202]);
+    await pollWorkspaceExecutor();
+    await reportWorkspaceExecutorModelCheck("failed");
+    await send("Page.navigate", { url: origin + `${projectHome}/file-stays-open/implementation/${task.id}` });
+    await signIn();
+    const upgrade = bodyHas("Its last poll did not support task skills.");
+    await waitFor(upgrade, "queued implementation explains missing executor capability");
+    await waitFor("Boolean(document.querySelector('[aria-label=\"Implementation task details\"] [data-executor-model-check=failed]'))", "queued implementation shows a failed model check even while connected");
+    await waitFor(bodyHas("View executor setup"), "queued implementation offers executor setup");
+    await pollWorkspaceExecutor("?projectTaskSkills=true");
+    await reportWorkspaceExecutorModelCheck("passed");
+    await waitFor(`!(${upgrade}) && !document.querySelector('[aria-label="Implementation task details"] [data-executor-model-check=failed]')`, "executor update and a passing model check clear the diagnostics");
+    console.log("PASS: queued implementation explains executor capability and model readiness, and refreshes after recovery");
+  }
+  if (admin) {
+    const busyProject = `${project}-busy-review`;
+    const busyDevice = `${project}-shared-slots`;
+    const busyIssue = "waiting-review";
+    const busyReview = `${project}-waiting-for-slot`;
+    const foreignJob = `${project}-foreign-lease`;
+    const enrollment = randomBytes(32).toString("hex");
+    const credential = randomBytes(32).toString("hex");
+    await central(`/v1/projects/${busyProject}`, { name: "Review slot availability" });
+    await central(`/v1/projects/${busyProject}/issues/${busyIssue}`, {
+      title: "Check review capacity", description: "Observe the matching worker queue.", criteria: "",
+    });
+    await central(`/v1/admin/devices/${busyDevice}`, {
+      enrollment_token: enrollment, projects: [busyProject, project], profiles: ["orchestrator", "slot-fixture"], capacity: 3,
+    });
+    await post(`/v1/devices/${busyDevice}/enroll`, { credential }, enrollment, [204]);
+    await post("/v1/jobs", { id: foreignJob, project, profile: "slot-fixture", input: {}, max_attempts: 1 }, admin, [201]);
+    const claim = `/v1/devices/${busyDevice}/claim`;
+    const sideJob = await post(claim, { worker: "foreign", profiles: ["slot-fixture"], capacity: 1 }, credential, [200]);
+    assert.equal(sideJob.job.id, foreignJob);
+    await post(claim, { worker: "review", profiles: ["orchestrator"], capacity: 1 }, credential, [204]);
+    await post("/v1/reviews", {
+      id: busyReview, project: busyProject, issueId: busyIssue, revision: "d".repeat(40),
+      patch: "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n", prompt: "Review while the Device is full.",
+    }, admin, [201]);
+    await send("Page.navigate", { url: origin + `/workspace/${busyProject}/${busyIssue}/review/${busyReview}` });
+    await signIn();
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=matching_workers_busy]'))", "queued review shows all matching workers busy");
+    await post(`/v1/jobs/${foreignJob}/cancel`, null, admin, [204]);
+    await waitFor("Boolean(document.querySelector('[data-review-worker-wait=awaiting_claim]'))", "queued review refreshes when the shared slot frees");
+    const assigned = await post(claim, { worker: "review", profiles: ["orchestrator"], capacity: 1 }, credential, [200]);
+    assert.equal(assigned.job.project, busyProject);
+    await waitFor("!document.querySelector('[data-review-worker-wait=awaiting_claim]')", "review leaves the queue after the lease starts");
+    console.log("PASS: review detail shows a busy shared Device, then recognizes its freed review capacity");
+  }
 
   assert.equal(await evaluate("localStorage.length + sessionStorage.length"), 0);
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent === 'Sign out')");

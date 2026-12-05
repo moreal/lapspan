@@ -60,6 +60,8 @@ export interface IssueTriage {
   priority: IssuePriority;
 }
 
+export type IssueTriageChange = Partial<IssueTriage> & { dueDate?: string | null };
+
 export interface IssueFilters extends Partial<IssueTriage> {
   q?: string;
   blocked?: boolean;

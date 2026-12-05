@@ -28,7 +28,7 @@ export function WorkspaceTaskList(props: {
       const link = () => (task.kind === "review" ? reviewLink : implementationLink)(task.project, task.issueId, task.id);
       return <li>
         <a class="work-inbox-entry" href={link()} onClick={(event) => props.onFollow(event, link())}>
-          <span><strong>{task.outcome}</strong><Show when={props.showIssue}><small>{task.projectName} / {task.issueTitle}</small></Show></span>
+          <span><strong class="task-preview">{task.outcome}</strong><Show when={props.showIssue}><small>{task.projectName} / {task.issueTitle}</small></Show></span>
           <span class="work-inbox-meta">
             <span>{task.kind === "implementation" ? "Implementation" : "Review"}</span>
             <StatusLabel phase={task.needsAnswer ? "waiting" : task.state} label={taskStatus(task)} />

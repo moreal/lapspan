@@ -405,6 +405,7 @@ struct Scope {
 struct RateCatalogQuery {
     q: Option<String>,
     after: Option<String>,
+    provider: Option<String>,
 }
 
 pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
@@ -416,6 +417,10 @@ pub(super) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/budget",
             get(summary::<Q>).put(put_limit::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/model-rate-options",
+            get(list_rate_options::<Q>),
         )
         .route(
             "/v1/projects/{project}/model-requests/{id}/reservation",
@@ -449,6 +454,27 @@ async fn list_rates<Q>(
     headers: HeaderMap,
 ) -> Reply {
     central.require_model_manager(&headers)?;
+    rate_catalog(central.reviews.pool(), query, true).await
+}
+
+async fn list_rate_options<Q>(
+    State(central): State<Central<Q>>,
+    Path(project): Path<String>,
+    Query(query): Query<RateCatalogQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    central.workspace_access(&headers)?;
+    check_identifier(&project)?;
+    let pool = central.reviews.pool();
+    crate::workspace::require_project(pool, &project).await?;
+    rate_catalog(pool, query, false).await
+}
+
+async fn rate_catalog(pool: &PgPool, query: RateCatalogQuery, include_prices: bool) -> Reply {
+    let provider = query.provider.as_deref();
+    if let Some(provider) = provider {
+        check_identifier(provider)?;
+    }
     let search = query.q.as_deref().map(str::trim).unwrap_or_default();
     if search.chars().count() > 200 || search.chars().any(char::is_control) {
         return Err(ApiError::Invalid(
@@ -462,22 +488,28 @@ async fn list_rates<Q>(
             let key: RateKey = serde_json::from_str(encoded)
                 .map_err(|_| ApiError::Invalid("invalid model rate cursor"))?;
             key.validate()?;
+            if provider.is_some_and(|provider| provider != key.provider) {
+                return Err(ApiError::Invalid("model rate cursor does not match the provider"));
+            }
             Ok::<_, ApiError>(key)
         })
         .transpose()?;
     let mut rates = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT jsonb_build_object('provider', provider, 'model', model, 'version', version,
-                                  'nanoUsdPerToken', rates)
+        "SELECT jsonb_build_object('provider', provider, 'model', model, 'version', version)
+                || CASE WHEN $6::boolean THEN jsonb_build_object('nanoUsdPerToken', rates) ELSE '{}'::jsonb END
          FROM pika_model_rates
          WHERE ($1::text IS NULL OR (provider, model, version) > ($1, $2::text, $3::text))
            AND ($4='' OR strpos(lower(provider || ' ' || model || ' ' || version), lower($4))>0)
+           AND ($5::text IS NULL OR provider=$5)
          ORDER BY provider, model, version LIMIT 51",
     )
     .bind(after.as_ref().map(|key| key.provider.as_str()))
     .bind(after.as_ref().map(|key| key.model.as_str()))
     .bind(after.as_ref().map(|key| key.version.as_str()))
     .bind(search)
-    .fetch_all(central.reviews.pool())
+    .bind(provider)
+    .bind(include_prices)
+    .fetch_all(pool)
     .await?;
     let next = if rates.len() > 50 {
         rates.pop();

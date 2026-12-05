@@ -7,7 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
 import { attemptResourceLimits, attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities, validCapabilities, validSandboxTimeout } from "./sandbox.mjs";
-import { checkDeviceModel, loadModelBroker } from "./model-broker.mjs";
+import { ModelProbeError, checkDeviceModel, loadModelBroker } from "./model-broker.mjs";
 import { reviewSessionCapability, reviewSessionClient, reviewTranscriptCapability, reviewTranscriptClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 
@@ -65,13 +65,13 @@ async function storeFile(path, data, { replace = false } = {}) {
   }
 }
 
-async function loadIdentity(config) {
+async function loadIdentity(config, create = true) {
   const path = join(config.state, "identity.json");
   const read = async () => JSON.parse(await readFile(path, "utf8"));
   let identity;
   try { identity = await read(); }
   catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    if (error.code !== "ENOENT" || !create) throw error;
     await storeFile(path, JSON.stringify({ origin: config.url.origin, device: config.device, token: randomBytes(32).toString("hex") }));
     identity = await read();
   }
@@ -96,6 +96,37 @@ async function request(base, endpoint, token, command, body, signal, readStatus,
   }
   await response.body?.cancel();
   return { status: response.status };
+}
+
+async function reportSetup(config, identity, report, signal) {
+  if (signal.aborted) return;
+  try {
+    const { status } = await request(config.url, `/v1/devices/${config.device}/`, identity.token, "setup-status", report, signal);
+    if (![204, 404, 405].includes(status)) console.error(`Central did not accept the Device setup status (HTTP ${status}).`);
+  } catch {
+    if (!signal.aborted) console.error("Could not report Device setup status to Central.");
+  }
+}
+
+async function checkAndReportModel(signal) {
+  async function report(outcome, reason) {
+    if (!process.env.PIKA_CENTRAL_URL || signal.aborted) return;
+    try {
+      const config = settings(process.env, true);
+      const identity = await loadIdentity(config, false);
+      await reportSetup(config, identity, { kind: "provider_check", outcome, reason }, signal);
+    } catch {
+      if (!signal.aborted) console.error("Could not read the enrolled Device identity for reporting the model check.");
+    }
+  }
+  try {
+    await checkDeviceModel(AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+  } catch (error) {
+    await report("failed", error instanceof ModelProbeError ? error.reason : "unavailable");
+    throw error;
+  }
+  await report("passed");
+  console.log("Device model provider returned a response with usage.");
 }
 
 async function readEnrollment(config) {
@@ -294,14 +325,14 @@ const stop = () => shutdown.abort();
 
 async function main() {
   if (process.argv[2] === "--check-model") {
-    await checkDeviceModel(AbortSignal.any([shutdown.signal, AbortSignal.timeout(15_000)]));
-    console.log("Device model provider returned a response with usage.");
+    await checkAndReportModel(shutdown.signal);
     return;
   }
   const config = settings(process.env, process.argv[2] === "--enroll-only");
   await mkdir(config.state, { recursive: true, mode: 0o700 });
   if (config.enrollmentOnly) {
-    await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
+    const identity = await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
+    await reportSetup(config, identity, { kind: "runtime", mode: "enrollment_only" }, shutdown.signal);
     return;
   }
   const profiles = await loadProfiles(config.profilesFile);
@@ -313,6 +344,7 @@ async function main() {
   let identity = await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
   const outbox = await openCleanupOutbox({ state: config.state, origin: config.url.origin, device: config.device });
   await notifyReady(process.env, shutdown.signal);
+  await reportSetup(config, identity, { kind: "runtime", mode: "workers" }, shutdown.signal);
   try {
     await runWorkers(config, sandboxes, identity.token, broker, outbox, shutdown.signal);
   } catch (error) {
@@ -320,6 +352,7 @@ async function main() {
     const enrollment = await readEnrollment(config);
     if (!enrollment || identity.enrollmentDigest === enrollment.digest) throw error;
     identity = await rotateIdentity(config, identity, enrollment, shutdown.signal);
+    await reportSetup(config, identity, { kind: "runtime", mode: "workers" }, shutdown.signal);
     await runWorkers(config, sandboxes, identity.token, broker, outbox, shutdown.signal);
   }
 }

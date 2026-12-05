@@ -1,14 +1,16 @@
 import { createSignal, For, Show } from "solid-js";
 import type { CentralClient, Device, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
-import { DataTable, StatusLabel } from "./data-table";
+import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
+import { modelCheckMessages } from "./model-check-reasons";
 import { createProjectDevices } from "./project-devices-data";
 import { ProjectExecutorSetup } from "./project-executor-setup";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { ReviewWorkerSetup } from "./review-worker-setup";
+import { compactValues } from "./display-values";
 
 type Follow = (event: MouseEvent, path: string) => void;
 const setupTitles: Record<RuntimeSetup, string> = {
@@ -16,6 +18,15 @@ const setupTitles: Record<RuntimeSetup, string> = {
   executor: "Connect project executor",
   "review-workers": "Configure review workers",
 };
+
+function CompactProfiles(props: { profiles?: string[] }) {
+  const compact = () => compactValues(props.profiles, 4);
+  const complete = () => props.profiles?.join(", ") || "—";
+  return <span class="compact-values" aria-label={complete()} title={complete()}>
+    {compact().visible.join(", ") || "—"}
+    <Show when={compact().hidden}>{(hidden) => <span class="compact-values-more"> +{hidden()}</span>}</Show>
+  </span>;
+}
 
 export function RuntimeProjects(props: {
   projects?: Project[];
@@ -66,6 +77,7 @@ function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
 
 function deviceStatusLabel(device: Device) {
   if (device.status === "pending") return "Awaiting enrollment";
+  if (device.status === "disconnected" && device.setup?.runtime?.mode === "enrollment_only") return "Enrollment only";
   if (device.status === "disconnected" && !device.workers.length) return "Enrolled · awaiting first worker";
   return undefined;
 }
@@ -77,6 +89,7 @@ function reviewConnectionStatus(device: Device): string {
   if (expected.length === 0) return "This Device has no bundled review profiles.";
   const online = device.workers.filter((worker) => worker.status === "online");
   if (online.length === 0) {
+    if (device.setup?.runtime?.mode === "enrollment_only") return "Device enrolled in enrollment-only mode. Start workers after a successful model check.";
     return device.workers.length ? "Review workers are offline. Check the Device service on the host."
       : "Device enrolled. Start the review workers on the host to connect them.";
   }
@@ -89,13 +102,11 @@ export function DeviceInventory(props: {
   project: string;
   client: CentralClient;
   canManageDeviceGrants: boolean;
-  canManageModelSettings: boolean;
   setup?: RuntimeSetup;
   setupDevice?: string;
   onFollow: Follow;
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
-  const modelManager = () => props.canManageModelSettings ? props.client : undefined;
   const { devices, loaded, error, refresh } = createProjectDevices(props.client, props.project);
   const [revoked, setRevoked] = createSignal("");
   const [checking, setChecking] = createSignal(false);
@@ -157,6 +168,28 @@ export function DeviceInventory(props: {
           <p role="status">{connectionStatus()}</p>
           <button class="review-action" type="button" disabled={checking()} onClick={checkConnection}>Check connection</button>
           <Show when={selected()}>{(device) => <>
+            <Show when={device().status === "online" || device().status === "disconnected"}>
+              <dl class="issue-properties" aria-label="Device setup status">
+                <div><dt>Last reported mode</dt><dd>
+                  <Show when={device().setup?.runtime} fallback="Awaiting host report">{(runtime) => <>
+                    {runtime().mode === "enrollment_only" ? "Enrollment only" : "Workers enabled"}{" · "}
+                    <time dateTime={new Date(runtime().reportedAtMs).toISOString()}>{new Date(runtime().reportedAtMs).toLocaleString()}</time>
+                  </>}</Show>
+                </dd></div>
+                <div><dt>Last model check</dt><dd>
+                  <Show when={device().setup?.provider} fallback="Awaiting host report">{(provider) => <>
+                    <strong>{provider().outcome === "passed" ? "Passed" : "Failed"}</strong>{" · "}
+                    <time dateTime={new Date(provider().checkedAtMs).toISOString()}>{new Date(provider().checkedAtMs).toLocaleString()}</time>
+                  </>}</Show>
+                </dd></div>
+              </dl>
+              <Show when={device().setup?.provider?.outcome === "failed"}>
+                <Show when={device().setup?.provider?.reason}
+                  fallback={<p class="muted">Run <code>journalctl -u pika-pi-device-model-check</code> on this Device to see the failure reason.</p>}>
+                  {(reason) => <p class="muted">{modelCheckMessages[reason()]}</p>}
+                </Show>
+              </Show>
+            </Show>
             <Show when={device().status === "revoked"}>
               <p><a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register a Device</a> to start workers.</p>
             </Show>
@@ -166,19 +199,19 @@ export function DeviceInventory(props: {
       <Show when={props.setupDevice ?? true} keyed>{(target) =>
         <Show when={target === true || selectedIsUsable()}>
           <ReviewWorkerSetup project={props.project} device={target === true ? undefined : target}
-            modelManager={modelManager()} onFollow={props.onFollow} />
+            client={props.client} onFollow={props.onFollow} />
         </Show>
       }</Show>
     </Show>
     <section class="card issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
       <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
-      <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll />
+      <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll showModelCheck />
       <a href={implementationQueue()} onClick={(event) => props.onFollow(event, implementationQueue())}>View queued implementations</a>
       <Show when={props.setup === "executor"}>
         <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} client={props.client}
           presence={executor.presence()} canManageGrants={props.canManageDeviceGrants}
-          modelManager={modelManager()} onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
+          onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
     </section>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}
@@ -188,16 +221,22 @@ export function DeviceInventory(props: {
       <h2 id="device-heading" tabindex={-1} ref={devicesHeading}>Devices</h2>
       <p class="muted">Review workers run on enrolled Devices and advertise their installed profiles.</p>
       <Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>
-      <DataTable label="Device capacity" columns={["Device", "State", "Granted profiles", "Used slots", "Available slots", "Capacity", "Actions"]}
-        numeric={["Used slots", "Available slots", "Capacity"]}>
+      <DataTable label="Device capacity" columns={[
+        textColumn("Device"), textColumn("State"), textColumn("Granted profiles"), numericColumn("Used slots"),
+        numericColumn("Available slots"), numericColumn("Capacity"), textColumn("Actions"),
+      ]} density="high">
         <For each={devices()} fallback={<tr><td colspan={7}>{empty("No Devices registered for this project.")}
           <Show when={loaded() && !error() && props.setup !== "register"}>
             {" "}<a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register your first Device</a>
           </Show>
         </td></tr>}>{(device) =>
           <tr><th class="mono wrap-path" scope="row">{device.id}</th>
-            <td><StatusLabel phase={device.status} label={deviceStatusLabel(device)} /></td>
-            <td class="wrap-path">{device.profiles?.join(", ") || "—"}</td>
+            <td><StatusLabel phase={device.status} label={deviceStatusLabel(device)} />
+              <Show when={device.setup?.provider?.outcome === "failed"}>
+                <div class="muted">Model check failed</div>
+              </Show>
+            </td>
+            <td class="wrap-path"><CompactProfiles profiles={device.profiles} /></td>
             <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td>
             <td class="numeric">{device.capacity}</td>
             <td><div class="runtime-actions">
@@ -240,7 +279,10 @@ export function DeviceInventory(props: {
         </Show>
         <a href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</a>
       </div>
-      <DataTable label="Worker availability" columns={["Worker", "Device", "Device state", "Worker contact", "Project lease", "Last seen", "Advertised profiles"]}>
+      <DataTable label="Worker availability" columns={[
+        textColumn("Worker"), textColumn("Device"), textColumn("Device state"), textColumn("Worker contact"),
+        textColumn("Project lease"), textColumn("Last seen"), textColumn("Advertised profiles"),
+      ]} density="high">
         <Show when={workerDevices().some((device) => device.workers.length)}
           fallback={<tr><td colspan={7}>{empty("Workers appear when an enrolled Device starts polling Central.")}</td></tr>}>
           <For each={workerDevices()}>{(device) => <For each={device.workers}>{(worker) =>

@@ -1,11 +1,13 @@
-import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { taskStates, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
 import { workViews, type WorkView } from "./central-routes";
 import { InboxTaskQuestion } from "./inbox-task-question";
 import { ProjectSearch } from "./project-search";
 import { QueuedRuntime } from "./queued-runtime";
+import { refreshWhenVisible } from "./visible-refresh";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
+import { EmptyState } from "./ui/empty-state";
 
 function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
   return value === "review" || value === "implementation" ? value : undefined;
@@ -17,6 +19,7 @@ function queryFromSearch(search: string, mode: WorkView): WorkspaceTaskQuery {
     project: params.get("project") || undefined,
     state: mode === "all" ? taskStates.find((state) => state === params.get("state")) : undefined,
     kind: taskKind(params.get("kind")),
+    assignee: params.get("assignee") === "me" ? "me" : undefined,
     after: params.get("after") || undefined,
   };
 }
@@ -26,6 +29,7 @@ function queryString(query: WorkspaceTaskQuery) {
   if (query.project) params.set("project", query.project);
   if (query.state) params.set("state", query.state);
   if (query.kind) params.set("kind", query.kind);
+  if (query.assignee) params.set("assignee", query.assignee);
   if (query.after) params.set("after", query.after);
   return params.size ? `?${params}` : "";
 }
@@ -42,6 +46,8 @@ export function WorkInbox(props: {
   mode: WorkView;
   search: string;
   client: CentralClient;
+  personalAccount: boolean;
+  taskRevision: number;
   projects?: Project[];
   onFollow: (event: MouseEvent, path: string) => void;
   onFilterChange: (path: string) => void;
@@ -92,17 +98,18 @@ export function WorkInbox(props: {
     }
   });
   const current = () => result()?.key === key() ? result() : undefined;
-  const timer = window.setInterval(() => {
-    if (!document.hidden && !result.loading) void refetch();
-  }, 5_000);
-  onCleanup(() => window.clearInterval(timer));
+  createEffect(on(() => props.taskRevision, () => { void refetch(); }, { defer: true }));
+  refreshWhenVisible(() => { void refetch(); }, () => !result.loading);
 
   function change(next: WorkspaceTaskQuery) {
     setAnswered("");
     props.onFilterChange(workViews[props.mode] + queryString(next));
   }
 
-  const alternate = (view: WorkView) => workViews[view] + queryString({ project: query().project, kind: query().kind });
+  const alternate = (view: WorkView) => {
+    const { project, kind, assignee } = query();
+    return workViews[view] + queryString({ project, kind, assignee });
+  };
   return <>
     <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
     <nav class="work-inbox-nav" aria-label="Work views">
@@ -116,7 +123,8 @@ export function WorkInbox(props: {
         const project = form.get("project");
         const state = form.get("state");
         change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
-          state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")) });
+          state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
+          assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
       }}>
         <div class="field">
           <label for="work-project-trigger">Project</label>
@@ -129,6 +137,12 @@ export function WorkInbox(props: {
           <option value="implementation">Implementation</option>
           <option value="review">Review</option>
         </select></label>
+        <Show when={props.personalAccount || query().assignee}>
+          <label class="field">Issue assignee<select class="input" name="assignee" value={query().assignee ?? ""}>
+            <option value="">All assignments</option>
+            <option value="me" disabled={!props.personalAccount}>Assigned to me</option>
+          </select></label>
+        </Show>
         <Show when={props.mode === "all"}>
           <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
             <option value="">All states</option>
@@ -153,15 +167,15 @@ export function WorkInbox(props: {
           </Show>
         </div>
       </dialog>
-      <Show when={queued() && query().project} keyed>{(project) =>
+      <Show when={queued() && !query().assignee && query().project} keyed>{(project) =>
         <QueuedRuntime client={props.client} project={project} kind={query().kind} onFollow={props.onFollow} />
       }</Show>
       <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
       <p class="work-inbox-feedback" role="status">{answered()}</p>
       <Show when={!current()?.page && result.loading}><p role="status" class="muted">Loading work…</p></Show>
       <Show when={current()?.page}>{(page) => <>
-        <Show when={page().tasks.length > 0} fallback={<p class="muted">{attention() ? "No tasks need an answer." :
-          queued() ? "No queued tasks match these filters." : "No tasks match these filters."}</p>}>
+        <Show when={page().tasks.length > 0} fallback={<EmptyState compact title={attention() && query().assignee ? "No tasks on your assigned issues need an answer." : attention() ? "No tasks need an answer." :
+          queued() ? "No queued tasks match these filters." : "No tasks match these filters."} />}>
           <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow}
             renderQuestion={attention() ? (task) => <InboxTaskQuestion client={props.client} task={task}
               onAnswered={(hadFocus) => {

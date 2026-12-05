@@ -31,7 +31,7 @@ export function InboxTaskQuestion(props: {
   const pending = () => sent() ? undefined : question()?.pending;
 
   async function answer(questionId: string, value: string) {
-    if (busy() || sent()) return;
+    if (busy() || sent()) return false;
     const { kind, id } = props.task;
     setBusy(true);
     setError("");
@@ -41,8 +41,10 @@ export function InboxTaskQuestion(props: {
       const hadFocus = panel.contains(document.activeElement);
       setSent(true);
       props.onAnswered(hadFocus);
+      return true;
     } catch (cause) {
       setError(errorMessage(cause, "Could not send the answer."));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -66,7 +68,8 @@ export function InboxTaskQuestion(props: {
       <Show when={pending()?.id} keyed>{(id) => <>
         <strong class="central-copy">{pending()?.question}</strong>
         <p class="central-copy muted">{pending()?.reason}</p>
-        <TaskAnswerForm label="Answer task question" busy={busy() || question.loading} onAnswer={(value) => void answer(id, value)} />
+        <TaskAnswerForm label="Answer task question" busy={busy() || question.loading}
+          kind={props.task.kind} taskId={props.task.id} questionId={id} onAnswer={(value) => answer(id, value)} />
       </>}</Show>
       <Show when={question() && !question()?.error && !question()?.pending && !sent()}>
         <p role="status">This task no longer needs an answer.</p>

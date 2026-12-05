@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
 pika-pi-domain = { path = "../domain" }
 pika-pi-queue = { path = "../queue" }

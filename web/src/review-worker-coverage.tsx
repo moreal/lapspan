@@ -53,13 +53,16 @@ export function ReviewWorkerCoverage(props: {
             <Show when={data().missing.length > 0} fallback={
               <p class="muted" role="status">Connected workers support this workflow. Reviews may queue while slots are busy.</p>
             }>
-              <p class="muted" role="status">Some stages have no matching worker.</p>
+              <p class="muted" role="status">{data().missing.some((stage) => stage.modelCheckFailed)
+                ? "Some stages are waiting for a Device to pass its model check."
+                : "Some stages have no matching worker."}</p>
               <details>
                 <summary>Missing worker requirements</summary>
                 <ul>
                   <For each={data().missing}>{(requirement) =>
                     <li class="wrap-path"><strong>{requirement.stage}</strong> · <code>{requirement.profile}</code>
                       {requirement.capabilities.length > 0 && ` (${requirement.capabilities.join(", ")})`}
+                      {requirement.modelCheckFailed && " · Model check failed"}
                     </li>
                   }</For>
                 </ul>

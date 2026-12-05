@@ -149,9 +149,115 @@ pub(super) struct GatewayConfig {
     max_output_tokens: u64,
 }
 
+#[derive(Debug)]
+struct ProbeFailure {
+    reason: &'static str,
+    detail: &'static str,
+}
+
+impl ProbeFailure {
+    const CONFIGURATION: Self = Self {
+        reason: "configuration",
+        detail: "Implementation model gateway configuration is invalid or missing",
+    };
+    const CREDENTIALS: Self = Self {
+        reason: "credentials",
+        detail: "Implementation model authorization could not be loaded",
+    };
+    const ACCESS_DENIED: Self = Self {
+        reason: "access_denied",
+        detail: "Implementation model provider rejected authentication or access",
+    };
+    const RATE_LIMITED: Self = Self {
+        reason: "rate_limited",
+        detail: "Implementation model provider limited the request",
+    };
+    const UNAVAILABLE: Self = Self {
+        reason: "unavailable",
+        detail: "Implementation model provider could not be reached",
+    };
+    const INVALID_RESPONSE: Self = Self {
+        reason: "invalid_response",
+        detail: "Implementation model check did not complete with output usage",
+    };
+}
+
 impl GatewayConfig {
     pub(super) fn model(&self) -> &str {
         &self.model
+    }
+
+    async fn probe(&self, client: &Client, project: &str) -> Result<(), ProbeFailure> {
+        if let UpstreamAuth::PiCodex { project: owner, .. } = &self.upstream_auth
+            && owner != project
+        {
+            return Err(ProbeFailure::CONFIGURATION);
+        }
+        let request = self
+            .provider_request(
+                client,
+                json!({
+                    "model": self.model, "stream": true, "store": false,
+                    "max_output_tokens": self.max_output_tokens.min(64),
+                    "instructions": "Reply with OK.", "input": "Verify model access."
+                }),
+            )
+            .await
+            .map_err(|_| ProbeFailure::CREDENTIALS)?;
+        let mut response = request
+            .send()
+            .await
+            .map_err(|_| ProbeFailure::UNAVAILABLE)?;
+        if !is_provider_stream(&response) {
+            return Err(match response.status() {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProbeFailure::ACCESS_DENIED,
+                StatusCode::TOO_MANY_REQUESTS => ProbeFailure::RATE_LIMITED,
+                status if status.is_server_error() => ProbeFailure::UNAVAILABLE,
+                _ => ProbeFailure::INVALID_RESPONSE,
+            });
+        }
+        let mut events = Events {
+            normalized: matches!(self.upstream_auth, UpstreamAuth::PiCodex { .. }).then(Vec::new),
+            ..Events::default()
+        };
+        let mut received = 0usize;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| ProbeFailure::INVALID_RESPONSE)?
+        {
+            received += chunk.len();
+            if received > 512 * 1024 || events.push(&chunk, Instant::now()).is_err() {
+                return Err(ProbeFailure::INVALID_RESPONSE);
+            }
+            if let Some(terminal) = events.terminal {
+                if matches!(terminal.outcome, ModelOutcome::Succeeded)
+                    && terminal.usage.is_some_and(|usage| usage.output > 0)
+                {
+                    return Ok(());
+                }
+                break;
+            }
+        }
+        Err(ProbeFailure::INVALID_RESPONSE)
+    }
+
+    async fn provider_request(
+        &self,
+        client: &Client,
+        mut payload: Value,
+    ) -> std::io::Result<reqwest::RequestBuilder> {
+        if matches!(self.upstream_auth, UpstreamAuth::PiCodex { .. }) {
+            prepare_codex_request(&mut payload);
+        }
+        self.upstream_auth
+            .authenticate(
+                client
+                    .post(self.upstream.clone())
+                    .header(header::ACCEPT, "text/event-stream")
+                    .json(&payload),
+            )
+            .await
     }
 
     pub(super) fn from_env() -> Outcome<Option<Self>> {
@@ -330,6 +436,68 @@ impl GatewayConfig {
         }
         Ok(())
     }
+}
+
+pub(super) async fn check_model(project: &str) -> Outcome<()> {
+    if !central_id(project) {
+        return Err("Set PIKA_PROJECT_ID to the Central project ID".into());
+    }
+    let settings =
+        env::var_os(SETTINGS).ok_or("Implementation model gateway settings are required")?;
+    let token =
+        env::var_os(EXECUTOR_TOKEN).ok_or("An implementation executor token is required")?;
+    let settings: Settings = serde_json::from_slice(&read_file(Path::new(&settings), 16_384)?)
+        .map_err(|_| "Invalid implementation model gateway configuration")?;
+    if !central_id(&settings.executor_id) {
+        return Err("Invalid implementation executor ID".into());
+    }
+    let central = fixed_url(
+        &settings.central_url,
+        env::var(ALLOW_LOCAL).as_deref() == Ok("1"),
+        "/",
+    )?;
+    let report_url = central.join(&format!("/v1/projects/{project}/executor/model-check"))?;
+    let token = read_token(Path::new(&token))?;
+    let client = http_client()?;
+    let checked = tokio::time::timeout(Duration::from_secs(25), async {
+        GatewayConfig::from_env()
+            .map_err(|_| ProbeFailure::CONFIGURATION)?
+            .ok_or(ProbeFailure::CONFIGURATION)?
+            .probe(&client, project)
+            .await
+    })
+    .await
+    .unwrap_or(Err(ProbeFailure::UNAVAILABLE));
+    let report = match &checked {
+        Ok(()) => json!({ "executorId": settings.executor_id, "outcome": "passed" }),
+        Err(failure) => json!({ "executorId": settings.executor_id, "outcome": "failed", "reason": failure.reason }),
+    };
+    let reported = client
+        .post(report_url)
+        .bearer_auth(token)
+        .timeout(CENTRAL_TIMEOUT)
+        .json(&report)
+        .send()
+        .await;
+    if !reported.is_ok_and(|response| response.status() == StatusCode::NO_CONTENT) {
+        if checked.is_ok() {
+            return Err("Model check passed, but Central did not accept the report".into());
+        }
+        eprintln!("Central did not accept the model check report.");
+    }
+    checked.map_err(|failure| failure.detail)?;
+    println!("Implementation model provider returned a response with usage.");
+    Ok(())
+}
+
+fn is_provider_stream(response: &reqwest::Response) -> bool {
+    response.status() == StatusCode::OK
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 pub(super) fn http_client() -> reqwest::Result<Client> {
@@ -879,7 +1047,7 @@ fn prepare_codex_request(payload: &mut Value) {
 async fn relay(
     state: &Session,
     id: &str,
-    mut payload: Value,
+    payload: Value,
     estimate: Units,
     mut reply: oneshot::Sender<Response>,
 ) {
@@ -912,15 +1080,7 @@ async fn relay(
         }
     }
     let subscription = matches!(&state.config.upstream_auth, UpstreamAuth::PiCodex { .. });
-    if subscription {
-        prepare_codex_request(&mut payload);
-    }
-    let request = state
-        .client
-        .post(state.config.upstream.clone())
-        .header(header::ACCEPT, "text/event-stream")
-        .json(&payload);
-    let request = match state.config.upstream_auth.authenticate(request).await {
+    let request = match state.config.provider_request(&state.client, payload).await {
         Ok(request) => request,
         Err(_) => {
             state.settle(id, Some(Units::default()), None).await;
@@ -943,19 +1103,7 @@ async fn relay(
     } else {
         ModelOutcome::Failed
     };
-    let Some(mut upstream) = upstream.and_then(Result::ok).filter(|response| {
-        response.status() == StatusCode::OK
-            && response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|value| {
-                    value
-                        .split(';')
-                        .next()
-                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-                })
-    }) else {
+    let Some(mut upstream) = upstream.and_then(Result::ok).filter(is_provider_stream) else {
         let known_unused = call.is_none().then(Units::default);
         let timing = call.and_then(|call| call.timing(Instant::now(), outcome, None));
         state.settle(id, known_unused, timing).await;
@@ -1432,6 +1580,31 @@ mod tests {
             json!({"input":28,"output":17,"cacheRead":9,"cacheWrite":0})
         );
         assert_eq!(calls[2].body["telemetry"]["outcome"], "succeeded");
+        drop(gateway);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn subscription_probe_checks_only_the_configured_project() {
+        let (fixture, gateway, server) = gateway_fixture_with_subscription(true).await;
+        let client = http_client().unwrap();
+        let config = &gateway.state.config;
+        assert!(config.probe(&client, "other").await.is_err());
+        assert!(fixture.calls().is_empty());
+
+        fixture.release.notify_one();
+        fixture.finish.notify_one();
+        config.probe(&client, WORK).await.unwrap();
+
+        let calls = fixture.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].path, "upstream");
+        assert_eq!(calls[0].bearer, "Bearer fixture-oauth");
+        assert_eq!(
+            calls[0].body["input"],
+            json!([{"role":"user","content":"Verify model access."}])
+        );
+        assert_eq!(calls[0].body["store"], false);
         drop(gateway);
         server.abort();
     }

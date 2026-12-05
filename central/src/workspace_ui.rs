@@ -15,8 +15,8 @@ use serde::Deserialize;
 use subtle::ConstantTimeEq;
 
 use crate::{
-    ApiError, Central, Reply, WorkspaceAccess,
-    workspace_auth::{PENDING_COOKIE, WorkspaceAuth, expired_cookie},
+    ApiError, Central, Reply, WorkspaceAccess, WorkspacePrincipal,
+    workspace_auth::{PENDING_COOKIE, WorkspaceAuth, browser_draft_scope, expired_cookie},
 };
 
 #[derive(Clone)]
@@ -217,7 +217,17 @@ async fn session<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: H
         .into_response())
 }
 
-async fn profile<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
+#[derive(Deserialize)]
+struct ProfileQuery {
+    #[serde(default)]
+    draft_scope: bool,
+}
+
+async fn profile<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Query(query): Query<ProfileQuery>,
+    headers: HeaderMap,
+) -> Reply {
     let principal = central.workspace_principal(&headers)?;
     let mut profile = principal.public_profile();
     if principal.can_manage_device_grants() {
@@ -225,6 +235,11 @@ async fn profile<Q: Queue + Clone>(State(central): State<Central<Q>>, headers: H
     }
     if principal.can_manage_model_settings() {
         profile["canManageModelSettings"] = true.into();
+    }
+    if query.draft_scope && matches!(principal, WorkspacePrincipal::Account(_))
+        && let Some(scope) = browser_draft_scope(&headers)
+    {
+        profile["draftScope"] = scope.into();
     }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],

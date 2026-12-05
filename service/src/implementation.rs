@@ -148,6 +148,11 @@ pub(crate) fn retry_model_settlements(
     Ok(())
 }
 
+pub(crate) fn check_model() -> Outcome<()> {
+    let project = std::env::var("PIKA_PROJECT_ID").map_err(|_| "PIKA_PROJECT_ID is required")?;
+    tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(model_gateway::check_model(&project))
+}
+
 pub(crate) fn review_plan(run: &Value) -> Outcome<Value> {
     let plan = ReviewSchedule::resolved(run)?;
     Ok(plan.name.map_or(Value::Null, |name| {

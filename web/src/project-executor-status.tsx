@@ -1,5 +1,6 @@
 import { createResource, onCleanup, Show } from "solid-js";
 import type { CentralClient, ProjectExecutorPresence } from "./central-api";
+import { modelCheckMessages } from "./model-check-reasons";
 
 const messages: Record<ProjectExecutorPresence["state"], { label: string; detail: string }> = {
   unconfigured: { label: "Not configured", detail: "Connect a project executor before submitting implementation work." },
@@ -29,6 +30,7 @@ export function ExecutorStatus(props: {
   presence?: ProjectExecutorPresence;
   unavailable: boolean;
   showLastPoll?: boolean;
+  showModelCheck?: boolean;
 }) {
   const message = () => props.presence ? messages[props.presence.state] : undefined;
   return <div class="executor-status">
@@ -40,6 +42,17 @@ export function ExecutorStatus(props: {
       <Show when={props.showLastPoll && props.presence?.lastPollAtMs}>{(lastPoll) =>
         <p class="muted">Last poll <time dateTime={new Date(lastPoll()).toISOString()}>{new Date(lastPoll()).toLocaleString()}</time></p>
       }</Show>
+      <Show when={props.showModelCheck && props.presence?.state !== "unconfigured"}>
+        <Show when={props.presence?.modelCheck} fallback={<p class="muted">No model check reported.</p>}>
+          {(check) => <>
+            <p class="muted" data-executor-model-check={check().outcome}>
+              Last model check <strong>{check().outcome === "passed" ? "Passed" : "Failed"}</strong>{" · "}
+              <time dateTime={new Date(check().checkedAtMs).toISOString()}>{new Date(check().checkedAtMs).toLocaleString()}</time>
+            </p>
+            <Show when={check().reason}>{(reason) => <p class="muted">{modelCheckMessages[reason()]}</p>}</Show>
+          </>}
+        </Show>
+      </Show>
     </>}</Show>
   </div>;
 }

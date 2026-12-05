@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::types::Json as DbJson;
 
-use super::{IssuePriority, IssueStatus, issue_duplicates, issue_relations, require_project};
+use super::{
+    IssuePriority, IssueStatus, due_dates, issue_duplicates, issue_relations, require_project,
+};
 use crate::{ApiError, Central, Reply, check_identifier};
 
 #[derive(Deserialize)]
@@ -25,6 +27,8 @@ pub(super) struct Batch {
     issues: Vec<SelectedIssue>,
     status: Option<IssueStatus>,
     priority: Option<IssuePriority>,
+    #[serde(default, rename = "dueDate")]
+    due_date: due_dates::Change,
 }
 
 pub(super) async fn edit<Q: Queue + Clone>(
@@ -38,8 +42,14 @@ pub(super) async fn edit<Q: Queue + Clone>(
     if batch.issues.is_empty() || batch.issues.len() > 100 {
         return Err(ApiError::Invalid("select 1 to 100 issues"));
     }
-    if batch.status.is_none() && batch.priority.is_none() {
-        return Err(ApiError::Invalid("select a status or priority to change"));
+    let (change_date, due_date) = match batch.due_date {
+        due_dates::Change::Keep => (false, None),
+        due_dates::Change::Set(date) => (true, date),
+    };
+    if batch.status.is_none() && batch.priority.is_none() && !change_date {
+        return Err(ApiError::Invalid(
+            "select a status, priority, or due date to change",
+        ));
     }
     batch
         .issues
@@ -60,6 +70,7 @@ pub(super) async fn edit<Q: Queue + Clone>(
 
     let pool = central.reviews.pool();
     require_project(pool, &project).await?;
+    due_dates::validate(pool, due_date.as_deref()).await?;
     let mut tx = pool.begin().await?;
     if batch.status.is_some() {
         issue_relations::lock_dependency_changes(&mut tx).await?;
@@ -77,12 +88,14 @@ pub(super) async fn edit<Q: Queue + Clone>(
          ), changed AS (
            UPDATE pika_issues i
            SET status=COALESCE($4, i.status), priority=COALESCE($5, i.priority),
+               due_date=CASE WHEN $6 THEN $7::text::date ELSE i.due_date END,
                version=i.version+1, updated_at=statement_timestamp()
            FROM selected
            WHERE i.project_id=$1 AND i.id=selected.id
              AND (SELECT count(*) FROM selected)=cardinality($2::text[])
              AND ($4::text IS NULL OR $4='canceled' OR NOT EXISTS (SELECT 1 FROM selected WHERE duplicate))
-             AND (i.status, i.priority) IS DISTINCT FROM (COALESCE($4, i.status), COALESCE($5, i.priority))
+             AND (i.status, i.priority, i.due_date) IS DISTINCT FROM
+                 (COALESCE($4, i.status), COALESCE($5, i.priority), CASE WHEN $6 THEN $7::text::date ELSE i.due_date END)
            RETURNING i.id
          ) SELECT (SELECT count(*) FROM selected), EXISTS(SELECT 1 FROM selected WHERE duplicate),
                   (SELECT count(*) FROM changed)",
@@ -92,13 +105,21 @@ pub(super) async fn edit<Q: Queue + Clone>(
     .bind(versions)
     .bind(batch.status.map(IssueStatus::as_str))
     .bind(batch.priority.map(IssuePriority::as_str))
+    .bind(change_date)
+    .bind(due_date)
     .fetch_one(&mut *tx)
     .await?;
     if matched != batch.issues.len() as i64 {
         return Err(ApiError::Conflict);
     }
-    if has_duplicate && batch.status.is_some_and(|status| status != IssueStatus::Canceled) {
-        return Err(ApiError::IssueDuplicateConflict(issue_duplicates::STATUS_MESSAGE));
+    if has_duplicate
+        && batch
+            .status
+            .is_some_and(|status| status != IssueStatus::Canceled)
+    {
+        return Err(ApiError::IssueDuplicateConflict(
+            issue_duplicates::STATUS_MESSAGE,
+        ));
     }
     tx.commit().await?;
     Ok(Json(json!({"updated":updated})).into_response())

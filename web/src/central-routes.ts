@@ -3,6 +3,7 @@ export const projectLink = (project: string) => `${workspaceRoot}/${encodeURICom
 export const issueLink = (project: string, issue: string) => `${projectLink(project)}/${encodeURIComponent(issue)}`;
 export const boardLink = (project: string) => `${projectLink(project)}/-/board`;
 export const issueArchiveLink = (project: string) => `${projectLink(project)}/-/archive`;
+export const projectActivityLink = (project: string) => `${projectLink(project)}/-/project-activity`;
 export const budgetLink = (project: string) => `${projectLink(project)}/-/budget`;
 export const issueTemplatesLink = (project: string) => `${projectLink(project)}/-/templates`;
 export const newIssueLink = (project = "") => `${projectLink(project || "-")}/-/new-issue`;
@@ -29,12 +30,15 @@ export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURICompo
 export type IssueSection = "overview" | "activity" | "implementation" | "review";
 export const issueSectionLink = (project: string, issue: string, section: IssueSection) =>
   section === "overview" ? issueLink(project, issue) : `${issueLink(project, issue)}/${section}`;
+export const issueActivityEventLink = (project: string, issue: string, eventId: string) =>
+  `${issueSectionLink(project, issue, "activity")}?${new URLSearchParams({ at: eventId })}`;
 export const implementationLink = (project: string, issue: string, id: string) =>
   `${issueSectionLink(project, issue, "implementation")}/${encodeURIComponent(id)}`;
 export const implementationSessionLink = (project: string, issue: string, task: string, session: string) =>
   `${implementationLink(project, issue, task)}/sessions/${encodeURIComponent(session)}`;
 export const reviewLink = (project: string, issue: string, id: string) =>
   `${issueSectionLink(project, issue, "review")}/${encodeURIComponent(id)}`;
+export const taskQuestionLink = (task: string, question: string) => `${task}?${new URLSearchParams({ question })}`;
 
 interface WorkspaceRoute {
   project: string;
@@ -42,6 +46,7 @@ interface WorkspaceRoute {
   devices: boolean;
   board?: true;
   archive?: true;
+  projectActivity?: true;
   budget?: true;
   templates?: true;
   newIssue?: true;
@@ -74,6 +79,9 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     }
     if (project && project !== "-" && issue === "-" && section === "archive" && parts.length === 5) {
       return { project, issue: "", devices: false, archive: true };
+    }
+    if (project && project !== "-" && issue === "-" && section === "project-activity" && parts.length === 5) {
+      return { project, issue: "", devices: false, projectActivity: true };
     }
     if (project && project !== "-" && issue === "-" && section === "budget" && parts.length === 5) {
       return { project, issue: "", devices: false, budget: true };

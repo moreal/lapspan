@@ -138,6 +138,7 @@ assert !restartDuringReview || parallelReview;
         };
         serviceConfig.EnvironmentFile = "/run/pika-fixture-checks.env";
       };
+      systemd.services.pika-pi-project-model-check.environment.PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
       systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
         "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem"
         + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool} --live-central"
@@ -353,6 +354,17 @@ assert !restartDuringReview || parallelReview;
             "nanoUsdPerToken": {"input": 10, "output": 20, "cacheRead": 2, "cacheWrite": 4},
         }, admin=True)
         central(budget_path, "PUT", {"limitNanoUsd": 1000000}, admin=True)
+
+    with subtest("Check the packaged model provider before the executor's first poll"):
+        executor_path = f"/v1/projects/{project}/executor"
+        assert central(executor_path) == {"state": "awaiting_connection", "lastPollAtMs": None}
+        workspace.succeed("systemctl start pika-pi-project-model-check.service")
+        checked = central(executor_path)
+        assert checked["state"] == "awaiting_connection" and checked["lastPollAtMs"] is None, checked
+        assert checked["modelCheck"]["outcome"] == "passed", checked
+        assert checked["modelCheck"]["checkedAtMs"] > 0, checked
+        audit = get(fixture + "/fixture/audit")
+        assert audit["requestsReceived"] == {"provider": 1, "metering": 0} and not audit["steps"], audit
 
     with subtest("Persist and answer the project operator's question across a restart"):
         issue = "choose-screen-color"
@@ -695,7 +707,7 @@ assert !restartDuringReview || parallelReview;
         original_read_id = phases["operator-ask"][0]["callId"]
         for phase in ("operator-resume", "operator-next-issue"):
             assert {row["restoredReadId"] for row in phases[phase]} == {original_read_id}, audit
-        assert audit["requestsReceived"] == {"provider": len(audit["steps"]), "metering": 0}, audit
+        assert audit["requestsReceived"] == {"provider": len(audit["steps"]) + 1, "metering": 0}, audit
 
     with subtest("Verify PostgreSQL model settlement and the complete stock Pi OTLP trace"):
         next_calls = len(phases["operator-next-issue"])

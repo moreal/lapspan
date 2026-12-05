@@ -1,11 +1,16 @@
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, IssueLabel, IssueLocation } from "./central-api";
+import { compactValues } from "./display-values";
 
 export function IssueLabelBadges(props: { labels?: IssueLabel[] }) {
+  const compact = createMemo(() => compactValues(props.labels, 3));
   return <Show when={props.labels?.length}>
     <ul class="issue-labels" aria-label="Issue labels">
-      <For each={props.labels}>{(label) => <li class="issue-label"><bdi>{label.name}</bdi></li>}</For>
+      <For each={compact().visible}>{(label) => <li class="issue-label"><bdi>{label.name}</bdi></li>}</For>
+      <Show when={compact().hidden}>{(hidden) =>
+        <li class="issue-label issue-label-more" aria-label={`${hidden()} more labels`}>+{hidden()}</li>
+      }</Show>
     </ul>
   </Show>;
 }

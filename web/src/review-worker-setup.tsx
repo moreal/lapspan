@@ -9,7 +9,7 @@ const codexEndpoint = "https://chatgpt.com/backend-api/codex/responses";
 export function ReviewWorkerSetup(props: {
   project: string;
   device?: string;
-  modelManager?: CentralClient;
+  client: CentralClient;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [error, setError] = createSignal("");
@@ -70,7 +70,7 @@ export function ReviewWorkerSetup(props: {
         <label class="field">Model endpoint<input class="input" name="endpoint" type="url" required
           placeholder="https://provider.example.org/v1/chat/completions" /></label>
       </Show>
-      <ModelRateFields client={props.modelManager} provider={subscription() ? "openai-codex" : undefined} onRateSelected={clearResult} />
+      <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={clearResult} />
       <label class="field">Context window<input class="input" name="contextWindow" type="number" required min={1} max={1_000_000_000} /></label>
       <label class="field">Maximum output tokens<input class="input" name="maxTokens" type="number" required min={1} max={1_000_000_000} /></label>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
@@ -86,7 +86,7 @@ export function ReviewWorkerSetup(props: {
         <li>On the Device, run <code>sudo -u pika-pi-device pika-pi-device-subscription login /var/lib/pika-pi-device/subscription</code> and set <code>modelSubscription = true</code>. For homelab, put the downloaded model fields under <code>pikaPiDevice.model</code>.</li>
       </Show>
       <li>Use <a href={budget()} onClick={(event) => props.onFollow(event, budget())}>Model settings</a> to register the matching provider, model and rate version and set the project’s budget.</li>
-      <li>Apply the model settings on the host, then run <code>sudo systemctl start pika-pi-device-model-check.service</code> to verify the provider connection.</li>
+      <li>Apply the model settings on the host, then run <code>sudo systemctl start pika-pi-device-model-check.service</code>. The Device reports the result under Last model check.</li>
       <li>Set <code>enrollmentOnly</code> to <code>false</code> and apply the host configuration. Check <code>systemctl status pika-pi-device</code> and confirm the workers appear below.</li>
     </ol>
     <details>

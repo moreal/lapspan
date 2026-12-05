@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createResource, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js";
+import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
 import { TextField } from "@kobalte/core/text-field";
@@ -15,23 +15,30 @@ import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueHierarchyPanel } from "./issue-hierarchy";
 import { IssueDueDate } from "./issue-due-date";
 import { IssueActivity } from "./issue-activity";
+import { CopyLink } from "./copy-link";
 import { IssueRecentWork } from "./issue-recent-work";
 import { IssueRelations } from "./issue-relations";
 import { IssueTemplatePicker, ProjectIssueTemplates, type TemplateApplyMode } from "./issue-templates";
 import { IssueLabelEditor } from "./issue-labels";
-import { createWorkspaceDrafts, type IssueDraft, type WorkspaceDrafts } from "./task-drafts";
+import { createWorkspaceDrafts, discardSavedWorkspaceDrafts, type IssueDraft, type WorkspaceDrafts } from "./task-drafts";
+import { TaskAnswerDraftProvider } from "./task-answer-form";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
+import { ProjectActivity } from "./project-activity";
 import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
 import { WorkInbox } from "./work-inbox";
 import { WorkspaceNotifications } from "./workspace-notifications";
+import { refreshWhenVisible } from "./visible-refresh";
+import { createTaskUpdates } from "./task-updates";
+import { byteLimitMessage } from "./display-values";
+import { ActionButton, ActionLink } from "./ui/action";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
@@ -40,8 +47,24 @@ const projectIssueViews = {
   list: { label: "List", link: projectLink },
   board: { label: "Board", link: boardLink },
   archive: { label: "Archive", link: issueArchiveLink },
+  activity: { label: "Activity", link: projectActivityLink },
 };
-type ProjectIssueView = keyof typeof projectIssueViews;
+type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity">;
+
+function ProjectIssueNavigation(props: {
+  project: string;
+  mode: keyof typeof projectIssueViews;
+  issueSearch?: string;
+  onFollow: (event: MouseEvent, path: string) => void;
+}) {
+  return <nav class="issue-view-tabs" aria-label="Issue view">
+    <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
+      const path = () => view.link(props.project) + (mode === "activity" ? "" : props.issueSearch ?? "");
+      return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
+        onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
+    }}</For>
+  </nav>;
+}
 
 function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
   event.preventDefault();
@@ -55,6 +78,14 @@ function rawField(form: FormData, key: string) {
 
 function field(form: FormData, key: string) {
   return rawField(form, key).trim();
+}
+
+function validateByteLimit(
+  event: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement },
+  label: string,
+  maximumBytes: number,
+) {
+  event.currentTarget.setCustomValidity(byteLimitMessage(label, event.currentTarget.value, maximumBytes));
 }
 
 async function capture<T>(load: () => Promise<T>): Promise<{ data: T; error?: never } | { data?: never; error: string }> {
@@ -86,8 +117,12 @@ function WorkspaceApp() {
   const [signIn] = createResource(async () => {
     const result = await capture(browser.signInMethods);
     if (result.data?.oidc) {
-      const session = await capture(browser.login);
-      if (!session.error) setClient(() => browser);
+      try {
+        await browser.login();
+        setClient(() => browser);
+      } catch (cause) {
+        if (cause instanceof RunRequestError && cause.status === 401) discardSavedWorkspaceDrafts();
+      }
     }
     return result;
   });
@@ -103,7 +138,7 @@ function WorkspaceApp() {
         <Show when={signIn()?.error}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
         <Show when={signIn()?.data?.oidc}>
           <Show when={oidcFailed}><p class="error" role="alert">Sign-in failed. Try again or check your operator access.</p></Show>
-          <a class="review-action" href={oidcLogin}>Sign in with Authentik</a>
+          <ActionLink variant="primary" href={oidcLogin}>Sign in with Authentik</ActionLink>
         </Show>
         <Show when={signIn()?.data?.token}>
           <form aria-label="Sign in" onSubmit={(event) => {
@@ -111,6 +146,7 @@ function WorkspaceApp() {
             void login.run(async () => {
               const connection = centralClient(token().trim());
               await connection.login();
+              discardSavedWorkspaceDrafts();
               setToken("");
               setClient(() => connection);
             });
@@ -120,7 +156,7 @@ function WorkspaceApp() {
               <TextField.Input class="input" type="password" autocomplete="off" />
             </TextField>
             <Show when={login.error()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-            <button class="review-action" type="submit" disabled={login.busy()}>Sign in</button>
+            <ActionButton variant="primary" type="submit" busy={login.busy()} busyLabel="Signing in…">Sign in</ActionButton>
           </form>
         </Show>
       </section>
@@ -129,6 +165,7 @@ function WorkspaceApp() {
     <Workspace client={connection()} signOutError={login.error()} onSignOut={() => {
       void login.run(async () => {
         await connection().logout();
+        discardSavedWorkspaceDrafts();
         setClient(undefined);
       });
     }} />
@@ -149,11 +186,11 @@ function readWorkspaceRoute() {
 }
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
-  const drafts = createWorkspaceDrafts();
   const [route, setRoute] = createSignal(readWorkspaceRoute());
   const [projectPage, setProjectPage] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [profile] = createResource(() => capture(props.client.profile));
+  const drafts = createWorkspaceDrafts(() => profile()?.data?.draftScope);
   const personalAccount = () => profile()?.data?.kind === "account";
   const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
   const unreadCount = () => unread()?.data ?? 0;
@@ -165,6 +202,11 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     }
   });
   const questionCount = () => questions()?.tasks.length ?? 0;
+  const updates = createTaskUpdates(props.client, () => ({ kind: "workspace" }));
+  createEffect(on(updates.tasks, () => { void updateQuestions(); }, { defer: true }));
+  createEffect(on(updates.notifications, () => {
+    if (personalAccount()) void updateUnread();
+  }, { defer: true }));
   const questionBadge = () => questions()?.nextCursor ? `${questionBadgeLimit}+` : String(questionCount());
   const workInboxLabel = () => {
     const count = questionCount();
@@ -203,7 +245,12 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     const next = readWorkspaceRoute();
     setRoute(next);
     setMenuOpen(false);
-    if (!next.review && !next.implementation) queueMicrotask(() => document.querySelector<HTMLElement>("main h1")?.focus());
+    if (!next.review && !next.implementation) queueMicrotask(() => {
+      if (route() !== next) return;
+      const event = next.issueSection === "activity" ? new URLSearchParams(next.search).get("at") : null;
+      const target = event ? document.getElementById(`activity-${event}`) : null;
+      (target ?? document.querySelector<HTMLElement>("main h1"))?.focus();
+    });
   }
   const onLocationChange = () => {
     const wasCreating = route().newIssue;
@@ -238,20 +285,21 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     }
   }
 
-  return <div class="console-shell">
+  return <TaskAnswerDraftProvider value={drafts.answer}><div class="console-shell">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <aside class="console-sidebar" classList={{ "workspace-menu-open": menuOpen() }}>
       <a class="brand" href={workspaceRoot} onClick={(event) => follow(event, workspaceRoot)}>
         <span class="brand-mark" aria-hidden="true">π</span>pika-pi
       </a>
       <WorkspaceSearch client={props.client} location={route()} navigate={navigate} />
-      <a class="review-action workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
-        onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</a>
+      <ActionLink variant="primary" class="workspace-create-issue" href={newIssueLink(route().project)} aria-current={route().newIssue ? "page" : undefined}
+        onClick={(event) => follow(event, newIssueLink(route().project))}>New issue</ActionLink>
       <button class="workspace-menu-toggle" type="button" aria-controls="workspace-sidebar-links" aria-expanded={menuOpen()}
         onClick={() => setMenuOpen(!menuOpen())}>Workspace menu</button>
       <div class="workspace-sidebar-links" id="workspace-sidebar-links">
         <nav class="workspace-nav" aria-label="Workspace">
           <div class="nav-group">
+            <span class="nav-label">Work</span>
             <a href={attentionLink} aria-current={route().work ? "page" : undefined} aria-label={workInboxLabel()}
               onClick={(event) => follow(event, attentionLink)}>Work inbox
               <Show when={questionCount() > 0}><span class="workspace-nav-count" aria-hidden="true">{questionBadge()}</span></Show>
@@ -268,6 +316,9 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
               onClick={(event) => follow(event, myIssuesLink)}>My issues</a>
             <a href={taskGroupsLink} aria-current={route().taskGroups ? "page" : undefined}
               onClick={(event) => follow(event, taskGroupsLink)}>Task groups</a>
+          </div>
+          <div class="nav-group">
+            <span class="nav-label">Runtime</span>
             <a href={runtime()} aria-current={route().devices ? "page" : undefined}
               onClick={(event) => follow(event, runtime())}>Devices and workers</a>
           </div>
@@ -283,22 +334,22 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </nav>
         <div class="workspace-account" aria-label="Workspace account">
           <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
-          <button type="button" onClick={props.onSignOut}>Sign out</button>
+          <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
         </div>
         <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
       </div>
     </aside>
-    <main id="main-content" class="page central-workspace">
+    <main id="main-content" class="page central-workspace" tabindex={-1}>
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">
             <h1 tabindex={-1}>{newIssueParent() ? "New sub-issue" : "New issue"}</h1>
-            <button class="review-action" type="button" onClick={cancelIssueCreation}>Cancel</button>
+            <ActionButton variant="tertiary" onClick={cancelIssueCreation}>Cancel</ActionButton>
           </header>
           <Show when={route().project && JSON.stringify([route().project, newIssueParent()])} keyed fallback={
             <IssueProjectPicker client={props.client} projects={projects()?.data} onFollow={follow} onPick={navigate} />
           }>{(_key) => <CreateIssue client={props.client} project={route().project} parentIssue={newIssueParent()} drafts={drafts.issue} onFollow={follow}
-            onCreated={(id) => navigate(issueLink(route().project, id), true)} />}</Show>
+            restoringDraft={profile.loading} onCreated={(id) => navigate(issueLink(route().project, id), true)} />}</Show>
         </Match>
         <Match when={route().templates}>
           <Show when={route().project} keyed>{(project) =>
@@ -309,7 +360,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <Match when={route().notifications}>
           <Show when={route().notifications} keyed>{(mode) =>
             <WorkspaceNotifications mode={mode} client={props.client} actor={profile()?.data}
-              profileLoading={profile.loading} onFollow={follow} onOpen={navigate} onRead={() => void updateUnread()} />
+              profileLoading={profile.loading} notificationRevision={updates.notifications()}
+              onFollow={follow} onOpen={navigate} onRead={() => void updateUnread()} />
           }</Show>
         </Match>
         <Match when={route().myIssues}>
@@ -317,7 +369,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().work}>
           <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} search={route().search} client={props.client} projects={projects()?.data}
-            onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateQuestions()} />}</Show>
+            personalAccount={personalAccount()} taskRevision={updates.tasks()} onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateQuestions()} />}</Show>
         </Match>
         <Match when={route().taskGroups}>
           <Show when={route().taskGroup} keyed fallback={
@@ -331,7 +383,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
             setupDevice={route().runtimeDevice}
             canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true}
-            canManageModelSettings={profile()?.data?.canManageModelSettings === true} onFollow={follow} />}</Show>
+            onFollow={follow} />}</Show>
         </Match>
         <Match when={route().budget}>
           <Show when={route().project} keyed>{(project) =>
@@ -352,12 +404,20 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
                 navigate(projectLink(project.id));
               });
             }}>
-              <label class="field">Project ID<input class="input" name="id" required pattern={idPattern} /></label>
-              <label class="field">Project name<input class="input" name="name" required maxlength={256} /></label>
+              <label class="field">Project ID<input class="input" name="id" required pattern={idPattern}
+                autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
+              <label class="field">Project name<input class="input" name="name" required maxlength={256} enterkeyhint="done"
+                onInput={(event) => validateByteLimit(event, "Project name", 256)} /></label>
               <Show when={projectSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-              <button class="review-action" disabled={projectSave.busy()} type="submit">Register project</button>
+              <ActionButton variant="primary" type="submit" busy={projectSave.busy()} busyLabel="Registering project…">Register project</ActionButton>
             </form>
           </section>
+        </Match>
+        <Match when={route().projectActivity}>
+          <Show when={route().project} keyed>{(project) =>
+            <ProjectActivity client={props.client} project={project} search={route().search} onFollow={follow}
+              navigation={<ProjectIssueNavigation project={project} mode="activity" onFollow={follow} />} />
+          }</Show>
         </Match>
         <Match when={route().project && !route().issue}>
           <Show when={projectIssueViews[projectIssueView()].link(route().project)} keyed>{(_path) =>
@@ -369,12 +429,12 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
           <Show when={issueLink(route().project, route().issue)} keyed>{(_path) =>
             <IssueView client={props.client} project={route().project} id={route().issue} section={route().issueSection ?? "overview"} taskId={route().implementation}
               sessionId={route().implementationSession} reviewId={route().review} search={route().search} onFollow={follow} onNavigate={navigate}
-              drafts={drafts} />
+              drafts={drafts} restoringDraft={profile.loading} />
           }</Show>
         </Match>
       </Switch>
     </main>
-  </div>;
+  </div></TaskAnswerDraftProvider>;
 }
 
 function ProjectView(props: {
@@ -394,8 +454,14 @@ function ProjectView(props: {
   });
   const [project] = createResource(() => capture(() => props.client.project(props.project)));
   const [labels, { refetch: refreshLabels }] = createResource(() => capture(() => props.client.issueLabels(props.project)));
-  const [issues, { refetch }] = createResource(() => board() ? false : view(),
-    (query) => capture(() => props.client.issues(props.project, { ...query, archived: archived() })));
+  type IssuePage = { query: ReturnType<typeof view>; data?: Awaited<ReturnType<CentralClient["issues"]>>; error?: string };
+  const [issues, { refetch }] = createResource<IssuePage, ReturnType<typeof view>>(() => board() ? false : view(),
+    async (query, { value }) => {
+      const loaded = await capture(() => props.client.issues(props.project, { ...query, archived: archived() }));
+      return { query, data: loaded.data ?? (value?.query === query ? value.data : undefined), error: loaded.error };
+    });
+  const visibleIssues = () => issues()?.query === view() ? issues() : undefined;
+  refreshWhenVisible(() => void refetch(), () => !board() && !issues.loading && !view().after);
   const routePath = () => projectIssueViews[props.mode].link(props.project);
   const tabs = () => issueQuery(view().filters);
   const updateView = (filters: ReturnType<typeof issueFilters>, after?: string) => {
@@ -455,13 +521,7 @@ function ProjectView(props: {
             onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</a>
         </Show>
       </div>
-      <nav class="issue-view-tabs" aria-label="Issue view">
-        <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
-          const path = () => view.link(props.project) + tabs();
-          return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
-            onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
-        }}</For>
-      </nav>
+      <ProjectIssueNavigation project={props.project} mode={props.mode} issueSearch={tabs()} onFollow={props.onFollow} />
       <Show when={props.personal && !archived()}>
         <SavedIssueViews client={props.client} project={props.project} mode={board() ? "board" : "list"}
           filters={view().filters} onFollow={props.onFollow} />
@@ -475,15 +535,16 @@ function ProjectView(props: {
       <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
         <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
       <Show when={board()} fallback={<>
-        <Show when={issues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+        <Show when={visibleIssues()?.error}>{(error) => <p role="alert" class="error">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
         <Show when={view()} keyed>{(_scope) =>
-          <ProjectIssueList client={props.client} project={props.project} issues={issues()?.data}
-            loading={issues.loading} failed={Boolean(issues()?.error)} filtered={Boolean(tabs())} archived={archived()}
+          <ProjectIssueList client={props.client} project={props.project} issues={visibleIssues()?.data}
+            personal={props.personal}
+            loading={issues.loading && !visibleIssues()?.data} failed={Boolean(visibleIssues()?.error)} filtered={Boolean(tabs())} archived={archived()}
             reload={() => void refetch()} onFollow={props.onFollow} />
         }</Show>
         <div class="issue-list-actions">
           <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
-          <Show when={!issues.loading && issues()?.data?.length === 100 && issues()?.data?.at(-1)?.id}>{(cursor) =>
+          <Show when={visibleIssues()?.data?.length === 100 && visibleIssues()?.data?.at(-1)?.id}>{(cursor) =>
             <button type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</button>
           }</Show>
         </div>
@@ -525,19 +586,37 @@ function issueFields(form: FormData, read = field): IssueInput {
     status: triage.status ?? "backlog", priority: triage.priority ?? "none", dueDate: read(form, "dueDate") || null };
 }
 
+function mergeIssueField<T>(label: string, base: T, edited: T, latest: T): T {
+  if (edited === base) return latest;
+  if (latest === base || edited === latest) return edited;
+  throw new Error(`${label} changed while you were editing. Your input is still in the form.`);
+}
+
+function mergeIssueEdits(base: Issue, edited: IssueInput, latest: Issue): IssueInput {
+  return {
+    title: mergeIssueField("Title", base.title, edited.title, latest.title),
+    description: mergeIssueField("Description", base.description, edited.description, latest.description),
+    criteria: mergeIssueField("Completion criteria", base.criteria, edited.criteria, latest.criteria),
+    status: mergeIssueField("Status", base.status, edited.status, latest.status),
+    priority: mergeIssueField("Priority", base.priority, edited.priority, latest.priority),
+    dueDate: mergeIssueField("Due date", base.due_date ?? null, edited.dueDate ?? null, latest.due_date ?? null),
+  };
+}
+
 function CreateIssue(props: {
   client: CentralClient;
   project: string;
   parentIssue?: string;
   drafts: WorkspaceDrafts["issue"];
+  restoringDraft: boolean;
   onFollow: (event: MouseEvent, path: string) => void;
   onCreated: (id: string) => void;
 }) {
   const project = props.project;
   const parent = props.parentIssue;
   const key = JSON.stringify([project, parent ?? null]);
-  const draft = () => props.drafts.get(key);
-  let generatedId = draft()?.generatedId;
+  const draft = () => props.drafts.draft.get(key);
+  const sending = () => props.drafts.sending.get(key) === true;
   let panel: HTMLElement | undefined;
   const [context, { refetch }] = createResource(() => capture(async () => {
     const [target, parentIssue] = await Promise.all([
@@ -551,25 +630,24 @@ function CreateIssue(props: {
   onCleanup(() => { disposed = true; });
 
   function remember(form: FormData) {
-    generatedId ??= crypto.randomUUID();
+    const generatedId = draft()?.generatedId ?? crypto.randomUUID();
     const next = { ...issueFields(form, rawField), generatedId, customId: rawField(form, "id") };
-    props.drafts.set(key, next);
+    props.drafts.draft.set(key, next);
     return next;
   }
 
   function discard() {
-    generatedId = undefined;
-    props.drafts.set(key, undefined);
+    props.drafts.draft.set(key, undefined);
   }
 
   function applyTemplate(template: IssueTemplate, mode: TemplateApplyMode) {
     const previous = draft();
-    generatedId ??= crypto.randomUUID();
+    const generatedId = previous?.generatedId ?? crypto.randomUUID();
     const field = (key: "title" | "description" | "criteria") => {
       const current = previous?.[key] ?? "";
       return mode === "fill" && current.trim() ? current : template[key];
     };
-    props.drafts.set(key, {
+    props.drafts.draft.set(key, {
       generatedId, customId: previous?.customId ?? "", dueDate: previous?.dueDate,
       title: field("title"), description: field("description"), criteria: field("criteria"),
       status: mode === "fill" && previous ? previous.status : template.status,
@@ -579,42 +657,47 @@ function CreateIssue(props: {
   }
 
   return <section ref={panel} class="card issue-detail issue-create-panel" aria-label="Issue details">
-    <Show when={context.loading}><p class="muted" role="status">Loading project…</p></Show>
+    <Show when={context.loading || props.restoringDraft}><p class="muted" role="status">Loading issue form…</p></Show>
     <Show when={context()?.error}>{(message) => <div class="issue-list-actions">
       <p class="error" role="alert">{message()}</p><button type="button" onClick={() => void refetch()}>Retry</button>
     </div>}</Show>
-    <Show when={context()?.data}>{(selected) => <>
+    <Show when={!props.restoringDraft && context()?.data}>{(selected) => <>
       <p class="issue-create-project">Project <strong>{selected().project.name}</strong></p>
       <Show when={selected().parent}>{(parent) => <p class="issue-create-project">Parent issue <strong>{parent().title}</strong></p>}</Show>
       <IssueTemplatePicker client={props.client} project={project} hasDraft={Boolean(draft())}
-        disabled={save.busy()} onApply={applyTemplate} onFollow={props.onFollow} />
+        disabled={sending()} onApply={applyTemplate} onFollow={props.onFollow} />
       <IssueFields mode={{ kind: "create", draft: draft(), child: Boolean(parent), remember, discard }}
-        busy={save.busy()} error={save.error()} onSave={(form) => {
-        if (save.busy()) return;
+        busy={sending()} error={save.error()} onSave={(form) => {
+        if (sending()) return;
         const submitted = remember(form);
+        props.drafts.sending.set(key, true);
         void save.run(async () => {
-          const newId = submitted.customId.trim() || submitted.generatedId;
-          const details = issueFields(form);
-          const issue = parent
-            ? await props.client.createSubIssue(project, newId, parent, details)
-            : await props.client.saveIssue(project, newId, details);
-          if (draft() === submitted) discard();
-          if (!disposed) props.onCreated(issue.id);
+          try {
+            const newId = submitted.customId.trim() || submitted.generatedId;
+            const details = issueFields(form);
+            const issue = parent
+              ? await props.client.createSubIssue(project, newId, parent, details)
+              : await props.client.saveIssue(project, newId, details);
+            if (draft() === submitted) discard();
+            if (!disposed) props.onCreated(issue.id);
+          } finally {
+            props.drafts.sending.set(key, undefined);
+          }
         });
       }} />
     </>}</Show>
   </section>;
 }
 
-function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"]; lockStatus?: boolean }) {
+function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"]; lockStatus?: boolean; disabled?: boolean }) {
   return <>
-    <label class="field">Status<select class="input" name="status" disabled={props.lockStatus}
+    <label class="field">Status<select class="input" name="status" disabled={props.lockStatus || props.disabled}
       value={props.status ?? (props.filters ? "" : "backlog")}>
       <Show when={props.filters}><option value="">All statuses</option></Show>
       <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
     <Show when={props.lockStatus}><input type="hidden" name="status" value={props.status} /></Show>
-    <label class="field">Priority<select class="input" name="priority" value={props.priority ?? (props.filters ? "" : "none")}>
+    <label class="field">Priority<select class="input" name="priority" disabled={props.disabled} value={props.priority ?? (props.filters ? "" : "none")}>
       <Show when={props.filters}><option value="">All priorities</option></Show>
       <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
@@ -632,21 +715,25 @@ function IssueFields(props: { mode: IssueFormMode; busy: boolean; error: string;
   const createLabel = () => creation()?.child ? "Create sub-issue" : "Create issue";
   let title!: HTMLInputElement;
   return <form aria-label={creation() ? createLabel() : "Edit issue"}
-    onInput={(event) => creation()?.remember(new FormData(event.currentTarget))}
+    onInput={(event) => { if (!props.busy) creation()?.remember(new FormData(event.currentTarget)); }}
     onSubmit={(event) => props.onSave(formData(event))}>
-    <label class="field">Title<input class="input" name="title" ref={title} value={values()?.title ?? ""} required maxlength={512} /></label>
-    <label class="field">Description<textarea class="input" name="description" value={values()?.description ?? ""} required rows={3} /></label>
-    <label class="field">Completion criteria<textarea class="input" name="criteria" value={values()?.criteria ?? ""} rows={3} /></label>
+    <label class="field">Title<input class="input" name="title" ref={title} value={values()?.title ?? ""} readonly={props.busy}
+      required maxlength={512} onInput={(event) => validateByteLimit(event, "Title", 512)} /></label>
+    <label class="field">Description<textarea class="input" name="description" value={values()?.description ?? ""} readonly={props.busy}
+      required rows={3} maxlength={32768} onInput={(event) => validateByteLimit(event, "Description", 32768)} /></label>
+    <label class="field">Completion criteria<textarea class="input" name="criteria" value={values()?.criteria ?? ""} readonly={props.busy}
+      rows={3} maxlength={16384} onInput={(event) => validateByteLimit(event, "Completion criteria", 16384)} /></label>
     <div class="issue-triage-fields">
-      <TriageFields status={values()?.status} priority={values()?.priority}
+      <TriageFields status={values()?.status} priority={values()?.priority} disabled={props.busy}
         lockStatus={props.mode.kind === "edit" && Boolean(props.mode.issue.duplicateOf)} />
-      <label class="field">Due date<input class="input" type="date" name="dueDate" value={values()?.dueDate ?? ""} max="9999-12-31" /></label>
+      <label class="field">Due date<input class="input" type="date" name="dueDate" value={values()?.dueDate ?? ""} readonly={props.busy} max="9999-12-31" /></label>
     </div>
     <Show when={creation()}>{(mode) => <>
-      <label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""} /></label>
+      <label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""}
+        readonly={props.busy} maxlength={128} autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
       <Show when={mode().draft}>
         <div class="task-draft-actions">
-          <p class="muted">Issue draft kept while you navigate in this tab.</p>
+          <p class="muted">Issue draft in this tab.</p>
           <button type="button" disabled={props.busy} onClick={() => { mode().discard(); title.focus(); }}>Discard draft</button>
         </div>
       </Show>
@@ -663,14 +750,20 @@ const issueSections = [
   { id: "review", label: "Reviews" },
 ] satisfies { id: IssueSection; label: string }[];
 
-function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; sessionId?: string; reviewId?: string; search: string; drafts: WorkspaceDrafts; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
-  const [issue, { refetch, mutate }] = createResource(() => capture(() => props.client.issue(props.project, props.id)));
+function IssueView(props: { client: CentralClient; project: string; id: string; section: IssueSection; taskId?: string; sessionId?: string; reviewId?: string; search: string; drafts: WorkspaceDrafts; restoringDraft: boolean; onFollow: (event: MouseEvent, path: string) => void; onNavigate: (path: string) => void }) {
+  const taskUpdates = createTaskUpdates(props.client, () => ({ kind: "issue", project: props.project, issue: props.id })).tasks;
+  type IssueSnapshot = { data?: Awaited<ReturnType<CentralClient["issue"]>>; error?: string };
+  const [issue, { refetch, mutate }] = createResource<IssueSnapshot>(async (_, { value }) => {
+    const loaded = await capture(() => props.client.issue(props.project, props.id));
+    return { data: loaded.data ?? value?.data, error: loaded.error };
+  });
   const active = (section: IssueSection) => props.section === section;
   const [visited, markVisited] = createStore<Partial<Record<IssueSection, boolean>>>({ [props.section]: true });
   createEffect(() => markVisited(props.section, true));
   const implementation = createMemo<string | undefined>((previous) => active("implementation") ? props.taskId : previous);
   const review = createMemo<string | undefined>((previous) => active("review") ? props.reviewId : previous);
   const activitySearch = createMemo<string>((previous) => active("activity") ? props.search : previous ?? "");
+  const requestedQuestion = () => new URLSearchParams(props.search).get("question") || undefined;
   function sectionLink(section: IssueSection) {
     const taskId = section === "implementation" ? implementation() : undefined;
     const reviewId = section === "review" ? review() : undefined;
@@ -682,11 +775,13 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
   const save = action();
   const triageSave = action();
   const archiveSave = action();
-  const [editingIssue, setEditingIssue] = createSignal(false);
+  const [editBase, setEditBase] = createSignal<Issue>();
+  const editingIssue = () => editBase() !== undefined;
   const [restored, setRestored] = createSignal(false);
   const triageDisabled = () => triageSave.busy() || save.busy() || editingIssue() || archiveSave.busy();
   const followSave = action();
   const refresh = () => { void refetch(); };
+  refreshWhenVisible(refresh, () => !issue.loading && !save.busy() && !triageSave.busy() && !archiveSave.busy() && !followSave.busy());
   function updateTriage(change: Partial<IssueTriage>) {
     const current = issue()?.data;
     if (!current || triageDisabled()) return;
@@ -739,6 +834,9 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
             onClick={(event) => props.onFollow(event, issueArchiveLink(props.project))}>‹ Archived issues</a>
         </Show>
         <Show when={issue()?.data?.issue_key}>{(key) => <span class="muted mono">{key()}</span>}</Show>
+        <Show when={issue()?.data}>
+          <CopyLink path={issueLink(props.project, props.id)} label="Copy issue link" />
+        </Show>
       </div>
       <h1 tabindex={-1}>{issue()?.data?.title ?? props.id}</h1>
     </header>
@@ -803,51 +901,79 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </nav>
       <Show when={visited.overview}>
         <div class="issue-overview" hidden={!active("overview")}>
-          <section class="card issue-detail" aria-labelledby="description">
+          <div class="issue-overview-primary">
+            <section class="card issue-detail" aria-labelledby="description">
             <h2 id="description">Description</h2>
             <Markdown source={current().description} />
             <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
-            <details open={editingIssue()} onToggle={(event) => setEditingIssue(event.currentTarget.open)}>
-              <summary aria-disabled={triageSave.busy() || archiveSave.busy() || undefined}
-                onClick={(event) => { if (triageSave.busy() || archiveSave.busy()) event.preventDefault(); }}>Edit issue</summary>
-              <IssueFields mode={{ kind: "edit", issue: current() }} busy={save.busy()} error={save.error()} onSave={(form) => {
-                void save.run(async () => {
-                  await props.client.saveIssue(props.project, props.id, issueFields(form), current().version);
-                  refresh();
-                });
-              }} />
+            <details open={editingIssue()} onToggle={(event) => {
+              if (event.currentTarget.open) setEditBase((base) => base ?? current());
+              else setEditBase(undefined);
+            }}>
+              <summary aria-disabled={save.busy() || triageSave.busy() || archiveSave.busy() || undefined}
+                onClick={(event) => { if (save.busy() || triageSave.busy() || archiveSave.busy()) event.preventDefault(); }}>Edit issue</summary>
+              <Show when={editBase()}>{(base) =>
+                <IssueFields mode={{ kind: "edit", issue: base() }} busy={save.busy()} error={save.error()} onSave={(form) => {
+                  if (save.busy()) return;
+                  const original = base();
+                  const edited = issueFields(form, rawField);
+                  void save.run(async () => {
+                    const latest = await props.client.issue(props.project, props.id);
+                    const details = mergeIssueEdits(original, edited, latest);
+                    try {
+                      const saved = await props.client.saveIssue(props.project, props.id, details, latest.version);
+                      if (editBase()) setEditBase(saved);
+                      refresh();
+                    } catch (cause) {
+                      if (cause instanceof RunRequestError && cause.status === 409) {
+                        await refetch();
+                        throw new Error("The issue changed while saving. Your input is still in the form.");
+                      }
+                      throw cause;
+                    }
+                  });
+                }} />
+              }</Show>
             </details>
-          </section>
-          <IssueRecentWork active={active("overview")} client={props.client} project={props.project} issue={props.id}
-            onFollow={props.onFollow} />
-          <IssueHierarchyPanel active={active("overview")} client={props.client}
-            source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
-          <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}
-            attached={current().labels} onChanged={async () => { await refetch(); }} />
-          <IssueRelations active={active("overview")} client={props.client}
-            source={{ project: props.project, issue: props.id }} version={current().version}
-            duplicate={Boolean(current().duplicateOf)} onDuplicateChanged={async () => { await refetch(); }} onFollow={props.onFollow} />
+            </section>
+            <IssueRecentWork active={active("overview")} taskRevision={taskUpdates()} client={props.client} project={props.project} issue={props.id}
+              onFollow={props.onFollow} />
+          </div>
+          <aside class="issue-overview-sidebar" aria-label="Issue organization">
+            <IssueHierarchyPanel active={active("overview")} client={props.client}
+              source={{ project: props.project, issue: props.id }} onFollow={props.onFollow} />
+            <IssueLabelEditor client={props.client} source={{ project: props.project, issue: props.id }}
+              attached={current().labels} onChanged={async () => { await refetch(); }} />
+            <IssueRelations active={active("overview")} client={props.client}
+              source={{ project: props.project, issue: props.id }} version={current().version}
+              duplicate={Boolean(current().duplicateOf)} onDuplicateChanged={async () => { await refetch(); }} onFollow={props.onFollow} />
+          </aside>
         </div>
       </Show>
       <Show when={visited.activity}>
         <div hidden={!active("activity")}>
-          <IssueActivity active={active("activity")} client={props.client} project={props.project} issue={props.id}
+          <IssueActivity active={active("activity")} taskRevision={taskUpdates()} client={props.client} project={props.project} issue={props.id}
             issueVersion={current().version} assignmentVersion={current().assignment.version}
-            search={activitySearch()} onNavigate={props.onNavigate} onFollow={props.onFollow} />
+            canMention={current().following !== null} drafts={props.drafts.comment} search={activitySearch()}
+            onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>
       <Show when={visited.implementation}>
         <div hidden={!active("implementation")}>
-          <IssueImplementationPanel active={active("implementation")} client={props.client} project={props.project}
+          <IssueImplementationPanel active={active("implementation")} taskRevision={taskUpdates()} client={props.client} project={props.project}
             issue={current()} taskId={implementation()} sessionId={props.sessionId}
-            drafts={props.drafts.implementation} onFollow={props.onFollow} onNavigate={props.onNavigate} />
+            requestedQuestion={active("implementation") && !props.sessionId ? requestedQuestion() : undefined}
+            requestedPatchFile={active("implementation") && !props.sessionId ? new URLSearchParams(props.search).get("file") ?? undefined : undefined}
+            drafts={props.drafts.implementation} restoringDraft={props.restoringDraft} onFollow={props.onFollow} onNavigate={props.onNavigate} />
         </div>
       </Show>
       <Show when={visited.review}>
         <div hidden={!active("review")}>
-          <IssueReviewPanel active={active("review")} client={props.client} project={props.project} issue={props.id}
+          <IssueReviewPanel active={active("review")} taskRevision={taskUpdates()} client={props.client} project={props.project} issue={props.id}
             duplicate={Boolean(current().duplicateOf)}
-            reviewId={review()} drafts={props.drafts.review} onNavigate={props.onNavigate} onFollow={props.onFollow} />
+            requestedQuestion={active("review") ? requestedQuestion() : undefined}
+            reviewId={review()} drafts={props.drafts.review} restoringDraft={props.restoringDraft}
+            onNavigate={props.onNavigate} onFollow={props.onFollow} />
         </div>
       </Show>
     </>}</Show>

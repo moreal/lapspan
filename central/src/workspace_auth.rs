@@ -399,6 +399,13 @@ fn session_id(headers: &HeaderMap) -> Option<[u8; 32]> {
     crate::digest(cookie_value(headers, SESSION_COOKIE)?)
 }
 
+pub(super) fn browser_draft_scope(headers: &HeaderMap) -> Option<String> {
+    let mut digest = Sha256::new();
+    digest.update(b"pika-pi.browser-drafts.v1");
+    digest.update(session_id(headers)?);
+    Some(hex::encode(digest.finalize()))
+}
+
 fn cookie(name: &str, value: &str, seconds: u64) -> Result<HeaderValue, ApiError> {
     HeaderValue::from_str(&format!(
         "{name}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={seconds}"
@@ -646,15 +653,15 @@ mod tests {
         let issue = "/v1/projects/identity/issues/shared";
         let activity = format!("{issue}/activity");
         let comments = format!("{issue}/comments");
+        let cookie_value = |cookie: &HeaderValue| {
+            cookie.to_str().unwrap().split(';').next().unwrap().to_owned()
+        };
         let request = |method: &str, path: &str, cookie: &HeaderValue, body: serde_json::Value| {
             let app = app.clone();
             let request = Request::builder()
                 .method(method)
                 .uri(path)
-                .header(
-                    header::COOKIE,
-                    cookie.to_str().unwrap().split(';').next().unwrap(),
-                )
+                .header(header::COOKIE, cookie_value(cookie))
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::ORIGIN, ORIGIN)
                 .body(Body::from(body.to_string()))
@@ -677,6 +684,23 @@ mod tests {
         };
         let (_, profile) = request("GET", "/v1/operator/profile", &alice, json!(null)).await;
         assert_eq!(profile, json!({"kind":"account","name":"Alice Example"}));
+        let draft_profile = "/v1/operator/profile?draft_scope=true";
+        let (_, first) = request("GET", draft_profile, &alice, json!(null)).await;
+        let (_, same) = request("GET", draft_profile, &alice, json!(null)).await;
+        let (_, other) = request("GET", draft_profile, &bob, json!(null)).await;
+        assert_eq!(first["draftScope"], same["draftScope"]);
+        assert_ne!(first["draftScope"], other["draftScope"]);
+        let scope = first["draftScope"].as_str().unwrap();
+        assert_eq!(scope.len(), 64);
+        assert!(!alice.to_str().unwrap().contains(scope));
+        let with_token = Request::get(draft_profile)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::COOKIE, cookie_value(&alice))
+            .body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(with_token).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({"kind":"administrator_token","canManageDeviceGrants":true,"canManageModelSettings":true}));
         let members = "/v1/workspace/members";
         let (_, directory) = request("GET", members, &alice, json!(null)).await;
         let alice_member = &directory["members"][0];
@@ -763,9 +787,6 @@ mod tests {
             "enrollment_token":"c".repeat(64), "projects":["identity"],
             "profiles":["correctness"], "capacity":1
         });
-        let cookie_value = |cookie: &HeaderValue| {
-            cookie.to_str().unwrap().split(';').next().unwrap().to_owned()
-        };
         let model_manager = auth
             .new_session(OperatorIdentity {
                 name: "Model Manager".into(),
@@ -862,6 +883,55 @@ mod tests {
         assert_eq!(page["rates"].as_array().unwrap().len(), 1);
         assert_eq!(page["rates"][0]["model"], "model-50");
         assert!(page["nextCursor"].is_null());
+        sqlx::query(
+            "INSERT INTO pika_model_rates (provider, model, version, rates)
+             SELECT 'catalog-extra', model, version, rates FROM pika_model_rates
+             WHERE provider='catalog' AND model='model-00'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let options = "/v1/projects/identity/model-rate-options";
+        let filtered = format!("{options}?provider=catalog&q=model-");
+        let (status, first) = request("GET", &filtered, &manager, json!(null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first["rates"].as_array().unwrap().len(), 50);
+        assert_eq!(
+            first["rates"][0],
+            json!({"provider":"catalog","model":"model-00","version":"v1"})
+        );
+        let mut next = Url::parse(&format!("{ORIGIN}{filtered}")).unwrap();
+        next.query_pairs_mut()
+            .append_pair("after", &first["nextCursor"].to_string());
+        let path = |url: &Url| format!("{}?{}", url.path(), url.query().unwrap());
+        let (status, last) = request("GET", &path(&next), &alice, json!(null)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            last,
+            json!({"rates":[{"provider":"catalog","model":"model-50","version":"v1"}],"nextCursor":null})
+        );
+        next.set_query(None);
+        next.query_pairs_mut()
+            .append_pair("provider", "catalog-extra")
+            .append_pair("after", &first["nextCursor"].to_string());
+        for (uri, expected) in [
+            (path(&next), StatusCode::BAD_REQUEST),
+            ("/v1/projects/missing/model-rate-options".into(), StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::get(uri)
+                .header(header::COOKIE, cookie_value(&alice))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(app.clone().oneshot(request).await.unwrap().status(), expected);
+        }
+        assert_eq!(
+            app.clone()
+                .oneshot(Request::get(options).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED,
+        );
         let reservation = "/v1/projects/identity/model-requests/one/reservation";
         let estimate = json!({"run":"one","provider":"fixture","model":"model","version":"v1",
             "estimate":{"input":1,"output":2,"cacheRead":0,"cacheWrite":0}});
@@ -1329,6 +1399,243 @@ mod tests {
         crate::workspace::members::register(&reconnected, &identity).await.unwrap();
         let (_, renamed) = request("GET", &format!("{members}?q=bclark"), &alice, json!(null)).await;
         assert_eq!(renamed, json!({"members":[{"id":bob_id,"name":"Robert Example","handle":"bclark","isMe":false}]}));
+
+        let team_comments = format!("{team_issue}/comments");
+        let mention = json!({"id":"direct-mention","body":"Could you check this?","mentionedMemberIds":[bob_id]});
+        let (status, posted) = request("POST", &team_comments, &alice, mention.clone()).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(request("POST", &team_comments, &alice, mention).await.0, StatusCode::OK);
+        assert_eq!(
+            request("POST", &team_comments, &alice, json!({"id":"direct-mention","body":"Could you check this?"})).await.0,
+            StatusCode::CONFLICT
+        );
+        for invalid_member in [alice_id, "00000000-0000-0000-0000-000000000000"] {
+            let invalid = Request::post(&team_comments)
+                .header(header::COOKIE, cookie_value(&alice))
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({
+                    "id":"bad-mention","body":"Invalid target","mentionedMemberIds":[invalid_member]
+                }).to_string()))
+                .unwrap();
+            assert_eq!(app.clone().oneshot(invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        let token_mention = Request::post(&team_comments)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({
+                "id":"token-mention","body":"From a token","mentionedMemberIds":[bob_id]
+            }).to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(token_mention).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        let inbox = "/v1/workspace/notifications?unread=true";
+        let (_, unfollowed) = request("GET", team_issue, &bob, json!(null)).await;
+        assert_eq!(unfollowed["following"], false);
+        let (_, mentioned) = request("GET", inbox, &bob, json!(null)).await;
+        let notices = mentioned["notifications"].as_array().unwrap();
+        assert_eq!(notices.iter().filter(|notice| notice["issueId"] == "team").count(), 1);
+        let notice = &notices[0];
+        assert_eq!(notice["kind"], "comment");
+        assert_eq!(notice["mentioned"], true);
+        assert_eq!(notice["actorName"], "Alice Example");
+        let anchor = format!("comment:{}", posted["cursor"]);
+        assert_eq!(notice["activityId"], anchor);
+        let (_, targeted) = request("GET", &format!("{team_issue}/activity?at={anchor}"), &bob, json!(null)).await;
+        assert_eq!(targeted["events"][0]["commentId"], "direct-mention");
+        assert_eq!(targeted["events"][0]["mentions"], json!(["Robert Example"]));
+        assert!(!targeted.to_string().contains("accountKey"));
+
+        assert_eq!(request("PUT", &format!("{team_issue}/follow"), &bob, json!(null)).await.0, StatusCode::OK);
+        let followed = json!({"id":"followed-mention","body":"One more thing","mentionedMemberIds":[bob_id,bob_id]});
+        assert_eq!(request("POST", &team_comments, &alice, followed).await.0, StatusCode::CREATED);
+        let (_, mentioned_twice) = request("GET", inbox, &bob, json!(null)).await;
+        let team_notices: Vec<_> = mentioned_twice["notifications"].as_array().unwrap()
+            .iter().filter(|notice| notice["issueId"] == "team").collect();
+        assert_eq!(team_notices.len(), 2);
+        assert!(team_notices.iter().all(|notice| notice["mentioned"] == true));
+        let (_, plain) = request("POST", &team_comments, &alice, json!({
+            "id":"plain-comment","body":"Another update"
+        })).await;
+        let (_, notifications) = request("GET", inbox, &bob, json!(null)).await;
+        let newest = &notifications["notifications"][0];
+        assert_eq!(newest["mentioned"], false);
+        assert_eq!(newest["activityId"], format!("comment:{}", plain["cursor"]));
+
+        let mut pending = pool.begin().await.unwrap();
+        let invisible: i64 = sqlx::query_scalar(
+            "INSERT INTO pika_workspace_notifications (account_key,project_id,issue_id,kind,created_at)
+             VALUES ('bob-key','identity','shared','edited',statement_timestamp()) RETURNING id",
+        ).fetch_one(&mut *pending).await.unwrap();
+        request("POST", &team_comments, &alice, json!({"id":"before-clearing","body":"Read now"})).await;
+        let full_inbox = format!("{inbox}&include_unblocked=true&include_assignment=true");
+        let (_, visible) = request("GET", &full_inbox, &bob, json!(null)).await;
+        let cursor = visible["notifications"][0]["id"].as_str().unwrap();
+        assert!(invisible < cursor.parse::<i64>().unwrap());
+        let read_through = format!("/v1/workspace/notifications/read-through/{cursor}");
+        assert_eq!(request("PUT", &read_through, &alice, json!(null)).await.1, json!({"updated":0}));
+        request("POST", &team_comments, &alice, json!({"id":"after-clearing-cursor","body":"Read later"})).await;
+        let (_, updated) = request("PUT", &read_through, &bob, json!(null)).await;
+        assert_eq!(updated["updated"], visible["notifications"].as_array().unwrap().len());
+        assert_eq!(request("PUT", &read_through, &bob, json!(null)).await.1, json!({"updated":0}));
+        pending.commit().await.unwrap();
+        let (_, remaining) = request("GET", &full_inbox, &bob, json!(null)).await;
+        let remaining = remaining["notifications"].as_array().unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[1]["id"], invisible.to_string());
+        assert!(remaining[0]["id"].as_str().unwrap().parse::<i64>().unwrap() > cursor.parse::<i64>().unwrap());
+
+        let read = format!("/v1/workspace/notifications/{cursor}/read");
+        let denied = Request::delete(&read)
+            .header(header::COOKIE, cookie_value(&alice))
+            .header(header::ORIGIN, ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(denied).await.unwrap().status(), StatusCode::NOT_FOUND);
+        for _ in 0..2 {
+            assert_eq!(request("DELETE", &read, &bob, json!(null)).await.0, StatusCode::NO_CONTENT);
+        }
+        let (_, restored) = request("GET", &full_inbox, &bob, json!(null)).await;
+        assert_eq!(restored["notifications"][1]["id"], cursor);
+
+        let (_, searchable) = request("POST", &team_comments, &alice, json!({
+            "id":"searchable","body":format!("{} durable handoff signal near the end.", "Earlier context. ".repeat(120))
+        })).await;
+        let search = "/v1/workspace/search?q=%22durable+handoff%22";
+        let (_, legacy_search) = request("GET", search, &bob, json!(null)).await;
+        assert_eq!(legacy_search["results"], json!([]));
+        let (_, mixed_search) = request("GET", &format!("{search}&include_comments=true"), &bob, json!(null)).await;
+        let (_, comment_search) = request("GET", &format!("{search}&kind=comment"), &bob, json!(null)).await;
+        assert_eq!(mixed_search, comment_search);
+        let hit = &comment_search["results"][0];
+        let anchor = format!("comment:{}", searchable["cursor"]);
+        assert_eq!(hit["kind"], "comment");
+        assert_eq!(hit["id"], anchor);
+        assert_eq!(hit["issueId"], "team");
+        assert_eq!(hit["title"], "Team issue");
+        let excerpt = hit["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("durable handoff") && excerpt.chars().count() <= 280);
+        let (_, page) = request("GET", &format!("{team_issue}/activity?at={anchor}"), &bob, json!(null)).await;
+        assert_eq!(page["events"][0]["commentId"], "searchable");
+        request("PATCH", &format!("{team_comments}/searchable"), &alice, json!({
+            "body":"The revised chronology goes here.","revision":1
+        })).await;
+        let (_, old_text) = request("GET", &format!("{search}&kind=comment"), &bob, json!(null)).await;
+        assert_eq!(old_text["results"], json!([]));
+        let revised_query = "/v1/workspace/search?kind=comment&q=revised+chronology";
+        let (_, revised) = request("GET", revised_query, &bob, json!(null)).await;
+        assert_eq!(revised["results"][0]["id"], anchor);
+        let denied_search = Request::get(revised_query).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(denied_search).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        let (_, current) = request("GET", team_issue, &alice, json!(null)).await;
+        request("PUT", &format!("{team_issue}/archive"), &alice, json!({
+            "version":current["version"],"archived":true
+        })).await;
+        let (_, archived_comments) = request("GET", revised_query, &bob, json!(null)).await;
+        assert_eq!(archived_comments["results"], json!([]));
+
+        let decision_issue = "/v1/projects/other/issues/decision";
+        request("PUT", decision_issue, &alice, json!({
+            "title":"Confirm the rollout window","description":"Record the decision","criteria":""
+        })).await;
+        request("PATCH", &format!("{decision_issue}/assignee"), &alice, json!({
+            "version":0,"memberId":bob_id
+        })).await;
+        request("PUT", &format!("{decision_issue}/follow"), &alice, json!(null)).await;
+        assert_eq!(request("GET", decision_issue, &bob, json!(null)).await.1["following"], false);
+        request("POST", "/v1/tasks", &alice, json!({
+            "requestId":"decision-review","project":"other","issueId":"decision","outcome":"Review rollout",
+            "review":{"revision":"a".repeat(40),"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n"}
+        })).await;
+        sqlx::raw_sql(
+            "INSERT INTO pika_review_questions(workflow_id,round,question,reason)
+             VALUES ('task-decision-review',1,'When should the rollout start?','A time is required');
+             UPDATE pika_review_workflows SET phase='waiting' WHERE id='task-decision-review';
+             INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,trace_id)
+             VALUES ('implementation-decision','other','decision','fixture','{\"outcome\":\"Apply rollout\"}','{}',repeat('a',32)),
+                    ('implementation-budget','other','decision','fixture','{\"outcome\":\"Budget wait\"}','{}',repeat('b',32));
+             INSERT INTO pika_implementation_task_questions(task_id,question_id,question,reason)
+             VALUES ('implementation-decision','question-1','What window should be used?','A time is required');
+             INSERT INTO pika_implementation_task_events(task_id,event)
+             VALUES ('implementation-decision','{\"phase\":\"waiting\",\"state\":\"waiting\"}'),
+                    ('implementation-budget','{\"phase\":\"waiting\",\"state\":\"waiting\"}');",
+        ).execute(&pool).await.unwrap();
+        let (_, responsible_inbox) = request("GET", &full_inbox, &bob, json!(null)).await;
+        let questions: Vec<_> = responsible_inbox["notifications"].as_array().unwrap().iter()
+            .filter(|notice| notice["issueId"] == "decision" && notice["kind"] != "assignment")
+            .map(|notice| (&notice["taskId"], &notice["state"])).collect();
+        assert_eq!(questions, vec![
+            (&json!("implementation-decision"), &json!("needs_answer")),
+            (&json!("task-decision-review"), &json!("needs_answer")),
+        ]);
+        assert!(!responsible_inbox.to_string().contains("What window"));
+        let (_, follower_inbox) = request("GET", &full_inbox, &alice, json!(null)).await;
+        let task_states: Vec<_> = follower_inbox["notifications"].as_array().unwrap().iter()
+            .filter(|notice| notice["issueId"] == "decision").map(|notice| &notice["state"]).collect();
+        assert_eq!(task_states, vec![&json!("waiting"), &json!("needs_answer"), &json!("needs_answer")]);
+
+        request("PUT", &format!("{decision_issue}/follow"), &bob, json!(null)).await;
+        sqlx::raw_sql(
+            "INSERT INTO pika_implementation_task_answers(task_id,question_id,answer)
+             VALUES ('implementation-decision','question-1','Use the next slot');
+             INSERT INTO pika_implementation_task_questions(task_id,question_id,question,reason)
+             VALUES ('implementation-decision','question-2','Which timezone?','A timezone is required'),
+                    ('implementation-decision','question-2','Which timezone?','A timezone is required')
+             ON CONFLICT DO NOTHING;",
+        ).execute(&pool).await.unwrap();
+        let (_, after_retry) = request("GET", &full_inbox, &bob, json!(null)).await;
+        assert_eq!(after_retry["notifications"].as_array().unwrap().iter().filter(|notice|
+            notice["taskId"] == "implementation-decision" && notice["state"] == "needs_answer"
+        ).count(), 2);
+
+        let batch_path = "/v1/projects/other/issue-assignments";
+        let batch_issues = "/v1/projects/other/issues";
+        for id in ["batch-a", "batch-b", "batch-c"] {
+            request("PUT", &format!("{batch_issues}/{id}"), &alice, json!({
+                "title":id,"description":"Bulk assignment fixture","criteria":""
+            })).await;
+        }
+        let batch = |a, b, member: Option<&str>| json!({
+            "issues":[{"id":"batch-b","assignmentVersion":b},{"id":"batch-a","assignmentVersion":a}],
+            "memberId":member
+        });
+        let command = batch(0, 0, Some(bob_id));
+        assert_denied("PATCH", batch_path, &alice, "https://another.example", &command).await;
+        let shared_token = Request::patch(batch_path)
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(command.to_string()))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(shared_token).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(request("PATCH", batch_path, &alice, command.clone()).await.1, json!({"updated":2}));
+        assert_eq!(request("PATCH", batch_path, &alice, command).await.1, json!({"updated":0}));
+        let (_, list) = request("GET", &format!("{batch_issues}?q=batch-"), &alice, json!(null)).await;
+        let list = list.as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        for issue in &list[..2] {
+            assert_eq!(issue["assigneeName"], "Robert Example");
+            assert_eq!(issue["assignmentVersion"], 1);
+        }
+        assert!(list[2]["assigneeName"].is_null());
+        let (_, inbox) = request("GET", &full_inbox, &bob, json!(null)).await;
+        assert_eq!(inbox["notifications"].as_array().unwrap().iter().filter(|notice|
+            matches!(notice["issueId"].as_str(), Some("batch-a" | "batch-b")) && notice["kind"] == "assignment"
+                && notice["actorName"] == "Alice Example"
+        ).count(), 2);
+
+        request("PATCH", &format!("{batch_issues}/batch-b/assignee"), &alice, json!({
+            "version":1,"memberId":alice_id
+        })).await;
+        assert_eq!(request("PATCH", batch_path, &alice, batch(1, 1, None)).await.0, StatusCode::CONFLICT);
+        let (_, untouched) = request("GET", &format!("{batch_issues}/batch-a"), &alice, json!(null)).await;
+        assert_eq!(untouched["assignment"]["assigneeId"], bob_id);
+        assert_eq!(request("PATCH", batch_path, &alice, batch(1, 2, None)).await.1, json!({"updated":2}));
+        let (_, activity) = request("GET", &format!("{batch_issues}/batch-a/activity"), &alice, json!(null)).await;
+        assert_eq!(activity["events"][0]["kind"], "assignment");
+        assert_eq!(activity["events"][0]["assigned"], false);
+        assert_eq!(activity["events"][1]["assigned"], true);
+        assert_eq!(activity["events"][1]["author"], json!({"kind":"account","name":"Alice Example"}));
         let token_claim = axum::http::Request::put(assignee.as_str())
             .header(header::AUTHORIZATION, format!("Bearer {admin}"))
             .body(Body::empty())
@@ -1384,6 +1691,21 @@ mod tests {
         let comments = "/v1/projects/identity/issues/shared/comments";
         let inbox = "/v1/workspace/notifications";
         let unread_count = format!("{inbox}/unread-count");
+        async fn read_signal(body: &mut Body) -> axum::body::Bytes {
+            tokio::time::timeout(Duration::from_secs(1), body.frame())
+                .await.unwrap().unwrap().unwrap().into_data().unwrap()
+        }
+        let subscribe = async |cookie: &HeaderValue| {
+            let response = app.clone().oneshot(
+                Request::get("/v1/workspace/task-updates")
+                    .header(header::COOKIE, cookie.to_str().unwrap().split(';').next().unwrap())
+                    .body(Body::empty()).unwrap(),
+            ).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut body = response.into_body();
+            assert_eq!(read_signal(&mut body).await.as_ref(), b"data: refresh-all\n\n");
+            body
+        };
         for _ in 0..2 {
             assert_eq!(
                 call("PUT", following, alice, json!(null), StatusCode::OK).await,
@@ -1398,6 +1720,8 @@ mod tests {
             call("GET", &unread_count, alice, json!(null), StatusCode::OK).await,
             json!({"unread":0})
         );
+        let mut alice_stream = subscribe(alice).await;
+        let mut bob_stream = subscribe(bob).await;
         let other_comment = json!({"id":"comment-from-bob","body":"New update."});
         call(
             "POST",
@@ -1407,6 +1731,9 @@ mod tests {
             StatusCode::CREATED,
         )
         .await;
+        assert_eq!(read_signal(&mut alice_stream).await.as_ref(), b"data: notifications\n\n");
+        assert!(tokio::time::timeout(Duration::from_millis(100), bob_stream.frame()).await.is_err());
+        drop((alice_stream, bob_stream));
         call("POST", comments, bob, other_comment, StatusCode::OK).await;
         call(
             "POST",
@@ -1467,9 +1794,12 @@ mod tests {
         assert!(!page.to_string().contains("alice-key"));
         let read = format!("{inbox}/{}/read", events[4]["id"].as_str().unwrap());
         call("PUT", &read, bob, json!(null), StatusCode::NOT_FOUND).await;
-        for _ in 0..2 {
-            call("PUT", &read, alice, json!(null), StatusCode::NO_CONTENT).await;
-        }
+        let mut alice_stream = subscribe(alice).await;
+        call("PUT", &read, alice, json!(null), StatusCode::NO_CONTENT).await;
+        assert_eq!(read_signal(&mut alice_stream).await.as_ref(), b"data: notifications\n\n");
+        call("PUT", &read, alice, json!(null), StatusCode::NO_CONTENT).await;
+        assert!(tokio::time::timeout(Duration::from_millis(100), alice_stream.frame()).await.is_err());
+        drop(alice_stream);
         let unread = call(
             "GET",
             &format!("{inbox}?unread=true"),

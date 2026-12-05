@@ -1,4 +1,4 @@
-import { createResource, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, on, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, WorkspaceTask } from "./central-api";
 import { issueSectionLink } from "./central-routes";
@@ -6,6 +6,7 @@ import { WorkspaceTaskList } from "./workspace-task-list";
 
 export function IssueRecentWork(props: {
   active: boolean;
+  taskRevision: number;
   client: CentralClient;
   project: string;
   issue: string;
@@ -22,9 +23,9 @@ export function IssueRecentWork(props: {
       }
     },
   );
-  const refresh = () => {
-    if (props.active && !document.hidden && !result.loading) void refetch();
-  };
+  const refreshVisible = () => { if (props.active && !document.hidden) void refetch(); };
+  const refresh = () => { if (!result.loading) refreshVisible(); };
+  createEffect(on(() => props.taskRevision, refreshVisible, { defer: true }));
   const timer = window.setInterval(refresh, 5_000);
   document.addEventListener("visibilitychange", refresh);
   onCleanup(() => {

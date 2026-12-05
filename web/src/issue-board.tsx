@@ -1,4 +1,5 @@
-import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
+import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, Issue } from "./central-api";
 import { issueLink } from "./central-routes";
@@ -6,6 +7,7 @@ import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueLabelBadges } from "./issue-labels";
 import { IssueDueDate } from "./issue-due-date";
 import { isIssueStatus, issuePriorities, issueStatuses, type IssueFilters, type IssueStatus } from "./issue-triage";
+import { refreshWhenVisible } from "./visible-refresh";
 
 const statuses = Object.keys(issueStatuses).filter(isIssueStatus);
 
@@ -63,8 +65,8 @@ export function IssueBoard(props: {
     <div class="issue-board" ref={board} role="region" aria-label="Issue board" tabindex={0}>
       <For each={statuses.filter((status) => !props.filters.status || props.filters.status === status)}>{(status) =>
         <BoardColumn client={props.client} project={props.project} filters={props.filters} status={status} revision={revision()}
-          highlighted={destination() === status} saving={saving()} onFollow={props.onFollow} onMove={move}
-          onDragStart={(issue) => setDragging(issue)} onDragEnd={endDrag}
+          highlighted={destination() === status} dragging={Boolean(dragging())} saving={saving()} onFollow={props.onFollow} onMove={move}
+          onDragStart={(issue) => setDragging({ ...issue })} onDragEnd={endDrag}
           onDragOver={(event) => {
             if (!dragging() || dragging()?.status === status || saving()) return;
             event.preventDefault();
@@ -96,6 +98,7 @@ function BoardColumn(props: {
   status: IssueStatus;
   revision: number;
   highlighted: boolean;
+  dragging: boolean;
   saving?: string;
   onFollow: (event: MouseEvent, path: string) => void;
   onMove: (issue: Issue, status: IssueStatus) => Promise<void>;
@@ -106,24 +109,34 @@ function BoardColumn(props: {
   onDrop: (event: DragEvent & { currentTarget: HTMLElement }) => void;
 }) {
   const [cursor, setCursor] = createSignal("");
-  const [page, { refetch }] = createResource(() => ({ after: cursor(), revision: props.revision }),
-    async ({ after }) => {
+  type IssuePage = { after: string; issues?: Awaited<ReturnType<CentralClient["issues"]>>; error?: string };
+  const [page, { refetch }] = createResource<IssuePage, { after: string; revision: number }>(() => ({ after: cursor(), revision: props.revision }),
+    async ({ after }, { value }) => {
+      const previous = value?.after === after ? value : undefined;
       try {
         const issues = await props.client.issues(props.project, { after, filters: { ...props.filters, status: props.status } });
-        return { issues };
+        return props.dragging && previous ? previous : { after, issues };
       } catch (cause) {
-        return { error: errorMessage(cause, "Could not load this column.") };
+        return { after, issues: previous?.issues, error: errorMessage(cause, "Could not load this column.") };
       }
     });
+  const visible = () => page()?.after === cursor() ? page() : undefined;
+  const [rows, setRows] = createStore<{ issues: Awaited<ReturnType<CentralClient["issues"]>> }>({ issues: [] });
+  createEffect(() => setRows("issues", reconcile(visible()?.issues ?? [], { key: "id" })));
+  refreshWhenVisible(() => void refetch(), () => !page.loading && !cursor() && !props.dragging && !props.saving);
   const heading = `issue-board-${props.status}`;
 
   return <section class="issue-board-column" data-board-status={props.status} classList={{ "is-drop-target": props.highlighted }}
-    aria-labelledby={heading} aria-busy={page.loading} onDragOver={props.onDragOver} onDragLeave={props.onDragLeave} onDrop={props.onDrop}>
+    aria-labelledby={heading} aria-busy={page.loading && !visible()?.issues} onDragOver={props.onDragOver} onDragLeave={props.onDragLeave} onDrop={props.onDrop}>
     <h3 id={heading} tabindex={-1}><span class="issue-status" data-status={props.status}>{issueStatuses[props.status]}</span></h3>
-    <Show when={page()?.error} fallback={<>
-      <Show when={page()?.issues?.length} fallback={<p class="muted">{page.loading ? "Loading issues…" : "No issues"}</p>}>
+    <Show when={visible()?.error}>{(error) =>
+      <div><p class="error" role="alert">{error()}</p><button type="button" onClick={() => void refetch()}>Retry</button></div>
+    }</Show>
+      <Show when={rows.issues.length} fallback={<Show when={!visible()?.error}>
+        <p class="muted">{page.loading && !visible()?.issues ? "Loading issues…" : "No issues"}</p>
+      </Show>}>
         <ul class="issue-board-cards">
-          <For each={page()?.issues}>{(issue) => {
+          <For each={rows.issues}>{(issue) => {
             const path = issueLink(props.project, issue.id);
             return <li class="issue-board-card" draggable={props.saving === undefined && !issue.duplicate_of_issue_id}
               onDragStart={(event) => {
@@ -160,10 +173,9 @@ function BoardColumn(props: {
       </Show>
       <div class="issue-list-actions">
         <Show when={cursor()}><button type="button" onClick={() => setCursor("")}>First page</button></Show>
-        <Show when={!page.loading && page()?.issues?.length === 100 && page()?.issues?.at(-1)?.id}>{(next) =>
+        <Show when={rows.issues.length === 100 && rows.issues.at(-1)?.id}>{(next) =>
           <button type="button" onClick={() => setCursor(next())}>Next issues</button>
         }</Show>
       </div>
-    </>}>{(error) => <div><p class="error" role="alert">{error()}</p><button type="button" onClick={() => void refetch()}>Retry</button></div>}</Show>
   </section>;
 }

@@ -12,6 +12,13 @@ const maxCheckpoint = 512 * 1024;
 const reviewJob = /^review-workflow-[a-f0-9]{64}[a-z][a-z0-9-]{0,39}$/;
 const sseHeaders = { "content-type": "text/event-stream" };
 
+export class ModelProbeError extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 function brokerError(status, message, headers) {
   return Response.json({ error: { message, type: "model_broker_error" } }, { status, headers });
 }
@@ -428,9 +435,14 @@ async function loadModelProvider(env) {
       throw new Error("The Pi subscription requires its Codex endpoint, Device credential directory, and allowed projects.");
     }
     const { openDeviceSubscription } = await import("../pi-runtime/device-subscription.mjs");
-    const authorize = await openDeviceSubscription(subscription);
+    const authorize = await openDeviceSubscription(subscription).catch(() => {
+      throw new ModelProbeError("credentials", "Check the Device's private Pi subscription sign-in.");
+    });
     async function prepare(signal, trackCredential) {
-      const { token, account } = await authorize(signal);
+      const { token, account } = await authorize(signal).catch(() => {
+        signal.throwIfAborted();
+        throw new ModelProbeError("credentials", "Pi could not authorize the Device subscription.");
+      });
       trackCredential?.(token);
       return async (payload, lifetime) => {
         const response = await fetch(url, { method: "POST", redirect: "error", signal: lifetime,
@@ -452,9 +464,11 @@ async function loadModelProvider(env) {
   }
   const tokenPath = env.PIKA_DEVICE_MODEL_TOKEN_FILE ??
     (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "model-token"));
-  if (!tokenPath) throw new Error("Device model token file is required");
-  const token = (await readFile(tokenPath, "utf8")).trim();
-  if (!/^[!-~]{1,4096}$/.test(token)) throw new Error("Invalid Device model token");
+  if (!tokenPath) throw new ModelProbeError("credentials", "Device model token file is required");
+  const token = (await readFile(tokenPath, "utf8").catch(() => {
+    throw new ModelProbeError("credentials", "Device model token file could not be read");
+  })).trim();
+  if (!/^[!-~]{1,4096}$/.test(token)) throw new ModelProbeError("credentials", "Invalid Device model token");
   return {
     ...descriptor,
     containsCredential: (text) => text.includes(token),
@@ -469,8 +483,11 @@ function isProviderStream(response) {
 }
 
 export async function checkDeviceModel(signal, env = process.env) {
-  const model = await loadModelProvider(env);
-  if (!model) throw new Error("Device model configuration is required");
+  const model = await loadModelProvider(env).catch((error) => {
+    if (error instanceof ModelProbeError) throw error;
+    throw new ModelProbeError("configuration", "Device model configuration is invalid or unreadable");
+  });
+  if (!model) throw new ModelProbeError("configuration", "Device model configuration is required");
   const prompt = [{ role: "user", content: "Reply with OK." }];
   const cap = Math.min(64, model.maxTokens);
   const payload = model.responses
@@ -479,16 +496,19 @@ export async function checkDeviceModel(signal, env = process.env) {
 
   let response;
   try { response = await model.request(payload, signal); }
-  catch {
+  catch (error) {
     signal.throwIfAborted();
-    throw new Error("Model provider is unavailable");
+    if (error instanceof ModelProbeError) throw error;
+    throw new ModelProbeError("unavailable", "Model provider is unavailable");
   }
   if (!isProviderStream(response)) {
     await response.body?.cancel().catch(() => {});
     if (response.status === 401 || response.status === 403) {
-      throw new Error(`Model provider rejected authentication or access (HTTP ${response.status})`);
+      throw new ModelProbeError("access_denied", `Model provider rejected authentication or access (HTTP ${response.status})`);
     }
-    throw new Error(`Model provider did not return a stream (HTTP ${response.status})`);
+    if (response.status === 429) throw new ModelProbeError("rate_limited", "Model provider limited the request (HTTP 429)");
+    const reason = response.status >= 500 ? "unavailable" : "invalid_response";
+    throw new ModelProbeError(reason, `Model provider did not return a stream (HTTP ${response.status})`);
   }
 
   const observer = inspectProviderStream(model.responses);
@@ -496,12 +516,12 @@ export async function checkDeviceModel(signal, env = process.env) {
     for await (const chunk of response.body) observer.observe(chunk, performance.now());
   } catch {
     signal.throwIfAborted();
-    throw new Error("Model provider stream was interrupted or invalid");
+    throw new ModelProbeError("invalid_response", "Model provider stream was interrupted or invalid");
   }
   const { succeeded, usage, firstOutput } = observer.finish();
-  if (!succeeded) throw new Error("Model provider did not complete a response");
-  if (!usage) throw new Error("Model provider did not report usage");
-  if (firstOutput === undefined && usage.output === 0) throw new Error("Model provider did not generate output");
+  if (!succeeded) throw new ModelProbeError("invalid_response", "Model provider did not complete a response");
+  if (!usage) throw new ModelProbeError("invalid_response", "Model provider did not report usage");
+  if (firstOutput === undefined && usage.output === 0) throw new ModelProbeError("invalid_response", "Model provider did not generate output");
 }
 
 export async function loadModelBroker(state, env = process.env) {

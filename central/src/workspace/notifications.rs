@@ -112,7 +112,9 @@ pub(super) async fn list<Q: Queue + Clone>(
     let mut page = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT jsonb_build_object('id', n.id::text, 'projectId', n.project_id, 'projectName', p.name,
                 'issueId', n.issue_id, 'issueTitle', i.title, 'kind', n.kind, 'state', n.state,
-                'taskId', n.task_id, 'actorName', n.actor_name, 'createdAt', n.created_at, 'read', n.read_at IS NOT NULL)
+                'taskId', n.task_id, 'actorName', n.actor_name, 'createdAt', n.created_at, 'read', n.read_at IS NOT NULL,
+                'activityId', 'comment:' || n.comment_cursor::text, 'mentioned', n.mentioned)
+                || CASE WHEN n.question_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('questionId', n.question_id) END
          FROM pika_workspace_notifications n
          JOIN pika_projects p ON p.id=n.project_id
          JOIN pika_issues i ON (i.project_id, i.id)=(n.project_id, n.issue_id)
@@ -174,19 +176,54 @@ pub(super) async fn mark_read<Q: Queue + Clone>(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
+    set_read(central, headers, id, true).await
+}
+
+pub(super) async fn mark_unread<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    set_read(central, headers, id, false).await
+}
+
+async fn set_read<Q>(central: Central<Q>, headers: HeaderMap, id: String, read: bool) -> Reply {
     let WorkspacePrincipal::Account(account) = central.workspace_principal(&headers)? else {
         return Err(ApiError::Unauthorized);
     };
     let result = sqlx::query(
-        "UPDATE pika_workspace_notifications SET read_at=COALESCE(read_at,clock_timestamp())
+        "UPDATE pika_workspace_notifications
+         SET read_at=CASE WHEN $3 THEN COALESCE(read_at,statement_timestamp()) ELSE NULL END
          WHERE id=$1 AND account_key=$2",
     )
     .bind(notification_id(&id)?)
     .bind(&account.key)
+    .bind(read)
     .execute(central.reviews.pool())
     .await?;
     if result.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn mark_read_through<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    let WorkspacePrincipal::Account(account) = central.workspace_principal(&headers)? else {
+        return Err(ApiError::Unauthorized);
+    };
+    let update = sqlx::query(
+        "UPDATE pika_workspace_notifications
+         SET read_at=statement_timestamp()
+         WHERE account_key=$1 AND read_at IS NULL AND id<=$2
+           AND EXISTS (SELECT 1 FROM pika_workspace_notifications WHERE account_key=$1 AND id=$2)",
+    )
+    .bind(&account.key)
+    .bind(notification_id(&id)?)
+    .execute(central.reviews.pool())
+    .await?;
+    Ok(Json(json!({"updated": update.rows_affected()})).into_response())
 }

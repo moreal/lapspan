@@ -8,7 +8,7 @@ import { isInputArtifactReference, sha256Hex, type InputArtifact, type InputArti
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
 import { calendarToday, isCalendarDate } from "./issue-due-date";
-import { isIssueAssigneeFilter, isIssueDueFilter, isIssuePriority, isIssueSort, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage } from "./issue-triage";
+import { isIssueAssigneeFilter, isIssueDueFilter, isIssuePriority, isIssueSort, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage, type IssueTriageChange } from "./issue-triage";
 
 export interface Project { id: string; name: string }
 export interface ModelRate {
@@ -18,6 +18,7 @@ export interface ModelRate {
   nanoUsdPerToken: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
 export type ModelRateCursor = Pick<ModelRate, "provider" | "model" | "version">;
+type ModelRateQuery = { q: string; after?: ModelRateCursor; provider?: string };
 
 function isModelRateCursor(value: unknown): value is ModelRateCursor {
   return record(value) && isReviewIdentifier(value.provider) && isReviewIdentifier(value.version) &&
@@ -38,10 +39,14 @@ export type WorkspaceSearchHit =
   | { kind: "issue"; id: string; title: string; projectId: string; projectName: string; issueKey?: string;
       status: IssueTriage["status"]; archived?: boolean }
   | { kind: "task"; id: string; title: string; projectId: string; projectName: string; issueId: string;
-      issueKey?: string; taskKind: "implementation" | "review"; commitSha: string | null };
+      issueKey?: string; taskKind: "implementation" | "review"; commitSha: string | null; excerpt?: string }
+  | { kind: "comment"; id: string; title: string; projectId: string; projectName: string; issueId: string;
+      issueKey?: string; excerpt: string };
 export type EditableIssueRelationKind = "related" | "blocks" | "blocked_by";
 export type IssueRelationKind = EditableIssueRelationKind | "duplicate_of" | "has_duplicate";
 export interface IssueLocation { project: string; issue: string }
+export type TaskUpdateScope = { kind: "workspace" } | ({ kind: "issue" } & IssueLocation);
+export type WorkspaceUpdate = "tasks" | "notifications" | "all";
 export interface IssueReference extends IssueLocation {
   title: string;
   status: IssueTriage["status"];
@@ -49,13 +54,21 @@ export interface IssueReference extends IssueLocation {
 export interface IssueRelation extends IssueReference {
   kind: IssueRelationKind;
 }
-export type ProjectExecutorPresence =
+export type ProjectExecutorPresence = (
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
-  | { state: "online" | "stale"; lastPollAtMs: number };
+  | { state: "online" | "stale"; lastPollAtMs: number }
+) & { modelCheck?: ModelCheck };
+const modelCheckReasons = ["configuration", "credentials", "access_denied", "rate_limited", "unavailable", "invalid_response"] as const;
+export type ModelCheckReason = typeof modelCheckReasons[number];
+type ModelCheck = { checkedAtMs: number } & (
+  | { outcome: "passed"; reason?: never }
+  | { outcome: "failed"; reason?: ModelCheckReason }
+);
 interface ReviewStageRequirement {
   stage: string;
   profile: string;
   capabilities: string[];
+  modelCheckFailed?: boolean;
 }
 interface ReviewWorkflowCoverage {
   onlineWorkers: number;
@@ -78,6 +91,11 @@ export interface Device {
   activeSlots: number;
   availableSlots: number;
   workers: DeviceWorker[];
+  setup?: DeviceSetupStatus | null;
+}
+interface DeviceSetupStatus {
+  runtime?: { mode: "enrollment_only" | "workers"; reportedAtMs: number };
+  provider?: ModelCheck;
 }
 export interface Issue extends IssueTriage {
   id: string;
@@ -88,6 +106,7 @@ export interface Issue extends IssueTriage {
   criteria: string;
   version: number;
   assigneeName?: string | null;
+  assignmentVersion?: number;
   labels?: IssueLabel[];
   parent_issue_id?: string | null;
   duplicate_of_issue_id?: string | null;
@@ -140,15 +159,16 @@ export type WorkspaceNotification = {
   createdAt: string;
   read: boolean;
 } & (
-  | { kind: "comment" | "edited" | "unblocked" | "assignment"; taskId: null; state: null }
-  | { kind: "review" | "implementation"; taskId: string; state: string }
+  | { kind: "comment"; taskId: null; state: null; activityId?: string | null; mentioned?: boolean }
+  | { kind: "edited" | "unblocked" | "assignment"; taskId: null; state: null }
+  | { kind: "review" | "implementation"; taskId: string; state: string; questionId?: string }
 );
 export type WorkspaceActor =
   | { kind: "account"; name: string }
   | { kind: "administrator_token" }
   | { kind: "operator_token" };
 
-type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean; canManageModelSettings?: boolean };
+type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean; canManageModelSettings?: boolean; draftScope?: string };
 
 export function workspaceActorLabel(actor: WorkspaceActor) {
   switch (actor.kind) {
@@ -171,13 +191,18 @@ type IssueChanges = {
 export type IssueActivityEvent = { id: string; at: string } & (
   | { kind: "created"; author?: WorkspaceActor | null }
   | { kind: "edited"; changes: IssueChanges; author?: WorkspaceActor | null }
-  | { kind: "comment"; commentId: string; body: string; revision: number; editedAt: string | null; canEdit: boolean; author?: WorkspaceActor | null }
+  | { kind: "comment"; commentId: string; body: string; revision: number; editedAt: string | null; canEdit: boolean; mentions?: string[]; author?: WorkspaceActor | null }
   | { kind: "assignment"; assigned: boolean; assigneeName?: string; author: WorkspaceActor }
   | { kind: "relation"; relationship: IssueRelationKind; added: boolean; target: IssueLocation & { title: string }; author: WorkspaceActor }
   | { kind: "review"; phase: string; taskId: string; outcome: string }
   | { kind: "implementation"; phase: string; state: TaskState; taskId: string; outcome: string; action: string | null }
 );
 export type IssueActivityQuery = { kind?: "comment" | "relation" | "work"; before?: string; at?: string };
+export type ProjectActivityEvent = { issueId: string; issueKey: string; issueTitle: string } & (
+  Extract<IssueActivityEvent, { kind: "created" | "edited" | "assignment" | "review" | "implementation" }> |
+  (Pick<Extract<IssueActivityEvent, { kind: "comment" }>, "id" | "at" | "kind" | "author" | "editedAt"> & { excerpt: string })
+);
+export type ProjectActivityQuery = { kind?: Extract<IssueActivityQuery["kind"], "comment" | "work">; before?: string };
 interface TaskSubmission {
   requestId: string;
   project: string;
@@ -223,6 +248,7 @@ export interface WorkspaceTaskQuery {
   issue?: string;
   state?: TaskState;
   kind?: WorkspaceTask["kind"];
+  assignee?: "me";
   after?: string;
   limit?: number;
 }
@@ -352,10 +378,16 @@ interface ExecutionInstructions {
 
 type ImplementationReference = Pick<ImplementationTask, "id" | "outcome" | "state">;
 
+const executorTaskFeatures = ["skills", "sandbox", "followUp"] as const;
+export type ExecutorTaskFeature = (typeof executorTaskFeatures)[number];
+type ImplementationQueueBlock = { reason: "prerequisites" | "shared_capacity" | "implementation_capacity" | "executor_model_check_failed" } |
+  { reason: "executor_upgrade"; features: ExecutorTaskFeature[] };
+
 export interface ImplementationDetail extends ImplementationTask {
   project: string;
   issueId: string;
   dispatched?: boolean;
+  queueBlock?: ImplementationQueueBlock;
   executionInstructions?: ExecutionInstructions;
   groupId?: string | null;
   followUp?: { taskId: string; outcome: string } | null;
@@ -406,13 +438,18 @@ export interface BudgetSummary {
 const isProject = (value: unknown): value is Project =>
   record(value) && typeof value.id === "string" && typeof value.name === "string";
 
+const isCommentActivityId = (value: unknown): value is string =>
+  typeof value === "string" && /^comment:[1-9][0-9]*$/.test(value);
+
 const isWorkspaceSearchHit = (value: unknown): value is WorkspaceSearchHit =>
   record(value) && typeof value.id === "string" && typeof value.title === "string" &&
   (value.kind === "project" || typeof value.projectId === "string" && typeof value.projectName === "string" &&
     (value.issueKey === undefined || typeof value.issueKey === "string") &&
     (value.kind === "issue" && isIssueStatus(value.status) && (value.archived === undefined || typeof value.archived === "boolean") ||
+      value.kind === "comment" && isCommentActivityId(value.id) && typeof value.issueId === "string" && typeof value.excerpt === "string" ||
       value.kind === "task" && typeof value.issueId === "string" &&
       (value.taskKind === "implementation" || value.taskKind === "review") &&
+      (value.excerpt === undefined || typeof value.excerpt === "string") &&
       (value.commitSha === null || typeof value.commitSha === "string")));
 
 const isIssueRelationKind = (value: unknown): value is IssueRelationKind =>
@@ -460,6 +497,7 @@ const isIssue = (value: unknown): value is Issue =>
   (value.archived_at === undefined || value.archived_at === null || isDateTime(value.archived_at)) &&
   typeof value.description === "string" && typeof value.criteria === "string" &&
   (value.assigneeName == null || typeof value.assigneeName === "string") &&
+  (value.assignmentVersion === undefined || isNatural(value.assignmentVersion)) &&
   (value.parent_issue_id == null || isReviewIdentifier(value.parent_issue_id)) &&
   (value.duplicate_of_issue_id == null || isReviewIdentifier(value.duplicate_of_issue_id)) &&
   (value.duplicateOf == null || isIssueReference(value.duplicateOf)) &&
@@ -498,6 +536,7 @@ const isWorkspaceActor = (value: unknown): value is WorkspaceActor =>
 const isWorkspaceProfile = (value: unknown): value is WorkspaceProfile =>
   record(value) && (value.canManageDeviceGrants === undefined || typeof value.canManageDeviceGrants === "boolean") &&
   (value.canManageModelSettings === undefined || typeof value.canManageModelSettings === "boolean") &&
+  (value.draftScope === undefined || value.kind === "account" && typeof value.draftScope === "string" && /^[0-9a-f]{64}$/.test(value.draftScope)) &&
   isWorkspaceActor(value);
 
 function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
@@ -515,6 +554,7 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
     }
     case "comment": return typeof value.body === "string" && isReviewIdentifier(value.commentId) &&
       isNatural(value.revision) && value.revision > 0 && typeof value.canEdit === "boolean" &&
+      (value.mentions === undefined || Array.isArray(value.mentions) && value.mentions.every((name) => typeof name === "string")) &&
       (value.editedAt === null || typeof value.editedAt === "string" && Number.isFinite(Date.parse(value.editedAt)));
     case "assignment": return typeof value.assigned === "boolean" && isWorkspaceActor(value.author) &&
       (value.assigneeName === undefined || typeof value.assigneeName === "string");
@@ -531,6 +571,17 @@ function isIssueActivityEvent(value: unknown): value is IssueActivityEvent {
   }
 }
 
+function isProjectActivityEvent(value: unknown): value is ProjectActivityEvent {
+  if (!record(value) || !isReviewIdentifier(value.issueId) ||
+      typeof value.issueKey !== "string" || typeof value.issueTitle !== "string") return false;
+  if (value.kind === "comment") {
+    return typeof value.id === "string" && typeof value.at === "string" && Number.isFinite(Date.parse(value.at)) &&
+      (value.author == null || isWorkspaceActor(value.author)) && typeof value.excerpt === "string" &&
+      (value.editedAt === null || typeof value.editedAt === "string" && Number.isFinite(Date.parse(value.editedAt)));
+  }
+  return value.kind !== "relation" && isIssueActivityEvent(value);
+}
+
 const isIssuePage = (value: unknown): value is IssuePage =>
   record(value) && Array.isArray(value.reviews) && value.reviews.every(summary) &&
   (value.following === null || typeof value.following === "boolean") &&
@@ -541,9 +592,12 @@ const isWorkspaceNotification = (value: unknown): value is WorkspaceNotification
   typeof value.projectName === "string" && typeof value.issueId === "string" &&
   typeof value.issueTitle === "string" && (value.actorName === null || typeof value.actorName === "string") &&
   typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt)) && typeof value.read === "boolean" &&
+  (value.kind !== "comment" || (value.activityId == null || isCommentActivityId(value.activityId)) &&
+    (value.mentioned === undefined || typeof value.mentioned === "boolean")) &&
   ((value.kind === "comment" || value.kind === "edited" || value.kind === "unblocked" || value.kind === "assignment") &&
     value.taskId === null && value.state === null ||
-   (value.kind === "review" || value.kind === "implementation") && typeof value.taskId === "string" && typeof value.state === "string");
+   (value.kind === "review" || value.kind === "implementation") && typeof value.taskId === "string" && typeof value.state === "string" &&
+    (value.questionId === undefined || value.state === "needs_answer" && typeof value.questionId === "string" && /^[a-zA-Z0-9-]{1,100}$/.test(value.questionId)));
 
 const isImplementationTask = (value: unknown): value is ImplementationTask =>
   record(value) && value.kind === "implementation" && typeof value.id === "string" &&
@@ -603,6 +657,7 @@ const isTimestamp = (value: unknown): value is number =>
 
 const isReviewStageRequirement = (value: unknown): value is ReviewStageRequirement =>
   record(value) && typeof value.stage === "string" && typeof value.profile === "string" &&
+  (value.modelCheckFailed === undefined || typeof value.modelCheckFailed === "boolean") &&
   Array.isArray(value.capabilities) && value.capabilities.every((capability) => typeof capability === "string");
 
 const isReviewWorkflowCoverage = (value: unknown): value is ReviewWorkflowCoverage =>
@@ -614,13 +669,23 @@ const isDeviceWorker = (value: unknown): value is DeviceWorker =>
   typeof value.active === "boolean" && isTimestamp(value.lastSeenAtMs) && record(value.profileCapabilities) &&
   Object.values(value.profileCapabilities).every((caps) => Array.isArray(caps) && caps.every((cap) => typeof cap === "string"));
 
+const isModelCheck = (value: unknown): value is ModelCheck =>
+  record(value) && isTimestamp(value.checkedAtMs) &&
+  (value.outcome === "passed" && value.reason === undefined ||
+    value.outcome === "failed" && (value.reason === undefined || modelCheckReasons.some((reason) => reason === value.reason)));
+
+const isDeviceSetupStatus = (value: unknown): value is DeviceSetupStatus =>
+  record(value) && (value.runtime === undefined || record(value.runtime) &&
+    (value.runtime.mode === "enrollment_only" || value.runtime.mode === "workers") && isTimestamp(value.runtime.reportedAtMs)) &&
+  (value.provider === undefined || isModelCheck(value.provider));
+
 const isDevice = (value: unknown): value is Device =>
   record(value) && typeof value.id === "string" &&
   ["online", "disconnected", "pending", "revoked"].some((state) => state === value.status) &&
   (value.grantVersion === undefined || (isNatural(value.grantVersion) && value.grantVersion > 0)) &&
   (value.profiles === undefined || (Array.isArray(value.profiles) && value.profiles.every((profile) => typeof profile === "string"))) &&
   isNatural(value.capacity) && isNatural(value.activeSlots) && isNatural(value.availableSlots) &&
-  Array.isArray(value.workers) && value.workers.every(isDeviceWorker);
+  Array.isArray(value.workers) && value.workers.every(isDeviceWorker) && (value.setup == null || isDeviceSetupStatus(value.setup));
 
 const isImplementationAttempt = (value: unknown): value is ObservedImplementationAttempt =>
   record(value) && implementationRoles.some((role) => role === value.role) &&
@@ -755,9 +820,16 @@ const isImplementationReference = (value: unknown): value is ImplementationRefer
   record(value) && typeof value.id === "string" && typeof value.outcome === "string" &&
   taskStates.some((state) => state === value.state);
 
+const isImplementationQueueBlock = (value: unknown): value is ImplementationQueueBlock =>
+  record(value) && (value.reason === "prerequisites" || value.reason === "shared_capacity" ||
+    value.reason === "implementation_capacity" || value.reason === "executor_model_check_failed" || value.reason === "executor_upgrade" &&
+    Array.isArray(value.features) && value.features.length > 0 &&
+    value.features.every((feature) => executorTaskFeatures.some((known) => known === feature)));
+
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.dispatched === undefined || typeof value.dispatched === "boolean") &&
+  (value.queueBlock === undefined || isImplementationQueueBlock(value.queueBlock)) &&
   (value.executionInstructions === undefined || isExecutionInstructions(value.executionInstructions)) &&
   (value.groupId == null || typeof value.groupId === "string") &&
   (value.followUp == null || record(value.followUp) && typeof value.followUp.taskId === "string" &&
@@ -872,9 +944,52 @@ export function centralClient(token?: string) {
     return { tasks: list(page.tasks, check), nextCursor: page.nextCursor };
   }
 
+  async function modelRatePage<T>(path: string, query: ModelRateQuery, check: (value: unknown) => value is T) {
+    const params = new URLSearchParams();
+    if (query.q) params.set("q", query.q);
+    if (query.after) params.set("after", JSON.stringify(query.after));
+    if (query.provider) params.set("provider", query.provider);
+    const page = decode(await request(path + "?" + params), record);
+    if (page.nextCursor !== null && !isModelRateCursor(page.nextCursor)) {
+      throw new Error("Central returned an unexpected model rate cursor.");
+    }
+    return { rates: list(page.rates, check), nextCursor: page.nextCursor };
+  }
+
   return {
     login: () => request("/v1/operator/session"),
-    profile: async () => decode(await request("/v1/operator/profile"), isWorkspaceProfile),
+    profile: async () => decode(await request("/v1/operator/profile?draft_scope=true"), isWorkspaceProfile),
+    async watchTaskUpdates(scope: TaskUpdateScope, refresh: (update: WorkspaceUpdate) => void, signal: AbortSignal) {
+      const headers = new Headers({ Accept: "text/event-stream" });
+      if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
+      const path = scope.kind === "issue" ? issuePath(scope.project, scope.issue) : "/v1/workspace";
+      const response = await fetch(`${path}/task-updates`, {
+        headers, cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(65_000)]),
+      });
+      if ([401, 403, 404].includes(response.status)) return false;
+      if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+        throw new Error("Could not connect to task updates.");
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      try {
+        while (!signal.aborted) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          const lines = (pending + chunk.value).split("\n");
+          pending = lines.pop() ?? "";
+          if (pending.length > 1024) throw new Error("Invalid task update.");
+          const signals = new Set(lines.map((line) => line.replace(/\r$/, "")));
+          if (signals.has("data: refresh-all") ||
+              signals.has("data: refresh") && signals.has("data: notifications")) refresh("all");
+          else if (signals.has("data: refresh")) refresh("tasks");
+          else if (signals.has("data: notifications")) refresh("notifications");
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      return true;
+    },
     signInMethods: async () => {
       const value = decode(await request("/v1/operator/sign-in"), record);
       if (typeof value.oidc !== "boolean" || typeof value.token !== "boolean") {
@@ -886,10 +1001,14 @@ export function centralClient(token?: string) {
     traceViewer: () => request("/v1/trace-viewer"),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
-    searchWorkspace: async (term: string, signal: AbortSignal, kind?: WorkspaceSearchHit["kind"]) => {
+    searchWorkspace: async (term: string, signal: AbortSignal, kind?: WorkspaceSearchHit["kind"], project?: string) => {
       const params = new URLSearchParams({ q: term });
+      if (project) params.set("project", project);
       if (kind) params.set("kind", kind);
-      else params.set("include_tasks", "true");
+      else {
+        params.set("include_tasks", "true");
+        params.set("include_comments", "true");
+      }
       const response = decode(await request(`/v1/workspace/search?${params}`, "GET", undefined, signal), record);
       if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
       return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };
@@ -901,6 +1020,7 @@ export function centralClient(token?: string) {
       if (query.issue) params.set("issue", query.issue);
       if (query.state) params.set("state", query.state);
       if (query.kind) params.set("kind", query.kind);
+      if (query.assignee) params.set("assignee", query.assignee);
       if (query.after) params.set("after", query.after);
       if (query.limit !== undefined) params.set("limit", String(query.limit));
       const page = decode(await request(`/v1/tasks?${params}`), record);
@@ -911,9 +1031,10 @@ export function centralClient(token?: string) {
     },
     executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
       const value = decode(await request(`${projectPath(project)}/executor`), record);
-      const { state, lastPollAtMs } = value;
-      if ((state === "unconfigured" || state === "awaiting_connection") && lastPollAtMs === null) return { state, lastPollAtMs };
-      if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs };
+      const { state, lastPollAtMs, modelCheck } = value;
+      if (modelCheck !== undefined && !isModelCheck(modelCheck)) throw new Error("Central returned an unexpected model check.");
+      if ((state === "unconfigured" || state === "awaiting_connection") && lastPollAtMs === null) return { state, lastPollAtMs, modelCheck };
+      if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs, modelCheck };
       throw new Error("Central returned an unexpected executor status.");
     },
     executorGrant: async (project: string, signal?: AbortSignal) => {
@@ -947,16 +1068,9 @@ export function centralClient(token?: string) {
       decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
     registerModelRate: (rate: ModelRate, signal?: AbortSignal) =>
       request("/v1/admin/model-rates", "PUT", rate, signal),
-    modelRates: async (query: { q: string; after?: ModelRateCursor }) => {
-      const params = new URLSearchParams();
-      if (query.q) params.set("q", query.q);
-      if (query.after) params.set("after", JSON.stringify(query.after));
-      const page = decode(await request("/v1/admin/model-rates?" + params), record);
-      if (page.nextCursor !== null && !isModelRateCursor(page.nextCursor)) {
-        throw new Error("Central returned an unexpected model rate cursor.");
-      }
-      return { rates: list(page.rates, isModelRate), nextCursor: page.nextCursor };
-    },
+    modelRates: (query: ModelRateQuery) => modelRatePage("/v1/admin/model-rates", query, isModelRate),
+    modelRateOptions: (project: string, query: ModelRateQuery) =>
+      modelRatePage(`${projectPath(project)}/model-rate-options`, query, isModelRateCursor),
     setModelBudget: async (project: string, limitNanoUsd: bigint | null, signal?: AbortSignal) => {
       const body = `{"limitNanoUsd":${limitNanoUsd ?? "null"}}`;
       return readJson(await fetchResponse(`${projectPath(project)}/budget`, "PUT", body, signal));
@@ -971,6 +1085,10 @@ export function centralClient(token?: string) {
     issue: async (project: string, id: string) => decode(await request(issuePath(project, id)), isIssuePage),
     setIssueArchived: async (scope: IssueLocation, version: number, archived: boolean) =>
       decode(await request(`${issuePath(scope.project, scope.issue)}/archive`, "PUT", { version, archived }), isIssueArchive),
+    setIssuesArchived: async (project: string, issues: Pick<Issue, "id" | "version">[], archived: boolean) => {
+      const result = decode(await request(`${projectPath(project)}/issue-archive`, "PUT", { issues, archived }), record);
+      return decode(result.updated, isNatural);
+    },
     issueHierarchy: async (project: string, id: string, after?: string) => {
       const query = after ? `?${new URLSearchParams({ after })}` : "";
       return decode(await request(`${issuePath(project, id)}/sub-issues${query}`), isIssueHierarchy);
@@ -1007,6 +1125,10 @@ export function centralClient(token?: string) {
     },
     assignIssue: async (scope: IssueLocation, version: number, memberId: string | null) =>
       decode(await request(`${issuePath(scope.project, scope.issue)}/assignee`, "PATCH", { version, memberId }), isIssueAssignment),
+    assignIssues: async (project: string, issues: { id: string; assignmentVersion: number }[], memberId: string | null) => {
+      const result = decode(await request(`${projectPath(project)}/issue-assignments`, "PATCH", { issues, memberId }), record);
+      return decode(result.updated, isNatural);
+    },
     followIssue: async (project: string, id: string, follow: boolean) => {
       const value = decode(await request(`${issuePath(project, id)}/follow`, follow ? "PUT" : "DELETE"), record);
       if (typeof value.following !== "boolean") throw new Error("Central returned an unexpected follow state.");
@@ -1029,7 +1151,12 @@ export function centralClient(token?: string) {
       }
       return value.unread;
     },
-    markNotificationRead: (id: string) => request(`/v1/workspace/notifications/${encodeURIComponent(id)}/read`, "PUT"),
+    setNotificationRead: (id: string, read: boolean) =>
+      request(`/v1/workspace/notifications/${encodeURIComponent(id)}/read`, read ? "PUT" : "DELETE"),
+    markNotificationsReadThrough: async (id: string) => {
+      const result = decode(await request(`/v1/workspace/notifications/read-through/${encodeURIComponent(id)}`, "PUT"), record);
+      return decode(result.updated, isNatural);
+    },
     myIssues: async (query: MyIssuesQuery) => {
       const params = new URLSearchParams();
       if (query.includeClosed) params.set("include_closed", "true");
@@ -1060,9 +1187,19 @@ export function centralClient(token?: string) {
     setIssueTemplateArchived: async (project: string, template: IssueTemplate, archived: boolean) =>
       decode(await request(`${projectPath(project)}/issue-templates/${encodeURIComponent(template.id)}/archival`,
         "PUT", { version: template.version, archived }), isIssueTemplate),
-    updateIssueTriage: async (project: string, selection: Pick<Issue, "id" | "version">[], changes: Partial<IssueTriage>) => {
+    updateIssueTriage: async (project: string, selection: Pick<Issue, "id" | "version">[], changes: IssueTriageChange) => {
       const response = decode(await request(`${projectPath(project)}/issues`, "PATCH", { issues: selection, ...changes }), record);
       return decode(response.updated, isNatural);
+    },
+    projectActivity: async (project: string, query: ProjectActivityQuery) => {
+      const search = new URLSearchParams();
+      if (query.kind) search.set("kind", query.kind);
+      if (query.before) search.set("before", query.before);
+      const result = decode(await request(`${projectPath(project)}/activity${search.size ? `?${search}` : ""}`), record);
+      if (result.nextCursor !== null && typeof result.nextCursor !== "string") {
+        throw new Error("Central returned an unexpected activity cursor.");
+      }
+      return { events: list(result.events, isProjectActivityEvent), nextCursor: result.nextCursor };
     },
     issueActivity: async (project: string, id: string, query: IssueActivityQuery) => {
       const parameters = new URLSearchParams();
@@ -1076,10 +1213,18 @@ export function centralClient(token?: string) {
       }
       return { events: list(result.events, isIssueActivityEvent), nextCursor: result.nextCursor };
     },
-    comment: (project: string, id: string, commentId: string, body: string) =>
-      request(`${issuePath(project, id)}/comments`, "POST", { id: commentId, body }),
+    comment: (project: string, id: string, commentId: string, body: string, mentionedMemberIds: string[]) =>
+      request(`${issuePath(project, id)}/comments`, "POST", {
+        id: commentId, body, ...(mentionedMemberIds.length ? { mentionedMemberIds } : {}),
+      }),
     editComment: (project: string, id: string, commentId: string, revision: number, body: string) =>
       request(`${issuePath(project, id)}/comments/${encodeURIComponent(commentId)}`, "PATCH", { revision, body }),
+    reviewPatch: async (id: string, signal: AbortSignal) => {
+      const response = await fetchResponse(`${taskPath(id)}/review-patch`, "GET", undefined, signal);
+      if (!response.ok) await readJson(response);
+      if (!response.headers.get("content-type")?.startsWith("text/plain")) throw new Error("Central did not return a review patch.");
+      return new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(await response.arrayBuffer());
+    },
     review: async (id: string, scope: { project: string; issueId: string }): Promise<ReviewDetail> => {
       const value = decode(await request(taskPath(id)), record);
       if (value.project !== scope.project || value.issueId !== scope.issueId) {

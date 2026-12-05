@@ -244,7 +244,7 @@ function App() {
           }</For>
         </nav>
       </aside>
-      <main class="page" id="main-content">
+      <main class="page" id="main-content" tabindex={-1}>
         <Show when={section() === "not-found"}>
           <div class="page-heading">
             <h1 tabindex={-1}>Page not found</h1>

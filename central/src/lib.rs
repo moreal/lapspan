@@ -1,6 +1,7 @@
 mod budget;
 mod execution_resources;
 mod implementation_tasks;
+mod model_check;
 mod model_checkpoints;
 mod registry;
 mod review_snapshots;
@@ -10,9 +11,11 @@ mod telemetry;
 mod workspace;
 mod workspace_auth;
 mod workspace_ui;
+mod workspace_task_updates;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     time::Duration,
 };
 
@@ -49,6 +52,7 @@ pub struct Central<Q = PgQueue> {
     implementation_concurrency: u16,
     execution_concurrency: u16,
     execution_resource_policy: Option<execution_resources::Policy>,
+    task_updates: Arc<workspace_task_updates::IssueTaskUpdates>,
     ttl: Duration,
 }
 
@@ -72,6 +76,7 @@ impl Central<PgQueue> {
             implementation_concurrency: 8,
             execution_concurrency: 32,
             execution_resource_policy: None,
+            task_updates: Arc::default(),
             ttl,
         })
     }
@@ -147,14 +152,41 @@ impl Central<PgQueue> {
     }
 }
 
+struct ExecutionSlots {
+    shared_remaining: i64,
+    implementation_remaining: i64,
+}
+
+async fn occupied_implementation_slots<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM pika_implementation_tasks WHERE execution_slot")
+        .fetch_one(db)
+        .await
+}
+
 impl<Q: Queue> Central<Q> {
+    fn execution_slots(&self, implementations: i64, leases: i64) -> ExecutionSlots {
+        ExecutionSlots {
+            shared_remaining: (i64::from(self.execution_concurrency) - implementations - leases)
+                .max(0),
+            implementation_remaining: (i64::from(self.implementation_concurrency) - implementations)
+                .max(0),
+        }
+    }
+
+    async fn live_execution_slots(&self) -> Result<ExecutionSlots, ApiError> {
+        let implementations = occupied_implementation_slots(self.reviews.pool()).await?;
+        let leases = self.queue.live_occupied_slots().await?;
+        Ok(self.execution_slots(implementations, leases.unwrap_or(0)))
+    }
+
     async fn execution_admission(
         &self,
     ) -> Result<
         (
             sqlx::Transaction<'static, sqlx::Postgres>,
-            i64,
-            i64,
+            ExecutionSlots,
             Option<ExecutionResources>,
         ),
         ApiError,
@@ -165,11 +197,7 @@ impl<Q: Queue> Central<Q> {
             .bind(EXECUTION_ADMISSION_LOCK)
             .execute(&mut *tx)
             .await?;
-        let implementations: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pika_implementation_tasks WHERE execution_slot",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let implementations = occupied_implementation_slots(&mut *tx).await?;
         let mut leases = self.queue.occupied_slots().await?;
         let limit = i64::from(self.execution_concurrency);
         if implementations + leases >= limit && leases > 0 && self.queue.reap_expired().await? > 0 {
@@ -187,12 +215,7 @@ impl<Q: Queue> Central<Q> {
         } else {
             None
         };
-        Ok((
-            tx,
-            implementations,
-            (limit - implementations - leases).max(0),
-            resources,
-        ))
+        Ok((tx, self.execution_slots(implementations, leases), resources))
     }
 }
 
@@ -256,6 +279,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 post(confirm_fenced_cleanup::<Q>),
             )
             .route("/v1/devices/{device}/enroll", post(enroll::<Q>))
+            .route("/v1/devices/{device}/setup-status", post(registry::report_setup::<Q>))
             .route("/v1/devices/{device}/claim", post(claim::<Q>))
             .route("/v1/devices/{device}/renew", post(renew::<Q>))
             .route("/v1/devices/{device}/complete", post(complete::<Q>))
@@ -660,26 +684,29 @@ async fn claim<Q: Queue + Clone>(
             .or_default()
             .sort_unstable();
     }
-    let (admission, _, remaining, resources) = central.execution_admission().await?;
+    let (admission, slots, resources) = central.execution_admission().await?;
     access
-        .record_worker(&device, &worker.worker, &worker.profile_capabilities)
+        .record_worker(&device, &worker.worker, &worker.profile_capabilities, worker.capacity)
         .await?;
-    if remaining == 0 {
+    if slots.shared_remaining == 0 {
         access.commit().await?;
         admission.commit().await?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    let projects = access
-        .grant
-        .projects
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
     let mut profiles = worker
         .profiles
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
+    let uses_broker = |profile: &str| {
+        worker.profile_capabilities.get(profile)
+            .is_some_and(|capabilities| registry::uses_model_broker(capabilities))
+    };
+    if profiles.iter().any(|profile| uses_broker(profile))
+        && access.model_check_blocks_claim(&device).await?
+    {
+        profiles.retain(|profile| !uses_broker(profile));
+    }
     let weights = central.execution_resource_policy.as_ref().map(|policy| {
         profiles
             .iter()
@@ -693,6 +720,12 @@ async fn claim<Q: Queue + Clone>(
     if let Some(weights) = &weights {
         profiles.retain(|profile| weights.contains_key(*profile));
     }
+    let projects = access
+        .grant
+        .projects
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
     let request = Claim {
         device: &device,
         worker: &worker.worker,
@@ -703,7 +736,7 @@ async fn claim<Q: Queue + Clone>(
         ttl: central.ttl,
     };
     let lease = match &weights {
-        Some(weights) if weights.is_empty() => None,
+        _ if profiles.is_empty() => None,
         Some(weights) => central.queue.claim_with_resources(request, weights).await?,
         None => central.queue.claim(request).await?,
     };

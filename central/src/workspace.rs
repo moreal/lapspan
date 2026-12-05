@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
-    routing::{get, patch, put},
+    routing::{get, patch, post, put},
 };
 use pika_pi_domain::trace_viewer::TraceViewer;
 use pika_pi_queue::Queue;
@@ -121,6 +121,8 @@ struct IssueEdit {
 struct Comment {
     id: String,
     body: String,
+    #[serde(default, rename = "mentionedMemberIds")]
+    mentioned_member_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -194,8 +196,11 @@ impl AssigneeFilter {
 struct WorkspaceSearchQuery {
     q: String,
     kind: Option<SearchKind>,
+    project: Option<String>,
     #[serde(default)]
     include_tasks: bool,
+    #[serde(default)]
+    include_comments: bool,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +209,7 @@ enum SearchKind {
     Issue,
     Project,
     Task,
+    Comment,
 }
 
 impl SearchKind {
@@ -212,6 +218,7 @@ impl SearchKind {
             Self::Issue => "issue",
             Self::Project => "project",
             Self::Task => "task",
+            Self::Comment => "comment",
         }
     }
 }
@@ -226,11 +233,19 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .merge(sub_issues::routes::<Q>())
         .route("/v1/trace-viewer", get(trace_viewer::<Q>))
         .route("/v1/workspace/search", get(search_workspace::<Q>))
+        .route("/v1/workspace/task-updates", get(crate::workspace_task_updates::subscribe_workspace::<Q>))
         .route("/v1/workspace/my-issues", get(issue_assignment::my_issues::<Q>))
         .route("/v1/workspace/members", get(members::list::<Q>))
         .route("/v1/workspace/notifications", get(notifications::list::<Q>))
         .route("/v1/workspace/notifications/unread-count", get(notifications::unread_count::<Q>))
-        .route("/v1/workspace/notifications/{id}/read", put(notifications::mark_read::<Q>))
+        .route(
+            "/v1/workspace/notifications/{id}/read",
+            put(notifications::mark_read::<Q>).delete(notifications::mark_unread::<Q>),
+        )
+        .route(
+            "/v1/workspace/notifications/read-through/{id}",
+            put(notifications::mark_read_through::<Q>),
+        )
         .route("/v1/projects", get(list_projects::<Q>))
         .route(
             "/v1/projects/{project}",
@@ -245,6 +260,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             get(super::implementation_tasks::executors::presence::<Q>),
         )
         .route(
+            "/v1/projects/{project}/executor/model-check",
+            post(super::implementation_tasks::executors::report_model_check::<Q>),
+        )
+        .route(
             "/v1/projects/{project}/executor/grant",
             get(super::implementation_tasks::executors::grant_status::<Q>)
                 .put(super::implementation_tasks::executors::register_grant::<Q>),
@@ -257,6 +276,15 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             "/v1/projects/{project}/issues",
             get(list_issues::<Q>).patch(issue_triage::edit::<Q>),
         )
+        .route(
+            "/v1/projects/{project}/issue-assignments",
+            patch(issue_assignment::assign_batch::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issue-archive",
+            put(issue_archive::set_batch::<Q>),
+        )
+        .route("/v1/projects/{project}/activity", get(issue_activity::project::<Q>))
         .route(
             "/v1/projects/{project}/issues/{issue}",
             put(put_issue::<Q>)
@@ -274,6 +302,10 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route(
             "/v1/projects/{project}/issues/{issue}/activity",
             get(issue_activity::list::<Q>),
+        )
+        .route(
+            "/v1/projects/{project}/issues/{issue}/task-updates",
+            get(crate::workspace_task_updates::subscribe::<Q>),
         )
         .route(
             "/v1/projects/{project}/issues/{issue}/archive",
@@ -305,28 +337,78 @@ async fn search_workspace<Q>(
     headers: HeaderMap,
 ) -> Reply {
     central.workspace_access(&headers)?;
+    if let Some(project) = &query.project {
+        check_identifier(project)?;
+    }
     let mut results = match search_term(Some(&query.q))? {
         None => Vec::new(),
         Some(term) => {
             let commit_prefix = ((7..=64).contains(&term.len()) && term.bytes().all(|byte| byte.is_ascii_hexdigit()))
                 .then(|| term.to_ascii_lowercase());
             sqlx::query_scalar::<_, DbJson<Value>>(
-            "WITH term AS (SELECT lower($1::text) AS value), implementation_matches AS (
+            "WITH term AS (SELECT lower($1::text) AS value), comment_query AS (
+               SELECT websearch_to_tsquery('simple', $1) AS words WHERE $5
+             ), comment_matches AS (
+               SELECT c.cursor, c.project_id, c.issue_id, c.body, i.title, i.issue_key, p.name,
+                      COALESCE(c.edited_at, c.created_at) AS recent, query.words
+               FROM pika_issue_comments c
+               JOIN pika_issues i ON (i.project_id, i.id)=(c.project_id,c.issue_id)
+               JOIN pika_projects p ON p.id=c.project_id
+               CROSS JOIN comment_query query
+               WHERE i.archived_at IS NULL AND querytree(query.words) NOT IN ('', 'T')
+                 AND ($6::text IS NULL OR c.project_id=$6)
+                 AND to_tsvector('simple'::regconfig, c.body) @@ query.words
+               ORDER BY COALESCE(c.edited_at,c.created_at) DESC,c.cursor DESC LIMIT 26
+             ), implementation_candidates AS (
                SELECT id, project, issue_id, request, observation, created_at, 0 AS rank
                FROM pika_implementation_tasks
                WHERE $4 AND id=$1 AND issue_id IS NOT NULL
+                 AND ($6::text IS NULL OR project=$6)
                UNION ALL
                SELECT id, project, issue_id, request, observation, created_at, 4 AS rank
                FROM pika_implementation_tasks
                WHERE $4 AND id<>$1 AND issue_id IS NOT NULL AND observation->>'commitSha' IS NOT NULL
+                 AND ($6::text IS NULL OR project=$6)
                  AND (observation->>'commitSha') COLLATE \"C\" >= $3
                  AND (observation->>'commitSha') COLLATE \"C\" < ($3 || 'g')
-             ), hits AS (
+               UNION ALL
+               SELECT t.id, t.project, t.issue_id, t.request, t.observation, t.created_at, 6 AS rank
+               FROM pika_implementation_tasks t
+               JOIN pika_issues i ON (i.project_id,i.id)=(t.project,t.issue_id)
+               CROSS JOIN term
+               WHERE $4 AND ($6::text IS NULL OR t.project=$6) AND i.archived_at IS NULL
+                 AND strpos(lower(t.request->>'outcome'),term.value)>0
+             ), implementation_matches AS (
+               SELECT DISTINCT ON (id) * FROM implementation_candidates ORDER BY id, rank
+             ), result_query AS (
+               SELECT words FROM (SELECT websearch_to_tsquery('simple', $1) AS words WHERE $4) query
+               WHERE querytree(words) NOT IN ('', 'T')
+             ), task_result_matches AS (
+               SELECT t.id, t.project, t.issue_id, t.created_at, t.observation->>'commitSha' AS commit_sha,
+                      'implementation' AS task_kind, t.request->>'outcome' AS outcome,
+                      pika_implementation_result_search_text(t.observation) AS result_text, query.words
+               FROM pika_implementation_tasks t CROSS JOIN result_query query
+               JOIN pika_issues i ON (i.project_id,i.id)=(t.project,t.issue_id)
+               WHERE t.issue_id IS NOT NULL AND t.state='succeeded' AND t.observation->>'commitSha' IS NOT NULL
+                 AND i.archived_at IS NULL AND ($6::text IS NULL OR t.project=$6)
+                 AND to_tsvector('simple'::regconfig, pika_implementation_result_search_text(t.observation)) @@ query.words
+               UNION ALL
+               SELECT r.id, r.issue_project, r.issue_id, r.created_at, NULL, 'review',
+                      COALESCE(r.request->'task'->>'outcome',r.request->>'prompt'),
+                      pika_review_finding_search_text(r.findings), query.words
+               FROM pika_review_workflows r CROSS JOIN result_query query
+               JOIN pika_issues i ON (i.project_id,i.id)=(r.issue_project,r.issue_id)
+               WHERE r.issue_id IS NOT NULL AND r.phase IN ('completed','partial')
+                 AND i.archived_at IS NULL AND ($6::text IS NULL OR r.issue_project=$6)
+                 AND to_tsvector('simple'::regconfig, pika_review_finding_search_text(r.findings)) @@ query.words
+               ORDER BY created_at DESC, project, id, task_kind LIMIT 26
+             ), primary_hits AS (
                SELECT jsonb_build_object('kind','project','id',p.id,'title',p.name) AS hit,
                       CASE WHEN lower(p.id)=term.value THEN 1 WHEN lower(p.name)=term.value THEN 3 ELSE 4 END AS rank,
                       p.created_at AS recent,p.id AS project,p.id
                FROM pika_projects p CROSS JOIN term
-               WHERE ($2 IS NULL OR $2='project') AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
+               WHERE ($2 IS NULL OR $2='project') AND ($6::text IS NULL OR p.id=$6)
+                 AND (strpos(lower(p.id),term.value)>0 OR strpos(lower(p.name),term.value)>0)
                UNION ALL
                SELECT jsonb_build_object('kind','issue','id',i.id,'title',i.title,'projectId',i.project_id,
                                          'projectName',p.name,'status',i.status,'issueKey',i.issue_key,
@@ -339,7 +421,7 @@ async fn search_workspace<Q>(
                            ELSE 6 END,
                       i.updated_at,i.project_id,i.id
                FROM pika_issues i JOIN pika_projects p ON p.id=i.project_id CROSS JOIN term
-               WHERE ($2 IS NULL OR $2='issue') AND (lower(i.issue_key)=term.value
+               WHERE ($2 IS NULL OR $2='issue') AND ($6::text IS NULL OR i.project_id=$6) AND (lower(i.issue_key)=term.value
                  OR lower(i.project_id || '/' || i.id)=term.value OR lower(i.id)=term.value
                  OR (i.archived_at IS NULL AND (strpos(lower(i.id),term.value)>0
                    OR strpos(lower(i.title),term.value)>0 OR strpos(lower(i.description),term.value)>0)))
@@ -355,17 +437,44 @@ async fn search_workspace<Q>(
                SELECT jsonb_build_object('kind','task','taskKind','review','id',r.id,
                       'title',COALESCE(r.request->'task'->>'outcome',r.request->>'prompt',i.title),
                       'projectId',r.issue_project,'projectName',p.name,'issueId',r.issue_id,'issueKey',i.issue_key,'commitSha',NULL),
-                      0,r.created_at,r.issue_project,r.id
+                      CASE WHEN r.id=$1 THEN 0 ELSE 6 END,r.created_at,r.issue_project,r.id
                FROM pika_review_workflows r
                JOIN pika_issues i ON i.project_id=r.issue_project AND i.id=r.issue_id
                JOIN pika_projects p ON p.id=r.issue_project
-               WHERE $4 AND r.id=$1
-             ) SELECT hit FROM hits ORDER BY rank,recent DESC,project,id LIMIT 26",
+               CROSS JOIN term
+               WHERE $4 AND ($6::text IS NULL OR r.issue_project=$6) AND (r.id=$1 OR (i.archived_at IS NULL
+                 AND strpos(lower(COALESCE(r.request->'task'->>'outcome',r.request->>'prompt')),term.value)>0))
+               UNION ALL
+               SELECT jsonb_build_object('kind','comment','id','comment:' || c.cursor::text,'title',c.title,
+                      'projectId',c.project_id,'projectName',c.name,'issueId',c.issue_id,'issueKey',c.issue_key,
+                      'excerpt',left(COALESCE(NULLIF(ts_headline('simple', c.body, c.words,
+                          'StartSel=\"\",StopSel=\"\",MaxFragments=1,MinWords=8,MaxWords=24'), ''),c.body),280)),
+                      7,c.recent,c.project_id,c.cursor::text
+               FROM comment_matches c
+             ), hits AS (
+               SELECT * FROM primary_hits ORDER BY rank,recent DESC,project,id LIMIT 26
+             ), merged_hits AS (
+               SELECT * FROM hits
+               UNION ALL
+               SELECT jsonb_build_object('kind','task','taskKind',r.task_kind,'id',r.id,
+                      'title',COALESCE(r.outcome,i.title),'projectId',r.project,'projectName',p.name,
+                      'issueId',r.issue_id,'issueKey',i.issue_key,'commitSha',r.commit_sha,
+                      'excerpt',left(ts_headline('simple',r.result_text,r.words,
+                          'StartSel=\"\",StopSel=\"\",MaxFragments=1,MinWords=8,MaxWords=24'),280)),
+                      7,r.created_at,r.project,r.id
+               FROM task_result_matches r
+               JOIN pika_issues i ON (i.project_id,i.id)=(r.project,r.issue_id)
+               JOIN pika_projects p ON p.id=r.project
+               WHERE NOT EXISTS (SELECT 1 FROM hits h WHERE h.project=r.project AND h.id=r.id
+                 AND h.hit->>'taskKind'=r.task_kind)
+             ) SELECT hit FROM merged_hits ORDER BY rank,recent DESC,project,id LIMIT 26",
             )
             .bind(term)
             .bind(query.kind.as_ref().map(SearchKind::as_str))
             .bind(commit_prefix)
             .bind(matches!(query.kind, Some(SearchKind::Task)) || query.kind.is_none() && query.include_tasks)
+            .bind(matches!(query.kind, Some(SearchKind::Comment)) || query.kind.is_none() && query.include_comments)
+            .bind(query.project)
             .fetch_all(central.reviews.pool())
             .await?
         }
@@ -578,7 +687,8 @@ async fn list_issues<Q: Queue + Clone>(
             SELECT CASE WHEN $12='id' THEN 0 ELSE (SELECT sort_key FROM ranked WHERE id=$2) END AS sort_key
          )
          SELECT (to_jsonb(i)-'created_by'-'sort_key'-'duplicate_previous_status'-'issue_number'-'assignment_version') || jsonb_build_object(
-            'assigneeName', COALESCE(m.display_name, a.assignee_name), 'openBlockerCount', dependencies.open_blockers,
+            'assigneeName', COALESCE(m.display_name, a.assignee_name), 'assignmentVersion', i.assignment_version,
+            'openBlockerCount', dependencies.open_blockers,
             'labels', pika_labels_for_issue(i.project_id, i.id))
          FROM ranked i LEFT JOIN pika_issue_assignments a ON a.project_id=i.project_id AND a.issue_id=i.id
          LEFT JOIN pika_workspace_members m ON m.account_key=a.account_key
@@ -804,7 +914,7 @@ async fn list_comments<Q: Queue + Clone>(
     let pool = central.reviews.pool();
     require_issue(pool, &project, &issue).await?;
     let rows = sqlx::query_scalar::<_, DbJson<Value>>(
-        "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND cursor > $3
+        "SELECT to_jsonb(c)-'author'-'mentioned_member_ids' FROM pika_issue_comments c WHERE project_id = $1 AND issue_id = $2 AND cursor > $3
          ORDER BY cursor LIMIT 100",
     ).bind(project).bind(issue).bind(after).fetch_all(pool).await?;
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
@@ -814,30 +924,56 @@ async fn post_comment<Q: Queue + Clone>(
     State(central): State<Central<Q>>,
     Path((project, issue)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<Comment>,
+    Json(mut body): Json<Comment>,
 ) -> Reply {
     let principal = central.workspace_principal(&headers)?;
     check_identifier(&project)?;
     check_identifier(&issue)?;
     check_identifier(&body.id)?;
     text(&body.body, 16_384)?;
+    if body.mentioned_member_ids.len() > 10
+        || !body.mentioned_member_ids.iter().all(|id| members::is_member_id(id))
+    {
+        return Err(ApiError::Invalid("a comment accepts up to 10 valid workspace member IDs"));
+    }
+    for id in &mut body.mentioned_member_ids {
+        id.make_ascii_lowercase();
+    }
+    body.mentioned_member_ids.sort_unstable();
+    body.mentioned_member_ids.dedup();
     let mut tx = central.reviews.pool().begin().await?;
     lock_issue(&mut tx, &project, &issue).await?;
+    if !body.mentioned_member_ids.is_empty() {
+        let WorkspacePrincipal::Account(account) = &principal else {
+            return Err(ApiError::Unauthorized);
+        };
+        let recipients: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pika_workspace_members WHERE id=ANY($1::text[]::uuid[]) AND account_key<>$2",
+        )
+        .bind(&body.mentioned_member_ids)
+        .bind(&account.key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if recipients != body.mentioned_member_ids.len() as i64 {
+            return Err(ApiError::Invalid("mentions must name other workspace members"));
+        }
+    }
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
-        "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body, author)
-         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (project_id, issue_id, id) DO NOTHING
-         RETURNING to_jsonb(c)-'author'",
+        "INSERT INTO pika_issue_comments AS c (project_id, issue_id, id, body, author, mentioned_member_ids)
+         VALUES ($1, $2, $3, $4, $5, $6::text[]::uuid[]) ON CONFLICT (project_id, issue_id, id) DO NOTHING
+         RETURNING to_jsonb(c)-'author'-'mentioned_member_ids'",
     ).bind(&project).bind(&issue).bind(&body.id).bind(&body.body)
-        .bind(DbJson(principal.activity_actor())).fetch_optional(&mut *tx).await?;
+        .bind(DbJson(principal.activity_actor())).bind(&body.mentioned_member_ids).fetch_optional(&mut *tx).await?;
     let (new, value) = match row {
         Some(row) => (true, row.0),
         None => {
             let row = sqlx::query_scalar::<_, DbJson<Value>>(
-                "SELECT to_jsonb(c)-'author' FROM pika_issue_comments c
+                "SELECT to_jsonb(c)-'author'-'mentioned_member_ids' FROM pika_issue_comments c
                  LEFT JOIN pika_issue_comment_originals original ON original.comment_cursor=c.cursor
                  WHERE c.project_id=$1 AND c.issue_id=$2 AND c.id=$3
+                   AND c.mentioned_member_ids=$5::text[]::uuid[]
                    AND COALESCE(original.body_sha256, sha256(convert_to(c.body, 'UTF8')))=sha256(convert_to($4, 'UTF8'))",
-            ).bind(project).bind(issue).bind(&body.id).bind(&body.body)
+            ).bind(project).bind(issue).bind(&body.id).bind(&body.body).bind(&body.mentioned_member_ids)
                 .fetch_optional(&mut *tx).await?.ok_or(ApiError::Conflict)?;
             (false, row.0)
         }

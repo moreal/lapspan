@@ -403,6 +403,19 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
          'dispatched',dispatched,
          'answerPending',COALESCE(action->>'kind'='answer',false),
          'createdAtMs',(extract(epoch FROM created_at)*1000)::bigint)
+         || CASE WHEN state='queued' AND NOT dispatched AND NOT cancel_requested THEN
+           CASE WHEN pika_implementation_has_pending_prerequisites(group_id,project)
+               THEN jsonb_build_object('queueBlock',jsonb_build_object('reason','prerequisites'))
+             ELSE COALESCE((SELECT jsonb_build_object('queueBlock',jsonb_build_object(
+                   'reason','executor_upgrade','features',ARRAY(
+                     SELECT field FROM unnest(binding.unsupported_task_fields) AS field
+                     WHERE pika_implementation_tasks.local_request ? field
+                   )))
+                 FROM pika_implementation_executor_bindings binding
+                 WHERE (binding.project,binding.executor_id)=(pika_implementation_tasks.project,pika_implementation_tasks.executor_id)
+                   AND binding.last_poll_at > clock_timestamp()-interval '120 seconds'
+                   AND pika_implementation_tasks.local_request ?| binding.unsupported_task_fields), '{}'::jsonb)
+           END ELSE '{}'::jsonb END
          || jsonb_build_object('activeSessions',CASE WHEN state='running' THEN COALESCE((
           SELECT jsonb_agg(active.attempt ORDER BY active.cursor DESC)
           FROM (
@@ -461,12 +474,36 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
         .bind(id).bind(access == WorkspaceAccess::Operator).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?.0)
 }
 
-pub(crate) async fn detail<Q>(central: &Central<Q>, headers: &HeaderMap, id: &str) -> Reply {
+pub(crate) async fn detail<Q: Queue>(central: &Central<Q>, headers: &HeaderMap, id: &str) -> Reply {
     let access = central.workspace_access(headers)?;
-    reply(
-        StatusCode::OK,
-        load(central.reviews.pool(), access, id).await?,
-    )
+    let mut task = load(central.reviews.pool(), access, id).await?;
+    if task["state"] == "queued"
+        && task["dispatched"] == false
+        && task["cancelRequested"] == false
+        && task.get("queueBlock").is_none()
+    {
+        let project = task["project"].as_str().ok_or(ApiError::Storage)?;
+        let reason = if central
+            .implementation_executors
+            .model_check_blocks_task(central.reviews.pool(), project, id)
+            .await?
+        {
+            Some("executor_model_check_failed")
+        } else {
+            let slots = central.live_execution_slots().await?;
+            if slots.shared_remaining == 0 {
+                Some("shared_capacity")
+            } else if slots.implementation_remaining == 0 {
+                Some("implementation_capacity")
+            } else {
+                None
+            }
+        };
+        if let Some(reason) = reason {
+            task["queueBlock"] = json!({"reason":reason});
+        }
+    }
+    reply(StatusCode::OK, task)
 }
 
 pub(super) async fn input_artifact<Q>(
@@ -806,6 +843,19 @@ struct PollCapabilities {
     project_task_follow_up: bool,
 }
 
+impl PollCapabilities {
+    fn unsupported_fields(&self) -> Vec<&'static str> {
+        [
+            ("skills", self.project_task_skills),
+            ("sandbox", self.project_task_sandbox),
+            ("followUp", self.project_task_follow_up),
+        ]
+        .into_iter()
+        .filter_map(|(field, supported)| (!supported).then_some(field))
+        .collect()
+    }
+}
+
 pub(super) async fn authenticate_executor<Q>(
     central: &Central<Q>,
     project: &str,
@@ -945,6 +995,7 @@ async fn poll<Q: Queue + Clone>(
     headers: HeaderMap,
     Json(input): Json<Poll>,
 ) -> Reply {
+    let unsupported_fields = capabilities.unsupported_fields();
     let authentication = authenticate_executor(
         &central,
         &project,
@@ -954,14 +1005,24 @@ async fn poll<Q: Queue + Clone>(
         true,
     )
     .await?;
-    let (mut tx, occupied, total_remaining, resources_remaining) =
+    let (mut tx, slots, resources_remaining) =
         central.execution_admission().await?;
     authentication
         .lock_poll_grant(&mut tx, &project, &input.executor_id)
         .await?;
-    let mut remaining = (i64::from(central.implementation_concurrency) - occupied)
-        .max(0)
-        .min(total_remaining);
+    let model_check_failed: bool = sqlx::query_scalar(
+        "SELECT pika_executor_model_check_blocks_dispatch($1,$2,$3)",
+    )
+        .bind(&project)
+        .bind(&input.executor_id)
+        .bind(authentication.credential_digest().as_slice())
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut remaining = if model_check_failed {
+        0
+    } else {
+        slots.implementation_remaining.min(slots.shared_remaining)
+    };
     let mut reservation = if remaining > 0 {
         ExecutorReservation::admission(
             &central,
@@ -990,25 +1051,15 @@ async fn poll<Q: Queue + Clone>(
          LEFT JOIN pika_implementation_remote_reviews link ON link.task_id=task.id
          LEFT JOIN pika_review_workflows review ON review.id=link.review_id
          WHERE project=$1 AND executor_id=$2 AND task.state IN ('queued','running','waiting')
-             AND ($5 OR NOT (local_request ? 'skills'))
-             AND ($6 OR NOT (local_request ? 'sandbox'))
-             AND ($7 OR NOT (local_request ? 'followUp'))
+             AND NOT (local_request ?| $5::text[])
              AND (execution_slot OR (dispatched AND (task.state='waiting' OR review.id IS NOT NULL))
-                  OR ($3 AND NOT dispatched AND NOT EXISTS (
-                      SELECT 1 FROM pika_implementation_task_dependencies dependency
-                      JOIN pika_implementation_tasks prerequisite
-                        ON prerequisite.group_id=dependency.group_id
-                        AND prerequisite.project=dependency.prerequisite_project
-                      WHERE dependency.group_id=task.group_id AND dependency.project=task.project
-                        AND prerequisite.state<>'succeeded'
-                  )))
+                  OR ($3 AND NOT dispatched
+                      AND NOT pika_implementation_has_pending_prerequisites(task.group_id,task.project)))
          ORDER BY (action->>'kind' IS NOT DISTINCT FROM 'cancel') DESC, last_polled_at NULLS FIRST,
                   task.created_at, task.id
          LIMIT 8 FOR UPDATE OF task SKIP LOCKED",
     ).bind(&project).bind(&input.executor_id).bind(remaining > 0)
-        .bind(&remote_reviews::TERMINAL_PHASES[..]).bind(capabilities.project_task_skills)
-        .bind(capabilities.project_task_sandbox)
-        .bind(capabilities.project_task_follow_up)
+        .bind(&remote_reviews::TERMINAL_PHASES[..]).bind(&unsupported_fields)
         .fetch_all(&mut *tx).await?;
     let mut tasks = Vec::with_capacity(candidates.len());
     let mut budget = None;
@@ -1065,13 +1116,15 @@ async fn poll<Q: Queue + Clone>(
         tasks.push(task);
     }
     sqlx::query(
-        "UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp()
+        "UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp(), unsupported_task_fields=$4
          WHERE project=$1 AND executor_id=$2 AND instance_id=$3
-           AND (last_poll_at IS NULL OR last_poll_at < clock_timestamp()-interval '5 seconds')",
+           AND (last_poll_at IS NULL OR last_poll_at < clock_timestamp()-interval '5 seconds'
+                OR unsupported_task_fields IS DISTINCT FROM $4)",
     )
     .bind(&project)
     .bind(&input.executor_id)
     .bind(&input.local_instance)
+    .bind(unsupported_fields)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -256,7 +256,12 @@ in
 
     systemd.services.pika-pi-device-model-check = lib.mkIf (cfg.modelConfigFile != null) {
       description = "Check the pika-pi Device model provider";
-      environment = { NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt"; } // modelEnvironment;
+      environment = {
+        NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
+        PIKA_CENTRAL_URL = cfg.centralUrl;
+        PIKA_DEVICE_ID = cfg.deviceId;
+        STATE_DIRECTORY = "/var/lib/pika-pi-device";
+      } // modelEnvironment;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${daemon} --check-model";
@@ -269,7 +274,7 @@ in
         PrivateTmp = true;
         TimeoutStartSec = "20s";
       } // lib.optionalAttrs cfg.modelSubscription {
-        ReadWritePaths = [ "/var/lib/pika-pi-device/subscription" ];
+        ReadWritePaths = [ "-/var/lib/pika-pi-device/subscription" ];
       };
     };
   };

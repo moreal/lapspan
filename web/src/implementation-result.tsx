@@ -1,11 +1,24 @@
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import type { CentralClient, ImplementationDetail } from "./central-api";
 import { StatusLabel } from "./data-table";
 import { Markdown } from "./markdown";
 import { ResultDiff } from "./result-diff";
 import { VerificationResults } from "./verification-results";
 
-export function ImplementationResult(props: { task: ImplementationDetail; client: CentralClient }) {
+export function ImplementationResult(props: {
+  task: ImplementationDetail;
+  client: CentralClient;
+  requestedFile?: string;
+  fileLink: (path: string) => string;
+}) {
+  let diffDetails: HTMLDetailsElement | undefined;
+  createEffect(() => {
+    const file = props.requestedFile;
+    if (file === undefined || !props.task.resultDiff) return;
+    queueMicrotask(() => {
+      if (props.requestedFile === file && diffDetails?.isConnected) diffDetails.querySelector("pre")?.focus();
+    });
+  });
   const summary = () => {
     const { resultSummary, patchSha256 } = props.task;
     return resultSummary?.patchSha256 === patchSha256 ? resultSummary?.markdown : undefined;
@@ -24,9 +37,10 @@ export function ImplementationResult(props: { task: ImplementationDetail; client
       <Show when={props.task.commitSha}>{(commit) =>
         <dl class="metadata"><dt>Commit</dt><dd><code class="wrap-path">{commit()}</code></dd></dl>
       }</Show>
-      <Show when={props.task.resultDiff} keyed>{(patch) => <details>
+      <Show when={props.task.resultDiff} keyed>{(patch) => <details ref={diffDetails} open={props.requestedFile !== undefined}>
         <summary>Result diff</summary>
-        <ResultDiff source={patch} filename={`${props.task.id}.patch`} checksum={props.task.patchSha256} />
+        <ResultDiff source={patch} filename={`${props.task.id}.patch`} checksum={props.task.patchSha256}
+          requestedFile={props.requestedFile} fileLink={props.fileLink} />
       </details>}</Show>
       <Show when={props.task.implementationVerification}>{(verification) =>
         <section aria-labelledby="central-implementation-verification">

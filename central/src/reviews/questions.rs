@@ -161,4 +161,5 @@ pub(super) async fn answer<Q: Queue>(
 pub(super) struct Details {
     pub(super) pending: Option<Value>,
     pub(super) answered: Vec<Value>,
+    pub(super) history: Vec<Value>,
 }

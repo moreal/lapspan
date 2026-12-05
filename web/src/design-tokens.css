@@ -1,0 +1,83 @@
+:root {
+  --scale-color-white: #ffffff;
+  --scale-color-neutral-50: #f8f7f3;
+  --scale-color-neutral-100: #f0f1ea;
+  --scale-color-neutral-200: #e4e6df;
+  --scale-color-neutral-300: #d2d6ce;
+  --scale-color-neutral-500: #7a857f;
+  --scale-color-neutral-600: #59665f;
+  --scale-color-neutral-800: #303a35;
+  --scale-color-neutral-900: #202a26;
+  --scale-color-brand-50: #f1f8f4;
+  --scale-color-brand-100: #dfede5;
+  --scale-color-brand-200: #cce2d6;
+  --scale-color-brand-600: #2a6b58;
+  --scale-color-brand-700: #205748;
+  --scale-color-brand-800: #174438;
+  --scale-color-blue-100: #e3ecff;
+  --scale-color-blue-700: #28528d;
+  --scale-color-amber-100: #fff1c7;
+  --scale-color-amber-800: #755600;
+  --scale-color-green-100: #dff1e6;
+  --scale-color-green-800: #226546;
+  --scale-color-red-100: #f8e2e4;
+  --scale-color-red-700: #b43842;
+  --scale-color-red-800: #8b3039;
+  --scale-color-red-900: #72262e;
+
+  --scale-space-0-5: 2px;
+  --scale-space-1: 4px;
+  --scale-space-1-5: 6px;
+  --scale-space-2: 8px;
+  --scale-space-3: 12px;
+  --scale-space-4: 16px;
+  --scale-space-5: 20px;
+  --scale-space-6: 24px;
+  --scale-space-8: 32px;
+  --scale-space-10: 40px;
+  --scale-space-12: 48px;
+  --scale-space-16: 64px;
+
+  --scale-radius-1: 4px;
+  --scale-radius-1-5: 6px;
+  --scale-radius-2: 8px;
+  --scale-radius-2-5: 10px;
+  --scale-radius-3: 12px;
+  --scale-radius-4: 16px;
+  --scale-radius-full: 9999px;
+
+  --scale-font-size-2: .75rem;
+  --scale-font-size-3: .8125rem;
+  --scale-font-size-4: .875rem;
+  --scale-font-size-5: 1rem;
+  --scale-font-size-6: 1.125rem;
+  --scale-font-size-7: 1.25rem;
+  --scale-font-size-9: 1.5rem;
+  --scale-font-size-10: 1.625rem;
+  --scale-font-size-12: 2rem;
+  --scale-line-height-2: 1rem;
+  --scale-line-height-3: 1.125rem;
+  --scale-line-height-4: 1.1875rem;
+  --scale-line-height-5: 1.375rem;
+  --scale-line-height-6: 1.5rem;
+  --scale-line-height-7: 1.6875rem;
+  --scale-line-height-9: 2rem;
+  --scale-line-height-10: 2.1875rem;
+  --scale-line-height-12: 2.625rem;
+  --scale-font-weight-regular: 400;
+  --scale-font-weight-medium: 500;
+  --scale-font-weight-bold: 700;
+
+  --scale-duration-fast: 120ms;
+  --scale-duration-standard: 180ms;
+  --scale-duration-slow: 240ms;
+  --scale-ease-out: cubic-bezier(.23, 1, .32, 1);
+  --scale-ease-standard: ease;
+
+  --layout-sidebar-width: 208px;
+  --layout-content-low: 720px;
+  --layout-content-middle: 1040px;
+  --layout-content-wide: 1280px;
+  --layout-gutter-mobile: 16px;
+  --layout-gutter-desktop: 32px;
+}
