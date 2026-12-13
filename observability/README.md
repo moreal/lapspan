@@ -1,9 +1,9 @@
 # Model performance in Grafana
 
 When upgrading from Pika Pi, deploy the Collector configuration with the
-renamed services and reimport both dashboards. The Lapspan scope names and
-Prometheus metric names start new series. Historical samples remain queryable
-using their original names.
+renamed services and reimport both dashboards. Renamed Prometheus metrics and
+labels start new series. Historical samples remain queryable with their
+original metric and label names.
 
 Import [model-performance.json](model-performance.json) in Grafana under **Dashboards → New → Import** and select a Prometheus data source. The dashboard opens on **Device** measurements. Select **CLI** for direct CLI calls, **Implementation** for project gateway calls, or **Group planning** for Central's observations of task group planner calls. Filter by provider, model, and outcome. [Grafana dashboard import](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/)
 
