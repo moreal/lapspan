@@ -91,3 +91,12 @@ test("a pending task is not a shortcut to a completed patch", () => {
     assert.ok(!path.some(edge => edge.to === "pending_implementation"));
   }
 });
+
+test("project insights expose run timing and project costs without leaving the project", () => {
+  for (const viewport of ["desktop", "mobile"]) {
+    assert.deepEqual(route("project_issues", "session_timing", "first", viewport).map(edge => edge.to),
+      ["feature_map", "run_trajectory", "session_timing"]);
+    assert.deepEqual(route("project_issues", "project_costs", "first", viewport).map(edge => edge.to),
+      ["feature_map", "project_costs"]);
+  }
+});

@@ -1,0 +1,209 @@
+.agent-trajectory {
+  container: agent-trajectory / inline-size;
+  min-inline-size: 0;
+  border: 1px solid var(--color-stroke-subtle);
+  border-radius: var(--surface-radius-base);
+  background: var(--color-bg-surface);
+  color: var(--color-fg-primary);
+}
+
+.agent-trajectory :is(.trajectory-header, .trajectory-row, .trajectory-footer, .trajectory-session-meta, .trajectory-empty, .trajectory-no-steps) {
+  padding-inline: var(--scale-space-3);
+}
+
+.agent-trajectory .trajectory-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--scale-space-2);
+  padding-block: var(--scale-space-3);
+}
+
+.agent-trajectory .trajectory-header h3 {
+  font-size: var(--type-section-title-size);
+  line-height: var(--type-section-title-line-height);
+}
+
+.agent-trajectory .trajectory-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-areas: "description duration" "track track";
+  align-items: center;
+  gap: var(--scale-space-1) var(--scale-space-3);
+}
+
+.agent-trajectory .trajectory-description { grid-area: description; min-inline-size: 0; overflow-wrap: anywhere; }
+.agent-trajectory .trajectory-duration {
+  grid-area: duration;
+  justify-self: end;
+  font-size: var(--type-meta-size);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.agent-trajectory .trajectory-axis {
+  padding-block: var(--scale-space-2);
+  border-block-start: 1px solid var(--color-stroke-subtle);
+  background: var(--color-bg-subtle);
+  color: var(--color-fg-secondary);
+  font-size: var(--scale-font-size-2);
+  line-height: var(--scale-line-height-2);
+}
+
+.agent-trajectory .trajectory-axis > :is(.trajectory-description, .trajectory-duration) { display: none; }
+.agent-trajectory .trajectory-axis > .trajectory-duration { font-size: inherit; }
+.agent-trajectory .trajectory-ticks { font-variant-numeric: tabular-nums; }
+.agent-trajectory .trajectory-ticks > span:nth-child(2):not(:last-child) {
+  position: absolute;
+  inset-inline-start: 50%;
+  translate: -50% 0;
+}
+.agent-trajectory .trajectory-ticks > span:last-child:not(:first-child) { float: inline-end; }
+
+.agent-trajectory :is(.trajectory-session-list, .trajectory-step-list) {
+  list-style: none;
+  padding: var(--scale-space-0);
+  margin: var(--scale-space-0);
+}
+
+.agent-trajectory .trajectory-session { border-block-start: 1px solid var(--color-stroke-subtle); }
+.agent-trajectory .trajectory-disclosure {
+  inline-size: 100%;
+  min-block-size: var(--control-height-md);
+  padding-block: var(--scale-space-2);
+  border: 0;
+  border-radius: var(--scale-radius-0);
+  text-align: start;
+  font-size: var(--type-label-size);
+  line-height: var(--type-label-line-height);
+}
+
+.agent-trajectory .trajectory-disclosure:is(:hover, :active, [aria-expanded="true"]) {
+  background: var(--color-bg-hover);
+  transform: none;
+}
+
+.agent-trajectory .trajectory-disclosure:focus-visible { outline-offset: -2px; }
+.agent-trajectory .trajectory-disclosure > .trajectory-description {
+  display: grid;
+  grid-template-columns: var(--scale-space-2) minmax(0, 1fr);
+  gap: var(--scale-space-2);
+  align-items: baseline;
+}
+
+.agent-trajectory .trajectory-chevron {
+  display: inline-block;
+  inline-size: var(--scale-space-1-5);
+  block-size: var(--scale-space-1-5);
+  border-block-start: 1px solid currentColor;
+  border-inline-end: 1px solid currentColor;
+  color: var(--color-fg-secondary);
+  rotate: 45deg;
+}
+
+.agent-trajectory [aria-expanded="true"] .trajectory-chevron { rotate: 135deg; }
+.agent-trajectory :is(.trajectory-session-state, .trajectory-step-state) {
+  display: block;
+  color: var(--color-fg-secondary);
+  font-size: var(--scale-font-size-2);
+  line-height: var(--scale-line-height-2);
+}
+
+.agent-trajectory .trajectory-session-state[data-state="running"] { color: var(--color-status-active-fg); }
+.agent-trajectory :is(.trajectory-session-state, .trajectory-step-state)[data-state="failed"],
+.agent-trajectory .trajectory-failed-count { color: var(--color-status-danger-fg); }
+
+.agent-trajectory .trajectory-track {
+  position: relative;
+  grid-area: track;
+  min-inline-size: 0;
+}
+
+.agent-trajectory .trajectory-track:not(.trajectory-ticks) {
+  block-size: var(--scale-space-4);
+  border-inline-end: 1px solid var(--color-stroke-subtle);
+  background-image: linear-gradient(to right, var(--color-stroke-subtle) 1px, transparent 1px);
+  background-size: 25% 100%;
+}
+
+.agent-trajectory :is(.trajectory-bar, .trajectory-failure-mark) {
+  position: absolute;
+  inset-inline-start: min(var(--trajectory-start), calc(100% - var(--scale-space-0-5)));
+  inline-size: max(var(--trajectory-width), var(--scale-space-0-5));
+  border-radius: var(--scale-radius-full);
+}
+
+.agent-trajectory .trajectory-bar {
+  inset-block: var(--scale-space-1);
+  background: var(--color-bg-brand-solid);
+}
+
+.agent-trajectory .trajectory-bar[data-kind="tool"] { background: var(--color-status-success-fg); }
+.agent-trajectory .trajectory-bar[data-kind="preparation"] { background: var(--color-status-waiting-fg); }
+.agent-trajectory .trajectory-bar[data-state="running"] {
+  border: 1px dashed var(--color-status-active-fg);
+  background: var(--color-status-active-bg);
+}
+.agent-trajectory .trajectory-bar[data-state="cancelled"] { background: var(--color-status-neutral-fg); }
+.agent-trajectory :is(.trajectory-bar[data-state="failed"], .trajectory-failure-mark) { background: var(--color-bg-critical-solid); }
+.agent-trajectory .trajectory-failure-mark {
+  inset-block-end: 0;
+  min-inline-size: var(--scale-space-0-5);
+  block-size: var(--scale-space-0-5);
+}
+
+.agent-trajectory .trajectory-details { background: var(--color-bg-hover); }
+.agent-trajectory :is(.trajectory-session-meta, .trajectory-footer) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--scale-space-2) var(--scale-space-4);
+  padding-block: var(--scale-space-2);
+  color: var(--color-fg-secondary);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line-height);
+  overflow-wrap: anywhere;
+}
+
+.agent-trajectory .trajectory-session-meta {
+  border-block-start: 1px solid var(--color-stroke-subtle);
+}
+
+.agent-trajectory .trajectory-session-meta > a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--scale-size-11);
+}
+
+.agent-trajectory .trajectory-session-meta dl { display: flex; flex-wrap: wrap; gap: var(--scale-space-2) var(--scale-space-4); }
+.agent-trajectory :is(.trajectory-session-meta dl, .trajectory-footer) > div { min-inline-size: 0; }
+.agent-trajectory :is(.trajectory-session-meta, .trajectory-footer) dd { margin-inline-start: 0; color: var(--color-fg-primary); }
+.agent-trajectory .trajectory-step {
+  padding-block: var(--scale-space-1);
+  border-block-start: 1px solid var(--color-stroke-subtle);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line-height);
+}
+
+.agent-trajectory .trajectory-step > .trajectory-description { padding-inline-start: var(--scale-space-4); }
+.agent-trajectory .trajectory-footer { border-block-start: 1px solid var(--color-stroke-subtle); }
+.agent-trajectory :is(.trajectory-empty, .trajectory-no-steps) {
+  padding-block: var(--scale-space-2) var(--scale-space-3);
+  font-size: var(--type-meta-size);
+  color: var(--color-fg-secondary);
+}
+
+@container agent-trajectory (min-width: 35rem) {
+  .agent-trajectory .trajectory-row {
+    grid-template-columns: minmax(0, 30%) minmax(0, 1fr) 5rem;
+    grid-template-areas: "description track duration";
+  }
+  .agent-trajectory .trajectory-axis > :is(.trajectory-description, .trajectory-duration) { display: block; }
+}
+
+@media (forced-colors: active) {
+  .agent-trajectory :is(.trajectory-bar, .trajectory-failure-mark) { border: 1px solid CanvasText; }
+  .agent-trajectory .trajectory-bar[data-state="running"] { border-style: dashed; }
+}

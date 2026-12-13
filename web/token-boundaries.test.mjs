@@ -53,7 +53,7 @@ test("component tokens form a third layer and resolve through shared tokens", ()
 });
 
 test("migrated component styles do not leak raw color, spacing, or radius values", () => {
-  const styleDirectories = ["ui", "patterns", "screens"].map((directory) => path.join(sourceRoot, directory));
+  const styleDirectories = ["ui", "patterns", "screens", "insights"].map((directory) => path.join(sourceRoot, directory));
   const violations = [];
 
   for (const directory of styleDirectories) {

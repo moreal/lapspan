@@ -58,7 +58,12 @@
     "all_implementations": "프로젝트 전체 구현",
     "all_reviews": "프로젝트 전체 리뷰",
     "pending_implementation": "미완료 구현 작업 상세",
-    "pending_review": "미완료 리뷰 상세"
+    "pending_review": "미완료 리뷰 상세",
+    "feature_map": "기능 맵",
+    "agent_runs": "에이전트 실행 목록",
+    "project_costs": "프로젝트 비용",
+    "run_trajectory": "구현 실행 경로와 비용",
+    "session_timing": "세션별 도구 시간"
   },
   "starts": [
     "workspace",
@@ -82,7 +87,12 @@
     "executor_setup",
     "review_worker_setup",
     "work_inbox",
-    "project_devices"
+    "project_devices",
+    "feature_map",
+    "agent_runs",
+    "project_costs",
+    "run_trajectory",
+    "session_timing"
   ],
   "groups": {
     "@project": [
@@ -103,7 +113,10 @@
       "review_worker_setup",
       "device_worker_setup",
       "budget",
-      "issue_templates"
+      "issue_templates",
+      "feature_map",
+      "agent_runs",
+      "project_costs"
     ],
     "@global": [
       "workspace",
@@ -253,6 +266,15 @@
     {"from": ["@project"], "to": "project_devices", "action": "기기 및 워커", "kind": "hop", "when": "desktop", "source": "web/src/central-app.tsx:292", "condition": "넓은 화면의 탐색 메뉴 · 현재 프로젝트가 있을 때"},
     {"from": ["@project", "@global"], "to": "project_issues", "action": "프로젝트 이름", "kind": "hop", "when": "desktop", "source": "web/src/central-app.tsx:299", "condition": "넓은 화면의 탐색 메뉴 · 탐색 메뉴에 프로젝트가 표시될 때"},
     {"from": ["@project", "@global"], "to": "workspace_search", "action": "워크스페이스 검색", "kind": "open", "when": "desktop", "source": "web/src/workspace-search.tsx:124", "condition": ""},
-    {"from": ["@project", "@global"], "to": "new_issue", "action": "새 이슈", "kind": "hop", "when": "desktop", "source": "web/src/central-app.tsx:306", "condition": "프로젝트 밖에서는 프로젝트 선택부터 시작"}
+    {"from": ["@project", "@global"], "to": "new_issue", "action": "새 이슈", "kind": "hop", "when": "desktop", "source": "web/src/central-app.tsx:306", "condition": "프로젝트 밖에서는 프로젝트 선택부터 시작"},
+    {"from": ["project_issues", "project_board", "project_archive", "project_activity"], "to": "feature_map", "action": "Insights", "kind": "hop", "when": "any", "source": "web/src/central-app.tsx:57", "condition": ""},
+    {"from": ["agent_runs", "project_costs"], "to": "feature_map", "action": "Feature map", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["feature_map", "project_costs"], "to": "agent_runs", "action": "Agent runs", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["feature_map", "agent_runs"], "to": "project_costs", "action": "Costs", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["feature_map", "agent_runs"], "to": "run_trajectory", "action": "구현 실행 선택", "kind": "open", "when": "any", "source": "web/src/insights/project-insights.tsx:Explorer", "condition": "이슈에 연결된 구현 작업이 표시될 때"},
+    {"from": ["run_trajectory"], "to": "session_timing", "action": "세션 펼치기", "kind": "expand", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": "세션 기록이 있을 때"},
+    {"from": ["session_timing"], "to": "execution_session", "action": "Open session", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": ""},
+    {"from": ["run_trajectory"], "to": "implementation_task", "action": "Open run", "kind": "hop", "when": "any", "source": "web/src/insights/run-detail.tsx:RunDetail", "condition": ""},
+    {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""}
   ]
 }

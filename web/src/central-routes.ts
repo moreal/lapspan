@@ -4,6 +4,8 @@ export const issueLink = (project: string, issue: string) => `${projectLink(proj
 export const boardLink = (project: string) => `${projectLink(project)}/-/board`;
 export const issueArchiveLink = (project: string) => `${projectLink(project)}/-/archive`;
 export const projectActivityLink = (project: string) => `${projectLink(project)}/-/project-activity`;
+export type InsightsView = "features" | "runs" | "costs";
+export const insightsLink = (project: string, view: InsightsView) => `${projectLink(project)}/-/insights/${view}`;
 export const budgetLink = (project: string) => `${projectLink(project)}/-/budget`;
 export const issueTemplatesLink = (project: string) => `${projectLink(project)}/-/templates`;
 export const newIssueLink = (project = "") => `${projectLink(project || "-")}/-/new-issue`;
@@ -48,6 +50,7 @@ interface WorkspaceRoute {
   archive?: true;
   projectActivity?: true;
   budget?: true;
+  insights?: InsightsView;
   templates?: true;
   newIssue?: true;
   myIssues?: true;
@@ -73,6 +76,10 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     }
     if (project === "-" && issue === "-" && section === "my-issues" && parts.length === 5) {
       return { project: "", issue: "", devices: false, myIssues: true };
+    }
+    if (project && project !== "-" && issue === "-" && section === "insights" && parts.length === 6 &&
+        (id === "features" || id === "runs" || id === "costs")) {
+      return { project, issue: "", devices: false, insights: id };
     }
     if (project && project !== "-" && issue === "-" && section === "board" && parts.length === 5) {
       return { project, issue: "", devices: false, board: true };

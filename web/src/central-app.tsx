@@ -24,12 +24,13 @@ import { createWorkspaceDrafts, discardSavedWorkspaceDrafts, type IssueDraft, ty
 import { TaskAnswerDraftProvider } from "./task-answer-form";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
+import { ProjectInsights, type ExplorerState } from "./insights/project-insights";
 import { ProjectActivity } from "./project-activity";
 import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -54,8 +55,9 @@ const projectIssueViews = {
   board: { label: "Board", link: boardLink },
   archive: { label: "Archive", link: issueArchiveLink },
   activity: { label: "Activity", link: projectActivityLink },
+  insights: { label: "Insights", link: (project: string) => insightsLink(project, "features") },
 };
-type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity">;
+type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity" | "insights">;
 
 function ProjectIssueNavigation(props: {
   project: string;
@@ -65,7 +67,7 @@ function ProjectIssueNavigation(props: {
 }) {
   return <nav class="issue-view-tabs" aria-label="Issue view">
     <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
-      const path = () => view.link(props.project) + (mode === "activity" ? "" : props.issueSearch ?? "");
+      const path = () => view.link(props.project) + (mode === "activity" || mode === "insights" ? "" : props.issueSearch ?? "");
       return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
         onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
     }}</For>
@@ -177,6 +179,7 @@ function readWorkspaceRoute() {
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
   const [route, setRoute] = createSignal(readWorkspaceRoute());
+  const insightsMemory = new Map<string, ExplorerState>();
   const [projectPage, setProjectPage] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [profile] = createResource(() => capture(props.client.profile));
@@ -387,6 +390,12 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
               <ActionButton variant="primary" type="submit" busy={projectSave.busy()} busyLabel="Registering project…">Register project</ActionButton>
             </form>
           </section>
+        </Match>
+        <Match when={route().insights}>
+          <Show when={route().project} keyed>{(project) =>
+            <ProjectInsights memory={insightsMemory} taskRevision={updates.tasks()} client={props.client} project={project} view={route().insights ?? "features"}
+              onFollow={follow} />
+          }</Show>
         </Match>
         <Match when={route().projectActivity}>
           <Show when={route().project} keyed>{(project) =>
