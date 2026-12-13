@@ -1,0 +1,128 @@
+.experiment-view {
+  display: grid;
+  gap: var(--scale-space-4);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.experiment-view > *,
+.experiment-view .ui-surface {
+  min-inline-size: 0;
+}
+
+.experiment-section-header,
+.experiment-agent-heading,
+.experiment-actions,
+.experiment-controls,
+.experiment-trial-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--scale-space-2);
+}
+
+.experiment-section-header { justify-content: space-between; }
+.experiment-actions { justify-content: flex-end; margin-block-start: var(--scale-space-3); }
+.experiment-controls { align-items: end; margin-block: var(--scale-space-3); }
+.experiment-controls .ui-field { min-inline-size: 0; }
+.experiment-controls select { max-inline-size: 100%; }
+
+.experiment-overview,
+.experiment-trials {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32ch), 1fr));
+  gap: var(--scale-space-3);
+}
+
+.experiment-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20ch), 1fr));
+  gap: var(--scale-space-2);
+  margin-block-start: var(--scale-space-2);
+}
+
+.experiment-check { min-inline-size: 0; }
+
+.experiment-view :is(h1, h2, h3, h4, p, dl, pre) { margin: 0; }
+.experiment-view .ui-surface > :is(p, dl, .data-table-region) { margin-block: var(--scale-space-2); }
+
+.experiment-view .experiment-meta {
+  display: grid;
+  gap: var(--scale-space-2);
+  margin-block: var(--scale-space-3);
+}
+
+.experiment-meta > div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: var(--scale-space-4);
+  row-gap: var(--scale-space-1);
+}
+
+.experiment-meta dt { color: var(--color-fg-secondary); }
+.experiment-meta dd { margin: 0; min-inline-size: 0; }
+.experiment-meta :is(dt, dd) { overflow-wrap: anywhere; }
+.experiment-meta code { white-space: normal; }
+
+.experiment-trial-stats {
+  margin-block: var(--scale-space-2);
+  font-size: var(--type-meta-size);
+  color: var(--color-fg-secondary);
+}
+
+.experiment-evidence {
+  max-block-size: 26ch;
+  overflow: auto;
+  padding: var(--scale-space-2);
+  border: 1px solid var(--color-stroke-subtle);
+  border-radius: var(--component-control-radius);
+  background: var(--color-bg-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.experiment-view summary {
+  padding-block: var(--scale-space-2);
+  cursor: pointer;
+}
+
+.experiment-view .experiment-disclosure { border-block-start: 1px solid var(--color-stroke-subtle); }
+.experiment-view .experiment-disclosure > :last-child { margin-block-end: var(--scale-space-2); }
+.experiment-view .data-table th:not(.numeric) { text-align: start; }
+.experiment-view .data-table [data-selected="true"] .ui-action[data-variant="tertiary"] { color: var(--color-fg-primary); }
+.experiment-cases { container: experiment-cases / inline-size; }
+.experiment-cases .data-table-region[data-scroll="bounded"] .data-table { min-inline-size: 100%; }
+.experiment-cases th[scope="row"] .ui-action {
+  display: inline-flex;
+  justify-content: flex-start;
+  padding-inline: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.experiment-plan summary { padding: 0; }
+.experiment-plan td { white-space: pre-wrap; }
+.experiment-trial .data-table td { white-space: pre-wrap; }
+.experiment-trial .data-table [data-drift="true"] td:last-child { background: var(--color-status-danger-bg); }
+.experiment-trajectory { margin-block-start: var(--scale-space-4); container: experiment-trajectory / inline-size; }
+.experiment-trajectory-layout { display: grid; gap: var(--scale-space-3); align-items: start; }
+.experiment-trajectory-layout .data-table td { vertical-align: middle; }
+.experiment-trajectory-layout .experiment-inspect-button { white-space: nowrap; }
+.experiment-event-evidence {
+  border-block-start: 1px solid var(--color-stroke-subtle);
+  padding-block: var(--scale-space-2);
+}
+.experiment-event-evidence > :is(h4, p, pre) { margin-block: var(--scale-space-1); }
+
+@container experiment-trajectory (min-width: 74ch) {
+  .experiment-trajectory-layout:has(.experiment-inspector) {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+  }
+}
+
+@container experiment-cases (max-width: 44ch) {
+  .experiment-cases .data-table :is(th, td) { padding-inline: var(--scale-space-1); }
+  .experiment-cases th[scope="row"] .ui-action { max-inline-size: 14ch; }
+  .experiment-trajectory-layout .experiment-inspect-button { padding-inline: var(--scale-space-1); }
+}

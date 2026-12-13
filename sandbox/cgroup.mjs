@@ -65,6 +65,7 @@ async function configure(group, settings, host, signal) {
   await host.access(join(group, "cgroup.kill"), constants.W_OK);
   await host.access(join(group, "cgroup.procs"), constants.W_OK);
   if (await populated(group, host)) throw new CgroupError("New sandbox cgroup is populated");
+  const observed = {};
   for (const { file, value, maximum } of settings) {
     signal?.throwIfAborted();
     const path = join(group, file);
@@ -72,7 +73,11 @@ async function configure(group, settings, host, signal) {
     const actual = await host.control(path);
     const tightened = maximum !== undefined && /^\d+$/.test(actual) && Number(actual) > 0 && Number(actual) <= maximum;
     if (actual !== value && !tightened) throw new CgroupError(`Could not verify sandbox cgroup limit ${file}`);
+    if (file === "cpu.max") observed.cpuPercent = Number(actual.split(" ")[0]) * 100 / cpuPeriod;
+    if (file === "memory.max") observed.memoryBytes = Number(actual);
+    if (file === "pids.max") observed.maxProcesses = Number(actual);
   }
+  return observed;
 }
 
 async function populated(group, host) {
@@ -149,16 +154,17 @@ export async function createCgroups(baseLimits, env = process.env, host = system
       let execution;
       try {
         signal?.throwIfAborted();
+        let observed;
         try {
           group = await host.mkdtemp(join(root, "lapspan-tool-"));
-          await configure(group, effective, host, signal);
+          observed = await configure(group, effective, host, signal);
         } catch (error) {
           signal?.throwIfAborted();
           throw protectedError(error, "Could not configure sandbox cgroup");
         }
         execution = Promise.resolve().then(() => {
           signal?.throwIfAborted();
-          return execute([helper, group, ...argv]);
+          return execute([helper, group, ...argv], observed);
         });
         return await waitForExecution(execution, signal);
       } finally {

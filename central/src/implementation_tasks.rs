@@ -101,11 +101,8 @@ async fn available_budget(
 ) -> Result<Option<i64>, ApiError> {
     Ok(sqlx::query_scalar(
         "SELECT CASE WHEN budget_nano_usd IS NOT NULL THEN
-            GREATEST(-1, budget_nano_usd - COALESCE((
-                SELECT SUM(COALESCE(cost_nano_usd,reserved_nano_usd))
-                FROM pika_model_requests WHERE project = $1
-            ), 0))::bigint END
-         FROM pika_projects WHERE id = $1",
+            GREATEST(-1, budget_nano_usd - spent - reserved)::bigint END
+         FROM pika_project_model_budget WHERE project = $1",
     )
     .bind(project)
     .fetch_one(&mut **tx)

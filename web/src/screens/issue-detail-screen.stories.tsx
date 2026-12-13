@@ -3,11 +3,18 @@ import { expect } from "storybook/test";
 import preview from "../../.storybook/preview";
 import { catalogIssue } from "../fixtures/catalog";
 import { ActionButton, Field, Input, Status, Surface, Text } from "../ui";
+import { RouteTabs } from "../ui/route-tabs";
 import { IssueDetailScreen } from "./issue-detail-screen";
 
 const meta = preview.meta({ title: "Screens/Issue detail" });
 
-const navigation = () => <nav class="ui-tabs-list" aria-label="Issue sections"><a href="#overview" aria-current="page">Overview</a><a href="#activity">Activity</a><a href="#implementation">Implementation</a><a href="#reviews">Reviews</a></nav>;
+const sections = [
+  { id: "overview", label: "Overview" },
+  { id: "activity", label: "Activity" },
+  { id: "implementation", label: "Implementation" },
+  { id: "reviews", label: "Reviews" },
+] as const;
+const navigation = () => <RouteTabs label="Issue sections" items={sections} current="overview" href={(id) => `#${id}`} />;
 
 const renderOverview = () => <IssueDetailScreen title={catalogIssue.title}
   context={<div class="catalog-row"><a href="#issues">‹ Issues</a><Text role="code" tone="secondary">{catalogIssue.issue_key}</Text></div>}

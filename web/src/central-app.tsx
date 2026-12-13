@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
@@ -25,12 +26,13 @@ import { TaskAnswerDraftProvider } from "./task-answer-form";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
 import { ProjectInsights, type ExplorerState } from "./insights/project-insights";
+import { ResearchPage } from "./research/research-page";
 import { ProjectActivity } from "./project-activity";
 import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, researchLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -41,7 +43,11 @@ import { createTaskUpdates } from "./task-updates";
 import { byteLimitMessage } from "./display-values";
 import { ActionButton, ActionLink, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
+import { RouteTabs } from "./ui/route-tabs";
+import { PaginationControls } from "./ui/pagination-controls";
 import { LoginScreen } from "./screens/login-screen";
+import { PasskeySetup } from "./screens/passkey-setup";
+import type { LocalAccess } from "./local-access";
 import { IssueCollectionScreen } from "./screens/issue-collection-screen";
 import { IssueDetailScreen } from "./screens/issue-detail-screen";
 import { issueCollectionState } from "./screens/screen-model";
@@ -56,8 +62,11 @@ const projectIssueViews = {
   archive: { label: "Archive", link: issueArchiveLink },
   activity: { label: "Activity", link: projectActivityLink },
   insights: { label: "Insights", link: (project: string) => insightsLink(project, "features") },
+  research: { label: "Research", link: researchLink },
 };
-type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity" | "insights">;
+const projectIssueTabs = (Object.keys(projectIssueViews) as (keyof typeof projectIssueViews)[])
+  .map((id) => ({ id, label: projectIssueViews[id].label }));
+type ProjectIssueView = "list" | "board" | "archive";
 
 function ProjectIssueNavigation(props: {
   project: string;
@@ -65,13 +74,9 @@ function ProjectIssueNavigation(props: {
   issueSearch?: string;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  return <nav class="issue-view-tabs" aria-label="Issue view">
-    <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
-      const path = () => view.link(props.project) + (mode === "activity" || mode === "insights" ? "" : props.issueSearch ?? "");
-      return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
-        onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
-    }}</For>
-  </nav>;
+  return <RouteTabs label="Project views" items={projectIssueTabs} current={props.mode} onFollow={props.onFollow}
+    href={(mode) => projectIssueViews[mode].link(props.project) +
+      (mode === "list" || mode === "board" || mode === "archive" ? props.issueSearch ?? "" : "")} />;
 }
 
 function formData(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -122,18 +127,40 @@ function WorkspaceApp() {
   const [token, setToken] = createSignal("");
   const login = action();
   const browser = centralClient();
-  const [signIn] = createResource(async () => {
+  const [signIn, { mutate, refetch }] = createResource(async () => {
     const result = await capture(browser.signInMethods);
-    if (result.data?.oidc) {
+    const local = result.data?.local;
+    if (result.data?.oidc || local === "open" || local === "session") {
       try {
         await browser.login();
         setClient(() => browser);
       } catch (cause) {
-        if (cause instanceof RunRequestError && cause.status === 401) discardSavedWorkspaceDrafts();
+        if (cause instanceof RunRequestError && cause.status === 401) {
+          discardSavedWorkspaceDrafts();
+          if (local) return { data: { oidc: false, token: false, local: "locked" as const } };
+        } else if (local) return { error: "Could not connect to the local workspace." };
       }
     }
     return result;
   });
+  function setLocalAccess(local: LocalAccess) {
+    mutate({ data: { local, oidc: false, token: false } });
+  }
+  function disconnect() {
+    discardSavedWorkspaceDrafts();
+    if (signIn()?.data?.local) setLocalAccess("locked");
+    setClient(undefined);
+  }
+  async function unlock() {
+    await browser.login();
+    setLocalAccess("session");
+    setClient(() => browser);
+  }
+  async function registerPasskey() {
+    await browser.registerPasskey();
+    try { await unlock(); }
+    catch { disconnect(); }
+  }
   const destinationQuery = new URLSearchParams(window.location.search);
   const oidcFailed = destinationQuery.get("sign_in") === "failed";
   destinationQuery.delete("sign_in");
@@ -141,7 +168,11 @@ function WorkspaceApp() {
   const oidcLogin = `/v1/operator/oidc/start?${new URLSearchParams({ next })}`;
   return <Show when={client()} fallback={
     <LoginScreen loading={signIn.loading}
-      methods={signIn()?.data ? { oidc: signIn()?.data?.oidc === true, token: signIn()?.data?.token === true } : undefined}
+      methods={signIn()?.data} onRetry={signIn()?.error ? () => void refetch() : undefined}
+      onPasskey={() => void login.run(async () => {
+        await browser.signInWithPasskey();
+        await unlock();
+      })}
       oidcHref={oidcLogin} oidcFailed={oidcFailed} token={token()} busy={login.busy()}
       error={signIn()?.error ?? login.error()} onTokenChange={setToken} onSubmit={(event) => {
         event.preventDefault();
@@ -154,13 +185,11 @@ function WorkspaceApp() {
         });
       }} />
   }>{(connection) => <TraceViewerProvider load={connection().traceViewer}>
-    <Workspace client={connection()} signOutError={login.error()} onSignOut={() => {
-      void login.run(async () => {
+    <Workspace client={connection()} local={signIn()?.data?.local} registerPasskey={registerPasskey}
+      onSessionExpired={disconnect} signOutError={login.error()} onSignOut={() => void login.run(async () => {
         await connection().logout();
-        discardSavedWorkspaceDrafts();
-        setClient(undefined);
-      });
-    }} />
+        disconnect();
+      })} />
   </TraceViewerProvider>}</Show>;
 }
 
@@ -177,12 +206,23 @@ function readWorkspaceRoute() {
   return { ...workspaceRoute(legacyPath), search };
 }
 
-function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
+function Workspace(props: {
+  client: CentralClient;
+  local?: LocalAccess;
+  registerPasskey: () => Promise<void>;
+  onSessionExpired: () => void;
+  onSignOut: () => void;
+  signOutError: string;
+}) {
   const [route, setRoute] = createSignal(readWorkspaceRoute());
   const insightsMemory = new Map<string, ExplorerState>();
+  const runtimeSelection = {};
   const [projectPage, setProjectPage] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
-  const [profile] = createResource(() => capture(props.client.profile));
+  const [profile, { refetch: refreshProfile }] = createResource(() => capture(props.client.profile));
+  createEffect(on(() => route().devices && !route().project, (globalInventory) => {
+    if (globalInventory && props.local) void refreshProfile();
+  }, { defer: true }));
   const drafts = createWorkspaceDrafts(() => profile()?.data?.draftScope);
   const personalAccount = () => profile()?.data?.kind === "account";
   const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
@@ -190,7 +230,8 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const [questions, { refetch: updateQuestions }] = createResource<TaskPage<WorkspaceTask> | undefined>(async (_, { value }) => {
     try {
       return await props.client.workspaceTasks({ limit: questionBadgeLimit }, true);
-    } catch {
+    } catch (cause) {
+      if (props.local && cause instanceof RunRequestError && cause.status === 401) props.onSessionExpired();
       return value;
     }
   });
@@ -225,12 +266,16 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
   const runtime = () => route().project ? devicesLink(route().project) : runtimeLink;
   const newIssueParent = () => route().newIssue && route().project
     ? new URLSearchParams(route().search).get("parent") || undefined : undefined;
-  const firstProjects = () => setProjectPage("");
-  const nextProjects = () => setProjectPage(projects()?.data?.at(-1)?.id ?? "");
+  const nextProjectCursor = () => {
+    const rows = projects()?.data;
+    return rows?.length === 100 ? rows.at(-1)?.id : undefined;
+  };
+  const changeProjectPage = (after: string | undefined) => setProjectPage(after ?? "");
 
   function navigate(path: string, replace = false) {
+    const current = route();
     const destination = workspaceRoute(new URL(path, window.location.origin).pathname);
-    if (replace || destination.newIssue && route().newIssue) {
+    if (replace || destination.newIssue && current.newIssue) {
       window.history.replaceState(destination.newIssue ? window.history.state : null, "", path);
     } else {
       window.history.pushState(destination.newIssue ? { issueCreationStartedHere: true } : null, "", path);
@@ -238,7 +283,9 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     const next = readWorkspaceRoute();
     setRoute(next);
     setMenuOpen(false);
-    if (!next.review && !next.implementation) queueMicrotask(() => {
+    const researchSelectionChanged = current.research && next.research && current.project === next.project &&
+      (current.researchSession !== next.researchSession || current.experiment !== next.experiment);
+    if (!next.review && !next.implementation && !researchSelectionChanged) queueMicrotask(() => {
       if (route() !== next) return;
       const event = next.issueSection === "activity" ? new URLSearchParams(next.search).get("at") : null;
       const target = event ? document.getElementById(`activity-${event}`) : null;
@@ -295,13 +342,38 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
     items: [{ label: "Devices and workers", href: runtime(), current: Boolean(route().devices), onClick: (event) => follow(event, runtime()) }],
   }, {
     label: "Projects",
-    items: (projects()?.data ?? []).map((project) => ({
-      label: project.name,
-      href: projectLink(project.id),
-      current: route().project === project.id && !route().devices && !route().issue && !route().newIssue,
-      onClick: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => follow(event, projectLink(project.id)),
-    })),
+    items: projectNavigationItems(),
   }];
+
+  const [offPageProject] = createResource(() => {
+    const id = route().project;
+    return id && id !== "-" && !projects.loading && !projects()?.data?.some(project => project.id === id) && id;
+  }, id => capture(() => props.client.project(id)));
+
+  function projectNavigationItems(): AppShellNavigationGroup["items"] {
+    const active = route();
+    const page = projects()?.data ?? [];
+    const extra = offPageProject()?.data;
+    const visible = extra && extra.id === active.project && !page.some(project => project.id === extra.id)
+      ? [extra, ...page] : page;
+    return visible.map(project => {
+      const selected = active.project === project.id;
+      const href = projectLink(project.id);
+      const research = researchLink(project.id);
+      return {
+        label: project.name,
+        href,
+        current: selected && !active.devices && !active.issue && !active.newIssue && !active.research,
+        onClick: event => follow(event, href),
+        children: selected ? [{
+          label: projectIssueViews.research.label,
+          href: research,
+          current: active.research,
+          onClick: event => follow(event, research),
+        }] : undefined,
+      };
+    });
+  }
 
   return <TaskAnswerDraftProvider value={drafts.answer}><AppShell brandHref={workspaceRoot}
     brandOnClick={(event) => follow(event, workspaceRoot)} navigation={workspaceNavigation()}
@@ -310,12 +382,16 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       onClick: (event) => follow(event, newIssueLink(route().project)) }}
     utility={<WorkspaceSearch client={props.client} location={route()} navigate={navigate} />}
     navigationExtra={<div class="pattern-app-pagination">
-      <Show when={projects()?.data?.length === 100}><ActionButton variant="tertiary" onClick={nextProjects}>Next projects</ActionButton></Show>
-      <Show when={projectPage()}><ActionButton variant="tertiary" onClick={firstProjects}>First page</ActionButton></Show>
+      <PaginationControls after={projectPage()} nextCursor={nextProjectCursor()} nextLabel="Next projects"
+        nextFirst busy={projects.loading} onPageChange={changeProjectPage} />
     </div>}
     account={<div aria-label="Workspace account">
-      <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
-      <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
+      <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name" aria-live="polite">
+        {props.local === "open" ? "Local workspace" : props.local === "session" ? "Passkey enabled" : workspaceActorLabel(actor())}
+      </bdi>}</Show>
+      <Show when={props.local === "open"} fallback={<ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>}>
+        <PasskeySetup register={props.registerPasskey} />
+      </Show>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </div>} mainClass="central-workspace">
       <Switch>
@@ -356,9 +432,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         </Match>
         <Match when={route().devices}>
           <Show when={route().project} keyed fallback={
-            <RuntimeProjects projects={projects()?.data} error={projects()?.error} paged={Boolean(projectPage())}
-              onFirst={firstProjects} onNext={nextProjects} onFollow={follow} />
-          }>{(project) => <DeviceInventory client={props.client} project={project} setup={route().runtimeSetup}
+            <RuntimeProjects selection={runtimeSelection} load={props.client.runtimeProjects} after={projectPage()} localDevice={profile()?.data?.localDevice}
+              projects={projects()?.data} error={projects()?.error} nextCursor={nextProjectCursor()} projectsLoading={projects.loading}
+              onPageChange={changeProjectPage} onFollow={follow} />
+          }>{(project) => <DeviceInventory localDeviceId={profile()?.data?.localDevice?.id} client={props.client} project={project} setup={route().runtimeSetup}
             setupDevice={route().runtimeDevice}
             canManageDeviceGrants={profile()?.data?.canManageDeviceGrants === true}
             onFollow={follow} />}</Show>
@@ -382,10 +459,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
                 navigate(projectLink(project.id));
               });
             }}>
-              <label class="ui-field">Project ID<input class="ui-input" name="id" required pattern={idPattern}
-                autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
-              <label class="ui-field">Project name<input class="ui-input" name="name" required maxlength={256} enterkeyhint="done"
-                onInput={(event) => validateByteLimit(event, "Project name", 256)} /></label>
+              <FormField.Input label="Project ID" name="id" required pattern={idPattern}
+                autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} />
+              <FormField.Input label="Project name" name="name" required maxlength={256} enterkeyhint="done"
+                onInput={(event) => validateByteLimit(event, "Project name", 256)} />
               <Show when={projectSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
               <ActionButton variant="primary" type="submit" busy={projectSave.busy()} busyLabel="Registering project…">Register project</ActionButton>
             </form>
@@ -396,6 +473,10 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
             <ProjectInsights memory={insightsMemory} taskRevision={updates.tasks()} client={props.client} project={project} view={route().insights ?? "features"}
               onFollow={follow} />
           }</Show>
+        </Match>
+        <Match when={route().research}>
+          <ResearchPage project={route().project} session={route().researchSession} experiment={route().experiment}
+            request={props.client.researchRequest} navigate={navigate} />
         </Match>
         <Match when={route().projectActivity}>
           <Show when={route().project} keyed>{(project) =>
@@ -470,31 +551,31 @@ function ProjectView(props: {
   };
   const filterForm = () => <CollectionToolbar label="Filter issues" activeFilters={activeFilters()}
     onSubmit={(event) => updateView(issueFilters(formData(event)))}
-    primary={<label class="ui-field">Search issues<input class="ui-input" type="search" name="q" value={view().filters.q ?? ""}
-      maxlength={200} enterkeyhint="search" placeholder="Title, description or issue key" /></label>}
+    primary={<FormField.Input label="Search issues" type="search" name="q" value={view().filters.q ?? ""}
+      maxlength={200} enterkeyhint="search" placeholder="Title, description or issue key" />}
     filters={<>
       <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
       <IssueDependencyFilter blocked={view().filters.blocked} />
-      <label class="ui-field">Assignee<select class="ui-input" name="assignee" value={view().filters.assignee ?? ""}>
+      <FormField.Select label="Assignee" name="assignee" value={view().filters.assignee ?? ""}>
         <option value="">Any assignee</option>
         <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
           <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
         }</For>
-      </select></label>
-      <label class="ui-field">Label<select class="ui-input" name="label">
+      </FormField.Select>
+      <FormField.Select label="Label" name="label">
         <option value="" selected={!view().filters.label}>All labels</option>
         <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
           <option value={label()} selected>Selected label</option>}
         </Show>
         <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
-      </select></label>
-      <label class="ui-field">Due date<select class="ui-input" name="due" value={view().filters.due ?? ""}>
+      </FormField.Select>
+      <FormField.Select label="Due date" name="due" value={view().filters.due ?? ""}>
         <option value="">Any due date</option>
         <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-      </select></label>
-      <label class="ui-field">Sort by<select class="ui-input" name="sort" value={view().filters.sort ?? "id"}>
+      </FormField.Select>
+      <FormField.Select label="Sort by" name="sort" value={view().filters.sort ?? "id"}>
         <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-      </select></label>
+      </FormField.Select>
     </>}
     actions={<>
       <ActionButton variant="primary" type="submit">Apply filters</ActionButton>
@@ -540,10 +621,9 @@ function ProjectView(props: {
             reload={() => void refetch()} onFollow={props.onFollow} />
         }</Show>
         <div class="issue-list-actions">
-          <Show when={view().after}><ActionButton variant="tertiary" type="button" onClick={() => updateView(view().filters)}>First page</ActionButton></Show>
-          <Show when={visibleIssues()?.data?.length === 100 && visibleIssues()?.data?.at(-1)?.id}>{(cursor) =>
-            <ActionButton variant="secondary" type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</ActionButton>
-          }</Show>
+          <PaginationControls after={view().after} nextLabel="Next issues" nextVariant="secondary" busy={issues.loading}
+            nextCursor={visibleIssues()?.data?.length === 100 ? visibleIssues()?.data?.at(-1)?.id : undefined}
+            onPageChange={(after) => updateView(view().filters, after)} />
         </div>
       </>}>
         <Show when={tabs() || "all"} keyed>{(_query) =>
@@ -671,16 +751,16 @@ function CreateIssue(props: {
 
 function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"]; lockStatus?: boolean; disabled?: boolean }) {
   return <>
-    <label class="ui-field">Status<select class="ui-input" name="status" disabled={props.lockStatus || props.disabled}
+    <FormField.Select label="Status" name="status" disabled={props.lockStatus || props.disabled}
       value={props.status ?? (props.filters ? "" : "backlog")}>
       <Show when={props.filters}><option value="">All statuses</option></Show>
       <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-    </select></label>
+    </FormField.Select>
     <Show when={props.lockStatus}><input type="hidden" name="status" value={props.status} /></Show>
-    <label class="ui-field">Priority<select class="ui-input" name="priority" disabled={props.disabled} value={props.priority ?? (props.filters ? "" : "none")}>
+    <FormField.Select label="Priority" name="priority" disabled={props.disabled} value={props.priority ?? (props.filters ? "" : "none")}>
       <Show when={props.filters}><option value="">All priorities</option></Show>
       <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-    </select></label>
+    </FormField.Select>
   </>;
 }
 
@@ -697,20 +777,20 @@ function IssueFields(props: { mode: IssueFormMode; busy: boolean; error: string;
   return <form aria-label={creation() ? createLabel() : "Edit issue"}
     onInput={(event) => { if (!props.busy) creation()?.remember(new FormData(event.currentTarget)); }}
     onSubmit={(event) => props.onSave(formData(event))}>
-    <label class="ui-field">Title<input class="ui-input" name="title" ref={title} value={values()?.title ?? ""} readonly={props.busy}
-      required maxlength={512} onInput={(event) => validateByteLimit(event, "Title", 512)} /></label>
-    <label class="ui-field">Description<textarea class="ui-input" name="description" value={values()?.description ?? ""} readonly={props.busy}
-      required rows={3} maxlength={32768} onInput={(event) => validateByteLimit(event, "Description", 32768)} /></label>
-    <label class="ui-field">Completion criteria<textarea class="ui-input" name="criteria" value={values()?.criteria ?? ""} readonly={props.busy}
-      rows={3} maxlength={16384} onInput={(event) => validateByteLimit(event, "Completion criteria", 16384)} /></label>
+    <FormField.Input label="Title" name="title" ref={title} value={values()?.title ?? ""} readonly={props.busy}
+      required maxlength={512} onInput={(event) => validateByteLimit(event, "Title", 512)} />
+    <FormField.TextArea label="Description" name="description" value={values()?.description ?? ""} readonly={props.busy}
+      required rows={3} maxlength={32768} onInput={(event) => validateByteLimit(event, "Description", 32768)} />
+    <FormField.TextArea label="Completion criteria" name="criteria" value={values()?.criteria ?? ""} readonly={props.busy}
+      rows={3} maxlength={16384} onInput={(event) => validateByteLimit(event, "Completion criteria", 16384)} />
     <div class="issue-triage-fields">
       <TriageFields status={values()?.status} priority={values()?.priority} disabled={props.busy}
         lockStatus={props.mode.kind === "edit" && Boolean(props.mode.issue.duplicateOf)} />
-      <label class="ui-field">Due date<input class="ui-input" type="date" name="dueDate" value={values()?.dueDate ?? ""} readonly={props.busy} max="9999-12-31" /></label>
+      <FormField.Input label="Due date" type="date" name="dueDate" value={values()?.dueDate ?? ""} readonly={props.busy} max="9999-12-31" />
     </div>
     <Show when={creation()}>{(mode) => <>
-      <label class="ui-field">Issue ID (optional)<input class="ui-input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""}
-        readonly={props.busy} maxlength={128} autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
+      <FormField.Input label="Issue ID (optional)" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""}
+        readonly={props.busy} maxlength={128} autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} />
       <Show when={mode().draft}>
         <div class="task-draft-actions">
           <p class="muted">Issue draft in this tab.</p>
@@ -825,24 +905,24 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       }}</Show>
       <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd>
-          <select class="ui-input issue-triage-control" aria-label="Change issue status" data-status={current().status}
+          <FormField.InlineSelect class="issue-triage-control" label="Change issue status" data-status={current().status}
             value={current().status} disabled={triageDisabled() || Boolean(current().duplicateOf)} onChange={(event) => {
               const status = event.currentTarget.value;
               event.currentTarget.value = current().status;
               if (isIssueStatus(status) && status !== current().status) updateTriage({ status });
             }}>
             <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select>
+          </FormField.InlineSelect>
         </dd></div>
         <div><dt>Priority</dt><dd>
-          <select class="ui-input issue-triage-control" aria-label="Change issue priority" data-priority={current().priority}
+          <FormField.InlineSelect class="issue-triage-control" label="Change issue priority" data-priority={current().priority}
             value={current().priority} disabled={triageDisabled()} onChange={(event) => {
               const priority = event.currentTarget.value;
               event.currentTarget.value = current().priority;
               if (isIssuePriority(priority) && priority !== current().priority) updateTriage({ priority });
             }}>
             <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select>
+          </FormField.InlineSelect>
         </dd></div>
         <div><dt>Due date</dt><dd><Show when={current().due_date} fallback={<span class="muted">No due date</span>}>
           <IssueDueDate issue={current()} />
@@ -868,13 +948,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       </div>
       <Show when={archiveSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <Show when={followSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-      <nav class="issue-view-tabs" aria-label="Issue sections">
-        <For each={issueSections}>{(section) => {
-          const path = () => sectionLink(section.id);
-          return <a href={path()} aria-current={active(section.id) ? "page" : undefined}
-            onClick={(event) => props.onFollow(event, path())}>{section.label}</a>;
-        }}</For>
-      </nav>
+      <RouteTabs label="Issue sections" items={issueSections} current={props.section} href={sectionLink} onFollow={props.onFollow} />
       <Show when={visited.overview}>
         <div class="issue-overview" hidden={!active("overview")}>
           <div class="issue-overview-primary">

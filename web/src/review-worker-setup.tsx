@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, Show } from "solid-js";
 import { budgetLink, deviceSetupLink } from "./central-routes";
 import type { CentralClient } from "./central-api";
@@ -58,22 +59,20 @@ export function ReviewWorkerSetup(props: {
       downloadText("review-model.json", JSON.stringify(config, null, 2) + "\n", "application/json");
       setExported(true);
     }}>
-      <label class="ui-field">Model authentication
-        <select class="ui-input" onChange={(event) => {
+      <FormField.Select label="Model authentication" onChange={(event) => {
           setSubscription(event.currentTarget.value === "subscription");
           clearResult();
         }}>
           <option value="api-key">Provider API token</option>
           <option value="subscription">Pi sign-in with ChatGPT</option>
-        </select>
-      </label>
+        </FormField.Select>
       <Show when={!subscription()} fallback={<p>Reviews submitted to <code>{props.project}</code> use the signed-in account’s subscription allowance.</p>}>
-        <label class="ui-field">Model endpoint<input class="ui-input" name="endpoint" type="url" required
-          placeholder="https://provider.example.org/v1/chat/completions" /></label>
+        <FormField.Input label="Model endpoint" name="endpoint" type="url" required
+          placeholder="https://provider.example.org/v1/chat/completions" />
       </Show>
       <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={clearResult} />
-      <label class="ui-field">Context window<input class="ui-input" name="contextWindow" type="number" required min={1} max={1_000_000_000} /></label>
-      <label class="ui-field">Maximum output tokens<input class="ui-input" name="maxTokens" type="number" required min={1} max={1_000_000_000} /></label>
+      <FormField.Input label="Context window" name="contextWindow" type="number" required min={1} max={1_000_000_000} />
+      <FormField.Input label="Maximum output tokens" name="maxTokens" type="number" required min={1} max={1_000_000_000} />
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
       <div><ActionButton variant="primary" type="submit">Download review model JSON</ActionButton></div>
       <Show when={exported()}><p role="status">Review model configuration ready to install on the host.</p></Show>

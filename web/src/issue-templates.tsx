@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueTemplate, IssueTemplateInput } from "./central-api";
@@ -73,15 +74,13 @@ export function IssueTemplatePicker(props: {
 
   return <div class="issue-template-picker">
     <Show when={catalog.templates().length}>
-      <label class="ui-field">Issue template
-        <select class="ui-input" value={choice()} disabled={catalog.loading() || props.disabled}
+      <FormField.Select label="Issue template" value={choice()} disabled={catalog.loading() || props.disabled}
           onChange={(event) => { setChoice(event.currentTarget.value); setNotice(""); }}>
           <option value="" selected={!selection()}>Choose a template</option>
           <For each={catalog.templates()}>{(template) =>
             <option value={template.id} selected={template.id === choice()}>{template.name}</option>
           }</For>
-        </select>
-      </label>
+        </FormField.Select>
       <Show when={selection()}>{(template) => <>
         <details>
           <summary>Preview template</summary>
@@ -242,21 +241,21 @@ function IssueTemplateEditor(props: {
         criteria: field("criteria"), status, priority,
       });
     }}>
-      <label class="ui-field">Template name<input class="ui-input" name="name" ref={name} required maxlength={64}
-        value={props.template?.name ?? ""} readOnly={props.busy} /></label>
-      <label class="ui-field">Issue title<input class="ui-input" name="title" maxlength={512}
-        value={props.template?.title ?? ""} readOnly={props.busy} /></label>
-      <label class="ui-field">Description<textarea class="ui-input" name="description" rows={5} maxlength={32768}
-        value={props.template?.description ?? ""} readOnly={props.busy} /></label>
-      <label class="ui-field">Completion criteria<textarea class="ui-input" name="criteria" rows={3} maxlength={16384}
-        value={props.template?.criteria ?? ""} readOnly={props.busy} /></label>
+      <FormField.Input label="Template name" name="name" ref={name} required maxlength={64}
+        value={props.template?.name ?? ""} readOnly={props.busy} />
+      <FormField.Input label="Issue title" name="title" maxlength={512}
+        value={props.template?.title ?? ""} readOnly={props.busy} />
+      <FormField.TextArea label="Description" name="description" rows={5} maxlength={32768}
+        value={props.template?.description ?? ""} readOnly={props.busy} />
+      <FormField.TextArea label="Completion criteria" name="criteria" rows={3} maxlength={16384}
+        value={props.template?.criteria ?? ""} readOnly={props.busy} />
       <div class="issue-triage-fields">
-        <label class="ui-field">Default status<select class="ui-input" name="status" value={props.template?.status ?? "backlog"} disabled={props.busy}>
+        <FormField.Select label="Default status" name="status" value={props.template?.status ?? "backlog"} disabled={props.busy}>
           <For each={Object.entries(issueStatuses)}>{([id, label]) => <option value={id}>{label}</option>}</For>
-        </select></label>
-        <label class="ui-field">Default priority<select class="ui-input" name="priority" value={props.template?.priority ?? "none"} disabled={props.busy}>
+        </FormField.Select>
+        <FormField.Select label="Default priority" name="priority" value={props.template?.priority ?? "none"} disabled={props.busy}>
           <For each={Object.entries(issuePriorities)}>{([id, label]) => <option value={id}>{label}</option>}</For>
-        </select></label>
+        </FormField.Select>
       </div>
       <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
       <div class="issue-list-actions">

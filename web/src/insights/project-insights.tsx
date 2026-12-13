@@ -1,3 +1,5 @@
+import { RouteTabs } from "../ui/route-tabs";
+import { FormField } from "../ui/form-field";
 import { createMemo, createResource, createSignal, For, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import type { Issue, WorkspaceTask } from "../central-api";
 import { budgetLink, insightsLink, issueLink, projectLink, type InsightsView } from "../central-routes";
@@ -10,6 +12,7 @@ import { RunDetail, type Follow, type ProjectReader } from "./run-detail";
 import { ProjectCost } from "./usage";
 
 const views = { features: "Feature map", runs: "Agent runs", costs: "Costs" };
+const viewTabs = (Object.keys(views) as InsightsView[]).map(id => ({ id, label: views[id] }));
 const filters = ["All", "Running", "Needs input", "Failed", "Queued", "Waiting", "Succeeded", "Cancelled"];
 const needsInput = (task: WorkspaceTask) => task.needsAnswer;
 
@@ -126,12 +129,12 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
         <div class="ins-flex"><Text role="section">{isMap() ? "Features" : "Runs"}</Text>
           <small>{isMap() ? visible().length : runs().length} shown</small>
         </div>
-        <input class="ui-input" type="search" aria-label={`Search ${selector()}`} placeholder={`Search ${selector()}…`}
+        <FormField.InlineInput type="search" label={`Search ${selector()}`} placeholder={`Search ${selector()}…`}
           value={query()} onInput={e => setQuery(e.currentTarget.value)} />
         <Show when={!isMap()}>
-          <select class="ui-input" aria-label="Run status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
+          <FormField.InlineSelect label="Run status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
             <For each={filters}>{f => <option>{f}</option>}</For>
-          </select>
+          </FormField.InlineSelect>
         </Show>
       </div>
       <div class="ins-list" ref={list}>
@@ -159,10 +162,9 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
     <section class="ins-box ins-content" aria-label="Run inspector">
       <Show when={isMap() && feature()}>{group => <>
         <FeatureIssues feature={group()} project={props.project} preview={preview()} onFollow={props.onFollow} />
-        <Show when={runs().length}><label class="ins-select">Agent run
-          <select class="ui-input" aria-label="Agent run" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
+        <Show when={runs().length}><FormField.Select fieldClass="ins-select" label="Agent run" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
             <Index each={runs()}>{task => <option value={task().id}>{task().state} · {task().outcome}</option>}</Index>
-          </select></label></Show>
+          </FormField.Select></Show>
       </>}</Show>
       <Show when={selected()} fallback={<EmptyState compact title={isMap() && feature() ? "No runs for this feature" : `No matching ${selector()}`}
         description={query() || filter() !== "All" ? "Try another search or filter." : "Issue-linked work appears here when available."} />}>
@@ -201,12 +203,8 @@ export function ProjectInsights(props: InsightsProps) {
         <ActionButton disabled={snapshot.loading} onClick={() => void refetch()}>Refresh</ActionButton>
       </Show>
     </div>
-    <nav class="ins-views" aria-label="Project insights">
-      <For each={Object.keys(views) as InsightsView[]}>{view =>
-        <a aria-current={props.view === view ? "page" : undefined} href={path(view)}
-          onClick={e => props.onFollow(e, path(view))}>{views[view]}</a>
-      }</For>
-    </nav>
+    <RouteTabs label="Project insights" variant="underline" items={viewTabs} current={props.view}
+      href={path} onFollow={props.onFollow} />
     <Show when={snapshot()} fallback={<div role="status">Loading project…<Skeleton shape="block" /></div>}>
       {data => <>
         <For each={data().warnings}>{warning => <p role="alert" class="ins-note">{warning}</p>}</For>

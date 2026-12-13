@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, SavedIssueView } from "./central-api";
@@ -72,7 +73,7 @@ export function SavedIssueViews(props: {
           return `Saved ${view.name}.`;
         });
       }}>
-        <label class="ui-field">View name<input class="ui-input" name="name" ref={nameInput} required maxlength={64} /></label>
+        <FormField.Input label="View name" name="name" ref={nameInput} required maxlength={64} />
         <div><ActionButton variant="primary" type="submit" disabled={busy()}>Save current view</ActionButton></div>
       </form>
       <Show when={error()}><p role="alert" class="error">{error()}</p></Show>

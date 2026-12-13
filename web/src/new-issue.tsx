@@ -1,4 +1,4 @@
-import { TextField } from "@kobalte/core/text-field";
+import { Field } from "./ui/field";
 import { createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { entityLink, sessionLink } from "./routes";
@@ -66,10 +66,10 @@ export function NewIssue(props: { onCreated: (id: string) => void }) {
       </header>
       <Surface as="section" bordered padding="none" class="review-form" aria-label="Issue creation">
         <form onSubmit={submit}>
-          <TextField class="ui-field" name="request" required onChange={() => setPreview(undefined)}>
-            <TextField.Label>What would you like done?</TextField.Label>
+          <Field name="request" required onChange={() => setPreview(undefined)}>
+            <Field.Label>What would you like done?</Field.Label>
             <TextArea rows={7} readOnly={!!busy()} />
-          </TextField>
+          </Field>
           <Show when={preview()}>
             {(draft) => <section class="refinement-editor" aria-labelledby="new-issue-draft">
               <h2 id="new-issue-draft" tabindex={-1}>Refined requirements</h2>
@@ -77,13 +77,13 @@ export function NewIssue(props: { onCreated: (id: string) => void }) {
               <p class="muted">Review and edit this Pi draft before saving it with the original request.</p>
               <a href={sessionLink(null, draft().sessionId)} target="_blank" rel="noopener">View refinement session (opens in a new tab)</a>
               <For each={fields}>{([field, label]) =>
-                <TextField class="ui-field" value={draft().requirements[field]} disabled={!!busy()}
+                <Field value={draft().requirements[field]} disabled={!!busy()}
                   onChange={(text) => setPreview((previous) => previous && ({
                     ...previous, requirements: { ...previous.requirements, [field]: text },
                   }))}>
-                  <TextField.Label>{label}</TextField.Label>
+                  <Field.Label>{label}</Field.Label>
                   <TextArea rows={3} />
-                </TextField>
+                </Field>
               }</For>
             </section>}
           </Show>

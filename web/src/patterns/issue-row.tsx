@@ -1,3 +1,4 @@
+import { FormField } from "../ui/form-field";
 import { For, Show, type JSX } from "solid-js";
 import type { Issue } from "../central-api";
 import { Badge, Entity, Status } from "../ui";
@@ -19,10 +20,8 @@ export function IssueRow(props: {
   const status = () => props.issue.duplicate_of_issue_id ? "Duplicate" : issueStatuses[props.issue.status];
   const metadata = () => `${issuePriorities[props.issue.priority]} · ${props.issue.assigneeName ?? "Unassigned"}${props.updated ? ` · ${props.updated}` : ""}`;
   return <Entity class="pattern-issue-row" selected={props.selected}
-    leading={<Show when={props.onChecked}><label class="pattern-issue-select">
-      <input type="checkbox" checked={props.checked} disabled={props.disabled} aria-label={`Select ${props.issue.issue_key ?? props.issue.title}`}
-        onChange={(event) => props.onChecked?.(event.currentTarget.checked)} />
-    </label></Show>}
+    leading={<Show when={props.onChecked}><FormField.Checkbox label={`Select ${props.issue.issue_key ?? props.issue.title}`} hideLabel checked={props.checked} disabled={props.disabled}
+        onChange={(event) => props.onChecked?.(event.currentTarget.checked)} /></Show>}
     title={<a href={props.href} title={props.issue.title} aria-current={props.selected ? "page" : undefined} onClick={props.onFollow}>
       <Show when={props.issue.issue_key}><span class="pattern-issue-key" title={props.issue.issue_key}>{props.issue.issue_key}</span></Show>
       <span>{props.issue.title}</span>

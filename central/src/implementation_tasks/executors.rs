@@ -18,6 +18,20 @@ use crate::{
     workspace::require_project,
 };
 
+pub(crate) const POLL_WINDOW_SECONDS: i32 = 120;
+
+pub(crate) fn presence_state(configured: bool, polled: bool, fresh: bool) -> &'static str {
+    if !configured {
+        "unconfigured"
+    } else if !polled {
+        "awaiting_connection"
+    } else if fresh {
+        "online"
+    } else {
+        "stale"
+    }
+}
+
 pub(crate) async fn presence<Q>(
     State(central): State<Central<Q>>,
     Path(project): Path<String>,
@@ -35,7 +49,7 @@ pub(crate) async fn presence<Q>(
             SELECT project,executor_id,credential_digest FROM pika_implementation_executor_grants WHERE project=$1 AND $2 IS NULL
          )
          SELECT (extract(epoch FROM binding.last_poll_at)*1000)::bigint,
-                COALESCE(binding.last_poll_at > clock_timestamp()-interval '120 seconds',false),
+                COALESCE(binding.last_poll_at > statement_timestamp()-$4 * interval '1 second',false),
                 CASE WHEN checkup.project IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
                     'outcome',checkup.outcome,'reason',checkup.reason,
                     'checkedAtMs',(extract(epoch FROM checkup.checked_at)*1000)::bigint)) END
@@ -45,13 +59,11 @@ pub(crate) async fn presence<Q>(
             ON (checkup.project,checkup.executor_id,checkup.credential_digest)=
                (active_grant.project,active_grant.executor_id,active_grant.credential_digest)",
     ).bind(&project).bind(configured.map(|executor| executor.id.as_str()))
-        .bind(configured.map(|executor| executor.credential.as_slice())).fetch_optional(pool).await?;
-    let (state, last_poll, model_check) = match active {
-        None => ("unconfigured", None, None),
-        Some((None, _, check)) => ("awaiting_connection", None, check),
-        Some((poll, true, check)) => ("online", poll, check),
-        Some((poll, false, check)) => ("stale", poll, check),
-    };
+        .bind(configured.map(|executor| executor.credential.as_slice()))
+        .bind(POLL_WINDOW_SECONDS).fetch_optional(pool).await?;
+    let configured = active.is_some();
+    let (last_poll, fresh, model_check) = active.unwrap_or_default();
+    let state = presence_state(configured, last_poll.is_some(), fresh);
     let mut result = json!({"state":state,"lastPollAtMs":last_poll});
     if let Some(sqlx::types::Json(check)) = model_check {
         result["modelCheck"] = check;
@@ -163,6 +175,13 @@ struct ConfiguredExecutor {
 }
 
 impl Executors {
+    pub(crate) fn configured_ids(&self) -> BTreeMap<&str, &str> {
+        self.0
+            .iter()
+            .map(|(project, entry)| (project.as_str(), entry.id.as_str()))
+            .collect()
+    }
+
     pub(crate) fn contains(&self, credential: &[u8; 32]) -> bool {
         self.0
             .values()

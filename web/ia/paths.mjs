@@ -13,10 +13,16 @@ function adjacency({ nodes, groups = {}, edges, starts, targets }) {
     const sources = edge.from?.flatMap(id => Object.hasOwn(groups, id) ? groups[id] : [id]);
     if (!outgoing.has(edge.to) || !sources?.length ||
         sources.some(id => !outgoing.has(id)) || !conditions.has(edge.when) ||
-        !["hop", "expand", "open", "input"].includes(edge.kind) || !edge.source || !edge.action) {
+        !["hop", "expand", "open", "input", "auto"].includes(edge.kind) || !edge.source || !edge.action) {
       throw new Error(`Invalid edge: ${JSON.stringify(edge)}`);
     }
     for (const id of sources) outgoing.get(id).push(edge);
+  }
+  for (const [id, links] of outgoing) {
+    if (links.some(link => link.kind === "auto") &&
+        (links.length !== 1 || edges.some(edge => edge.to === id))) {
+      throw new Error(`Automatic entry must be the only step from an external start: ${id}`);
+    }
   }
   return outgoing;
 }
@@ -47,6 +53,11 @@ export function analyze(graph) {
     }
   }
   return rows;
+}
+
+export function analyzeScenarios(graph) {
+  return [graph, ...(graph.scenarios ?? [])].flatMap(({ starts, targets }) =>
+    analyze({ ...graph, starts, targets }));
 }
 
 function indexPaths(rows) {

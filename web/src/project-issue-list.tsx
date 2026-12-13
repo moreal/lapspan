@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, RunRequestError } from "./api";
@@ -153,12 +154,12 @@ export function ProjectIssueList(props: {
   return <>
     <Show when={issues().length}>
       <div class="issue-list-actions">
-        <label class="issue-select-toggle"><input type="checkbox" checked={allSelected()}
+        <FormField.Checkbox label="Select visible issues" checked={allSelected()}
           ref={(input) => setSelectAll(input)} disabled={saving()}
           onChange={(event) => {
             setSelected(new Map(event.currentTarget.checked ? issues().map((issue) => [issue.id, selectionFor(issue)]) : []));
             setNotice("");
-          }} />Select visible issues</label>
+          }} />
         <Show when={selected().size}>
           <span>{selected().size} selected</span>
           <ActionButton type="button" disabled={!canUpdate()} onClick={() => void changeArchive()}>
@@ -181,7 +182,7 @@ export function ProjectIssueList(props: {
           event.preventDefault();
           void apply();
         }}>
-          <label class="ui-field">Set status<select class="ui-input" name="status" value={duplicateSelected() ? "" : status() ?? ""}
+          <FormField.Select label="Set status" description={duplicateSelected() ? "Deselect duplicate issues to change status." : undefined} name="status" value={duplicateSelected() ? "" : status() ?? ""}
             disabled={saving() || duplicateSelected()}
             onChange={(event) => {
               const value = event.currentTarget.value;
@@ -189,18 +190,16 @@ export function ProjectIssueList(props: {
             }}>
             <option value="">Keep status</option>
             <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select>
-            <Show when={duplicateSelected()}><small class="ui-field-description">Deselect duplicate issues to change status.</small></Show>
-          </label>
-          <label class="ui-field">Set priority<select class="ui-input" name="priority" value={priority() ?? ""} disabled={saving()}
+          </FormField.Select>
+          <FormField.Select label="Set priority" name="priority" value={priority() ?? ""} disabled={saving()}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setPriority(isIssuePriority(value) ? value : undefined);
             }}>
             <option value="">Keep priority</option>
             <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select></label>
-          <label class="ui-field">Due date<select class="ui-input" name="dueDateAction" value={dueDateAction()} disabled={saving()}
+          </FormField.Select>
+          <FormField.Select label="Due date" name="dueDateAction" value={dueDateAction()} disabled={saving()}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setDueDateAction(value === "set" || value === "clear" ? value : "keep");
@@ -208,10 +207,10 @@ export function ProjectIssueList(props: {
             <option value="keep">Keep due date</option>
             <option value="set">Set due date</option>
             <option value="clear">Clear due date</option>
-          </select></label>
+          </FormField.Select>
           <Show when={dueDateAction() === "set"}>
-            <label class="ui-field">New due date<input class="ui-input" type="date" name="dueDate" required max="9999-12-31"
-              value={dueDate()} disabled={saving()} onInput={(event) => setDueDate(event.currentTarget.value)} /></label>
+            <FormField.Input label="New due date" type="date" name="dueDate" required max="9999-12-31"
+              value={dueDate()} disabled={saving()} onInput={(event) => setDueDate(event.currentTarget.value)} />
           </Show>
           <div><ActionButton variant="primary" type="submit" disabled={!canApply()}>
             {saving() ? "Updating…" : "Apply to selected"}

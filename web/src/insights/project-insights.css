@@ -10,26 +10,13 @@
   overflow-wrap: anywhere;
   container: insights / inline-size;
 }
-.insights :is(.ins-flex,.ins-context,.ins-views,.ins-meter) {
+.insights :is(.ins-flex,.ins-context,.ins-meter,.ins-success) {
   display: flex;
   align-items: center;
   gap: var(--scale-space-2);
 }
 .insights .ins-flex { justify-content: space-between; flex-wrap: wrap; }
 .insights .ins-context { margin-bottom: var(--scale-space-1); color: var(--color-fg-secondary); }
-.insights .ins-views { border-bottom: var(--ins-line); gap: var(--scale-space-5); flex-wrap: wrap; }
-.insights .ins-views a {
-  display: inline-flex;
-  align-items: center;
-  min-block-size: var(--component-control-height);
-  color: var(--color-fg-secondary);
-  text-decoration: none;
-  font-size: var(--type-label-size);
-  line-height: var(--type-label-line-height);
-  font-weight: var(--type-label-weight);
-  border-bottom: var(--scale-space-0-5) solid transparent;
-}
-.insights .ins-views [aria-current] { border-color: var(--color-fg-brand); color: var(--color-fg-brand); }
 .insights :is(.ins-summary,.ins-values) {
   display:grid;
   grid-template-columns:repeat(4,minmax(0,1fr));
@@ -128,7 +115,6 @@
 .ins-preview .ins-brand .brand-mark { inline-size:var(--component-icon-button-size); block-size:var(--component-icon-button-size); }
 @media(hover:hover) and (pointer:fine){
   .insights .ins-choice[aria-pressed=false]:hover { background:var(--color-bg-hover); }
-  .insights .ins-views a:not([aria-current]):hover { color:var(--color-fg-primary); }
 }
 @container insights (max-width:48rem) {
   .insights .ins-grid { grid-template-columns:minmax(0,1fr); }
@@ -138,7 +124,6 @@
   .insights :is(.ins-summary,.ins-values) { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .insights .ins-summary div:nth-child(odd) { padding-left:var(--scale-space-0); border:0; }
   .insights .ins-summary dd { font-size:var(--scale-font-size-7); }
-  .insights .ins-views { gap:var(--scale-space-3); }
   .insights .ins-token { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--scale-space-1); }
   .insights .ins-token progress { grid-row:2; grid-column:1/-1; }
   .insights .ins-select { grid-template-columns:minmax(0,1fr); }

@@ -71,7 +71,7 @@ test("Model discovery lists the packaged Codex catalog without accessing local c
 test("Device subscription credentials are created by Pi, shown only as status, and removed by logout", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "lapspan-device-subscription-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const directory = join(root, "subscription");
+  const directory = join(root, "state", "lapspan", "subscription");
   const authPath = join(directory, "auth.json");
   const run = (action: string, path = directory, fixture?: string, ...operands: string[]) => exec(process.execPath, [
     ...(fixture ? ["--import", "data:text/javascript," + encodeURIComponent(fixture)] : []),
@@ -80,7 +80,10 @@ test("Device subscription credentials are created by Pi, shown only as status, a
 
   await assert.rejects(run("status"), { stdout: "No ChatGPT subscription sign-in is stored for this Device.\n" });
   await assert.rejects(run("login"), /Start subscription login from a private terminal/);
+  assert.deepEqual(await readdir(root), []);
   const authorized = await run("login", directory, authFixture);
+  assert.equal((await lstat(join(root, "state"))).mode & 0o777, 0o700);
+  assert.equal((await lstat(join(root, "state", "lapspan"))).mode & 0o777, 0o700);
   assert.match(authorized.stdout, /Open https:\/\/auth\.openai\.com\/codex\/device in your browser and enter ABCD-EFGH\./);
   assert.match(authorized.stdout, /sign-in is stored/);
   assert.doesNotMatch(authorized.stdout + authorized.stderr, /fixture-refresh|fixture-verifier|fixture-code|fixture-account/);
@@ -103,6 +106,8 @@ test("Device subscription credentials are created by Pi, shown only as status, a
   await mkdir(sharedParent);
   await chmod(sharedParent, 0o777);
   await assert.rejects(run("login", join(sharedParent, "subscription"), authFixture), /protected from changes by other users/);
+  await assert.rejects(run("login", join(sharedParent, "missing", "subscription"), authFixture), /protected from changes by other users/);
+  assert.deepEqual(await readdir(sharedParent), []);
   const saved = await readFile(authPath, "utf8");
   await writeFile(authPath, "{fixture-private-value");
   await assert.rejects(run("status"), ({ stderr }) => {

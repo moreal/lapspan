@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { usdPerMillionToNanoUsdPerToken, usdToNanoUsd } from "./budget";
@@ -40,9 +41,7 @@ function budgetAction(
 }
 
 function AdminToken(props: { disabled: boolean }) {
-  return <label class="ui-field">Central admin token
-    <input class="ui-input" name="adminToken" type="password" autocomplete="off" required disabled={props.disabled} />
-  </label>;
+  return <FormField.Input label="Central admin token" name="adminToken" type="password" autocomplete="off" required disabled={props.disabled} />;
 }
 
 export function ModelBudgetSettings(props: { project: string; modelManager?: CentralClient; onBudgetSaved: () => void }) {
@@ -80,13 +79,10 @@ export function ModelBudgetSettings(props: { project: string; modelManager?: Cen
     <Surface as="section" bordered class="issue-detail" aria-labelledby="model-limit-settings">
       <h2 id="model-limit-settings">Project spending limit</h2>
       <form aria-label="Set project budget" onSubmit={budget.submit} autocomplete="off">
-        <label class="ui-field">Budget limit (USD)
-          <input class="ui-input" name="budgetUsd" inputmode="decimal" maxlength={20}
+        <FormField.Input label="Budget limit (USD)" description="Enter 0 to hold paid model requests for this project." name="budgetUsd" inputmode="decimal" maxlength={20}
             required={!uncapped()} disabled={uncapped() || budget.busy()} />
-          <span class="ui-field-description">Enter 0 to hold paid model requests for this project.</span>
-        </label>
-        <label><input type="checkbox" name="uncapped" checked={uncapped()} disabled={budget.busy()}
-          onChange={(event) => setUncapped(event.currentTarget.checked)} /> No spending limit</label>
+        <FormField.Checkbox label="No spending limit" name="uncapped" checked={uncapped()} disabled={budget.busy()}
+          onChange={(event) => setUncapped(event.currentTarget.checked)} />
         <Show when={!modelManager()}><AdminToken disabled={budget.busy()} /></Show>
         <Show when={budget.error()}><p class="error" role="alert">{budget.error()}</p></Show>
         <Show when={budget.saved()}><p role="status">{budget.saved()}</p></Show>
@@ -98,13 +94,13 @@ export function ModelBudgetSettings(props: { project: string; modelManager?: Cen
       <h2 id="model-rate-settings">Register a model rate</h2>
       <p class="muted">Use the provider, model and rate version configured on the Device or project executor. Set prices in USD per million tokens.</p>
       <form aria-label="Register a model rate" onSubmit={rate.submit} autocomplete="off">
-        <label class="ui-field">Provider ID<input class="ui-input" name="provider" required pattern={identifierPattern} disabled={rate.busy()} /></label>
-        <label class="ui-field">Model ID<input class="ui-input" name="model" required pattern={modelPattern} disabled={rate.busy()} /></label>
-        <label class="ui-field">Rate version<input class="ui-input" name="version" required pattern={identifierPattern} disabled={rate.busy()} /></label>
-        <label class="ui-field">Uncached input<input class="ui-input" name="input" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="ui-field">Output<input class="ui-input" name="output" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="ui-field">Cache read<input class="ui-input" name="cacheRead" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="ui-field">Cache write<input class="ui-input" name="cacheWrite" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
+        <FormField.Input label="Provider ID" name="provider" required pattern={identifierPattern} disabled={rate.busy()} />
+        <FormField.Input label="Model ID" name="model" required pattern={modelPattern} disabled={rate.busy()} />
+        <FormField.Input label="Rate version" name="version" required pattern={identifierPattern} disabled={rate.busy()} />
+        <FormField.Input label="Uncached input" name="input" inputmode="decimal" required maxlength={11} disabled={rate.busy()} />
+        <FormField.Input label="Output" name="output" inputmode="decimal" required maxlength={11} disabled={rate.busy()} />
+        <FormField.Input label="Cache read" name="cacheRead" inputmode="decimal" required maxlength={11} disabled={rate.busy()} />
+        <FormField.Input label="Cache write" name="cacheWrite" inputmode="decimal" required maxlength={11} disabled={rate.busy()} />
         <Show when={!modelManager()}><AdminToken disabled={rate.busy()} /></Show>
         <Show when={rate.error()}><p class="error" role="alert">{rate.error()}</p></Show>
         <Show when={rate.saved()}><p role="status">{rate.saved()}</p></Show>

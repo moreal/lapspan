@@ -166,6 +166,132 @@ If the Collector requires authentication, set
 `OTEL_EXPORTER_OTLP_METRICS_HEADERS` through the service's
 `serviceConfig.EnvironmentFile` at a runtime path.
 
+### Research Devices
+
+Use Linux Devices with cgroup v2 for research. Create separate project-scoped
+grants and enrollment credentials for three Device roles. One runs `propose`
+and `trial`, one runs `seal` and `score`, and one runs `review` and `decide`.
+Give each Device only the profiles it serves. The following example configures
+the worker that proposes research and runs trials.
+[Run the three roles on a single NixOS worker](RESEARCH-FLEET.md).
+
+```nix
+services.lapspan.device = {
+  enable = true;
+  centralUrl = "https://lapspan.example.org";
+  deviceId = "lab-trial";
+  enrollmentTokenFile = config.sops.secrets.lapspan-lab-trial-enrollment.path;
+  piResearchProfiles = [ "propose" "trial" ];
+  researchModels = {
+    defaultModel = "research-baseline";
+    models = [
+      {
+        configFile = "/etc/lapspan/research-baseline.json";
+        tokenFile = config.sops.secrets.lapspan-research-baseline-token.path;
+      }
+      {
+        configFile = "/etc/lapspan/research-candidate.json";
+        tokenFile = config.sops.secrets.lapspan-research-candidate-token.path;
+      }
+    ];
+  };
+};
+```
+
+The stage names are `propose`, `seal`, `review`, `trial`, `score`, and
+`decide`. Each stage enables one Central profile named `research-<stage>`.
+Use the [Device broker configuration](../device/README.md#metered-provider)
+for each research model, with a Responses endpoint. Each configuration needs
+a unique model ID. Match `defaultModel` to one of those IDs and enter the
+intended model IDs in trial plans. Configure the prices for those models in
+Central before scheduling metered work.
+
+Keep provider keys in runtime secret files. Systemd loads them as credentials
+for the Device, which supplies model calls through the metered pipe. For Pi
+Codex subscriptions, set `subscription = true` in the research model entry
+and omit `tokenFile`. Use `auth = "pi-codex"`, `provider = "openai-codex"`,
+`endpoint = "https://chatgpt.com/backend-api/codex/responses"`, and explicit
+`allowedProjects` in its broker JSON. Sign in as the Device service user with
+`lapspan-device-subscription login /var/lib/lapspan-device/research-subscription`.
+The directory uses the configured Device state directory and needs mode
+`0700` and Device ownership. Keep the research sign-in separate from the
+review broker's `subscription` directory.
+
+The packaged stages default to 15 minutes, one logical CPU, 8 GiB memory,
+and 128 processes and threads per attempt. Size the host for those
+per-attempt limits and its configured capacity.
+
+#### Frozen repositories and documents
+
+Export a full committed Git tree with the bundled `lapspan-review-snapshot`
+command. Retain the full commit ID and record the SHA-256 of the JSON file.
+The Device requires the same digest in the plan and in its project registry.
+
+```sh
+lapspan-review-snapshot "$checkout" "$revision" > source.json
+sha256sum source.json
+```
+
+Install the JSON at a runtime path outside protected home directories, where
+the `lapspan-device` account can read it. Keep private archives out of the Nix
+store and restrict read access to the service account and the archive owner.
+The Git snapshot format captures tracked files at a commit. Supply offline
+build dependencies through the frozen tree or the Nix closure as required.
+
+Configure the archives and approved HTTPS documents for the project on the
+trial Device. The example uses fixture commit and digest values.
+
+```nix
+services.lapspan.device.researchProjects.my-project = {
+  repositories."0123456789abcdef0123456789abcdef01234567" = {
+    archiveFile = "/srv/lapspan-research/my-project/source.json";
+    sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    build = [ "${pkgs.nodejs_24}/bin/node" "scripts/build.mjs" ];
+    test = [ "${pkgs.nodejs_24}/bin/node" "scripts/test.mjs" ];
+  };
+  documents = [{
+    url = "https://docs.example.org/reference.txt";
+    sha256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+  }];
+};
+```
+
+The configured command vectors run in a fresh private materialization of the
+commit. Use fixed build and test executables from the read-only trial Nix
+closure. The Device adds Bash and standard file utilities to repository trial
+profiles. Extend `services.lapspan.device.profiles.research-trial.runtimePackages`
+for a project's approved build tools and dependencies. The sandbox has no
+host network or checkout mounts. Trial builds write to their private
+workspaces.
+
+For an allowlisted arm, Central sends the document digest. The Device
+matches it to the exact configured HTTPS URL, fetches bounded UTF-8 text
+through the existing web policy, and checks the body digest before staging
+it. Use a URL with a path and without credentials, queries or fragments.
+Each document must be served directly, without redirects. If the bytes
+change, create a new pin and plan revision.
+Each trial Device can advertise up to 24 model IDs, repository pins and
+document pins combined.
+
+To verify a trial's recorded runtime digest, hash the actual deployed
+profile's closure list. The closure includes any configured repository tools.
+
+```sh
+profiles=$(systemctl show --property=Environment --value lapspan-device.service \
+  | tr ' ' '\n' | sed -n 's/^LAPSPAN_DEVICE_PROFILES_FILE=//p')
+runtime_paths=$(jq -r '.["research-trial"].runtimePathsFile' "$profiles")
+LC_ALL=C sort -u "$runtime_paths" | sha256sum
+```
+
+The Nix checks verify the generated profiles and credential references and
+exercise a pinned repository trial as the NixOS service user against a
+fixture model provider.
+
+```sh
+nix build .#checks.x86_64-linux.device-research-profiles
+nix build .#checks.x86_64-linux.device-research-vm
+```
+
 ### gVisor and containerd evaluation
 
 In a disposable Linux VM, put containerd 2.3.3 and gVisor 20261123.2 on
@@ -411,15 +537,20 @@ to show the same trace links in the local workspace.
 
 ## Project executor
 
+For review Devices and project executors using a Pi subscription, run
+`lapspan-device-subscription models` on the runtime host to list the model IDs,
+context windows, and output limits packaged with Pi. Check access after
+signing in with the account the runtime will use.
+
 To use a Pi subscription for implementation, set the model gateway's
 `subscriptionDirectory` in place of `upstreamTokenFile`. Use a private
 directory outside the project's checkout and service database. Create it
 with mode `0700` and ownership matching the checkout owner. As that account,
 authorize the subscription with
 `lapspan-device-subscription login /var/lib/lapspan-executor-subscription`.
-Then run
-`lapspan-device-subscription probe /var/lib/lapspan-executor-subscription MODEL`
-to verify model access.
+After configuring the gateway, run `sudo systemctl start
+lapspan-project-model-check.service`. **Devices and workers** shows the result
+for that project alongside its executor connection status.
 
 In the gateway JSON, set `provider` to `openai-codex`, `upstreamUrl` to
 `https://chatgpt.com/backend-api/codex/responses`, and `authentication` to
@@ -483,6 +614,9 @@ the checkout host and set its `lapspanExecutor` fields. Set `centralUrl`,
 `maxOutputTokens`. For Pi subscription authentication, also include
 `authentication = { type = "pi-codex"; project = "<project>"; };` in the
 model object. The checkout must exist and be writable by `user`.
+The role creates the private subscription directory for that user. Set
+`lapspanExecutor.poll = false` to deploy the project service and run the model
+check before the executor accepts work. Set it to `true` after the check passes.
 
 Store `executor_token` in that host's SOPS file
 `secrets/hosts/<host>/lapspan.yaml`. Include `model_token` when using provider

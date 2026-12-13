@@ -3,7 +3,7 @@ import type { CentralClient, ProjectExecutorPresence } from "./central-api";
 import { modelCheckMessages } from "./model-check-reasons";
 import { Status } from "./ui/status";
 
-const messages: Record<ProjectExecutorPresence["state"], { label: string; detail: string }> = {
+export const executorMessages: Record<ProjectExecutorPresence["state"], { label: string; detail: string }> = {
   unconfigured: { label: "Not configured", detail: "Connect a project executor before submitting implementation work." },
   awaiting_connection: { label: "Waiting for first poll", detail: "Submitted work waits until the executor connects." },
   online: { label: "Connected", detail: "Central has received a recent poll." },
@@ -33,7 +33,7 @@ export function ExecutorStatus(props: {
   showLastPoll?: boolean;
   showModelCheck?: boolean;
 }) {
-  const message = () => props.presence ? messages[props.presence.state] : undefined;
+  const message = () => props.presence ? executorMessages[props.presence.state] : undefined;
   return <div class="executor-status">
     <Show when={message()} fallback={<p class="muted">{props.unavailable ? "Executor status unavailable." : "Checking executor status…"}</p>}>{(current) => <>
       <div class="executor-status-line">

@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { budgetLink } from "./central-routes";
@@ -167,41 +168,28 @@ export function ProjectExecutorSetup(props: {
       });
       downloadNixModule(`lapspan-executor-${props.project}.nix`, module);
     }}>
-      <label class="ui-field">Executor ID
-        <input class="ui-input" name="executorId" required pattern={identifierPattern} value={executorId()}
+      <FormField.Input label="Executor ID" name="executorId" required pattern={identifierPattern} value={executorId()}
           readOnly={Boolean(lockedId())} onInput={(event) => setDraftId(event.currentTarget.value)} />
-      </label>
-      <label class="ui-field">Git checkout path
-        <input class="ui-input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/lapspan/workspace" />
-      </label>
-      <label class="ui-field">Checkout owner
-        <input class="ui-input" name="user" required pattern="(?!root$)[^\s:]+" placeholder="lapspan" />
-      </label>
-      <label class="executor-model-option">
-        <input type="checkbox" checked={includeModel()} onChange={(event) => {
+      <FormField.Input label="Git checkout path" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/lapspan/workspace" />
+      <FormField.Input label="Checkout owner" name="user" required pattern="(?!root$)[^\s:]+" placeholder="lapspan" />
+      <FormField.Checkbox label="Include model settings in the module" class="executor-model-option" checked={includeModel()} onChange={(event) => {
           setIncludeModel(event.currentTarget.checked);
           setFormError("");
         }} />
-        Include model settings in the module
-      </label>
       <Show when={includeModel()}>
-        <label class="ui-field">Model authentication
-          <select class="ui-input" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
+        <FormField.Select label="Model authentication" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
             setSubscription(event.currentTarget.value === "subscription");
             setFormError("");
           }}>
             <option value="api-key">Provider API token</option>
             <option value="subscription">Pi sign-in with ChatGPT</option>
-          </select>
-        </label>
+          </FormField.Select>
         <Show when={!subscription()} fallback={<p>Implementation work submitted to <code>{props.project}</code> uses the signed-in account’s subscription allowance.</p>}>
-          <label class="ui-field">Responses API endpoint
-            <input class="ui-input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
-          </label>
+          <FormField.Input label="Responses API endpoint" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
         </Show>
         <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={() => setFormError("")} />
-        <label class="ui-field">Context window<input class="ui-input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
-        <label class="ui-field">Maximum output tokens<input class="ui-input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
+        <FormField.Input label="Context window" name="contextWindow" type="number" min={16} max={1_000_000_000} required />
+        <FormField.Input label="Maximum output tokens" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required />
       </Show>
       <Show when={formError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
       <div><ActionButton variant="primary" type="submit">Download executor NixOS module</ActionButton></div>
@@ -225,13 +213,9 @@ export function ProjectExecutorSetup(props: {
             Generate executor token
           </ActionButton>
         }>
-          <label class="ui-field">Host token
-            <input class="ui-input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
-          </label>
+          <FormField.Input label="Host token" mono readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
           <Show when={validId.test(executorId())}>
-            <label class="ui-field">Central executor configuration
-              <textarea class="ui-input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
-            </label>
+            <FormField.TextArea label="Central executor configuration" mono readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
           </Show>
           <ActionButton variant="tertiary" onClick={() => setToken("")}>Clear generated token</ActionButton>
         </Show>

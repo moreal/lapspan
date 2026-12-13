@@ -50,6 +50,59 @@
         correctness = ./nix/profiles/correctness.nix;
         tests = ./nix/profiles/tests.nix;
       };
+      research = import ./nix/profiles/research.nix;
+      mkDeviceModule =
+        { optionPath ? [ "services" "lapspan" "device" ], unitName ? "lapspan-device" }:
+        { config, lib, pkgs, ... }: let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+          cfg = lib.getAttrFromPath optionPath config;
+          hasResearchRepositories = lib.any (project: project.repositories != {}) (lib.attrValues cfg.researchProjects);
+        in {
+          imports = [ (import ./nix/modules/device.nix { inherit optionPath unitName; }) ];
+          options = lib.setAttrByPath optionPath {
+            piReviewProfiles = lib.mkOption {
+              type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
+              default = [];
+              description = "Packaged Pi review profiles run by this Device.";
+            };
+            piResearchProfiles = lib.mkOption {
+              type = lib.types.listOf (lib.types.enum research.stages);
+              default = [];
+              description = "Packaged Pi research stages run by this Device.";
+            };
+            allowFixtureReviews = lib.mkEnableOption "deterministic model responses for packaged review tests";
+          };
+          config = {
+            environment.systemPackages = lib.mkIf cfg.enable [ packages.device-subscription ];
+            assertions = lib.optional cfg.enable {
+              assertion = cfg.enrollmentOnly || cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
+              message = "Packaged Pi review profiles require the model broker. Configure the Device model credentials or set allowFixtureReviews for a test Device.";
+            };
+          } // lib.setAttrByPath optionPath {
+            package = lib.mkDefault packages.device;
+            profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
+              argv = [ (lib.getExe packages.${profile}) "--device-review" ];
+              runtimePackages = [ packages.${profile} ];
+              modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
+              implementationGroupPlan = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
+              reviewSession = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
+              reviewWait = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.reviewSession);
+              reviewTranscript = lib.mkDefault (profile != "orchestrator" && cfg.profiles.${profile}.modelBroker);
+              reviewSnapshotOnly = lib.mkDefault true;
+              reviewGroundedSynthesis = lib.mkDefault (profile == "orchestrator");
+              deviceTimings = true;
+            }) // lib.listToAttrs (map (stage: lib.nameValuePair "research-${stage}" {
+              argv = [ (lib.getExe packages.research-runtime) stage ];
+              runtimePackages = [ packages.research-runtime ]
+                ++ lib.optionals (stage == "trial" && hasResearchRepositories)
+                  (with pkgs; [ bash coreutils diffutils findutils gnugrep gnused ]);
+              timeoutMs = lib.mkDefault research.timeoutMs;
+              resources = lib.mapAttrs (_: value: lib.mkDefault value) research.resources;
+              modelBroker = true;
+              researchStage = stage;
+            }) cfg.piResearchProfiles);
+          };
+        };
     in {
       nixosModules = {
         central = { lib, pkgs, ... }: {
@@ -71,47 +124,16 @@
             snapshotExecutable = lib.mkDefault "${packages.lapspan}/bin/lapspan-review-snapshot";
           };
         };
-        device = { config, lib, pkgs, ... }: let
-          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
-          cfg = config.services.lapspan.device;
-        in {
-          imports = [ ./nix/modules/device.nix ];
-          options.services.lapspan.device = {
-            piReviewProfiles = lib.mkOption {
-              type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
-              default = [];
-              description = "Packaged Pi review profiles run by this Device.";
-            };
-            allowFixtureReviews = lib.mkEnableOption "deterministic model responses for packaged review tests";
-          };
-          config = {
-            environment.systemPackages = lib.mkIf cfg.enable [ packages.device-subscription ];
-            assertions = lib.optional cfg.enable {
-              assertion = cfg.enrollmentOnly || cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
-              message = "Packaged Pi review profiles require the model broker. Configure services.lapspan.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
-            };
-            services.lapspan.device = {
-              package = lib.mkDefault packages.device;
-              profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
-                argv = [ (lib.getExe packages.${profile}) "--device-review" ];
-                runtimePackages = [ packages.${profile} ];
-                modelBroker = lib.mkDefault (cfg.modelConfigFile != null);
-                implementationGroupPlan = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
-                reviewSession = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.modelBroker);
-                reviewWait = lib.mkDefault (profile == "orchestrator" && cfg.profiles.${profile}.reviewSession);
-                reviewTranscript = lib.mkDefault (profile != "orchestrator" && cfg.profiles.${profile}.modelBroker);
-                reviewSnapshotOnly = lib.mkDefault true;
-                reviewGroundedSynthesis = lib.mkDefault (profile == "orchestrator");
-                deviceTimings = true;
-              });
-            };
-          };
-        };
+        device = mkDeviceModule {};
+        research-fleet = import ./nix/modules/research-fleet.nix { inherit mkDeviceModule; };
       };
 
       checks = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         let pkgs = import nixpkgs { inherit system; };
         in {
+          device-research-profiles = import ./nix/tests/device-research-profiles.nix { lapspan = self; inherit pkgs; };
+          device-research-vm = pkgs.testers.runNixOSTest (import ./device/verify-research-vm.nix { lapspan = self; });
+          research-fleet = import ./nix/tests/research-fleet.nix { lapspan = self; inherit pkgs; };
           device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { lapspan = self; });
           device-cancel-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix {
             lapspan = self;
@@ -160,6 +182,9 @@
               ./pi-runtime/project-trajectory.ts
               ./pi-runtime/project-turn.ts
               ./pi-runtime/project-entry.mjs
+              ./pi-runtime/research-turn.ts
+              ./pi-runtime/research-entry.mjs
+              ./pi-runtime/research-workspace.ts
               ./pi-runtime/source-snapshot.ts
               ./pi-runtime/roles.toml
               ./pi-runtime/package.json
@@ -186,7 +211,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir -p "$out"
-                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts project-trajectory.ts project-turn.ts project-entry.mjs source-snapshot.ts roles.toml package.json "$out/"
+                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts project-trajectory.ts project-turn.ts project-entry.mjs research-turn.ts research-entry.mjs research-workspace.ts source-snapshot.ts roles.toml package.json "$out/"
                 runHook postInstall
               '';
             };
@@ -230,6 +255,14 @@
             '';
           cliSettings = import definitions.orchestrator { inherit pkgs; };
           cliRuntime = runtimeFor cliSettings.runtime;
+          research-runtime = pkgs.runCommand "lapspan-research-runtime" {
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            meta.mainProgram = "lapspan-research-turn";
+          } ''
+            mkdir -p "$out/bin"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan-research-turn" \
+              --add-flags "--experimental-import-meta-resolve ${cliRuntime}/research-entry.mjs"
+          '';
           device-subscription = pkgs.runCommand "lapspan-device-subscription" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
             meta.mainProgram = "lapspan-device-subscription";
@@ -258,6 +291,7 @@
               fileset = pkgs.lib.fileset.unions [
                 ./web/src ./web/.storybook ./web/index.html ./web/central.html ./web/vite.config.ts
                 ./web/vitest.config.ts ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
+                ./web/compositions.test.mjs
               ];
             };
             yarnOfflineCache = webYarnOfflineCache;
@@ -283,6 +317,7 @@
               fileset = pkgs.lib.fileset.unions [
                 ./web/src ./web/.storybook ./web/vite.config.ts
                 ./web/tsconfig.json ./web/package.json ./web/yarn.lock ./web/.yarnrc.yml
+                ./web/compositions.test.mjs
               ];
             };
             yarnOfflineCache = webYarnOfflineCache;
@@ -321,6 +356,8 @@
             cargoRoot = "central";
             buildAndTestSubdir = "central";
             cargoLock.lockFile = ./central/Cargo.lock;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.openssl ];
             meta.mainProgram = "lapspan-central";
           };
           central = pkgs.runCommand "${centralBinary.name}-with-web" {
@@ -381,16 +418,24 @@
             meta.mainProgram = "lapspan-service";
           };
           deviceDelegated = pkgs.writeShellScript "lapspan-device-delegated" (builtins.readFile ./nix/device-delegated.sh);
+          researchProcessFilter = pkgs.runCommandCC "lapspan-research-process-filter" {} ''
+            mkdir -p "$out"
+            "$CC" -std=c17 -O2 -Wall -Wextra -Werror ${./sandbox/research-process-filter.c} -o make-filter
+            ./make-filter > "$out/filter.bpf"
+          '';
           device = pkgs.runCommand "lapspan-device" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
             meta.mainProgram = "lapspan-device";
           } ''
-            mkdir -p "$out/bin" "$out/lib/lapspan/device" "$out/lib/lapspan/sandbox" "$out/lib/lapspan/pi-runtime"
+            mkdir -p "$out/bin" "$out/lib/lapspan/"{cli,device,sandbox,pi-runtime}
             ln -s ${deviceDelegated} "$out/bin/lapspan-device-delegated"
             cp ${./device/daemon.mjs} "$out/lib/lapspan/device/daemon.mjs"
             cp ${./device/cleanup-outbox.mjs} "$out/lib/lapspan/device/cleanup-outbox.mjs"
             cp ${./device/model-broker.mjs} "$out/lib/lapspan/device/model-broker.mjs"
             cp ${./device/runtime-checkpoints.mjs} "$out/lib/lapspan/device/runtime-checkpoints.mjs"
+            cp ${./device/research.mjs} "$out/lib/lapspan/device/research.mjs"
+            cp ${./device/research-models.mjs} "$out/lib/lapspan/device/research-models.mjs"
+            cp ${./cli/foreground-webfetch.mjs} "$out/lib/lapspan/cli/foreground-webfetch.mjs"
             cp ${./device/lease.mjs} "$out/lib/lapspan/device/lease.mjs"
             cp ${./device/sandbox.mjs} "$out/lib/lapspan/device/sandbox.mjs"
             cp ${./pi-runtime/model-pipe.mjs} "$out/lib/lapspan/pi-runtime/model-pipe.mjs"
@@ -404,7 +449,9 @@
               --add-flags "$out/lib/lapspan/device/daemon.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
               ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default LAPSPAN_BWRAP ${pkgs.bubblewrap}/bin/bwrap"} \
-              ${sandboxWrapperFlags pkgs (removeAttrs (linuxSandboxEnv pkgs) [ "LAPSPAN_BWRAP" ])}
+              ${sandboxWrapperFlags pkgs (removeAttrs (linuxSandboxEnv pkgs) [ "LAPSPAN_BWRAP" ] // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+                LAPSPAN_DEVICE_RESEARCH_PROCESS_FILTER = "${researchProcessFilter}/filter.bpf";
+              })}
           '';
           limaDeviceRuntime = modelBroker:
             let
@@ -447,6 +494,8 @@
             ./cli/foreground-webfetch.mjs
             ./device/sandbox.mjs
             ./device/runtime-checkpoints.mjs
+            ./device/research.mjs
+            ./device/research-models.mjs
             ./device/lease.mjs
             ./sandbox/cgroup.mjs
             ./sandbox/inputs.mjs
@@ -490,7 +539,7 @@
         in {
           default = rolePackage "orchestrator" definitions.orchestrator;
           lapspan = cli;
-          inherit central device device-subscription project-executor;
+          inherit central device device-subscription project-executor research-runtime;
           project-service = projectService;
           web = webAssets;
           design-catalog = designCatalog;

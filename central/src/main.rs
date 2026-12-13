@@ -50,7 +50,8 @@ async fn main() -> Result<(), Failure> {
     if let Some(path) = credential_path(
         "execution-resource-policy",
         "LAPSPAN_EXECUTION_RESOURCE_POLICY_FILE",
-    ) && (env::var_os("LAPSPAN_EXECUTION_RESOURCE_POLICY_FILE").is_some() || path.try_exists()?)
+    ) && (env::var_os("LAPSPAN_EXECUTION_RESOURCE_POLICY_FILE").is_some()
+        || path.try_exists()?)
     {
         service = service.with_execution_resource_policy(&fs::read_to_string(path)?)?;
     }
@@ -76,7 +77,8 @@ async fn main() -> Result<(), Failure> {
         let settings = fs::read_to_string(path)?;
         let secret = read_credential("oidc-client-secret", "LAPSPAN_OIDC_CLIENT_SECRET_FILE")?;
         let web = PathBuf::from(
-            env::var_os("LAPSPAN_CENTRAL_WEB_ROOT").ok_or("workspace asset directory is required")?,
+            env::var_os("LAPSPAN_CENTRAL_WEB_ROOT")
+                .ok_or("workspace asset directory is required")?,
         );
         service = service.with_workspace_oidc(&web, &settings, &secret)?;
     }
@@ -88,6 +90,36 @@ async fn main() -> Result<(), Failure> {
         service = service.with_implementation_executors(&fs::read_to_string(path)?)?;
     }
     let listener = TcpListener::bind((address, port)).await?;
+    if let Some(enabled) = env::var_os("LAPSPAN_LOCAL_WORKSPACE") {
+        if enabled != "1" {
+            return Err("set LAPSPAN_LOCAL_WORKSPACE=1 or leave it unset".into());
+        }
+        let web = PathBuf::from(
+            env::var_os("LAPSPAN_CENTRAL_WEB_ROOT")
+                .ok_or("workspace asset directory is required")?,
+        );
+        let bound = listener.local_addr()?;
+        let state = match env::var("LAPSPAN_LOCAL_DEVICE").as_deref() {
+            Ok("0") => None,
+            Ok("1") | Err(env::VarError::NotPresent) => {
+                Some(match env::var_os("LAPSPAN_LOCAL_DEVICE_STATE") {
+                    Some(path) => PathBuf::from(path),
+                    None => env::var_os("XDG_STATE_HOME")
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+                        })
+                        .ok_or("set LAPSPAN_LOCAL_DEVICE_STATE for local enrollment")?
+                        .join("lapspan")
+                        .join(format!("device-{}", bound.port())),
+                })
+            }
+            _ => return Err("LAPSPAN_LOCAL_DEVICE must be 0 or 1".into()),
+        };
+        service = service
+            .with_local_workspace(&web, bound, state.as_deref())
+            .await?;
+    }
     let mut terminate = signal(SignalKind::terminate())?;
     let queue = service.clone();
     let reaper = tokio::spawn(async move {
@@ -100,6 +132,9 @@ async fn main() -> Result<(), Failure> {
                 _ = tick.tick() => {
                     if queue.reap_expired().await.is_err() {
                         eprintln!("lapspan-central could not expire leases");
+                    }
+                    if let Err(error) = queue.advance_research().await {
+                        eprintln!("lapspan-central {error}");
                     }
                     if let Err(error) = queue.advance_reviews().await {
                         eprintln!("lapspan-central {error}");
@@ -125,14 +160,19 @@ async fn main() -> Result<(), Failure> {
             }
         }
     });
-    let result = axum::serve(listener, service.router())
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = signal::ctrl_c() => {}
-            }
-        })
-        .await;
+    let result = axum::serve(
+        listener,
+        service
+            .router()
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = signal::ctrl_c() => {}
+        }
+    })
+    .await;
     reaper.abort();
     result?;
     Ok(())

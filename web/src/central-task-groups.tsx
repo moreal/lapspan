@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, Project, TaskGroup, TaskGroupTargetRequest, TaskState } from "./central-api";
@@ -92,38 +93,22 @@ function TargetFields(props: {
   const prerequisites = () => props.projectIds.filter((other) => other !== project());
   return <fieldset class="task-group-target" disabled={props.busy}>
     <legend>Target {props.position}</legend>
-    <label class="ui-field">Project ID
-      <input class="ui-input" name={`project-${id}`} list="task-group-projects" required pattern={idPattern}
+    <FormField.Input label="Project ID" name={`project-${id}`} list="task-group-projects" required pattern={idPattern}
         onChange={(event) => setProject(event.currentTarget.value.trim())} />
-    </label>
-    <label class="ui-field">Issue ID
-      <input class="ui-input" name={`issue-${id}`} list={issueList} required pattern={idPattern} />
-    </label>
+    <FormField.Input label="Issue ID" name={`issue-${id}`} list={issueList} required pattern={idPattern} />
     <datalist id={issueList}><For each={project() && !issues.loading ? issues() : undefined}>{(issue) =>
       <option value={issue.id} label={issue.title} />
     }</For></datalist>
     <details class="task-group-instructions">
       <summary>Target instructions</summary>
-      <label class="ui-field">Target outcome
-        <textarea class="ui-input" name={`outcome-${id}`} rows={3} maxlength={16_384} />
-        <small class="ui-field-description">Leave blank to use the group outcome.</small>
-      </label>
-      <label class="ui-field">Constraints
-        <textarea class="ui-input" name={`constraints-${id}`} rows={2} maxlength={16_384} />
-        <small class="ui-field-description">Enter one per line.</small>
-      </label>
-      <label class="ui-field">Acceptance criteria
-        <textarea class="ui-input" name={`criteria-${id}`} rows={2} maxlength={16_384} />
-        <small class="ui-field-description">Enter one per line.</small>
-      </label>
+      <FormField.TextArea label="Target outcome" description="Leave blank to use the group outcome." name={`outcome-${id}`} rows={3} maxlength={16_384} />
+      <FormField.TextArea label="Constraints" description="Enter one per line." name={`constraints-${id}`} rows={2} maxlength={16_384} />
+      <FormField.TextArea label="Acceptance criteria" description="Enter one per line." name={`criteria-${id}`} rows={2} maxlength={16_384} />
     </details>
     <Show when={project() && prerequisites().length > 0}>
       <fieldset class="task-group-prerequisites">
         <legend>Wait for these projects to succeed</legend>
-        <For each={prerequisites()}>{(other) => <label>
-          <input type="checkbox" name={`dependsOn-${id}`} value={other} />
-          {other}
-        </label>}</For>
+        <For each={prerequisites()}>{(other) => <FormField.Checkbox label={other} name={`dependsOn-${id}`} value={other} />}</For>
       </fieldset>
     </Show>
     <Show when={props.remove}>{(remove) =>
@@ -187,21 +172,18 @@ function TaskGroupForm(props: { client: CentralClient; projects?: Project[]; onO
       event.preventDefault();
       void submit(new FormData(event.currentTarget));
     }}>
-      <label class="ui-field">Desired outcome<textarea class="ui-input" name="outcome" rows={4} required maxlength={16_384} disabled={busy()} /></label>
-      <p class="ui-field-description">Choose two to eight projects, each with a linked issue.</p>
+      <FormField.TextArea label="Desired outcome" name="outcome" rows={4} required maxlength={16_384} disabled={busy()}
+        description="Choose two to eight projects, each with a linked issue." />
       <datalist id="task-group-projects"><For each={props.projects}>{(project) =>
         <option value={project.id} label={project.name} />
       }</For></datalist>
       <For each={rows()}>{(row, index) => <TargetFields client={props.client} row={row} position={index() + 1}
         projectIds={projectIds()} busy={busy()}
         remove={rows().length > 2 && !busy() ? () => setRows((current) => current.filter((entry) => entry !== row)) : undefined} />}</For>
-      <label class="ui-field">Planning
-        <select class="ui-input" name="planningProject" disabled={busy()}>
+      <FormField.Select label="Planning" description="Choose a project to have its agent propose target outcomes and dependencies." name="planningProject" disabled={busy()}>
           <option value="">Use target instructions</option>
           <For each={projectIds()}>{(project) => <option value={project}>Let {project} plan the group</option>}</For>
-        </select>
-        <small class="ui-field-description">Choose a project to have its agent propose target outcomes and dependencies.</small>
-      </label>
+        </FormField.Select>
       <div class="task-group-actions">
         <Show when={rows().length < 8}>
           <ActionButton variant="secondary" type="button" disabled={busy()} onClick={() => setRows((current) => [...current, targetRow(nextRow++)])}>Add target</ActionButton>

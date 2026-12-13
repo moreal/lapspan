@@ -1,6 +1,7 @@
 import { expect, fn, screen, waitFor } from "storybook/test";
 import preview from "../../.storybook/preview";
 import type { CentralClient, Device } from "../central-api";
+import { RuntimeProjects } from "../central-devices";
 import { DeviceRevocation } from "../device-revocation";
 import { catalogDevice } from "../fixtures/catalog";
 import { ExecutorStatus } from "../project-executor-status";
@@ -116,5 +117,91 @@ export const RevocationBusyLocksDialog = meta.story({
     await userEvent.keyboard("{Escape}");
     await expect(dialog).toHaveAttribute("data-expanded");
     await expect(dialog).toBeVisible();
+  },
+});
+
+export const LocalEnrollment = meta.story({
+  render: () => <DeviceWorkerScreen localDeviceId="local-host" devices={[
+    { ...catalogDevice, id: "local-host", status: "disconnected", workers: [], activeSlots: 0, availableSlots: 0 },
+    catalogDevice,
+  ]} />,
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Local")).toBeVisible();
+    await expect(canvas.getByText("Enrolled")).toBeVisible();
+    await expect(canvas.getByText("No online workers")).toBeVisible();
+    await expect(canvas.getByText("Local").closest("tr")).toHaveTextContent("local-host");
+  },
+});
+
+export const LocalBeforeFirstProject = meta.story({
+  globals: { viewport: { value: "mobile320", isRotated: false } },
+  render: () => <RuntimeProjects load={async () => []} localDevice={{ id: repeatedWorkerDevice.id, status: "enrolled" }}
+    projects={[]} onPageChange={fn()} onFollow={fn()} />,
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Local Device")).toBeVisible();
+    await expect(canvas.getByText("Enrolled")).toBeVisible();
+    await expect(canvas.getByText("No projects yet.")).toBeVisible();
+    await expect(canvas.queryByText("Online")).toBeNull();
+  },
+});
+
+export const RevokedLocalDevice = meta.story({
+  render: () => <RuntimeProjects load={async () => []} localDevice={{ id: "local-host", status: "revoked" }}
+    projects={[{ id: "studio", name: "Studio" }]} onPageChange={fn()} onFollow={fn()} />,
+  play: async ({ canvas, userEvent }) => {
+    await expect(canvas.getByText("Revoked")).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "Studio" })).toHaveAttribute("href", "/workspace/studio/-/devices");
+    await userEvent.click(canvas.getByRole("button", { name: "Set up Studio" }));
+    await expect(screen.getByRole("menuitem", { name: "Register Device" })).toBeVisible();
+  },
+});
+
+const projects = [
+  { id: "studio", name: "Studio", executor: "online", enrolledDevices: 2, onlineWorkers: 4 },
+  { id: "docs", name: "Documentation and internationalization tooling", executor: "unconfigured", enrolledDevices: 1, onlineWorkers: 0 },
+] as const;
+const renderProjects = () => <RuntimeProjects load={async () => [...projects]} projects={[...projects]}
+  localDevice={{ id: "local-host", status: "enrolled" }} onPageChange={fn()} onFollow={fn()} />;
+
+export const ProjectConnections = meta.story({
+  render: renderProjects,
+  play: async ({ canvas, userEvent }) => {
+    await expect(await canvas.findByText("Connected")).toBeVisible();
+    await expect(canvas.getByText("Not configured")).toBeVisible();
+    await expect(canvas.queryByRole("link", { name: "Connect project executor" })).toBeNull();
+    const setup = canvas.getByRole("button", { name: "Set up Studio" });
+    setup.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(screen.getByRole("menuitem", { name: "Register another Device" })).toHaveAttribute("href", "/workspace/studio/-/devices/register");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(setup).toHaveFocus());
+    await expect(setup).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(setup);
+    await userEvent.click(canvas.getByRole("button", { name: /Set up Documentation/ }));
+    await expect(setup).toHaveAttribute("aria-expanded", "false");
+    await expect(screen.getByRole("menuitem", { name: "Configure review workers" })).toHaveAttribute("href", "/workspace/docs/-/devices/review-workers");
+  },
+});
+
+export const CompactConnections = meta.story({
+  globals: { viewport: { value: "mobile320", isRotated: false }, theme: "dark" },
+  render: renderProjects,
+  play: async ({ canvas, userEvent }) => {
+    const trigger = canvas.getByRole("button", { name: /Set up Documentation/ });
+    const row = trigger.closest("li")!;
+    const height = row.getBoundingClientRect().height;
+    await userEvent.click(trigger);
+    const menu = await screen.findByRole("menu");
+    await expect(row.contains(menu)).toBe(false);
+    await expect(row.getBoundingClientRect().height).toBe(height);
+    await waitFor(() => {
+      const box = menu.getBoundingClientRect();
+      const anchor = trigger.getBoundingClientRect();
+      expect(Math.min(Math.abs(box.top - anchor.bottom), Math.abs(box.bottom - anchor.top))).toBeLessThan(12);
+      expect(box.left).toBeGreaterThanOrEqual(0);
+      expect(box.right).toBeLessThanOrEqual(window.innerWidth);
+    });
+    await expect(screen.getByRole("menuitem", { name: "Connect project executor" })).toHaveAttribute("href", "/workspace/docs/-/devices/executor");
+    await expect(document.body.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
   },
 });

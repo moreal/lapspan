@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import type { CentralClient, ReviewTaskInput } from "./central-api";
 import { errorMessage } from "./api";
@@ -243,7 +244,7 @@ export function IssueReviewPanel(props: {
         });
       }}>
         <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this review draft for reload.</p></Show>
-        <label class="ui-field">Workflow<select name="workflow" class="ui-input"
+        <FormField.Select label="Workflow" name="workflow"
           disabled={busy() || workflows.loading || !workflows()?.names?.length} required
           onChange={(event) => updateDraft({ workflow: event.currentTarget.value })}>
           <For each={workflows()?.names} fallback={<option value="">No workflow selected</option>}>{(workflow) =>
@@ -251,7 +252,7 @@ export function IssueReviewPanel(props: {
               {workflow === defaultWorkflow ? `${workflow} (default)` : workflow}
             </option>
           }</For>
-        </select></label>
+        </FormField.Select>
         <Show when={workflows.loading}><p role="status">Loading review workflows…</p></Show>
         <Show when={!workflows.loading && workflows()?.error}>{(message) => <>
           <p class="error" role="alert">{message()}</p>
@@ -260,10 +261,10 @@ export function IssueReviewPanel(props: {
         <Show when={!workflows.loading && workflows()?.names?.length === 0}>
           <p role="status">No review workflows are available for this project.</p>
         </Show>
-        <label class="ui-field">Git revision<input name="revision" class="ui-input" required disabled={busy()} pattern="[a-f0-9]{40}|[a-f0-9]{64}"
-          value={draft()?.revision ?? ""} onInput={(event) => updateDraft({ revision: event.currentTarget.value })} /></label>
-        <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
-          onChange={(event) => updateDraft({ sourceOnly: event.currentTarget.checked })} /> Source snapshot only</label>
+        <FormField.Input label="Git revision" name="revision" required disabled={busy()} pattern="[a-f0-9]{40}|[a-f0-9]{64}"
+          value={draft()?.revision ?? ""} onInput={(event) => updateDraft({ revision: event.currentTarget.value })} />
+        <FormField.Checkbox label="Source snapshot only" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
+          onChange={(event) => updateDraft({ sourceOnly: event.currentTarget.checked })} />
         <Show when={props.active && composerOpen() && selectedWorkflow()} fallback={
           <ActionLink href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</ActionLink>
         }>{(workflow) =>
@@ -271,25 +272,23 @@ export function IssueReviewPanel(props: {
             sourceOnly={sourceOnly()} onFollow={props.onFollow} />
         }</Show>
         <div hidden={sourceOnly()}>
-          <label class="ui-field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
+          <FormField.Input label="Patch file" name="patch" type="file" accept=".patch,.diff,text/plain"
             disabled={busy() || sourceOnly()} required={!sourceOnly() && !draft()?.patch}
             onChange={(event) => {
               const patch = event.currentTarget.files?.[0];
               if (patch) updateDraft({ patch });
               event.currentTarget.value = "";
-            }} /></label>
+            }} />
           <Show when={draft()?.patch}>{(patch) => <div class="task-draft-files">
             <p>Selected patch <strong>{patch().name}</strong></p>
             <ActionButton type="button" disabled={busy()} onClick={() => updateDraft({ patch: undefined })}>Remove patch</ActionButton>
           </div>}</Show>
         </div>
-        <label class="ui-field">Registered source snapshot (SHA-256){sourceOnly() ? "" : " · Optional"}
-          <input name="sourceSnapshot" class="ui-input" required={sourceOnly()} disabled={busy()}
+        <FormField.Input label={sourceOnly() ? "Registered source snapshot (SHA-256)" : "Registered source snapshot (SHA-256) · Optional"} name="sourceSnapshot" required={sourceOnly()} disabled={busy()}
             pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false}
             value={draft()?.sourceSnapshot ?? ""} onInput={(event) => updateDraft({ sourceSnapshot: event.currentTarget.value })} />
-        </label>
-        <label class="ui-field">Review instructions<textarea name="prompt" rows={3} class="ui-input" required disabled={busy()} maxlength={8192}
-          value={draft()?.prompt ?? ""} onInput={(event) => updateDraft({ prompt: event.currentTarget.value })} /></label>
+        <FormField.TextArea label="Review instructions" name="prompt" rows={3} required disabled={busy()} maxlength={8192}
+          value={draft()?.prompt ?? ""} onInput={(event) => updateDraft({ prompt: event.currentTarget.value })} />
         <ReviewCriteriaField disabled={busy()} value={draft()?.criteria ?? ""} onInput={(criteria) => updateDraft({ criteria })} />
         <Show when={draft()}>
           <div class="task-draft-actions">

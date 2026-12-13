@@ -1,22 +1,23 @@
 import { readFile } from "node:fs/promises";
-import { analyze, compare } from "./paths.mjs";
+import { analyzeScenarios, compare } from "./paths.mjs";
 import workspace from "./workspace.json" with { type: "json" };
 
 function describe(path) {
   if (!path) return "unreachable";
   const hops = path.filter(edge => edge.kind === "hop").length;
   const actions = path.map(edge => edge.condition ? `${edge.action} (${edge.condition})` : edge.action).join(" → ");
-  return `${hops} hops / ${path.length} actions · ${actions}`;
+  const count = path.filter(edge => edge.kind !== "auto").length;
+  return `${hops} hops / ${count} actions · ${actions}`;
 }
 
 function scenario({ viewport, visit, start, target }) {
   return `${viewport} ${visit} · ${start} → ${target}`;
 }
 
-const baseline = analyze(workspace);
+const baseline = analyzeScenarios(workspace);
 const candidate = process.argv[2];
 if (candidate) {
-  const changes = compare(baseline, analyze(JSON.parse(await readFile(candidate, "utf8"))));
+  const changes = compare(baseline, analyzeScenarios(JSON.parse(await readFile(candidate, "utf8"))));
   for (const change of changes) {
     console.log(scenario(change), describe(change.previous), "⇒", describe(change.next));
   }

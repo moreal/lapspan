@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, projectActivityLink, taskGroupLink, taskGroupsLink, workspaceRoute } from "./src/central-routes.ts";
+import { devicesLink, experimentLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, projectActivityLink, researchLink, researchSessionLink, taskGroupLink, taskGroupsLink, workspaceRoute } from "./src/central-routes.ts";
 
 test("device inventory leaves every single-segment issue path available", () => {
   for (const issue of ["-", "devices", "list"]) {
@@ -43,4 +43,32 @@ test("project insights have dedicated pages without stealing issue IDs", () => {
   }
   assert.equal(workspaceRoute(issueLink("north", "insights")).issue, "insights");
   assert.equal(workspaceRoute("/workspace/north/-/insights/runs/extra").insights, undefined);
+});
+
+test("project research lists, sessions, and experiments have stable deep links", () => {
+  const list = "/workspace/north/-/research";
+  const session = "/workspace/north/-/research/sessions/session%2F1";
+  const experiment = "/workspace/north/-/experiments/exp%20one";
+  assert.deepEqual(workspaceRoute(list), { project: "north", issue: "", devices: false, research: true });
+  assert.deepEqual(workspaceRoute(session + "/"), {
+    project: "north", issue: "", devices: false, research: true, researchSession: "session/1",
+  });
+  assert.deepEqual(workspaceRoute(experiment), {
+    project: "north", issue: "", devices: false, research: true, experiment: "exp one",
+  });
+  assert.equal(researchLink("north"), list);
+  assert.equal(researchSessionLink("north", "session/1"), session);
+  assert.equal(experimentLink("north", "exp one"), experiment);
+});
+
+test("research routes leave ordinary issue IDs and project boundaries intact", () => {
+  for (const id of ["-", "research", "sessions", "experiments"]) {
+    assert.deepEqual(workspaceRoute(issueLink("north", id)), { project: "north", issue: id, devices: false });
+  }
+  for (const path of [
+    "/other/north/-/research",
+    "/workspace/-/-/research", "/workspace/-/-/research/sessions/session", "/workspace/-/-/experiments/exp",
+    "/workspace/north/-/research/sessions", "/workspace/north/-/research/sessions//", "/workspace/north/-/experiments",
+    "/workspace/north/-/research/sessions/session/extra", "/workspace/north/-/experiments/exp/extra",
+  ]) assert.equal(workspaceRoute(path).research, undefined, path);
 });

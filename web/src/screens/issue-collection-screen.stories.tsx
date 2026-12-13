@@ -3,15 +3,21 @@ import preview from "../../.storybook/preview";
 import { catalogIssue } from "../fixtures/catalog";
 import { IssueRow } from "../patterns";
 import { ActionLink } from "../ui";
+import { RouteTabs } from "../ui/route-tabs";
 import { IssueCollectionScreen } from "./issue-collection-screen";
 
 const fixtures = Array.from({ length: 24 }, (_, index) => ({ ...catalogIssue, id: `${catalogIssue.id}-${index}`, issue_key: `LAP-${142 - index}` }));
+const views = [
+  { id: "list", label: "List" },
+  { id: "board", label: "Board" },
+  { id: "archive", label: "Archive" },
+] as const;
 
 const meta = preview.meta({ title: "Screens/Issues" });
 
 const renderPopulated = () => <IssueCollectionScreen title="Lapspan" count={fixtures.length} description="Issues"
   actions={<ActionLink variant="primary" href="#new">New issue</ActionLink>}
-  navigation={<nav class="issue-view-tabs" aria-label="Issue views"><a href="#list" aria-current="page">List</a><a href="#board">Board</a><a href="#archive">Archive</a></nav>}>
+  navigation={<RouteTabs label="Issue views" items={views} current="list" href={(id) => `#${id}`} />}>
   <For each={fixtures}>{(issue) => <IssueRow issue={issue} href={`#${issue.issue_key}`} updated="4m ago" />}</For>
 </IssueCollectionScreen>;
 

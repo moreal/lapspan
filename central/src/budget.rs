@@ -10,7 +10,7 @@ use axum::{
 use lapspan_queue::{LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as DbJson};
 
 use crate::{
     ApiError, Central, Reply, check_identifier, check_lease,
@@ -52,16 +52,19 @@ pub(crate) async fn resume_holds<Q: Queue>(pool: &PgPool, queue: &Q) -> Result<(
             let Some(required) = required_for_hold(&job.output) else {
                 continue;
             };
+            let project_required = match research_budget(pool, &job.project, &job.key.job).await? {
+                Some((true, _)) => continue,
+                Some((false, experiment_remaining)) if experiment_remaining < required => continue,
+                Some(_) => 0,
+                None => required,
+            };
             let remaining = match available.entry(job.project) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
                     let remaining = sqlx::query_scalar::<_, Option<i64>>(
                         "SELECT CASE WHEN budget_nano_usd IS NOT NULL THEN
-                            GREATEST(-1, budget_nano_usd - COALESCE((
-                                SELECT SUM(COALESCE(cost_nano_usd,reserved_nano_usd))
-                                FROM pika_model_requests WHERE project = $1
-                            ), 0))::bigint END
-                         FROM pika_projects WHERE id = $1",
+                            GREATEST(-1, budget_nano_usd - spent - reserved)::bigint END
+                         FROM pika_project_model_budget WHERE project = $1",
                     )
                     .bind(entry.key())
                     .fetch_optional(pool)
@@ -70,11 +73,11 @@ pub(crate) async fn resume_holds<Q: Queue>(pool: &PgPool, queue: &Q) -> Result<(
                     entry.insert(remaining)
                 }
             };
-            if remaining.is_none_or(|amount| amount >= required)
+            if remaining.is_none_or(|amount| amount >= project_required)
                 && queue.resume(&job.key).await?
                 && let Some(amount) = remaining
             {
-                *amount -= required;
+                *amount -= project_required;
             }
         }
     }
@@ -114,6 +117,11 @@ impl Units {
             .zip(rate.values())
             .map(|(count, rate)| count * rate)
             .sum()
+    }
+
+    fn research_reserve_at(self, rate: Self) -> i64 {
+        let input_rate = rate.input.max(rate.cache_read).max(rate.cache_write);
+        (self.input + self.cache_read + self.cache_write) * input_rate + self.output * rate.output
     }
 }
 
@@ -489,7 +497,9 @@ async fn rate_catalog(pool: &PgPool, query: RateCatalogQuery, include_prices: bo
                 .map_err(|_| ApiError::Invalid("invalid model rate cursor"))?;
             key.validate()?;
             if provider.is_some_and(|provider| provider != key.provider) {
-                return Err(ApiError::Invalid("model rate cursor does not match the provider"));
+                return Err(ApiError::Invalid(
+                    "model rate cursor does not match the provider",
+                ));
             }
             Ok::<_, ApiError>(key)
         })
@@ -597,14 +607,11 @@ async fn lock_project(
     Ok(tx)
 }
 
-async fn lock_project_in(
-    tx: &mut Transaction<'_, Postgres>,
-    project: &str,
-) -> Result<(), ApiError> {
+pub(super) async fn lock_project_in(db: &mut PgConnection, project: &str) -> Result<(), ApiError> {
     check_identifier(project)?;
     sqlx::query_scalar::<_, String>("SELECT id FROM pika_projects WHERE id = $1 FOR UPDATE")
         .bind(project)
-        .fetch_optional(&mut **tx)
+        .fetch_optional(db)
         .await?
         .ok_or(ApiError::NotFound)?;
     Ok(())
@@ -621,7 +628,7 @@ async fn reserve<Q>(
     check_identifier(&body.run)?;
     body.terms.validate()?;
     let mut tx = lock_project(central.reviews.pool(), &project).await?;
-    reserve_locked(&mut tx, &project, &id, &body.run, body.terms, None).await?;
+    reserve_locked(&mut tx, &project, &id, &body.run, body.terms, None, false).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -686,6 +693,10 @@ async fn device_reserve<Q: Queue>(
     if lease.project != project || !access.grant.profiles.contains(&lease.profile) {
         return Err(ApiError::Unauthorized);
     }
+    let requires_experiment = matches!(
+        lease.profile.as_str(),
+        "research-trial" | "research-score" | "research-decide"
+    );
     reserve_locked(
         &mut tx,
         &project,
@@ -693,6 +704,7 @@ async fn device_reserve<Q: Queue>(
         &run,
         body.terms,
         Some(RequestOwner::Device(&owner)),
+        requires_experiment,
     )
     .await?;
     tx.commit().await?;
@@ -796,10 +808,28 @@ async fn executor_reserve<Q>(
         &task_id,
         body.terms,
         Some(RequestOwner::Executor(&owner)),
+        false,
     )
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn research_budget<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    project: &str,
+    job: &str,
+) -> Result<Option<(bool, i64)>, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT closed, GREATEST(-1, cap_nano_usd - committed)::bigint
+         FROM pika_research_model_budget AS budget
+         JOIN pika_research_spend_jobs AS job USING (project, experiment)
+         WHERE job.project=$1 AND job.job=$2",
+    )
+    .bind(project)
+    .bind(job)
+    .fetch_optional(db)
+    .await?)
 }
 
 async fn reserve_locked(
@@ -809,7 +839,12 @@ async fn reserve_locked(
     run: &str,
     terms: Terms,
     owner: Option<RequestOwner<'_>>,
+    requires_experiment: bool,
 ) -> Result<(), ApiError> {
+    let research = research_budget(&mut **tx, project, run).await?;
+    if research.is_some_and(|(closed, _)| closed) || (requires_experiment && research.is_none()) {
+        return Err(ApiError::Conflict);
+    }
     let RateKey {
         provider,
         model,
@@ -846,15 +881,20 @@ async fn reserve_locked(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(ApiError::ModelRateMissing)?;
-    let amount = terms.estimate.cost_at(rate);
+    let amount = if research.is_some() {
+        terms.estimate.research_reserve_at(rate)
+    } else {
+        terms.estimate.cost_at(rate)
+    };
+    if research.is_some_and(|(_, remaining)| remaining < amount) {
+        return Err(ApiError::BudgetExceeded(amount));
+    }
     let allowed = sqlx::query_scalar::<_, bool>(
-        "SELECT budget_nano_usd IS NULL OR budget_nano_usd >= $2::bigint + (
-            SELECT COALESCE(sum(COALESCE(cost_nano_usd,reserved_nano_usd)),0)
-            FROM pika_model_requests WHERE project = $1
-         ) FROM pika_projects WHERE id = $1",
+        "SELECT budget_nano_usd IS NULL OR budget_nano_usd >= spent + reserved + $2::bigint
+         FROM pika_project_model_budget WHERE project = $1",
     )
     .bind(project)
-    .bind(amount)
+    .bind(if research.is_some() { 0 } else { amount })
     .fetch_one(&mut **tx)
     .await?;
     if !allowed {

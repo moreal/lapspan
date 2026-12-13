@@ -2,6 +2,7 @@ import { For, Show, type JSX } from "solid-js";
 import type { Device } from "../central-api";
 import { Collection } from "../patterns/collection";
 import type { CollectionState } from "../patterns/pattern-model";
+import { Badge } from "../ui/badge";
 import { Status } from "../ui/status";
 import { DataTable, numericColumn, textColumn } from "../ui/table";
 import { workerIdentity } from "./screen-model";
@@ -27,6 +28,7 @@ function statusLabel(status: Device["status"]): string {
 
 export function DeviceWorkerScreen(props: {
   devices: readonly Device[];
+  localDeviceId?: string;
   state?: CollectionState;
   selectedDeviceId?: string;
   notices?: JSX.Element;
@@ -52,8 +54,18 @@ export function DeviceWorkerScreen(props: {
       actions={props.registrationAction} state={props.state}>
       <DataTable label="Device capacity" columns={deviceColumns} density="high" scroll="page">
         <For each={props.devices}>{(device) => <tr>
-          <th class="mono wrap-path" scope="row"><Show when={props.deviceHref} fallback={device.id}>{(href) => <a href={href()(device.id)}>{device.id}</a>}</Show></th>
-          <td><Status phase={device.status} label={statusLabel(device.status)} /></td>
+          <th class="mono wrap-path" scope="row">
+            <Show when={props.deviceHref} fallback={device.id}>{(href) => <a href={href()(device.id)}>{device.id}</a>}</Show>
+            <Show when={device.id === props.localDeviceId}> <Badge tone="info">Local</Badge></Show>
+          </th>
+          <td>
+            <Show when={device.id === props.localDeviceId && device.status === "disconnected"} fallback={
+              <Status phase={device.status} label={statusLabel(device.status)} />
+            }>
+              <Status phase="enrolled" label="Enrolled" />
+              <div class="muted">No online workers</div>
+            </Show>
+          </td>
           <td class="wrap-path">{device.profiles?.join(", ") || "—"}</td>
           <td class="numeric">{device.activeSlots}</td><td class="numeric">{device.availableSlots}</td><td class="numeric">{device.capacity}</td>
           <td><div class="runtime-actions">{props.deviceActions?.(device)}</div></td>

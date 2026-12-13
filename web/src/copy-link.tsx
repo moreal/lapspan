@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, Show } from "solid-js";
 import { ActionButton } from "./ui";
 
@@ -27,7 +28,7 @@ export function CopyLink(props: { path: string; label: string }) {
     <ActionButton variant="secondary" type="button" onClick={copy}>{props.label}</ActionButton>
     <span class="muted" role="status">{state().kind === "copied" ? "Link copied" : ""}</span>
     <Show when={selection()}>{(url) =>
-      <input ref={field} class="ui-input" readonly aria-label="Link to copy" value={url()} onFocus={(event) => event.currentTarget.select()} />
+      <FormField.InlineInput ref={field} readonly label="Link to copy" value={url()} onFocus={(event) => event.currentTarget.select()} />
     }</Show>
   </span>;
 }

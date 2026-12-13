@@ -62,6 +62,12 @@
   --color-status-danger-fg: light-dark(var(--scale-color-red-800), var(--scale-color-red-300));
   --color-status-neutral-bg: light-dark(var(--scale-color-neutral-100), var(--scale-color-neutral-800));
   --color-status-neutral-fg: light-dark(var(--scale-color-neutral-600), var(--scale-color-neutral-400));
+  --color-agent-loop: var(--scale-color-accent-400);
+  --color-agent-build: var(--scale-color-blue-400);
+  --color-agent-review: var(--scale-color-pink-400);
+  --color-agent-test: var(--scale-color-teal-400);
+  --color-agent-ship: var(--scale-color-orange-400);
+  --color-agent-ink: var(--scale-color-neutral-900);
   --color-diff-added-bg: light-dark(color-mix(in oklab, var(--scale-color-green-300) 20%, var(--scale-color-neutral-0)), color-mix(in oklab, var(--scale-color-green-800) 55%, var(--scale-color-neutral-950)));
   --color-diff-added-fg: light-dark(var(--scale-color-green-800), var(--scale-color-green-300));
   --color-diff-removed-bg: light-dark(color-mix(in oklab, var(--scale-color-red-300) 20%, var(--scale-color-neutral-0)), color-mix(in oklab, var(--scale-color-red-800) 55%, var(--scale-color-neutral-950)));

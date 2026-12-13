@@ -6,8 +6,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { parseLeaseKey, runLease } from "./lease.mjs";
 import { openCleanupOutbox } from "./cleanup-outbox.mjs";
-import { attemptResourceLimits, attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities, validCapabilities, validSandboxTimeout } from "./sandbox.mjs";
+import { attemptResourceLimits, attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities, validCapabilities,
+  validSandboxTimeout, verifyResearchProcessFilter } from "./sandbox.mjs";
 import { ModelProbeError, checkDeviceModel, loadModelBroker } from "./model-broker.mjs";
+import { bindResearchInputs, bindResearchModel, loadResearchModels, loadResearchProjects, researchInputCapabilities,
+  researchModelCapability, researchPayload, researchSandboxInput } from "./research.mjs";
 import { reviewSessionCapability, reviewSessionClient, reviewTranscriptCapability, reviewTranscriptClient, runtimeCheckpointClient } from "./runtime-checkpoints.mjs";
 import { createCgroups } from "../sandbox/cgroup.mjs";
 
@@ -210,14 +213,15 @@ function validateAssignment({ key, job, lease_for_ms: ttl }, sandboxes) {
   if (required !== undefined && (!validCapabilities(required) || !required.every(label => sandbox.capabilities.includes(label)))) {
     throw new Error("Central returned an assignment with unsupported profile capabilities");
   }
+  const research = researchPayload(job, sandbox.profile, required);
   const attemptResources = attemptResourceLimits(sandbox.profile.resources, job.input?.sandboxResources, required);
   const timeout = job.input?.sandboxTimeoutMs;
   if (required?.includes(attemptTimeoutCapability)) {
     if (!validSandboxTimeout(timeout)) throw new Error("Central returned an invalid sandbox attempt timeout");
-    return { ...sandbox, attemptResources, profile: { ...sandbox.profile, timeoutMs: Math.min(sandbox.profile.timeoutMs, timeout) } };
+    return { ...sandbox, attemptResources, research, profile: { ...sandbox.profile, timeoutMs: Math.min(sandbox.profile.timeoutMs, timeout) } };
   }
   if (timeout !== undefined) throw new Error("Central returned an unnegotiated sandbox attempt timeout");
-  return attemptResources === undefined ? sandbox : { ...sandbox, attemptResources };
+  return attemptResources === undefined && !research ? sandbox : { ...sandbox, attemptResources, research };
 }
 
 export async function work(config, worker, sandboxes, token, broker, recordCleanup, signal) {
@@ -248,10 +252,16 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
       let sandbox;
       let model;
       let checkpoint;
+      let researchInputs;
       try {
         sandbox = validateAssignment(assignment, sandboxes);
-        model = sandbox.profile.modelBroker ? broker.forLease(assignment, put,
-          (command, key, lifetime) => api(command, key, lifetime, 200)) : undefined;
+        if (sandbox.research) {
+          researchInputs = bindResearchInputs(sandbox.research, config.researchProjects);
+          model = bindResearchModel(researchInputs.request, config.researchModels, assignment, put);
+          if (researchInputs.fetchDocument) model.fetchResearchDocument = researchInputs.fetchDocument;
+        } else if (sandbox.profile.modelBroker) {
+          model = broker.forLease(assignment, put, (command, key, lifetime) => api(command, key, lifetime, 200));
+        }
         if (assignment.job.required_capabilities?.includes(reviewSessionCapability)) {
           if (!model || !sandbox.profile.reviewSession) throw new Error("Device profile cannot resume a review session");
           model = { ...model, reviewSession: reviewSessionClient(new URL(endpoint + "review-sessions", config.url), token, key) };
@@ -268,14 +278,16 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
         if (key) await recordCleanup(key);
         throw error;
       }
+      const fetchSource = researchInputs ? researchInputs.fetchSource : (digest, signal) => fetch(new URL(endpoint + "review-snapshots/" + digest, config.url), {
+        method: "POST", redirect: "error", headers: {
+          authorization: "Bearer " + token, "content-type": "application/json",
+        }, body: JSON.stringify(assignment.key), signal,
+      });
       await runLease({
         assignment, sentAt, shutdown: signal,
-        execute: (job, lifetime, confirmCleanup) => sandbox.execute(sandbox.profile, job.input, lifetime, model, confirmCleanup,
-          (digest, signal) => fetch(new URL(endpoint + "review-snapshots/" + digest, config.url), {
-            method: "POST", redirect: "error", headers: {
-              authorization: "Bearer " + token, "content-type": "application/json",
-            }, body: JSON.stringify(assignment.key), signal,
-          }), checkpoint, sandbox.attemptResources),
+        execute: (job, lifetime, confirmCleanup) => sandbox.execute(sandbox.profile,
+          sandbox.research ? researchSandboxInput(sandbox.research) : job.input, lifetime, model, confirmCleanup,
+          fetchSource, checkpoint, sandbox.attemptResources),
         renew: async (lifetime) => (await api("renew", assignment.key, lifetime)).status,
         complete: async (result, lifetime) => (await api("complete", { key: assignment.key, result }, lifetime)).status,
         recordCleanup,
@@ -292,7 +304,7 @@ export async function work(config, worker, sandboxes, token, broker, recordClean
   }
 }
 
-async function openProfileSandboxes(profiles, state, env, signal) {
+async function openProfileSandboxes(profiles, state, env, signal, researchModels, researchProjects) {
   const sandboxes = new Map();
   const byLimits = new Map();
   for (const [name, profile] of profiles) {
@@ -303,6 +315,11 @@ async function openProfileSandboxes(profiles, state, env, signal) {
       byLimits.set(key, await createSandbox(state, env, signal, isolation));
     }
     const capabilities = profileCapabilities(profile, process.platform, { attemptTimeout: true, attemptResources: !!resources });
+    if (profile.researchStage) {
+      capabilities.push(...Array.from(researchModels.models.keys(), researchModelCapability));
+      if (profile.researchStage === "trial") capabilities.push(...researchInputCapabilities(researchProjects));
+      if (!validCapabilities(capabilities)) throw new Error(`Too many Device research profile capabilities: ${name}`);
+    }
     sandboxes.set(name, { profile, execute: byLimits.get(key), capabilities });
   }
   return sandboxes;
@@ -337,10 +354,17 @@ async function main() {
   }
   const profiles = await loadProfiles(config.profilesFile);
   const broker = await loadModelBroker(config.state);
-  if (!broker && [...profiles.values()].some((profile) => profile.modelBroker)) {
+  if (!broker && [...profiles.values()].some((profile) => profile.modelBroker && !profile.researchStage)) {
     throw new Error("Metered Device profiles require LAPSPAN_DEVICE_MODEL_CONFIG_FILE");
   }
-  const sandboxes = await openProfileSandboxes(profiles, config.state, process.env, shutdown.signal);
+  if ([...profiles.values()].some((profile) => profile.researchStage)) {
+    config.researchModels = await loadResearchModels(config.state);
+    if (!config.researchModels) throw new Error("Research Device profiles require LAPSPAN_DEVICE_RESEARCH_MODELS_FILE");
+  }
+  config.researchProjects = await loadResearchProjects(profiles.get("research-trial"));
+  if ([...config.researchProjects.values()].some(({ repositories }) => repositories.size > 0)) await verifyResearchProcessFilter();
+  const sandboxes = await openProfileSandboxes(profiles, config.state, process.env, shutdown.signal,
+    config.researchModels, config.researchProjects);
   let identity = await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
   const outbox = await openCleanupOutbox({ state: config.state, origin: config.url.origin, device: config.device });
   await notifyReady(process.env, shutdown.signal);

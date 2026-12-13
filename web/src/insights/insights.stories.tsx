@@ -29,6 +29,18 @@ export const FeatureMap = meta.story({
   render: () => <InsightsPreview />,
   play: async ({ canvas, userEvent, canvasElement }) => {
     const row = await canvas.findByRole("button", { name: /Implementation.*failed step/i });
+    const operator = canvas.getByRole("button", { name: /Project operator/ });
+    await expect(operator.querySelector("svg.ui-agent-avatar")).toBeNull();
+    for (const [session, agent] of [
+      [row, "build"],
+      [canvas.getByRole("button", { name: /Correctness review/ }), "review"],
+      [canvas.getByRole("button", { name: /Test coverage review/ }), "test"],
+    ] as const) {
+      const avatar = session.querySelector(`svg[data-agent="${agent}"]`);
+      await expect(avatar).toBeVisible();
+      await expect(avatar).toHaveAttribute("aria-hidden", "true");
+      await expect(avatar!.querySelector(".ui-agent-avatar-body")!.getAnimations()).toHaveLength(0);
+    }
     await expectVioletSelection(canvasElement);
     row.focus();
     await userEvent.keyboard("{Enter}");
@@ -70,6 +82,26 @@ export const AgentRuns = meta.story({
     await userEvent.click(canvas.getByRole("link", { name: "Agent runs" }));
     await userEvent.click(await canvas.findByRole("button", { name: "Show list" }));
     await expect(canvas.getByLabelText("Run status")).toHaveValue("Needs input");
+  },
+});
+
+export const ApplicationReceipt = meta.story({
+  tags: ["!dev", "!autodocs"],
+  render: () => <InsightsPreview initial="runs" />,
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    const reviewed = await canvas.findByRole("button", { name: /Checkpoint the review cursor before worker shutdown/ });
+    const applied = canvas.getByRole("button", { name: /Merge activity pages without repeating events/ });
+    for (let visit = 0; visit < 2; visit++) {
+      await userEvent.click(reviewed);
+      await expect(await canvas.findByText("Reviewed · application not confirmed")).toBeVisible();
+      await expect(canvasElement.querySelector('svg[data-agent="ship"]')).toBeNull();
+      await userEvent.click(applied);
+      const commit = await canvas.findByText("3e98aa81".repeat(5), { selector: "code" });
+      const avatar = commit.closest("p")?.querySelector('svg[data-agent="ship"]');
+      await expect(avatar).toBeVisible();
+      await expect(avatar).toHaveAttribute("aria-hidden", "true");
+      await expect(avatar!.querySelector(".ui-agent-avatar-body")!.getAnimations()).toHaveLength(0);
+    }
   },
 });
 

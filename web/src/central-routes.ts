@@ -6,6 +6,11 @@ export const issueArchiveLink = (project: string) => `${projectLink(project)}/-/
 export const projectActivityLink = (project: string) => `${projectLink(project)}/-/project-activity`;
 export type InsightsView = "features" | "runs" | "costs";
 export const insightsLink = (project: string, view: InsightsView) => `${projectLink(project)}/-/insights/${view}`;
+export const researchLink = (project: string) => `${projectLink(project)}/-/research`;
+export const researchSessionLink = (project: string, session: string) =>
+  `${researchLink(project)}/sessions/${encodeURIComponent(session)}`;
+export const experimentLink = (project: string, experiment: string) =>
+  `${projectLink(project)}/-/experiments/${encodeURIComponent(experiment)}`;
 export const budgetLink = (project: string) => `${projectLink(project)}/-/budget`;
 export const issueTemplatesLink = (project: string) => `${projectLink(project)}/-/templates`;
 export const newIssueLink = (project = "") => `${projectLink(project || "-")}/-/new-issue`;
@@ -51,6 +56,9 @@ interface WorkspaceRoute {
   projectActivity?: true;
   budget?: true;
   insights?: InsightsView;
+  research?: true;
+  researchSession?: string;
+  experiment?: string;
   templates?: true;
   newIssue?: true;
   myIssues?: true;
@@ -80,6 +88,15 @@ export function workspaceRoute(pathname: string): WorkspaceRoute {
     if (project && project !== "-" && issue === "-" && section === "insights" && parts.length === 6 &&
         (id === "features" || id === "runs" || id === "costs")) {
       return { project, issue: "", devices: false, insights: id };
+    }
+    if (parts[1] === "workspace" && project && project !== "-" && issue === "-") {
+      if (section === "research" && parts.length === 5) return { project, issue: "", devices: false, research: true };
+      if (section === "research" && id === "sessions" && parts.length === 7 && subsection) {
+        return { project, issue: "", devices: false, research: true, researchSession: subsection };
+      }
+      if (section === "experiments" && parts.length === 6 && id) {
+        return { project, issue: "", devices: false, research: true, experiment: id };
+      }
     }
     if (project && project !== "-" && issue === "-" && section === "board" && parts.length === 5) {
       return { project, issue: "", devices: false, board: true };

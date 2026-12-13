@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import type { Run, Session, Span, ToolEvent } from "./api";
 import { Markdown } from "./markdown";
@@ -123,14 +124,12 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
             <p role="status" class="muted">This tool call is unavailable in the session.</p>
           </Show>
           <Show when={entries().size} fallback={<p class="muted">No recorded messages or tool calls.</p>}>
-            <label class="session-filter">Show
-              <select class="ui-input" value={filter()} onChange={(event) => setFilter(event.currentTarget.value)}>
+            <FormField.Select fieldClass="session-filter" label="Show" value={filter()} onChange={(event) => setFilter(event.currentTarget.value)}>
                 <option value="all">All entries</option>
                 <option value="messages">Messages</option>
                 <option value="tools">Tool calls</option>
                 <option value="failed">Failed tool calls</option>
-              </select>
-            </label>
+              </FormField.Select>
             <ol class="session-messages">
               <For each={visibleEntries()}>{(id) => <li>
                 <Show when={messageEntry(entries().get(id))}>{(message) =>

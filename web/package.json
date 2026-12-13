@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "check:ui": "node --test compositions.test.mjs && tsc --noEmit",
+    "build": "yarn check:ui && vite build",
     "storybook": "storybook dev --disable-telemetry -p 6006 --host 127.0.0.1",
-    "build-storybook": "storybook build --disable-telemetry -o storybook-static",
+    "build-storybook": "yarn check:ui && storybook build --disable-telemetry -o storybook-static",
     "test-storybook": "vitest run --project=storybook"
   },
   "dependencies": {

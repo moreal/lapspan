@@ -1,0 +1,41 @@
+.ui-confirmation-dialog,
+.ui-confirmation-form,
+.ui-confirmation-fields {
+  display: grid;
+  gap: var(--scale-space-3);
+  min-inline-size: 0;
+}
+
+.ui-confirmation-fields:empty {
+  display: none;
+}
+
+.ui-confirmation-dialog {
+  overflow-wrap: anywhere;
+}
+
+.ui-confirmation-dialog :is(.ui-dialog-title, .ui-dialog-description, p) {
+  margin: 0;
+}
+
+.ui-confirmation-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ui-confirmation-fields input {
+  min-inline-size: 0;
+}
+
+.ui-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--scale-space-2);
+}
+
+.ui-confirmation-actions .ui-action {
+  max-inline-size: 100%;
+  white-space: normal;
+}

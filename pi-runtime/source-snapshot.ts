@@ -1,8 +1,8 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { mkdir, open, realpath, symlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isRecord } from "./review.ts";
 
 const maxSnapshotBytes = 32 * 1024 * 1024;
@@ -22,6 +22,11 @@ function validPath(path: string) {
   return path.isWellFormed() && !path.includes("\\") && !path.includes("\0") &&
     path.split("/").every((component) =>
       component && component !== "." && component !== ".." && component.toLowerCase() !== ".git");
+}
+
+function inside(root: string, path: string) {
+  const local = relative(root, path);
+  return local !== ".." && !local.startsWith(`..${sep}`) && !isAbsolute(local);
 }
 
 function parseEntries(bytes: Buffer, revision: string) {
@@ -112,6 +117,28 @@ export async function loadSourceSnapshot(path: string, sha256: string, revision:
 
   return {
     sha256,
+    async materialize(directory: string) {
+      const root = await realpath(directory);
+      const links: Array<[string, string]> = [];
+      for (const [path, entry] of entries) {
+        const destination = join(root, path);
+        if (entry.kind === "gitlink") throw new Error("Frozen source checkout requires full submodule content");
+        await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+        if (entry.kind !== "symlink") {
+          await writeFile(destination, entry.bytes, { flag: "wx", mode: entry.mode === "100755" ? 0o700 : 0o600 });
+          continue;
+        }
+        const target = entry.bytes.toString("utf8");
+        if (!target || !isUtf8(entry.bytes) || isAbsolute(target) || target.includes("\0") || target.includes("\\") ||
+            !inside(root, resolve(dirname(destination), target))) throw new Error("Unsafe frozen source symlink");
+        links.push([destination, target]);
+      }
+      for (const [destination, target] of links) await symlink(target, destination);
+      for (const [destination] of links) {
+        const target = await realpath(destination).catch(() => undefined);
+        if (!target || !inside(root, target)) throw new Error("Frozen source symlink is unavailable inside the checkout");
+      }
+    },
     supportsLine(path: string, line: number, excerpt: string) {
       const entry = entries.get(path);
       if (entry?.kind !== "text" || !Number.isSafeInteger(line) || line < 1 || !excerpt.trim()) return false;

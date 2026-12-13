@@ -3,16 +3,17 @@ import type { ImplementationDetail } from "../central-api";
 import { implementationSessionLink } from "../central-routes";
 import { TraceReference } from "../trace-reference";
 import type { ModelCall } from "../trajectory-events";
+import { AgentAvatar, type AgentKind } from "../ui/agent-avatar";
 import { Status } from "../ui/status";
 import { duration, Timestamp } from "./trajectory-format";
 import { TrajectoryInspector } from "./trajectory-inspector";
 import { buildTrajectory, positionSpan, stepKinds, stepTitle, type TrajectoryAttempt, type TrajectoryRange, type TrajectoryStep } from "./trajectory-model";
 
-const roles: Record<TrajectoryAttempt["role"], string> = {
-  operator: "Project operator",
-  implementation: "Implementation",
-  correctness: "Correctness review",
-  tests: "Test coverage review",
+const roles: Record<TrajectoryAttempt["role"], { label: string; avatar?: AgentKind }> = {
+  operator: { label: "Project operator" },
+  implementation: { label: "Implementation", avatar: "build" },
+  correctness: { label: "Correctness review", avatar: "review" },
+  tests: { label: "Test coverage review", avatar: "test" },
 };
 
 const states = {
@@ -55,6 +56,7 @@ function TrajectorySession(props: {
 }) {
   const panelId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
+  const role = () => roles[props.attempt.role];
   const steps = createMemo(() => new Map(props.attempt.steps.map((step) => [step.key, step])));
   const failed = createMemo(() => props.attempt.steps.filter(({ state }) => state === "failed"));
   const sessionPath = () => props.sessionPath(props.attempt.sessionId);
@@ -67,14 +69,17 @@ function TrajectorySession(props: {
       }}>
       <span class="trajectory-description">
         <span class="trajectory-chevron" aria-hidden="true" />
-        <span>
-          <strong>{roles[props.attempt.role]}</strong>
-          <span class="trajectory-session-state" data-state={props.attempt.state}>
-            {states[props.attempt.state].label}
-            <Show when={props.attempt.slotId}>{(slot) => <> · {slot()}</>}</Show>
-            <Show when={failed().length}>
-              <span class="trajectory-failed-count"> · {failed().length} failed {failed().length === 1 ? "step" : "steps"}</span>
-            </Show>
+        <span class="trajectory-session-role">
+          <Show when={role().avatar}>{(agent) => <AgentAvatar agent={agent()} size="inline" />}</Show>
+          <span>
+            <strong>{role().label}</strong>
+            <span class="trajectory-session-state" data-state={props.attempt.state}>
+              {states[props.attempt.state].label}
+              <Show when={props.attempt.slotId}>{(slot) => <> · {slot()}</>}</Show>
+              <Show when={failed().length}>
+                <span class="trajectory-failed-count"> · {failed().length} failed {failed().length === 1 ? "step" : "steps"}</span>
+              </Show>
+            </span>
           </span>
         </span>
       </span>
@@ -99,7 +104,7 @@ function TrajectorySession(props: {
             </div>}</Show>
           </dl>
           <a href={sessionPath()} onClick={(event) => props.onFollow(event, sessionPath())}
-            aria-label={`Open session ${props.attempt.sessionId} (${roles[props.attempt.role]})`}>Open session</a>
+            aria-label={`Open session ${props.attempt.sessionId} (${role().label})`}>Open session</a>
         </div>
         <Show when={props.attempt.truncated}>
           <p class="trajectory-no-steps">Additional events were omitted from this session.</p>

@@ -3,6 +3,13 @@ import { errorMessage } from "./api";
 import type { CentralClient, WorkspaceActor, WorkspaceNotification } from "./central-api";
 import { allNotificationsLink, implementationLink, issueActivityEventLink, issueLink, issueSectionLink, notificationsLink, reviewLink, taskQuestionLink } from "./central-routes";
 import { ActionButton, Surface } from "./ui";
+import { PaginationControls } from "./ui/pagination-controls";
+import { RouteTabs } from "./ui/route-tabs";
+
+const notificationViews = [
+  { id: "unread", label: "Unread" },
+  { id: "all", label: "All notifications" },
+] as const;
 
 const states: Record<string, string> = {
   waiting: "Waiting",
@@ -132,12 +139,8 @@ export function WorkspaceNotifications(props: {
 
   return <>
     <header class="page-heading"><h1 ref={heading} tabindex={-1}>Notifications</h1></header>
-    <nav class="work-inbox-nav" aria-label="Notification views">
-      <a href={notificationsLink} aria-current={unread() ? "page" : undefined}
-        onClick={(event) => props.onFollow(event, notificationsLink)}>Unread</a>
-      <a href={allNotificationsLink} aria-current={unread() ? undefined : "page"}
-        onClick={(event) => props.onFollow(event, allNotificationsLink)}>All notifications</a>
-    </nav>
+    <RouteTabs class="work-inbox-nav" label="Notification views" items={notificationViews} current={unread() ? "unread" : "all"}
+      href={(view) => view === "unread" ? notificationsLink : allNotificationsLink} onFollow={props.onFollow} />
     <Surface as="section" bordered class="issue-detail work-inbox" aria-label="Issue notifications">
       <Show when={props.actor?.kind === "account"} fallback={
         <p class="muted">{props.profileLoading ? "Checking your account…" : "Sign in with Authentik to follow issues and receive notifications."}</p>
@@ -175,10 +178,8 @@ export function WorkspaceNotifications(props: {
             }}</For>
           </ul>
           <div class="issue-list-actions">
-            <Show when={after()}><ActionButton variant="tertiary" type="button" onClick={() => changePage()}>First page</ActionButton></Show>
-            <Show when={page().nextCursor}>{(cursor) =>
-              <ActionButton variant="secondary" type="button" onClick={() => changePage(cursor())}>Older notifications</ActionButton>
-            }</Show>
+            <PaginationControls after={after()} nextCursor={page().nextCursor} nextLabel="Older notifications"
+              nextVariant="secondary" busy={result.loading} onPageChange={changePage} />
           </div>
         </>}</Show>
       </Show>

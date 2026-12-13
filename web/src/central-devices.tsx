@@ -1,17 +1,19 @@
-import { createSignal, For, Show } from "solid-js";
-import type { CentralClient, Device, Project } from "./central-api";
+import { createResource, createSignal, For, Show } from "solid-js";
+import type { CentralClient, Device, LocalDevice, Project } from "./central-api";
 import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
+import { refreshWhenVisible } from "./visible-refresh";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
 import { modelCheckMessages } from "./model-check-reasons";
 import { createProjectDevices } from "./project-devices-data";
 import { ProjectExecutorSetup } from "./project-executor-setup";
-import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
+import { createExecutorPresence, executorMessages, ExecutorStatus } from "./project-executor-status";
 import { ReviewWorkerSetup } from "./review-worker-setup";
 import { DeviceWorkerScreen } from "./screens/device-worker-screen";
 import { issueCollectionState } from "./screens/screen-model";
-import { ActionButton, ActionLink, Surface } from "./ui";
+import { ActionButton, ActionLink, ActionMenu, Status, Surface } from "./ui";
+import { PaginationControls } from "./ui/pagination-controls";
 
 type Follow = (event: MouseEvent, path: string) => void;
 const setupTitles: Record<RuntimeSetup, string> = {
@@ -21,50 +23,114 @@ const setupTitles: Record<RuntimeSetup, string> = {
 };
 
 export function RuntimeProjects(props: {
+  load: CentralClient["runtimeProjects"];
+  selection?: { focus?: string };
+  after?: string;
+  localDevice?: LocalDevice;
   projects?: Project[];
   error?: string;
-  paged: boolean;
-  onFirst: () => void;
-  onNext: () => void;
+  nextCursor?: string;
+  projectsLoading?: boolean;
+  onPageChange: (after: string | undefined) => void;
   onFollow: Follow;
 }) {
+  function follow(event: MouseEvent, path: string, project?: string) {
+    props.onFollow(event, path);
+    if (props.selection && event.defaultPrevented) props.selection.focus = project ?? path;
+  }
+  const [overview, { refetch }] = createResource(() => props.after ?? "", async cursor => {
+    try {
+      const rows = await props.load(cursor || undefined);
+      return { cursor, rows: new Map(rows.map(row => [row.id, row])) };
+    } catch {
+      return { cursor, rows: undefined };
+    }
+  });
+  refreshWhenVisible(() => void refetch(), () => !overview.loading);
+  const snapshot = () => overview()?.cursor === (props.after ?? "") ? overview() : undefined;
+  function restoreFocus(element: HTMLElement, target: string) {
+    const selection = props.selection;
+    if (selection?.focus !== target) return;
+    selection.focus = undefined;
+    queueMicrotask(() => element.focus());
+  }
   return <>
     <header class="page-heading">
       <h1 tabindex={-1}>Devices and workers</h1>
-      <p>Connect a project executor to implement issues. Register a Device to run review workers.</p>
+      <p>Check project connections and set up execution or review workers.</p>
     </header>
-    <Surface as="section" bordered class="issue-detail" aria-labelledby="runtime-projects">
+    <Show when={props.localDevice}>{device =>
+      <Surface as="section" bordered class="runtime-local" aria-label="Local Device">
+        <div class="runtime-local-title">
+          <strong>Local Device</strong>
+          <Status phase={device().status} label={device().status === "enrolled" ? "Enrolled" : "Revoked"} />
+        </div>
+        <code class="wrap-path">{device().id}</code>
+        <p class="muted">{device().status === "revoked" ? "Access for this computer has been revoked." :
+          "This computer was enrolled automatically. Workers start separately."}</p>
+      </Surface>
+    }</Show>
+    <Surface as="section" bordered padding="none" class="runtime-overview" aria-labelledby="runtime-projects">
       <h2 id="runtime-projects">Projects</h2>
       <Show when={props.error}><p role="alert" class="error">{props.error}</p></Show>
+      <Show when={props.projects?.length && snapshot() && !snapshot()?.rows}>
+        <p role="status">Connection status unavailable. <ActionButton variant="tertiary" onClick={() => void refetch()}>Retry</ActionButton></p>
+      </Show>
+      <Show when={props.projects?.length}>
+        <div class="runtime-columns runtime-labels" aria-hidden="true">
+          <span>Project</span><span>Executor</span><span>Enrolled devices</span><span>Online workers</span>
+        </div>
+      </Show>
       <ul class="runtime-projects">
-        <For each={props.projects} fallback={<li>{props.projects ? "No projects yet." : props.error ? "Projects unavailable." : "Loading projects…"}</li>}>
-          {(project) => <li>
-            <a href={devicesLink(project.id)} onClick={(event) => props.onFollow(event, devicesLink(project.id))}>{project.name}</a>
-            <div class="runtime-actions" role="group" aria-label={`Setup for ${project.name}`}>
-              <RuntimeSetupLinks project={project.id} onFollow={props.onFollow} />
-            </div>
-          </li>}
+        <For each={props.projects} fallback={<li class="runtime-empty">{props.projects ? "No projects yet." : props.error ? "Projects unavailable." : "Loading projects…"}</li>}>
+          {(project) => {
+            const summary = () => snapshot()?.rows?.get(project.id);
+            const missing = () => snapshot() ? "Unavailable" : "Checking…";
+            return <li class="runtime-project">
+              <div class="runtime-columns">
+                <a class="runtime-name" ref={link => restoreFocus(link, devicesLink(project.id))} href={devicesLink(project.id)} onClick={(event) => follow(event, devicesLink(project.id))}>
+                  <strong>{project.name}</strong>
+                  <Show when={project.id !== project.name}><code aria-hidden="true">{project.id}</code></Show>
+                </a>
+                <div class="runtime-value"><span class="runtime-value-label">Executor</span>
+                  <Show when={summary()} fallback={missing()}>{row =>
+                    <Status phase={row().executor} label={executorMessages[row().executor].label} />
+                  }</Show>
+                </div>
+                <div class="runtime-value"><span class="runtime-value-label">Enrolled devices</span>{summary()?.enrolledDevices ?? "—"}</div>
+                <div class="runtime-value"><span class="runtime-value-label">Online workers</span>{summary()?.onlineWorkers ?? "—"}</div>
+                <ActionMenu label="Set up" ariaLabel={`Set up ${project.name}`}
+                  ref={trigger => restoreFocus(trigger, project.id)}
+                  items={runtimeSetupItems(project.id, props.localDevice?.status === "enrolled",
+                    (event, path) => follow(event, path, project.id))} />
+              </div>
+            </li>;
+          }}
         </For>
       </ul>
-      <div class="runtime-actions">
-        <Show when={props.paged}><ActionButton variant="tertiary" onClick={props.onFirst}>First page</ActionButton></Show>
-        <Show when={props.projects?.length === 100}>
-          <ActionButton variant="tertiary" onClick={props.onNext}>Next projects</ActionButton>
-        </Show>
-      </div>
+      <Show when={props.after || props.nextCursor}>
+        <div class="runtime-actions">
+          <PaginationControls after={props.after} nextCursor={props.nextCursor} nextLabel="Next projects"
+            busy={props.projectsLoading} onPageChange={props.onPageChange} />
+        </div>
+      </Show>
     </Surface>
   </>;
 }
 
-function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
-  const register = () => deviceSetupLink(props.project);
-  const executor = () => executorSetupLink(props.project);
-  const workers = () => reviewWorkerSetupLink(props.project);
-  return <>
-    <ActionLink variant="primary" href={executor()} onClick={(event) => props.onFollow(event, executor())}>{setupTitles.executor}</ActionLink>
-    <ActionLink variant="secondary" href={register()} onClick={(event) => props.onFollow(event, register())}>{setupTitles.register}</ActionLink>
-    <ActionLink variant="secondary" href={workers()} onClick={(event) => props.onFollow(event, workers())}>{setupTitles["review-workers"]}</ActionLink>
-  </>;
+function runtimeSetupItems(project: string, enrolled: boolean, follow: Follow) {
+  const item = (label: string, href: string) => ({ label, href, onClick: (event: MouseEvent) => follow(event, href) });
+  return [
+    item(setupTitles.executor, executorSetupLink(project)),
+    item(enrolled ? "Register another Device" : setupTitles.register, deviceSetupLink(project)),
+    item(setupTitles["review-workers"], reviewWorkerSetupLink(project)),
+  ];
+}
+
+function RuntimeSetupLinks(props: { enrolled: boolean; project: string; onFollow: Follow }) {
+  return <For each={runtimeSetupItems(props.project, props.enrolled, props.onFollow)}>{(item, index) =>
+    <ActionLink variant={index() === 0 ? "primary" : "secondary"} href={item.href} onClick={item.onClick}>{item.label}</ActionLink>
+  }</For>;
 }
 
 function reviewConnectionStatus(device: Device): string {
@@ -84,6 +150,7 @@ function reviewConnectionStatus(device: Device): string {
 }
 
 export function DeviceInventory(props: {
+  localDeviceId?: string;
   project: string;
   client: CentralClient;
   canManageDeviceGrants: boolean;
@@ -97,6 +164,8 @@ export function DeviceInventory(props: {
   const [checking, setChecking] = createSignal(false);
   let devicesHeading!: HTMLElement;
 
+  const localEnrolled = () => devices().some(device => device.id === props.localDeviceId &&
+    (device.status === "online" || device.status === "disconnected"));
   const inventory = () => devicesLink(props.project);
   const selected = () => devices().find(({ id }) => id === props.setupDevice);
   const selectedIsUsable = () => {
@@ -161,7 +230,7 @@ export function DeviceInventory(props: {
       <p>{props.project}</p>
       <Show when={props.setup} fallback={
         <div class="runtime-actions">
-          <RuntimeSetupLinks project={props.project} onFollow={props.onFollow} />
+          <RuntimeSetupLinks enrolled={localEnrolled()} project={props.project} onFollow={props.onFollow} />
         </div>
       }>
         <a href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>Back to Devices and workers</a>
@@ -229,11 +298,11 @@ export function DeviceInventory(props: {
           onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
     </Surface>
-    <DeviceWorkerScreen devices={devices()} selectedDeviceId={props.setupDevice} state={runtimeState()}
+    <DeviceWorkerScreen localDeviceId={props.localDeviceId} devices={devices()} selectedDeviceId={props.setupDevice} state={runtimeState()}
       devicesHeadingRef={(element) => { devicesHeading = element; }}
       notices={<Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>}
       registrationAction={<Show when={loaded() && !error() && props.setup !== "register"}>
-        <ActionLink variant="primary" href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register Device</ActionLink>
+        <ActionLink variant="primary" href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>{localEnrolled() ? "Register another Device" : setupTitles.register}</ActionLink>
       </Show>}
       workerActions={<div class="runtime-actions">
         <Show when={props.setup !== "review-workers" && loaded() && !devices().some((device) => device.workers.some((worker) => worker.status === "online"))}>

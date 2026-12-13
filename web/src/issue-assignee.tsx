@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueAssignment, IssueLocation } from "./central-api";
@@ -97,10 +98,8 @@ export function AssigneePicker(props: {
         <h2 id={title}>{props.title}</h2>
         <ActionButton variant="tertiary" type="button" disabled={saving()} onClick={() => dialog?.close()}>Close</ActionButton>
       </div>
-      <label class="ui-field">Search teammates
-        <input ref={input} type="search" class="ui-input" value={term()} maxLength={200} disabled={saving()}
+      <FormField.Input label="Search teammates" ref={input} type="search" value={term()} maxLength={200} disabled={saving()}
           onInput={(event) => setTerm(event.currentTarget.value)} />
-      </label>
       <div class="workspace-search-options workspace-picker-options">
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <Show when={props.unassignLabel}>{(label) =>

@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { centralClient, type CentralClient } from "./central-api";
@@ -71,10 +72,7 @@ export function ProjectExecutorCredential(props: {
         <p>The previous token stops working immediately. Update the token file on the same checkout host and restart its project service and executor.</p>
       </Show>
       <Show when={!props.grantManager}>
-        <label class="ui-field">Central admin token
-          <input class="ui-input" name="adminToken" type="password" required disabled={busy()} />
-          <span class="ui-field-description">Use a Central admin token or sign in with an Authentik account in Lapspan Device Managers.</span>
-        </label>
+        <FormField.Input label="Central admin token" description="Use a Central admin token or sign in with an Authentik account in Lapspan Device Managers." name="adminToken" type="password" required disabled={busy()} />
       </Show>
       <ActionButton variant="primary" type="submit" disabled={busy() || (kind === "register" && !props.validExecutorId)}>
         {busy() ? "Saving…" : kind === "register" ? "Register executor" : "Replace token"}
@@ -95,9 +93,7 @@ export function ProjectExecutorCredential(props: {
         </Show>}</Show>
       }>{(token) => <>
         <p role="status">Executor credential saved. Copy the host token before leaving this page.</p>
-        <label class="ui-field">Host token
-          <input class="ui-input mono" aria-label="Host token" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
-        </label>
+        <FormField.Input label="Host token" mono readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
         <ActionButton variant="tertiary" onClick={() => setCredential("")}>Hide host token</ActionButton>
       </>}</Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>

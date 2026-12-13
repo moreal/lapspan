@@ -1,8 +1,14 @@
+{ optionPath, unitName }:
 { config, lib, pkgs, ... }:
 let
-  cfg = config.services.lapspan.device;
+  cfg = lib.getAttrFromPath optionPath config;
+  optionLabel = lib.concatStringsSep "." optionPath;
+  research = import ../profiles/research.nix;
+  researchStages = lib.mapAttrsToList (_: profile: profile.researchStage) cfg.profiles;
+  hasResearchTrial = builtins.elem "trial" researchStages;
   statePath = "/var/lib/${cfg.stateDirectory}";
   subscriptionPath = "${statePath}/subscription";
+  researchSubscriptionPath = "${statePath}/research-subscription";
   limitsFor = profile: lib.filterAttrs (_: value: value != null) profile.resources;
   controllers = lib.filter (controller: lib.any
     (profile: profile.resources.${controller.limit} != null)
@@ -38,6 +44,8 @@ let
     inherit (profile) reviewSnapshotOnly;
   } // lib.optionalAttrs profile.reviewGroundedSynthesis {
     inherit (profile) reviewGroundedSynthesis;
+  } // lib.optionalAttrs (profile.researchStage != null) {
+    inherit (profile) researchStage;
   }) cfg.profiles));
   modelEnvironment = lib.optionalAttrs (cfg.modelConfigFile != null) {
     LAPSPAN_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
@@ -45,9 +53,37 @@ let
     LAPSPAN_DEVICE_SUBSCRIPTION_DIR = subscriptionPath;
   };
   modelCredentials = lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
+  researchModels = lib.imap0 (index: model: model // {
+    credential = "research-model-${toString index}";
+  }) (if cfg.researchModels == null then [] else cfg.researchModels.models);
+  researchCredentials = map (model: "${model.credential}:${model.tokenFile}")
+    (lib.filter (model: model.tokenFile != null) researchModels);
+  researchModelIndex = pkgs.writeText "lapspan-device-research-models.json" (builtins.toJSON {
+    inherit (cfg.researchModels) defaultModel;
+    models = map (model: {
+      inherit (model) configFile;
+    } // (if model.subscription then {
+      subscriptionDir = researchSubscriptionPath;
+    } else {
+      tokenFile = "/run/credentials/${unitName}.service/${model.credential}";
+    })) researchModels;
+  });
+  researchProjectIndex = pkgs.writeText "lapspan-device-research-projects.json" (builtins.toJSON cfg.researchProjects);
+  researchPins = lib.concatMap (project: builtins.attrValues project.repositories ++ project.documents)
+    (builtins.attrValues cfg.researchProjects);
+  runtimeSecretPath = path: lib.hasPrefix "/" path && !(lib.hasPrefix "/nix/store/" path);
+  validProject = name: name != "." && name != ".."
+    && builtins.match "[A-Za-z0-9_.-]{1,128}" name != null;
+  validCommit = value: builtins.match "([a-f0-9]{40}|[a-f0-9]{64})" value != null;
+  researchDigest = lib.types.strMatching "[a-f0-9]{64}";
+  researchCommand = lib.types.nonEmptyListOf lib.types.str;
+  validResearchCommand = argv: lib.hasPrefix "/nix/store/" (builtins.head argv)
+    && builtins.length argv <= 32 && lib.all
+      (argument: builtins.stringLength argument <= 2048 && builtins.match ".*[[:cntrl:]].*" argument == null)
+      argv;
 in
 {
-  options.services.lapspan.device = {
+  options = lib.setAttrByPath optionPath {
     enable = lib.mkEnableOption "the lapspan Device daemon";
     enrollmentOnly = lib.mkEnableOption "Device enrollment without starting workers";
     package = lib.mkOption {
@@ -71,7 +107,7 @@ in
     };
     stateDirectory = lib.mkOption {
       type = lib.types.strMatching "[A-Za-z0-9_-][A-Za-z0-9._-]*";
-      default = "lapspan-device";
+      default = unitName;
       description = "Name of the systemd state directory under /var/lib containing Device identity and subscription credentials.";
     };
     enrollmentTokenFile = lib.mkOption {
@@ -90,6 +126,71 @@ in
       description = "Absolute runtime path to the Device model provider token.";
     };
     modelSubscription = lib.mkEnableOption "the Device's private Pi ChatGPT subscription sign-in for review models";
+    researchModels = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = {
+          defaultModel = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "ID of the default model in the dedicated research model pool.";
+          };
+          models = lib.mkOption {
+            type = lib.types.addCheck (lib.types.nonEmptyListOf (lib.types.submodule {
+              options = {
+                configFile = lib.mkOption {
+                  type = lib.types.nonEmptyStr;
+                  description = "Absolute path to a Device Responses model broker JSON configuration.";
+                };
+                tokenFile = lib.mkOption {
+                  type = lib.types.nullOr lib.types.nonEmptyStr;
+                  default = null;
+                  description = "Absolute runtime path to the research-only provider key outside the Nix store.";
+                };
+                subscription = lib.mkEnableOption "Pi Codex credentials from the Device's private research subscription directory";
+              };
+            })) (models: builtins.length models <= research.maxModelAndPinCapabilities);
+            description = "Up to 24 Responses models reserved for research, authenticated with API keys or a private Pi Codex subscription.";
+          };
+        };
+      });
+      default = null;
+      description = "Dedicated metered model pool for research stages.";
+    };
+    researchProjects = lib.mkOption {
+      default = {};
+      description = "Frozen Git archives and digest-pinned HTTPS documents available to research trials, keyed by project ID.";
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          repositories = lib.mkOption {
+            default = {};
+            description = "Trusted frozen repository inputs keyed by full Git commit ID.";
+            type = lib.types.attrsOf (lib.types.submodule {
+              options = {
+                archiveFile = lib.mkOption {
+                  type = lib.types.strMatching "/.+";
+                  description = "Absolute path to the frozen Git snapshot JSON readable by the Device service.";
+                };
+                sha256 = lib.mkOption { type = researchDigest; description = "SHA-256 digest of the frozen archive bytes."; };
+                build = lib.mkOption { type = researchCommand; description = "Fixed build command argv with an executable in the trial closure."; };
+                test = lib.mkOption { type = researchCommand; description = "Fixed test command argv with an executable in the trial closure."; };
+              };
+            });
+          };
+          documents = lib.mkOption {
+            default = [];
+            description = "Exact HTTPS documents the Device may fetch for this project.";
+            type = lib.types.listOf (lib.types.submodule {
+              options = {
+                url = lib.mkOption {
+                  type = lib.types.strMatching "https://[^@/?#[:space:]]+/[^?#[:space:]]*";
+                  description = "Canonical HTTPS URL with a path and without credentials, query, or fragment.";
+                };
+                sha256 = lib.mkOption { type = researchDigest; description = "SHA-256 digest of the expected UTF-8 response body."; };
+              };
+            });
+          };
+        };
+      });
+    };
     profiles = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
         options = {
@@ -134,6 +235,11 @@ in
             default = false;
             description = "Connect this profile to the Device's metered model pipe.";
           };
+          researchStage = lib.mkOption {
+            type = lib.types.nullOr (lib.types.enum research.stages);
+            default = null;
+            description = "Research stage served by this dedicated Linux sandbox profile.";
+          };
           runtimeCheckpoint = lib.mkOption {
             type = lib.types.bool;
             default = false;
@@ -165,26 +271,58 @@ in
     assertions = [
       {
         assertion = lib.hasPrefix "https://" cfg.centralUrl && cfg.centralUrl != "https://";
-        message = "services.lapspan.device.centralUrl must be an HTTPS URL.";
+        message = "${optionLabel}.centralUrl must be an HTTPS URL.";
       }
       {
-        assertion = lib.hasPrefix "/" cfg.enrollmentTokenFile && !(lib.hasPrefix "/nix/store/" cfg.enrollmentTokenFile);
-        message = "services.lapspan.device.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
+        assertion = runtimeSecretPath cfg.enrollmentTokenFile;
+        message = "${optionLabel}.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
       }
       {
         assertion = cfg.enrollmentOnly || cfg.profiles != {};
-        message = "services.lapspan.device.profiles must define at least one sandbox profile.";
+        message = "${optionLabel}.profiles must define at least one sandbox profile.";
       }
       {
         assertion = (cfg.modelConfigFile == null && cfg.modelTokenFile == null && !cfg.modelSubscription
           || cfg.modelConfigFile != null && ((cfg.modelTokenFile != null) != cfg.modelSubscription))
           && (cfg.modelConfigFile == null || lib.hasPrefix "/" cfg.modelConfigFile)
-          && (cfg.modelTokenFile == null || (lib.hasPrefix "/" cfg.modelTokenFile && !(lib.hasPrefix "/nix/store/" cfg.modelTokenFile)));
+          && (cfg.modelTokenFile == null || runtimeSecretPath cfg.modelTokenFile);
         message = "Device model configuration requires exactly one of modelTokenFile or modelSubscription.";
       }
       {
-        assertion = cfg.enrollmentOnly || cfg.modelConfigFile != null || !(lib.any (profile: profile.modelBroker) (lib.attrValues cfg.profiles));
+        assertion = cfg.enrollmentOnly || cfg.modelConfigFile != null || !(lib.any
+          (profile: profile.modelBroker && profile.researchStage == null) (lib.attrValues cfg.profiles));
         message = "Device profiles using the model broker require modelConfigFile.";
+      }
+      {
+        assertion = cfg.enrollmentOnly || cfg.researchModels != null || lib.all (stage: stage == null) researchStages;
+        message = "Device research profiles require researchModels.";
+      }
+      {
+        assertion = builtins.length (lib.filter
+          (cohort: lib.any (stage: builtins.elem stage cohort) researchStages) research.cohorts) <= 1;
+        message = "Device research profiles must select one independent role: propose and trial, seal and score, or review and decide.";
+      }
+      {
+        assertion = lib.all (model: lib.hasPrefix "/" model.configFile
+          && ((model.tokenFile != null) != model.subscription)
+          && (model.tokenFile == null || (runtimeSecretPath model.tokenFile
+            && model.tokenFile != cfg.modelTokenFile && model.tokenFile != cfg.enrollmentTokenFile))) researchModels;
+        message = "Device research model configurations must be absolute paths and require either a private subscription or a dedicated provider key outside the Nix store.";
+      }
+      {
+        assertion = cfg.researchProjects == {} || (hasResearchTrial && lib.all validProject (builtins.attrNames cfg.researchProjects));
+        message = "Device researchProjects requires the trial profile and must be keyed by valid project IDs.";
+      }
+      {
+        assertion = lib.all (project:
+          lib.all validCommit (builtins.attrNames project.repositories)
+          && lib.all (repository: validResearchCommand repository.build && validResearchCommand repository.test)
+            (builtins.attrValues project.repositories)) (builtins.attrValues cfg.researchProjects);
+        message = "Device research repositories require full lowercase Git commit IDs and bounded build and test argv with Nix store executables.";
+      }
+      {
+        assertion = builtins.length researchModels + builtins.length researchPins <= research.maxModelAndPinCapabilities;
+        message = "Device research model IDs and project pins may occupy at most ${toString research.maxModelAndPinCapabilities} capability slots combined.";
       }
     ] ++ lib.mapAttrsToList (name: profile: {
       assertion = lib.all validToolchainCapability profile.capabilities
@@ -213,15 +351,27 @@ in
     }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
       assertion = !profile.reviewTranscript || (profile.modelBroker && !profile.reviewSession);
       message = "Device profile ${name} must use the model broker in reviewer mode to record transcripts.";
+    }) cfg.profiles ++ lib.mapAttrsToList (name: profile: {
+      assertion = if profile.researchStage == null then !lib.hasPrefix "research-" name
+        else name == "research-${profile.researchStage}"
+          && pkgs.stdenv.hostPlatform.isLinux
+          && builtins.length profile.argv == 2
+          && builtins.elemAt profile.argv 1 == profile.researchStage
+          && builtins.length (builtins.attrNames (limitsFor profile)) == 3
+          && profile.modelBroker && profile.capabilities == []
+          && !profile.runtimeCheckpoint && !profile.implementationGroupPlan
+          && !profile.reviewSession && !profile.reviewWait && !profile.reviewTranscript
+          && !profile.reviewSnapshotOnly && !profile.reviewGroundedSynthesis;
+      message = "Device profile ${name} must pair its research stage with its fixed worker command, dedicated model broker, and all three Linux resource limits.";
     }) cfg.profiles;
 
-    users.groups.lapspan-device = {};
-    users.users.lapspan-device = {
+    users.groups.${unitName} = {};
+    users.users.${unitName} = {
       isSystemUser = true;
-      group = "lapspan-device";
+      group = unitName;
     };
 
-    systemd.services.lapspan-device = {
+    systemd.services.${unitName} = {
       description = "lapspan Device daemon";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
@@ -234,13 +384,19 @@ in
         LAPSPAN_DEVICE_CAPACITY = toString cfg.capacity;
       } // lib.optionalAttrs (!cfg.enrollmentOnly) {
         LAPSPAN_DEVICE_PROFILES_FILE = toString profilesFile;
-      } // lib.optionalAttrs (!cfg.enrollmentOnly) modelEnvironment;
+      } // lib.optionalAttrs (!cfg.enrollmentOnly) modelEnvironment
+        // lib.optionalAttrs (!cfg.enrollmentOnly && cfg.researchModels != null) {
+          LAPSPAN_DEVICE_RESEARCH_MODELS_FILE = toString researchModelIndex;
+        }
+        // lib.optionalAttrs (!cfg.enrollmentOnly && cfg.researchProjects != {}) {
+          LAPSPAN_DEVICE_RESEARCH_PROJECTS_FILE = toString researchProjectIndex;
+        };
 
       serviceConfig = {
         ExecStart = if cfg.enrollmentOnly then "${daemon} --enroll-only"
           else if delegatedControllers == [] then daemon else "${boundedDaemon} ${daemon} ${delegate}";
-        User = "lapspan-device";
-        Group = "lapspan-device";
+        User = unitName;
+        Group = unitName;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
@@ -248,7 +404,7 @@ in
         StateDirectory = cfg.stateDirectory;
         StateDirectoryMode = "0700";
         LoadCredential = [ "enrollment-token:${cfg.enrollmentTokenFile}" ]
-          ++ lib.optionals (!cfg.enrollmentOnly) modelCredentials;
+          ++ lib.optionals (!cfg.enrollmentOnly) (modelCredentials ++ researchCredentials);
         Restart = "on-failure";
         RestartSec = "5s";
         UMask = "0077";
@@ -261,7 +417,7 @@ in
       };
     };
 
-    systemd.services.lapspan-device-model-check = lib.mkIf (cfg.modelConfigFile != null) {
+    systemd.services."${unitName}-model-check" = lib.mkIf (cfg.modelConfigFile != null) {
       description = "Check the lapspan Device model provider";
       environment = {
         NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
@@ -272,8 +428,8 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${daemon} --check-model";
-        User = "lapspan-device";
-        Group = "lapspan-device";
+        User = unitName;
+        Group = unitName;
         LoadCredential = modelCredentials;
         NoNewPrivileges = true;
         ProtectSystem = "strict";

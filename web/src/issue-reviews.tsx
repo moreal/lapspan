@@ -1,5 +1,6 @@
+import { FormField } from "./ui/form-field";
 import { createMemo, createResource, createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "solid-js";
-import { TextField } from "@kobalte/core/text-field";
+import { Field } from "./ui/field";
 import { errorMessage } from "./api";
 import { CodeBlock, languageForFile } from "./code-block";
 import { DataTable, StatusLabel, textColumn } from "./data-table";
@@ -473,13 +474,13 @@ export function IssueReviews(props: { issueId: string }) {
             event.preventDefault();
             void submit(event.currentTarget);
           }}>
-            <TextField class="ui-field" required disabled={busy()} value={prompt()} onChange={setPrompt}>
-              <TextField.Label>Review instructions</TextField.Label>
+            <Field required disabled={busy()} value={prompt()} onChange={setPrompt}>
+              <Field.Label>Review instructions</Field.Label>
               <TextArea rows={3} maxlength={8192} />
-            </TextField>
+            </Field>
             <ReviewCriteriaField disabled={busy()} />
-            <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
-              onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
+            <FormField.Checkbox label="Source snapshot only" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
+              onChange={(event) => setSourceOnly(event.currentTarget.checked)} />
             <p>{sourceOnly() ? "Reviews the committed source without a patch." :
               "Reviews the current Git changes, or the latest commit when the worktree is clean."}</p>
             <ActionButton variant="primary" disabled={busy() || !prompt().trim()} type="submit">Start Central review</ActionButton>

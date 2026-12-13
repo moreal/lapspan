@@ -1,0 +1,80 @@
+.catalog-agent-activity {
+  flex-wrap: nowrap;
+}
+
+.catalog-agent-motion {
+  --component-agent-avatar-cue-duration: calc(4 * var(--scale-duration-slow));
+  --agent-avatar-eyes-animation: ui-agent-avatar-blink;
+}
+
+.catalog-agent-motion .ui-agent-avatar[data-agent="loop"] {
+  --agent-avatar-animation: ui-agent-avatar-ponder;
+  --agent-avatar-eyes-animation: ui-agent-avatar-look;
+}
+
+.catalog-agent-motion .ui-agent-avatar[data-agent="build"] { --agent-avatar-animation: ui-agent-avatar-press; }
+
+.catalog-agent-motion .ui-agent-avatar[data-agent="review"] {
+  --agent-avatar-animation: ui-agent-avatar-inspect;
+  --agent-avatar-eyes-animation: ui-agent-avatar-scan;
+}
+
+.catalog-agent-motion .ui-agent-avatar[data-agent="test"] { --agent-avatar-animation: ui-agent-avatar-hop; }
+.catalog-agent-motion .ui-agent-avatar[data-agent="ship"] { --agent-avatar-animation: ui-agent-avatar-deliver; }
+
+.catalog-agent-motion .ui-agent-avatar-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .catalog-agent-motion .ui-agent-avatar-body[data-playing] .ui-agent-avatar-eyes {
+    animation: var(--agent-avatar-eyes-animation) var(--component-agent-avatar-cue-duration) var(--scale-ease-standard) both;
+  }
+}
+
+@keyframes ui-agent-avatar-ponder {
+  22% { transform: translateY(-4%) rotate(12deg); }
+  53% { transform: translateY(-6%) rotate(16deg); }
+  78% { transform: rotate(-3deg); }
+}
+
+@keyframes ui-agent-avatar-look {
+  23%, 55% { transform: translate(16%, -28%); }
+  72% { transform: scaleY(.12); }
+  82% { transform: none; }
+}
+
+@keyframes ui-agent-avatar-press {
+  16%, 62% { transform: translateY(7%) scale(1.08, .84) rotate(-8deg); }
+  32%, 80% { transform: translateY(-3%) scale(.95, 1.06); }
+  46% { transform: none; }
+}
+
+@keyframes ui-agent-avatar-inspect {
+  22%, 34% { transform: translateX(-5%) rotate(-10deg); }
+  62%, 75% { transform: translateX(5%) rotate(10deg); }
+}
+
+@keyframes ui-agent-avatar-scan {
+  22%, 34% { transform: translateX(-50%); }
+  62%, 75% { transform: translateX(20%); }
+}
+
+@keyframes ui-agent-avatar-hop {
+  15% { transform: translateY(6%) scale(1.09, .86); }
+  43% { transform: translateY(-19%) scale(.97, 1.05) rotate(13deg); }
+  69% { transform: translateY(5%) scale(1.06, .89); }
+  84% { transform: translateY(-3%); }
+}
+
+@keyframes ui-agent-avatar-deliver {
+  25% { transform: translate(-9%, 4%) rotate(9deg); }
+  54% { transform: translate(15%, -11%) rotate(-9deg); }
+  79% { transform: translate(-2%, 1%); }
+}
+
+@keyframes ui-agent-avatar-blink {
+  60%, 81% { transform: none; }
+  70% { transform: scaleY(.12); }
+}

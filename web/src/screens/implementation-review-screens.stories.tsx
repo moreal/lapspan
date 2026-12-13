@@ -2,22 +2,27 @@ import preview from "../../.storybook/preview";
 import { catalogConversation, catalogDiff, catalogImplementation, catalogIssue } from "../fixtures/catalog";
 import { Conversation, Diff, ReviewTimeline } from "../patterns";
 import { ActionButton, Field, Status, Surface, Text, TextArea } from "../ui";
+import { RouteTabs } from "../ui/route-tabs";
 import { IssueDetailScreen } from "./issue-detail-screen";
 
 const meta = preview.meta({ title: "Screens/Implementation and review" });
 
-const implementationNavigation = () => <nav class="ui-tabs-list" aria-label="Issue sections">
-  <a href="#overview">Overview</a><a href="#implementation" aria-current="page">Implementation</a><a href="#reviews">Reviews</a>
-</nav>;
+const sections = [
+  { id: "overview", label: "Overview" },
+  { id: "implementation", label: "Implementation" },
+  { id: "reviews", label: "Reviews" },
+] as const;
+const issueNavigation = (current: "implementation" | "reviews") =>
+  <RouteTabs label="Issue sections" items={sections} current={current} href={(id) => `#${id}`} />;
 
-const renderRepair = () => <IssueDetailScreen title={catalogIssue.title} navigation={implementationNavigation()}
+const renderRepair = () => <IssueDetailScreen title={catalogIssue.title} navigation={issueNavigation("implementation")}
   properties={<Status phase="running" label="Applying review feedback" />}>
   <ReviewTimeline rounds={catalogImplementation.implementationReviewRounds ?? []}
     repair={catalogImplementation.implementationRepair} />
   <Conversation entries={catalogConversation} label="Repair conversation" />
 </IssueDetailScreen>;
 
-const renderCompleted = () => <IssueDetailScreen title={catalogIssue.title} navigation={implementationNavigation()}
+const renderCompleted = () => <IssueDetailScreen title={catalogIssue.title} navigation={issueNavigation("implementation")}
   properties={<Status phase="completed" label="Applied" />}>
   <Surface as="section" bordered>
     <Text role="section">Implementation result</Text>
@@ -28,14 +33,14 @@ const renderCompleted = () => <IssueDetailScreen title={catalogIssue.title} navi
 </IssueDetailScreen>;
 
 export const Running = meta.story({
-  render: () => <IssueDetailScreen title={catalogIssue.title} navigation={implementationNavigation()}
+  render: () => <IssueDetailScreen title={catalogIssue.title} navigation={issueNavigation("implementation")}
     properties={<Status phase="running" label="Implementing" />}>
     <Conversation entries={catalogConversation.slice(0, 3)} label="Running implementation conversation" />
   </IssueDetailScreen>,
 });
 
 export const QuestionPending = meta.story({
-  render: () => <IssueDetailScreen title={catalogIssue.title} navigation={implementationNavigation()}
+  render: () => <IssueDetailScreen title={catalogIssue.title} navigation={issueNavigation("implementation")}
     properties={<Status phase="waiting" label="Waiting for input" />}>
     <Conversation entries={catalogConversation.slice(0, 2)} label="Implementation conversation" />
     <Surface as="section" variant="subtle" bordered>
@@ -57,7 +62,7 @@ export const CompletedResult = meta.story({
 
 export const ApprovedReview = meta.story({
   render: () => <IssueDetailScreen title={catalogIssue.title}
-    navigation={<nav class="ui-tabs-list" aria-label="Issue sections"><a href="#implementation">Implementation</a><a href="#reviews" aria-current="page">Reviews</a></nav>}
+    navigation={issueNavigation("reviews")}
     properties={<Status phase="completed" label="Review approved" />}>
     <Surface as="section" bordered>
       <div class="catalog-row"><Status phase="completed" label="Correctness: Approved" /><Status phase="completed" label="Tests: Approved" /></div>

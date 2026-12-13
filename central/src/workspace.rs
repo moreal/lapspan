@@ -247,6 +247,7 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
             put(notifications::mark_read_through::<Q>),
         )
         .route("/v1/projects", get(list_projects::<Q>))
+        .route("/v1/runtime/projects", get(runtime_projects::<Q>))
         .route(
             "/v1/projects/{project}",
             get(get_project::<Q>).put(put_project::<Q>),
@@ -598,6 +599,58 @@ async fn list_projects<Q: Queue + Clone>(
     Ok(Json(rows.into_iter().map(|row| row.0).collect::<Vec<_>>()).into_response())
 }
 
+async fn runtime_projects<Q: Queue + Clone>(
+    State(central): State<Central<Q>>,
+    Query(position): Query<Position<String>>,
+    headers: HeaderMap,
+) -> Reply {
+    use crate::implementation_tasks::executors::{POLL_WINDOW_SECONDS, presence_state};
+
+    central.workspace_access(&headers)?;
+    let after = pagination(position.after)?;
+    let rows = sqlx::query_as::<_, (String, String, bool, bool, bool, i64, i64)>(
+        "WITH page AS (
+            SELECT id, name FROM pika_projects WHERE id > $1 ORDER BY id LIMIT 100
+         ), assigned AS (
+            SELECT p.id, p.name, COALESCE($2::jsonb ->> p.id, g.executor_id) AS executor_id
+            FROM page p LEFT JOIN pika_implementation_executor_grants g ON g.project=p.id
+         ), devices AS (
+            SELECT p.id, count(DISTINCT d.id) AS enrolled, count(w.worker) AS online
+            FROM page p JOIN pika_device_registry d ON p.id=ANY(d.projects)
+            LEFT JOIN pika_device_workers w ON w.device=d.id
+                AND w.last_seen_at > statement_timestamp() - $3 * interval '1 millisecond'
+            WHERE d.credential_digest IS NOT NULL AND d.revoked_at IS NULL
+            GROUP BY p.id
+         )
+         SELECT a.id, a.name, a.executor_id IS NOT NULL, b.last_poll_at IS NOT NULL,
+                COALESCE(b.last_poll_at > statement_timestamp() - $4 * interval '1 second', false),
+                COALESCE(d.enrolled, 0), COALESCE(d.online, 0)
+         FROM assigned a
+         LEFT JOIN pika_implementation_executor_bindings b ON (b.project,b.executor_id)=(a.id,a.executor_id)
+         LEFT JOIN devices d ON d.id=a.id
+         ORDER BY a.id",
+    )
+    .bind(after)
+    .bind(DbJson(central.implementation_executors.configured_ids()))
+    .bind(crate::registry::worker_staleness_ms(central.ttl))
+    .bind(POLL_WINDOW_SECONDS)
+    .fetch_all(central.reviews.pool())
+    .await?;
+    let projects = rows
+        .into_iter()
+        .map(|(id, name, configured, polled, fresh, devices, workers)| {
+            json!({
+                "id": id,
+                "name": name,
+                "executor": presence_state(configured, polled, fresh),
+                "enrolledDevices": devices,
+                "onlineWorkers": workers,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(projects)).into_response())
+}
+
 async fn read_project(pool: &PgPool, id: &str) -> Result<Value, ApiError> {
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT to_jsonb(p)-'issue_count' FROM pika_projects p WHERE id = $1",
@@ -629,14 +682,21 @@ async fn put_project<Q: Queue + Clone>(
     check_identifier(&project)?;
     text(&body.name, 256)?;
     let pool = central.reviews.pool();
+    let mut tx = pool.begin().await?;
     let row = sqlx::query_scalar::<_, DbJson<Value>>(
         "INSERT INTO pika_projects AS p (id, name) VALUES ($1, $2)
          ON CONFLICT DO NOTHING RETURNING to_jsonb(p)-'issue_count'",
     )
     .bind(&project)
     .bind(&body.name)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    if row.is_some()
+        && let Some(device) = central.workspace_ui.as_ref().and_then(|ui| ui.local.as_ref()).and_then(|local| local.device.as_ref())
+    {
+        device.grant_project(&mut tx, &project).await?;
+    }
+    tx.commit().await?;
     if let Some(row) = row {
         return created(true, row.0);
     }

@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, For, Show, type JSX } from "solid-js";
 import type { CentralClient, Project } from "./central-api";
 import { createWorkspaceSearch } from "./workspace-search-data";
@@ -20,13 +21,13 @@ export function ProjectSearch(props: {
       const first = choices()[0];
       if (first) props.onFirst(first);
     }}>
-      <label class="ui-field">Search projects<input class="ui-input" type="search" value={term()}
+      <FormField.Input label="Search projects" type="search" value={term()}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.isComposing) return;
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }}
-        onInput={(event) => setTerm(event.currentTarget.value)} placeholder="Project name or ID" maxlength={200} /></label>
+        onInput={(event) => setTerm(event.currentTarget.value)} placeholder="Project name or ID" maxlength={200} />
     </form>
     <Show when={search.state().kind === "loading"}><p class="muted" role="status">Searching projects…</p></Show>
     <Show when={search.error()}>{(message) => <div class="issue-list-actions">
