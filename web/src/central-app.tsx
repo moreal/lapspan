@@ -317,7 +317,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
       <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
-    </div>} mainClass="page central-workspace">
+    </div>} mainClass="central-workspace">
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">

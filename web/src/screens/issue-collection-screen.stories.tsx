@@ -11,7 +11,7 @@ const meta = preview.meta({ title: "Screens/Issues" });
 
 const renderPopulated = () => <IssueCollectionScreen title="pika-pi" count={fixtures.length} description="Issues"
   actions={<ActionLink variant="primary" href="#new">New issue</ActionLink>}
-  navigation={<nav class="ui-tabs-list" aria-label="Issue views"><a href="#list" aria-current="page">List</a><a href="#board">Board</a><a href="#archive">Archive</a></nav>}>
+  navigation={<nav class="issue-view-tabs" aria-label="Issue views"><a href="#list" aria-current="page">List</a><a href="#board">Board</a><a href="#archive">Archive</a></nav>}>
   <For each={fixtures}>{(issue) => <IssueRow issue={issue} href={`#${issue.issue_key}`} updated="4m ago" />}</For>
 </IssueCollectionScreen>;
 

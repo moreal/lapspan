@@ -57,3 +57,31 @@ test("the Nix catalog package builds Storybook from the same web source tree", a
   assert.match(flake, /yarn build-storybook/);
   assert.match(flake, /design-catalog = designCatalog/);
 });
+
+test("browser entrypoints expose scheme-specific chrome colors without disabling zoom", async () => {
+  for (const path of ["index.html", "central.html", "insights.html"]) {
+    const html = await source(path);
+    assert.match(html, /<html [^>]*data-theme="system"/);
+    assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">/);
+    assert.match(html, /<meta name="theme-color" media="\(prefers-color-scheme: light\)" content="#fbfaf8">/);
+    assert.match(html, /<meta name="theme-color" media="\(prefers-color-scheme: dark\)" content="#030202">/);
+    assert.doesNotMatch(html, /user-scalable=no|maximum-scale=1/);
+  }
+});
+
+test("Insights and Storybook use the same layered styles as the workspace", async () => {
+  const [entry, styles] = await Promise.all([source("src/insights/local-preview.tsx"), source("src/styles.css")]);
+  assert.match(entry, /import "\.\.\/styles\.css"/);
+  for (const name of ["project-insights", "trajectory"]) {
+    assert.ok(styles.includes(`@import "./insights/${name}.css" layer(design-system);`));
+    assert.doesNotMatch(await source(`src/insights/${name}.tsx`), /import .*\.css"/);
+  }
+});
+
+test("local and central entry points share workspace navigation", async () => {
+  for (const file of ["src/main.tsx", "src/central-app.tsx"]) {
+    const entry = await source(file);
+    assert.match(entry, /from "\.\/patterns\/app-shell"/);
+    assert.match(entry, /<AppShell\b/);
+  }
+});

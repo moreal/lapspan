@@ -92,10 +92,14 @@ export const RevocationDialogKeyboard = meta.story({
   play: async ({ canvas, userEvent }) => {
     const trigger = canvas.getByRole("button", { name: `Revoke ${catalogDevice.id}` });
     await userEvent.click(trigger);
-    await expect(screen.getByRole("dialog", { name: `Revoke ${catalogDevice.id}` })).toBeVisible();
+    const name = `Revoke ${catalogDevice.id}`;
+    const dialog = screen.getByRole("dialog", { name });
+    await waitFor(() => expect(dialog).toBeVisible());
     await userEvent.keyboard("{Escape}");
+    await expect(screen.queryByRole("dialog", { name, hidden: true })).not.toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name, hidden: true })).toBeNull());
     await expect(trigger).toHaveFocus();
-    await waitFor(() => expect(trigger.closest('[aria-hidden="true"]')).toBeNull());
+    await expect(trigger.closest('[aria-hidden="true"]')).toBeNull();
   },
 });
 

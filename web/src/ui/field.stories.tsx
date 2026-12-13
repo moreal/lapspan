@@ -7,8 +7,7 @@ const meta = preview.meta({
   title: "Components/Field",
 });
 
-export const States = meta.story({
-  render: () => <div class="catalog-grid">
+const renderStates = () => <div class="catalog-grid">
     <Field>
       <Field.Label>Issue title</Field.Label>
       <Input placeholder="Describe the outcome" />
@@ -24,7 +23,29 @@ export const States = meta.story({
       <Input value="release-reviewer" />
       <Field.Description>This field is locked while the run is active.</Field.Description>
     </Field>
-  </div>,
+  </div>;
+
+export const States = meta.story({
+  render: renderStates,
+  play: async ({ canvas, userEvent }) => {
+    const input = canvas.getByPlaceholderText("Describe the outcome");
+    const description = canvas.getByText("Use a short, scannable title.");
+    await expect(getComputedStyle(input, "::placeholder").color).toBe(getComputedStyle(description).color);
+    const invalid = canvas.getByDisplayValue("outside/workspace");
+    const invalidBorder = getComputedStyle(invalid).borderColor;
+    await userEvent.hover(invalid);
+    await expect(getComputedStyle(invalid).borderColor).toBe(invalidBorder);
+  },
+});
+
+export const DarkStates = meta.story({
+  globals: { theme: "dark" },
+  render: renderStates,
+  play: async ({ canvas }) => {
+    const input = canvas.getByPlaceholderText("Describe the outcome");
+    const description = canvas.getByText("Use a short, scannable title.");
+    await expect(getComputedStyle(input, "::placeholder").color).toBe(getComputedStyle(description).color);
+  },
 });
 
 export const LongContent = meta.story({
@@ -46,5 +67,10 @@ export const KeyboardAndLabel = meta.story({
     await expect(input).toHaveFocus();
     await userEvent.type(input, "repair loop");
     await expect(input).toHaveValue("repair loop");
+    const focusBorder = getComputedStyle(input).borderColor;
+    await userEvent.hover(input);
+    await expect(Math.round(input.getBoundingClientRect().height)).toBe(32);
+    await expect(getComputedStyle(input).borderColor).toBe(focusBorder);
+    await expect(getComputedStyle(input).boxShadow).not.toBe("none");
   },
 });

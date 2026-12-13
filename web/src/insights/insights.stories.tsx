@@ -4,10 +4,17 @@ import { InsightsPreview } from "./preview";
 
 const meta = preview.meta({ title: "Screens/Project insights", parameters: { layout: "fullscreen" } });
 
+async function expectVioletSelection(container: HTMLElement) {
+  const selected = container.querySelector('.ins-choice[aria-pressed="true"]');
+  await expect(selected).toBeVisible();
+  await expect(getComputedStyle(selected!).backgroundColor).toMatch(/^oklch\(.+ 275\)$/);
+}
+
 export const FeatureMap = meta.story({
   render: () => <InsightsPreview />,
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ canvas, userEvent, canvasElement }) => {
     const row = await canvas.findByRole("button", { name: /Implementation.*failed step/i });
+    await expectVioletSelection(canvasElement);
     row.focus();
     await userEvent.keyboard("{Enter}");
     await expect(row).toHaveAttribute("aria-expanded", "true");
@@ -38,6 +45,7 @@ export const Mobile = meta.story({
   render: () => <InsightsPreview />,
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText("Execution trajectory");
+    await expectVioletSelection(canvasElement);
     const root = canvasElement.ownerDocument.documentElement;
     await expect(root.scrollWidth).toBe(root.clientWidth);
   },

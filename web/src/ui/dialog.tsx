@@ -40,9 +40,10 @@ function DialogDescription(props: DialogDescriptionProps) {
 }
 
 function DialogClose(props: DialogCloseProps) {
-  const [local, rest] = splitProps(props, ["class"]);
-  return <KobalteDialog.CloseButton {...rest}
-    class={local.class ? `ui-dialog-close ${local.class}` : "ui-dialog-close"} />;
+  const [local, rest] = splitProps(props, ["class", "children", "aria-label"]);
+  const label = () => local["aria-label"] ?? (typeof local.children === "string" ? local.children : undefined);
+  return <KobalteDialog.CloseButton {...rest} aria-label={label()}
+    class={local.class ? `ui-dialog-close ${local.class}` : "ui-dialog-close"}>{local.children}</KobalteDialog.CloseButton>;
 }
 
 export const Dialog = Object.assign(DialogRoot, {

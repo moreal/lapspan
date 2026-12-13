@@ -26,6 +26,4 @@
 [data-motion="reduce"] *::before,
 [data-motion="reduce"] *::after {
   scroll-behavior: auto !important;
-  animation: none !important;
-  transition: none !important;
 }

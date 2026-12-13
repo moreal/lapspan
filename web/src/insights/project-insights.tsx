@@ -8,7 +8,6 @@ import { refreshWhenVisible } from "../visible-refresh";
 import { features, loadSnapshot, type Feature, type Snapshot } from "./data";
 import { RunDetail, type Follow, type ProjectReader } from "./run-detail";
 import { ProjectCost } from "./usage";
-import "./project-insights.css";
 
 const views = { features: "Feature map", runs: "Agent runs", costs: "Costs" };
 const filters = ["All", "Running", "Needs input", "Failed", "Queued", "Waiting", "Succeeded", "Cancelled"];
@@ -119,18 +118,18 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
   const preview = () => props.previewTime !== undefined;
   const selector = () => isMap() ? "features" : "runs";
   return <div class="ins-grid" classList={{ "ins-focused": focused() }}>
-    <button class="ins-focus" type="button" aria-pressed={focused()} disabled={!focused() && !selected()} onClick={() => setFocused(!focused())}>
+    <ActionButton class="ins-focus" variant="secondary" aria-pressed={focused()} disabled={!focused() && !selected()} onClick={() => setFocused(!focused())}>
       {focused() ? "Show list" : "Focus on run"}
-    </button>
+    </ActionButton>
     <section class="ins-box ins-master" aria-label={isMap() ? "Features" : "Runs"}>
       <div class="ins-filters">
         <div class="ins-flex"><Text role="section">{isMap() ? "Features" : "Runs"}</Text>
           <small>{isMap() ? visible().length : runs().length} shown</small>
         </div>
-        <input class="input" type="search" aria-label={`Search ${selector()}`} placeholder={`Search ${selector()}…`}
+        <input class="ui-input" type="search" aria-label={`Search ${selector()}`} placeholder={`Search ${selector()}…`}
           value={query()} onInput={e => setQuery(e.currentTarget.value)} />
         <Show when={!isMap()}>
-          <select class="input" aria-label="Run status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
+          <select class="ui-input" aria-label="Run status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
             <For each={filters}>{f => <option>{f}</option>}</For>
           </select>
         </Show>
@@ -161,7 +160,7 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
       <Show when={isMap() && feature()}>{group => <>
         <FeatureIssues feature={group()} project={props.project} preview={preview()} onFollow={props.onFollow} />
         <Show when={runs().length}><label class="ins-select">Agent run
-          <select class="input" aria-label="Agent run" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
+          <select class="ui-input" aria-label="Agent run" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
             <Index each={runs()}>{task => <option value={task().id}>{task().state} · {task().outcome}</option>}</Index>
           </select></label></Show>
       </>}</Show>

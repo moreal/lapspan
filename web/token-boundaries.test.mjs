@@ -5,6 +5,7 @@ import test from "node:test";
 
 const webRoot = import.meta.dirname;
 const sourceRoot = path.join(webRoot, "src");
+const scalePath = path.join(sourceRoot, "design-tokens.css");
 const themePath = path.join(sourceRoot, "theme.css");
 const componentTokenPath = path.join(sourceRoot, "ui", "component-tokens.css");
 
@@ -12,27 +13,24 @@ function declarations(source) {
   return new Set([...source.matchAll(/--([a-z0-9-]+)\s*:/g)].map((match) => `--${match[1]}`));
 }
 
-function block(source, selector) {
-  const match = source.match(selector);
-  if (!match || match.index === undefined) return "";
-  const bodyStart = source.indexOf("{", match.index) + 1;
-  let depth = 1;
-  for (let index = bodyStart; index < source.length; index += 1) {
-    if (source[index] === "{") depth += 1;
-    if (source[index] === "}") depth -= 1;
-    if (depth === 0) return source.slice(bodyStart, index);
-  }
-  return "";
-}
+test("the Linear scale uses warm neutrals and a violet accent without the old brand scale", () => {
+  const source = readFileSync(scalePath, "utf8");
 
-test("light and dark themes expose the same semantic color contract", () => {
+  assert.match(source, /--scale-color-neutral-50:\s*oklch\(/);
+  assert.match(source, /--scale-color-accent-600:\s*oklch\(/);
+  assert.match(source, /--scale-font-size-4-5:\s*\.9375rem/);
+  assert.match(source, /--scale-font-weight-semibold:\s*600/);
+  assert.doesNotMatch(source, /--scale-color-brand-/);
+});
+
+test("light dark and system themes resolve one semantic color contract", () => {
   const source = readFileSync(themePath, "utf8");
-  const light = declarations(block(source, /:root\s*,\s*\[data-theme="light"\]\s*\{/));
-  const dark = declarations(block(source, /\[data-theme="dark"\]\s*\{/));
-  const semanticColors = [...light].filter((name) => name.startsWith("--color-")).sort();
+  const semanticColors = [...source.matchAll(/(--color-[a-z0-9-]+)\s*:\s*light-dark\(/g)].map((match) => match[1]);
 
   assert.ok(semanticColors.length >= 30, "expected a complete semantic color contract");
-  assert.deepEqual([...dark].filter((name) => name.startsWith("--color-")).sort(), semanticColors);
+  assert.equal(new Set(semanticColors).size, semanticColors.length, "semantic colors must be declared once");
+  assert.match(source, /\[data-theme="dark"\]\s*\{\s*color-scheme:\s*dark;/);
+  assert.match(source, /\[data-theme="system"\]\s*\{\s*color-scheme:\s*light dark;/);
 });
 
 test("component tokens form a third layer and resolve through shared tokens", () => {
@@ -50,6 +48,10 @@ test("component tokens form a third layer and resolve through shared tokens", ()
 
   const directLiterals = source.match(/:\s*(?:#[0-9a-f]{3,8}|rgba?\(|\d+(?:\.\d+)?(?:px|rem))\s*;/gi) ?? [];
   assert.deepEqual(directLiterals, [], "component tokens must derive from scale or semantic tokens");
+  assert.match(source, /--component-control-height:\s*var\(--scale-size-8\)/);
+  assert.match(source, /--component-control-height-large:\s*var\(--scale-size-9\)/);
+  assert.match(source, /--component-row-height-dense:\s*var\(--scale-size-9\)/);
+  assert.match(source, /--component-row-height-touch:\s*var\(--scale-size-11\)/);
 });
 
 test("migrated component styles do not leak raw color, spacing, or radius values", () => {
@@ -87,4 +89,33 @@ test("product styles never opt into accidental property animation", () => {
     .map(({ file, index }) => `${file}:${index}`));
 
   assert.deepEqual(violations, []);
+});
+
+test("the workspace and catalog use one violet accent scale", () => {
+  const scale = readFileSync(scalePath, "utf8");
+  for (const step of [100, 400, 600, 800]) {
+    const color = scale.match(new RegExp(`--scale-color-accent-${step}:\\s*oklch\\([^)]*\\s(\\d+)\\)`));
+    assert.equal(Number(color?.[1]), 275, `unexpected accent hue at ${step}`);
+  }
+  const theme = readFileSync(themePath, "utf8");
+  for (const role of ["bg-brand-solid", "fg-brand", "fg-link", "bg-selected", "stroke-focus"]) {
+    const value = theme.match(new RegExp(`--color-${role}:([^;]+);`))?.[1];
+    assert.ok(value, role);
+    assert.equal(value.match(/var\(--scale-color-accent-/g)?.length, 2, role);
+  }
+});
+
+test("product CSS uses the shared color roles and every design token resolves", () => {
+  const files = readdirSync(sourceRoot, { recursive: true }).filter(file => file.endsWith(".css"));
+  const styles = files.map(file => [file, readFileSync(path.join(sourceRoot, file), "utf8")]);
+  const known = declarations(styles.map(([, css]) => css).join("\n"));
+  for (const [file, css] of styles) {
+    if (file !== "theme.css" && file !== "design-tokens.css") {
+      assert.doesNotMatch(css, /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\(|var\(--scale-color-/i, file);
+    }
+    for (const [, name] of css.matchAll(/var\((--[\w-]+)\)/g)) {
+      if (name.startsWith("--kb-") || name.startsWith("--trajectory-")) continue;
+      assert.ok(known.has(name), `${file} references undefined ${name}`);
+    }
+  }
 });

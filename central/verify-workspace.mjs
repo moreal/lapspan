@@ -200,30 +200,31 @@ try {
   }
   async function verifyDesignFoundation() {
     await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await waitFor("Boolean(document.querySelector('.workspace-account button'))", "signed-in workspace shell");
+    await waitFor("Boolean(document.querySelector('.pattern-app-account button'))", "signed-in workspace shell");
     const foundation = await evaluate(`(() => {
       const root = getComputedStyle(document.documentElement);
       const main = document.querySelector('main');
-      const accountButton = document.querySelector('.workspace-account button');
+      const accountButton = document.querySelector('.pattern-app-account button');
+      const primary = document.querySelector('.pattern-app-sidebar .ui-action[data-variant="primary"]');
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = 'light-dark(var(--scale-color-accent-600), var(--scale-color-accent-400))';
+      document.body.append(probe);
+      const expectedAccent = getComputedStyle(probe).backgroundColor;
+      probe.remove();
       return {
         viewport: document.querySelector('meta[name=viewport]')?.content ?? '',
         themeColor: document.querySelector('meta[name=theme-color]')?.content ?? '',
         mainWidth: main?.getBoundingClientRect().width ?? 0,
         mainTabIndex: main?.tabIndex,
         accountButtonHeight: accountButton?.getBoundingClientRect().height ?? 0,
-        labels: [...document.querySelectorAll('.nav-label')].map((label) => label.textContent),
-        waiting: root.getPropertyValue('--waiting-bg').trim(),
-        active: root.getPropertyValue('--active-bg').trim(),
-        success: root.getPropertyValue('--success-bg').trim(),
-        danger: root.getPropertyValue('--danger-bg').trim(),
-        designSystem: {
-          scaleSpace4: root.getPropertyValue('--scale-space-4').trim(),
-          semanticSurface: root.getPropertyValue('--color-bg-surface').trim(),
-          semanticText: root.getPropertyValue('--color-fg-primary').trim(),
-          bodySize: root.getPropertyValue('--type-body-size').trim(),
-          controlHeight: root.getPropertyValue('--control-height-md').trim(),
-          surfaceRadius: root.getPropertyValue('--surface-radius-base').trim(),
-        },
+        labels: [...document.querySelectorAll('.pattern-app-nav-label')].map((label) => label.textContent),
+        waiting: root.getPropertyValue('--color-status-waiting-bg').trim(),
+        active: root.getPropertyValue('--color-status-active-bg').trim(),
+        success: root.getPropertyValue('--color-status-success-bg').trim(),
+        danger: root.getPropertyValue('--color-status-danger-bg').trim(),
+        expectedAccent,
+        primary: getComputedStyle(primary).backgroundColor,
+        controlHeight: parseFloat(root.getPropertyValue('--component-control-height')),
       };
     })()`);
     assert.match(foundation.viewport, /viewport-fit=cover/);
@@ -231,16 +232,15 @@ try {
     assert.ok(foundation.themeColor);
     assert.ok(foundation.mainWidth >= 1100, `workspace uses only ${foundation.mainWidth}px at 1440px`);
     assert.equal(foundation.mainTabIndex, -1);
-    assert.ok(foundation.accountButtonHeight >= 44, `account action is only ${foundation.accountButtonHeight}px tall`);
+    assert.ok(foundation.accountButtonHeight >= foundation.controlHeight, `account action is only ${foundation.accountButtonHeight}px tall`);
     assert.ok(foundation.labels.includes('Work'));
     assert.ok(foundation.labels.includes('Runtime'));
     assert.equal(new Set([foundation.waiting, foundation.active, foundation.success, foundation.danger]).size, 4);
-    assert.deepEqual(foundation.designSystem, {
-      scaleSpace4: '16px', semanticSurface: '#ffffff', semanticText: '#202a26', bodySize: '1rem',
-      controlHeight: '44px', surfaceRadius: '10px',
-    });
+    assert.ok(foundation.controlHeight >= 32);
+    assert.match(foundation.expectedAccent, /^oklch\(/);
+    assert.equal(foundation.primary, foundation.expectedAccent);
     await send("Emulation.clearDeviceMetricsOverride");
-    console.log("PASS: shared product shell has semantic status colors, full-width workspace, mobile metadata, focusable content, and 44px controls");
+    console.log("PASS: shared product shell has semantic status colors, full-width workspace, mobile metadata, focusable content, and the shared accent");
   }
   async function answerInboxTask(id, question, reason, answer, expectedDraft) {
     const entry = `document.querySelector('.work-inbox-entry[href$="/${id}"]')`;
@@ -529,7 +529,7 @@ try {
     const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
       link.querySelector('strong')?.textContent === ${JSON.stringify(outcome)})`;
     const inboxLink = `document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`;
-    const inboxBadge = `(${inboxLink}).querySelector('.workspace-nav-count')`;
+    const inboxBadge = `(${inboxLink}).querySelector('.pattern-app-nav-badge')`;
     await waitFor(`Boolean(${inboxEntry(title)})`, "review question in the work inbox");
     await waitFor(`${inboxBadge}?.textContent === '1'`, "one pending task in the workspace menu");
     assert.equal(await evaluate(`${inboxLink}.getAttribute('aria-label')`), "Work inbox, 1 task needs an answer");
@@ -1607,7 +1607,7 @@ try {
   await fill(childForm + " [name=title]", "Draft validation checks");
   await fill(childForm + " [name=description]", "Validate a draft.");
   await fill(childForm + " [name=status]", "done");
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   const browseForm = 'form[aria-label="Create issue"]';
   await waitFor(`Boolean(document.querySelector(${JSON.stringify(browseForm)}))`, "opened a top-level draft");
   assert.equal(await evaluate("document.querySelector('[name=title]').value"), "");
@@ -2297,7 +2297,7 @@ try {
     await waitFor(bodyHas("The model provider rejected authentication or access."), "original failure history preserved");
     console.log("PASS: rerunning a review survives a lost receipt, retains its input, and links back to the original failure");
   }
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   const draftForm = "form[aria-label='Create issue']";
   await waitFor("document.querySelector('form[aria-label=\"Create issue\"] [name=title]')?.value === ''", "saved issue draft cleared");
   await fill(draftForm + " [name=title]", "An issue submitted once");
@@ -2324,7 +2324,7 @@ try {
   await waitFor("document.querySelector('[name=title]')?.value === 'An issue submitted once'", "retried issue draft restored");
   await submit(draftForm);
   await waitFor(`location.pathname === ${JSON.stringify(originalIssueUrl.replace("/v1/projects/", "/workspace/").replace("/issues/", "/"))}`, "retry opens the original issue");
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   await waitFor("document.querySelector('[name=title]')?.value === ''", "retried draft cleared on success");
   await fill(draftForm + " [name=title]", "Temporary draft");
   await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard draft')");

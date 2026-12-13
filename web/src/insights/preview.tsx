@@ -27,7 +27,9 @@ export function InsightsPreview(props: { initial?: InsightsView; showTheme?: boo
         <header class="ins-brand"><b>π</b><strong>pika-pi</strong>
           <ActionButton variant="tertiary" onClick={() => {
             const root = document.documentElement;
-            root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+            const dark = root.dataset.theme === "dark" ||
+              (root.dataset.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+            root.dataset.theme = dark ? "light" : "dark";
           }}>Toggle theme</ActionButton>
         </header>
       </Show>

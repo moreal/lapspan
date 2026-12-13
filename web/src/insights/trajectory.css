@@ -2,7 +2,7 @@
   container: agent-trajectory / inline-size;
   min-inline-size: 0;
   border: 1px solid var(--color-stroke-subtle);
-  border-radius: var(--surface-radius-base);
+  border-radius: var(--component-surface-radius);
   background: var(--color-bg-surface);
   color: var(--color-fg-primary);
 }
@@ -23,6 +23,7 @@
 .agent-trajectory .trajectory-header h3 {
   font-size: var(--type-section-title-size);
   line-height: var(--type-section-title-line-height);
+  font-weight: var(--type-section-title-weight);
 }
 
 .agent-trajectory .trajectory-row {
@@ -47,8 +48,8 @@
   border-block-start: 1px solid var(--color-stroke-subtle);
   background: var(--color-bg-subtle);
   color: var(--color-fg-secondary);
-  font-size: var(--scale-font-size-2);
-  line-height: var(--scale-line-height-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line-height);
 }
 
 .agent-trajectory .trajectory-axis > :is(.trajectory-description, .trajectory-duration) { display: none; }
@@ -70,21 +71,27 @@
 .agent-trajectory .trajectory-session { border-block-start: 1px solid var(--color-stroke-subtle); }
 .agent-trajectory .trajectory-disclosure {
   inline-size: 100%;
-  min-block-size: var(--control-height-md);
+  min-block-size: var(--component-control-height);
   padding-block: var(--scale-space-2);
   border: 0;
   border-radius: var(--scale-radius-0);
+  background: transparent;
+  color: inherit;
   text-align: start;
   font-size: var(--type-label-size);
   line-height: var(--type-label-line-height);
 }
 
-.agent-trajectory .trajectory-disclosure:is(:hover, :active, [aria-expanded="true"]) {
-  background: var(--color-bg-hover);
-  transform: none;
+.agent-trajectory .trajectory-disclosure:where([aria-expanded="true"]) {
+  background: var(--color-bg-selected);
 }
 
-.agent-trajectory .trajectory-disclosure:focus-visible { outline-offset: -2px; }
+@media (hover: hover) and (pointer: fine) {
+  .agent-trajectory .trajectory-disclosure:where([aria-expanded="false"]):hover { background: var(--color-bg-hover); }
+}
+
+.agent-trajectory .trajectory-disclosure:active { background: var(--color-bg-pressed); transform: none; }
+.agent-trajectory .trajectory-disclosure:focus-visible { outline-offset: calc(-1 * var(--component-focus-ring-width)); }
 .agent-trajectory .trajectory-disclosure > .trajectory-description {
   display: grid;
   grid-template-columns: var(--scale-space-2) minmax(0, 1fr);
@@ -106,8 +113,8 @@
 .agent-trajectory :is(.trajectory-session-state, .trajectory-step-state) {
   display: block;
   color: var(--color-fg-secondary);
-  font-size: var(--scale-font-size-2);
-  line-height: var(--scale-line-height-2);
+  font-size: var(--type-meta-size);
+  line-height: var(--type-meta-line-height);
 }
 
 .agent-trajectory .trajectory-session-state[data-state="running"] { color: var(--color-status-active-fg); }
@@ -139,8 +146,7 @@
   background: var(--color-bg-brand-solid);
 }
 
-.agent-trajectory .trajectory-bar[data-kind="tool"] { background: var(--color-status-success-fg); }
-.agent-trajectory .trajectory-bar[data-kind="preparation"] { background: var(--color-status-waiting-fg); }
+.agent-trajectory .trajectory-bar[data-kind="preparation"] { background: var(--color-fg-secondary); }
 .agent-trajectory .trajectory-bar[data-state="running"] {
   border: 1px dashed var(--color-status-active-fg);
   background: var(--color-status-active-bg);
@@ -174,7 +180,7 @@
 .agent-trajectory .trajectory-session-meta > a {
   display: inline-flex;
   align-items: center;
-  min-block-size: var(--scale-size-11);
+  min-block-size: var(--component-control-height);
 }
 
 .agent-trajectory .trajectory-session-meta dl { display: flex; flex-wrap: wrap; gap: var(--scale-space-2) var(--scale-space-4); }

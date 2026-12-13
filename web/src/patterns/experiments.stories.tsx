@@ -10,8 +10,8 @@ const meta = preview.meta({
 
 export const IssueRowDensity = meta.story({
   render: () => <div class="catalog-grid">
-    <Surface bordered padding="compact"><Text role="label">40 px desktop row · 44 px touch target</Text><IssueRow issue={catalogIssue} href="#density" /></Surface>
-    <Text tone="secondary">Adopted after comparing 36, 40, and 44 px rows: 40 px preserves scanning density while the interactive target remains 44 px.</Text>
+    <Surface bordered padding="compact"><Text role="label">36px desktop row, 44px coarse-pointer target</Text><IssueRow issue={catalogIssue} href="#density" /></Surface>
+    <Text tone="secondary">Adopted after the old multi-line row measured 71px. One desktop scan line restores issue-list density while narrow screens keep wrapping and 44px targets.</Text>
   </div>,
 });
 
@@ -35,7 +35,7 @@ export const ConversationToolLayout = meta.story({
 
 export const Elevation = meta.story({
   render: () => <div class="catalog-grid">
-    <Surface bordered><Text role="label">Borders + canvas contrast</Text><Text tone="secondary">Adopted for resting work; spacing and headings separate related content.</Text></Surface>
+    <Surface bordered><Text role="label">Tone and soft separators</Text><Text tone="secondary">Resting work uses adjacent neutral tones and one-pixel separators.</Text></Surface>
     <Surface variant="floating"><Text role="label">Floating shadow</Text><Text tone="secondary">Reserved for dialogs, menus, and content above the document.</Text></Surface>
   </div>,
 });

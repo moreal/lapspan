@@ -40,7 +40,7 @@ export const QuestionPending = meta.story({
     <Conversation entries={catalogConversation.slice(0, 2)} label="Implementation conversation" />
     <Surface as="section" variant="subtle" bordered>
       <Text role="section">The agent needs a decision</Text>
-      <Text>Should the catalog keep inherited pine as the default brand layer?</Text>
+      <Text>Should the review timeline include earlier patch attempts?</Text>
       <Field><Field.Label>Your answer</Field.Label><TextArea rows={3} /></Field>
       <ActionButton variant="primary">Send answer</ActionButton>
     </Surface>

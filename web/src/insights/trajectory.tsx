@@ -4,7 +4,6 @@ import { implementationSessionLink } from "../central-routes";
 import { TraceReference } from "../trace-reference";
 import { Status } from "../ui/status";
 import { buildTrajectory, positionSpan, type TrajectoryAttempt, type TrajectoryRange, type TrajectoryStep } from "./trajectory-model";
-import "./trajectory.css";
 
 const roles: Record<TrajectoryAttempt["role"], string> = {
   operator: "Project operator",

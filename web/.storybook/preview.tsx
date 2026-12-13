@@ -53,6 +53,7 @@ export default definePreview({
       options: {
         mobile320: { name: "Mobile 320", styles: { width: "320px", height: "720px" }, type: "mobile" },
         tablet768: { name: "Tablet 768", styles: { width: "768px", height: "900px" }, type: "tablet" },
+        desktop1000: { name: "Desktop 1000", styles: { width: "1000px", height: "900px" }, type: "desktop" },
         desktop1440: { name: "Desktop 1440", styles: { width: "1440px", height: "1000px" }, type: "desktop" },
       },
     },

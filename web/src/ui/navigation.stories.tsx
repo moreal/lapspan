@@ -24,5 +24,21 @@ export const KeyboardNavigation = meta.story({
     await userEvent.keyboard("{ArrowRight}");
     await expect(implementation).toHaveFocus();
     await expect(implementation).toHaveAttribute("aria-selected", "true");
+    await expect(getComputedStyle(implementation).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    await expect(getComputedStyle(implementation).borderBottomWidth).toBe("0px");
+  },
+});
+
+export const LinkNavigation = meta.story({
+  render: () => <nav class="ui-tabs-list" aria-label="Issue sections">
+    <a href="#overview">Overview</a>
+    <a href="#implementation" aria-current="page">Implementation</a>
+    <a href="#reviews">Reviews</a>
+  </nav>,
+  play: async ({ canvas }) => {
+    const current = canvas.getByRole("link", { name: "Implementation" });
+    await expect(current).toHaveAttribute("aria-current", "page");
+    await expect(getComputedStyle(current).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    await expect(getComputedStyle(current).textDecorationLine).toBe("none");
   },
 });
