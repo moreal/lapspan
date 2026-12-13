@@ -1,3 +1,5 @@
+import { createSignal } from "solid-js";
+import { ActionMenu } from "./action-menu";
 import { expect, screen, waitFor } from "storybook/test";
 import preview from "../../.storybook/preview";
 import { Dialog } from "./dialog";
@@ -77,5 +79,35 @@ export const ReducedMotionDialog = meta.story({
       animation.effect instanceof KeyframeEffect ? animation.effect.getKeyframes() : []);
     await expect(keyframes.some((frame) => frame.opacity !== undefined)).toBe(true);
     await expect(keyframes.every((frame) => frame.transform === undefined || frame.transform === "none")).toBe(true);
+  },
+});
+
+export const ActionMenuSelection = meta.story({
+  render: () => {
+    const [result, setResult] = createSignal("No selection");
+    return <div class="catalog-stack">
+      <ActionMenu label="Actions" items={[
+        { label: "Open project", href: "#project" },
+        { label: "Unavailable", disabled: true, onSelect: () => setResult("Unavailable") },
+        { label: "Copy name", onSelect: () => setResult("Copied") },
+      ]} />
+      <output>{result()}</output>
+    </div>;
+  },
+  play: async ({ canvas, userEvent }) => {
+    const trigger = canvas.getByRole("button", { name: "Actions" });
+    trigger.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await waitFor(() => expect(screen.getByRole("menuitem", { name: "Open project" })).toHaveFocus());
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(screen.getByRole("menuitem", { name: "Copy name" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await expect(canvas.getByText("Copied")).toBeVisible();
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await userEvent.click(trigger);
+    await screen.findByRole("menu");
+    await userEvent.click(canvas.getByText("Copied"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   },
 });

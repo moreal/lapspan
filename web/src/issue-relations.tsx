@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, EditableIssueRelationKind, IssueLocation, IssueRelationKind } from "./central-api";
@@ -147,19 +148,15 @@ export function IssueRelations(props: {
     <details open={open()} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Link issue</summary>
       <div class="issue-relation-picker">
-        <label class="ui-field">Relationship
-          <select class="ui-input" onChange={(event) => {
+        <FormField.Select label="Relationship" onChange={(event) => {
             const choice = choices().find((entry) => entry === event.currentTarget.value);
             if (choice) setKind(choice);
           }}>
             <For each={choices()}>{(relationship) =>
               <option value={relationship} selected={relationship === kind()}>{issueRelationLabels[relationship]}</option>
             }</For>
-          </select>
-        </label>
-        <label class="ui-field">Find an issue
-          <input ref={searchInput} class="ui-input" type="search" maxlength={200} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
-        </label>
+          </FormField.Select>
+        <FormField.Input label="Find an issue" ref={searchInput} type="search" maxlength={200} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
         <Show when={kind() === "duplicate_of" && !props.duplicate}>
           <p class="muted">Selecting an original closes this issue as a duplicate.</p>
         </Show>

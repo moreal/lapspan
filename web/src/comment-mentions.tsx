@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CentralClient } from "./central-api";
 import type { CommentMention } from "./task-drafts";
@@ -38,8 +39,7 @@ export function CommentMentions(props: {
       }</For>
     </div>
     <Show when={open() && !props.disabled}>
-      <label class="ui-field">Find teammates
-        <input ref={input} class="ui-input" type="search" maxlength={200} value={term()}
+      <FormField.Input label="Find teammates" ref={input} type="search" maxlength={200} value={term()}
           onInput={(event) => setTerm(event.currentTarget.value)} onKeyDown={(event) => {
             if (event.isComposing) return;
             if (event.key === "Enter") event.preventDefault();
@@ -48,7 +48,6 @@ export function CommentMentions(props: {
               trigger?.focus();
             }
           }} />
-      </label>
       <Show when={props.selected.length >= mentionLimit}><p role="status">You can mention up to 10 teammates.</p></Show>
       <Show when={search.state().kind === "loading"}><p class="muted" role="status">Loading teammates…</p></Show>
       <Show when={search.error()}>{(message) => <p class="error" role="alert">{message()}

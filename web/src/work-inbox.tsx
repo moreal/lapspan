@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { taskStates, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
@@ -10,6 +11,8 @@ import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
 import { ActionButton, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
 import { EmptyState } from "./ui/empty-state";
+import { PaginationControls } from "./ui/pagination-controls";
+import { RouteTabs } from "./ui/route-tabs";
 
 function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
   return value === "review" || value === "implementation" ? value : undefined;
@@ -128,10 +131,7 @@ export function WorkInbox(props: {
   };
   return <>
     <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
-    <nav class="work-inbox-nav" aria-label="Work views">
-      <For each={views}>{(view) => <a href={alternate(view.id)} aria-current={props.mode === view.id ? "page" : undefined}
-        onClick={(event) => props.onFollow(event, alternate(view.id))}>{view.label}</a>}</For>
-    </nav>
+    <RouteTabs class="work-inbox-nav" label="Work views" items={views} current={props.mode} href={alternate} onFollow={props.onFollow} />
     <Surface as="section" bordered class="issue-detail work-inbox" aria-label={attention() ? "Tasks needing an answer" : queued() ? "Queued tasks" : "Workspace tasks"}>
       <CollectionToolbar label="Filter work" activeFilters={activeFilters()} onSubmit={(event) => {
           event.preventDefault();
@@ -142,29 +142,25 @@ export function WorkInbox(props: {
             state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
             assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
         }}
-        primary={<div class="ui-field">
-          <label for="work-project-trigger">Project</label>
-          <button type="button" id="work-project-trigger" class="ui-input work-project-trigger" ref={projectTrigger}
-            aria-haspopup="dialog" aria-label={`Project: ${projectName()}`} onClick={openProjectPicker}>{projectName()}</button>
-          <input name="project" type="hidden" value={projectId()} />
-        </div>}
+        primary={<FormField.Picker label="Project" id="work-project-trigger" name="project" ref={projectTrigger}
+          value={projectId()} displayValue={projectName()} onOpen={openProjectPicker} />}
         filters={<>
-          <label class="ui-field">Task type<select class="ui-input" name="kind" value={query().kind ?? ""}>
+          <FormField.Select label="Task type" name="kind" value={query().kind ?? ""}>
             <option value="">All types</option>
             <option value="implementation">Implementation</option>
             <option value="review">Review</option>
-          </select></label>
+          </FormField.Select>
           <Show when={props.personalAccount || query().assignee}>
-            <label class="ui-field">Issue assignee<select class="ui-input" name="assignee" value={query().assignee ?? ""}>
+            <FormField.Select label="Issue assignee" name="assignee" value={query().assignee ?? ""}>
               <option value="">All assignments</option>
               <option value="me" disabled={!props.personalAccount}>Assigned to me</option>
-            </select></label>
+            </FormField.Select>
           </Show>
           <Show when={props.mode === "all"}>
-            <label class="ui-field">Status<select class="ui-input" name="state" value={query().state ?? ""}>
+            <FormField.Select label="Status" name="state" value={query().state ?? ""}>
               <option value="">All states</option>
               <For each={taskStates}>{(state) => <option value={state}>{workspaceTaskStates[state]}</option>}</For>
-            </select></label>
+            </FormField.Select>
           </Show>
         </>}
         actions={<>
@@ -208,10 +204,8 @@ export function WorkInbox(props: {
               }} /> : undefined} />
         </Show>
         <div class="issue-list-actions">
-          <Show when={query().after}><ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: undefined })}>First page</ActionButton></Show>
-          <Show when={page().nextCursor}>{(cursor) =>
-            <ActionButton variant="secondary" type="button" onClick={() => change({ ...query(), after: cursor() })}>Older tasks</ActionButton>
-          }</Show>
+          <PaginationControls after={query().after} nextCursor={page().nextCursor} nextLabel="Older tasks"
+            nextVariant="secondary" busy={result.loading} onPageChange={(after) => change({ ...query(), after })} />
         </div>
       </>}</Show>
     </Surface>

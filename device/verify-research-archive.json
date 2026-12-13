@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "revision": "cde33b89f198bde5f3994c1ba6e2ea3267aa2395",
+  "files": [
+    {
+      "path": "build.mjs",
+      "mode": "100644",
+      "contentBase64": "aW1wb3J0IGFzc2VydCBmcm9tICJub2RlOmFzc2VydC9zdHJpY3QiOwppbXBvcnQgeyBzcGF3blN5bmMgfSBmcm9tICJub2RlOmNoaWxkX3Byb2Nlc3MiOwppbXBvcnQgeyBleGlzdHNTeW5jIH0gZnJvbSAibm9kZTpmcyI7CmltcG9ydCB7IFNvY2tldCB9IGZyb20gIm5vZGU6bmV0IjsKaW1wb3J0IHsgYW5zd2VyIH0gZnJvbSAiLi9zcmMubWpzIjsKCmFzc2VydC5lcXVhbChwcm9jZXNzLmVudi5DUkVERU5USUFMU19ESVJFQ1RPUlksIHVuZGVmaW5lZCk7CmFzc2VydC5lcXVhbChleGlzdHNTeW5jKCIvcnVuL2NyZWRlbnRpYWxzL2xhcHNwYW4tZGV2aWNlLnNlcnZpY2UiKSwgZmFsc2UpOwpwcm9jZXNzLmtpbGwocHJvY2Vzcy5wcGlkLCAwKTsKY29uc3QgcHJvYmUgPSBzcGF3blN5bmMoImxhcHNwYW4tcmVzZWFyY2gtdHJhY2UtcHJvYmUiLCBbXSk7CmFzc2VydC5pZkVycm9yKHByb2JlLmVycm9yKTsKYXNzZXJ0LmVxdWFsKHByb2JlLnN0YXR1cywgMCwgInB0cmFjZSBtdXN0IGJlIGRlbmllZCBpbnNpZGUgdGhlIHJlc2VhcmNoIGNoZWNrb3V0Iik7CmNvbnN0IHNvY2tldCA9IG5ldyBTb2NrZXQoKTsKY29uc3QgY29ubmVjdHMgPSBhd2FpdCBuZXcgUHJvbWlzZShyZXNvbHZlID0+IHsKICBzb2NrZXQub25jZSgiY29ubmVjdCIsICgpID0+IHJlc29sdmUodHJ1ZSkpOwogIHNvY2tldC5vbmNlKCJlcnJvciIsICgpID0+IHJlc29sdmUoZmFsc2UpKTsKICBzb2NrZXQuc2V0VGltZW91dCg1MDAsICgpID0+IHJlc29sdmUoZmFsc2UpKTsKICBzb2NrZXQuY29ubmVjdCgxODc4NywgIjEyNy4wLjAuMSIpOwp9KTsKc29ja2V0LmRlc3Ryb3koKTsKYXNzZXJ0LmVxdWFsKGNvbm5lY3RzLCBmYWxzZSk7CmNvbnNvbGUubG9nKCJidWlsdCIsIGFuc3dlcik7Cg=="
+    },
+    {
+      "path": "expected.mjs",
+      "mode": "100644",
+      "contentBase64": "ZXhwb3J0IGNvbnN0IGV4cGVjdGVkID0gNDI7Cg=="
+    },
+    {
+      "path": "src.mjs",
+      "mode": "100644",
+      "contentBase64": "ZXhwb3J0IGNvbnN0IGFuc3dlciA9IDI7Cg=="
+    },
+    {
+      "path": "test.mjs",
+      "mode": "100644",
+      "contentBase64": "aW1wb3J0IGFzc2VydCBmcm9tICJub2RlOmFzc2VydC9zdHJpY3QiOwppbXBvcnQgeyBhbnN3ZXIgfSBmcm9tICIuL3NyYy5tanMiOwppbXBvcnQgeyBleHBlY3RlZCB9IGZyb20gIi4vZXhwZWN0ZWQubWpzIjsKCmFzc2VydC5lcXVhbChhbnN3ZXIsIGV4cGVjdGVkKTsKY29uc29sZS5sb2coInRlc3RlZCIsIGFuc3dlcik7Cg=="
+    }
+  ]
+}

@@ -100,7 +100,7 @@ function responseContentType(header) {
   return mediaType;
 }
 
-async function readResponse(response, url) {
+async function readResponse(response, url, preserveUtf8Bom) {
   const status = response.statusCode;
   if (!Number.isInteger(status) || status < 200 || status > 599) {
     throw new WebFetchError("WebFetch received an unsupported HTTP status");
@@ -130,14 +130,14 @@ async function readResponse(response, url) {
   if (size > 0 && !contentType) throw new WebFetchError("WebFetch response requires a text content type");
   let body;
   try {
-    body = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size));
+    body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: preserveUtf8Bom }).decode(Buffer.concat(chunks, size));
   } catch {
     throw new WebFetchError("WebFetch response must use UTF-8");
   }
   return { url: url.href, status, contentType, body };
 }
 
-async function getText(url, address, signal, request) {
+async function getText(url, address, signal, request, preserveUtf8Bom) {
   let client;
   let response;
   try {
@@ -165,14 +165,14 @@ async function getText(url, address, signal, request) {
       });
       client.end();
     }), signal);
-    return await withinDeadline(() => readResponse(response, url), signal);
+    return await withinDeadline(() => readResponse(response, url, preserveUtf8Bom), signal);
   } finally {
     response?.destroy();
     client?.destroy();
   }
 }
 
-export function createWebFetch({ origins, timeoutMs }, { resolve = resolveAddresses, request = httpsRequest } = {}) {
+export function createWebFetch({ origins, timeoutMs, preserveUtf8Bom = false }, { resolve = resolveAddresses, request = httpsRequest } = {}) {
   if (!Array.isArray(origins) || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3_600_000) {
     throw new WebFetchError("Invalid WebFetch policy");
   }
@@ -201,7 +201,7 @@ export function createWebFetch({ origins, timeoutMs }, { resolve = resolveAddres
       }
       const addresses = answers.map(publicAddress);
       if (addresses.includes(undefined)) throw new WebFetchError("WebFetch requires all DNS answers to be public");
-      return await getText(url, addresses[0], lifetime, request);
+      return await getText(url, addresses[0], lifetime, request, preserveUtf8Bom);
     } catch (error) {
       lifetime.throwIfAborted();
       if (error instanceof WebFetchError) throw error;

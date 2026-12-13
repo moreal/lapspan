@@ -9,9 +9,15 @@ import { isInputArtifactReference, sha256Hex, type InputArtifact, type InputArti
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
 import { calendarToday, isCalendarDate } from "./issue-due-date";
+import { readSignInMethods, usePasskey } from "./local-access";
 import { isIssueAssigneeFilter, isIssueDueFilter, isIssuePriority, isIssueSort, isIssueStatus, issueQuery, type IssueFilters, type IssueTriage, type IssueTriageChange } from "./issue-triage";
 
 export interface Project { id: string; name: string }
+export interface RuntimeProject extends Project {
+  executor: ProjectExecutorPresence["state"];
+  enrolledDevices: number;
+  onlineWorkers: number;
+}
 export interface ModelRate {
   provider: string;
   model: string;
@@ -169,7 +175,14 @@ export type WorkspaceActor =
   | { kind: "administrator_token" }
   | { kind: "operator_token" };
 
-type WorkspaceProfile = WorkspaceActor & { canManageDeviceGrants?: boolean; canManageModelSettings?: boolean; draftScope?: string };
+export type LocalDevice = { id: string; status: "enrolled" | "revoked" };
+
+type WorkspaceProfile = WorkspaceActor & {
+  canManageDeviceGrants?: boolean;
+  canManageModelSettings?: boolean;
+  draftScope?: string;
+  localDevice?: LocalDevice;
+};
 
 export function workspaceActorLabel(actor: WorkspaceActor) {
   switch (actor.kind) {
@@ -543,6 +556,8 @@ const isWorkspaceActor = (value: unknown): value is WorkspaceActor =>
 const isWorkspaceProfile = (value: unknown): value is WorkspaceProfile =>
   record(value) && (value.canManageDeviceGrants === undefined || typeof value.canManageDeviceGrants === "boolean") &&
   (value.canManageModelSettings === undefined || typeof value.canManageModelSettings === "boolean") &&
+  (value.localDevice === undefined || record(value.localDevice) && isReviewIdentifier(value.localDevice.id) &&
+    (value.localDevice.status === "enrolled" || value.localDevice.status === "revoked")) &&
   (value.draftScope === undefined || value.kind === "account" && typeof value.draftScope === "string" && /^[0-9a-f]{64}$/.test(value.draftScope)) &&
   isWorkspaceActor(value);
 
@@ -646,6 +661,11 @@ const isTaskVerification = (value: unknown): value is VerificationReport =>
 
 const isNatural = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const isRuntimeProject = (value: unknown): value is RuntimeProject =>
+  record(value) && isProject(value) && isNatural(value.enrolledDevices) && isNatural(value.onlineWorkers) &&
+  (value.executor === "online" || value.executor === "unconfigured" ||
+    value.executor === "awaiting_connection" || value.executor === "stale");
 
 const isHierarchyIssue = (value: unknown): value is HierarchyIssue =>
   record(value) && isReviewIdentifier(value.id) && typeof value.title === "string" && isIssueStatus(value.status);
@@ -969,6 +989,10 @@ export function centralClient(token?: string) {
 
   return {
     login: () => request("/v1/operator/session"),
+    async researchRequest(path: string, { method, body, signal }: RequestInit = {}) {
+      if (body != null && typeof body !== "string") throw new TypeError("Research requests require a JSON string.");
+      return readJson(await fetchResponse(path, method, body ?? undefined, signal ?? undefined));
+    },
     profile: async () => decode(await request("/v1/operator/profile?draft_scope=true"), isWorkspaceProfile),
     async watchTaskUpdates(scope: TaskUpdateScope, refresh: (update: WorkspaceUpdate) => void, signal: AbortSignal) {
       const headers = new Headers({ Accept: "text/event-stream" });
@@ -1001,15 +1025,12 @@ export function centralClient(token?: string) {
       }
       return true;
     },
-    signInMethods: async () => {
-      const value = decode(await request("/v1/operator/sign-in"), record);
-      if (typeof value.oidc !== "boolean" || typeof value.token !== "boolean") {
-        throw new Error("Central returned an unexpected sign-in configuration.");
-      }
-      return { oidc: value.oidc, token: value.token };
-    },
+    signInMethods: async () => readSignInMethods(decode(await request("/v1/operator/sign-in"), record)),
+    registerPasskey: () => usePasskey("register", request),
+    signInWithPasskey: () => usePasskey("login", request),
     logout: () => token === undefined ? request("/v1/operator/logout", "POST") : Promise.resolve(),
     traceViewer: () => request("/v1/trace-viewer"),
+    runtimeProjects: async (cursor?: string) => list(await request("/v1/runtime/projects" + after(cursor)), isRuntimeProject),
     projects: async (cursor?: string) => list(await request("/v1/projects" + after(cursor)), isProject),
     project: async (project: string) => decode(await request(projectPath(project)), isProject),
     searchWorkspace: async (term: string, signal: AbortSignal, kind?: WorkspaceSearchHit["kind"], project?: string) => {

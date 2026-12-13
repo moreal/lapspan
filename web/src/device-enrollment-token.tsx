@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createSignal, createUniqueId, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
@@ -68,7 +69,7 @@ export function DeviceEnrollmentToken(props: {
         <form aria-label="Replace enrollment token" autocomplete="off" onSubmit={replace}>
           <p>The previous token stops working immediately. Save the replacement in the host’s enrollment token file.</p>
           <Show when={!props.grantManager}>
-            <label class="ui-field">Central admin token<input class="ui-input" name="adminToken" type="password" required disabled={busy() || changed()} /></label>
+            <FormField.Input label="Central admin token" name="adminToken" type="password" required disabled={busy() || changed()} />
           </Show>
           <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
           <div class="runtime-actions">
@@ -77,10 +78,8 @@ export function DeviceEnrollmentToken(props: {
           </div>
         </form>
       }>{(token) => <>
-        <label class="ui-field">Replacement enrollment token
-          <input class="ui-input mono" aria-label="Replacement enrollment token" readOnly value={token()}
+        <FormField.Input label="Replacement enrollment token" mono readOnly value={token()}
             ref={(field) => queueMicrotask(() => { field.focus(); field.select(); })} />
-        </label>
         <p>Save the token before closing this dialog.</p>
         <ActionButton variant="secondary" onClick={() => dialog.close()}>Done</ActionButton>
       </>}</Show>

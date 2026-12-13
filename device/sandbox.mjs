@@ -1,22 +1,25 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { exchangeModelFrames } from "../pi-runtime/model-pipe.mjs";
 import { InputVerificationError, sourceSnapshotLimit, stageInput } from "../sandbox/inputs.mjs";
 import { LeaseInterrupted } from "./lease.mjs";
+import { matchesResearchSandbox, researchCohort, researchObservation, researchSandboxManifest, validResearchProfile } from "./research.mjs";
 import { exchangeCheckpointFrames, reviewSessionCapability, reviewWaitCapability, reviewTranscriptCapability } from "./runtime-checkpoints.mjs";
 
 const macLauncher = fileURLToPath(new URL("../sandbox/launch.mjs", import.meta.url));
 const artifactPath = "/input/artifact";
 const snapshotPath = "/input/source-snapshot";
+const researchDocumentPath = "/input/research-document";
 const maxOutput = 256 * 1024;
 const storePath = /^\/nix\/store\/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+$/;
 const resourceMaximums = { cpuPercent: 6_400, memoryBytes: Number.MAX_SAFE_INTEGER, maxProcesses: 65_535 };
 const resourceCapabilities = { cpuPercent: "limit.cpu", memoryBytes: "limit.memory", maxProcesses: "limit.processes" };
+const researchProcessFilterFd = 5;
 const capabilityName = /^[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
 const maxCapabilities = 32;
 const maxTimeoutMs = 3_600_000;
@@ -42,6 +45,7 @@ export function profileCapabilities(profile, platform = process.platform, { atte
   if (profile.reviewTranscript) names.push(reviewTranscriptCapability);
   if (profile.reviewSnapshotOnly) names.push("review.snapshot-only");
   if (profile.reviewGroundedSynthesis) names.push("review.grounded-synthesis");
+  if (profile.researchStage) names.push("research." + profile.researchStage);
   for (const [limit, name] of Object.entries(resourceCapabilities)) {
     if (profile.resources?.[limit] !== undefined) names.push(name);
   }
@@ -90,16 +94,18 @@ export async function loadProfiles(path, platform = process.platform) {
   if (document === null || typeof document !== "object" || Array.isArray(document) || !Object.keys(document).length) {
     throw new Error("Device profiles must be a nonempty object");
   }
+  const cohorts = new Set(Object.values(document).map(value => researchCohort(value?.researchStage)).filter(Boolean));
+  if (cohorts.size > 1) throw new Error("Independent research stages must run on separate Devices");
   const profiles = new Map();
   const supported = new Set(["argv", "timeoutMs", "runtimePathsFile", "runtimeDirs", "runtimeFiles", "modelBroker",
     "runtimeCheckpoint", "implementationGroupPlan", "reviewSession", "reviewWait", "reviewTranscript",
-    "reviewSnapshotOnly", "reviewGroundedSynthesis", "deviceTimings", "resources", "capabilities"]);
+    "reviewSnapshotOnly", "reviewGroundedSynthesis", "deviceTimings", "resources", "capabilities", "researchStage"]);
   for (const [name, value] of Object.entries(document)) {
     const { argv, timeoutMs = 120_000, runtimePathsFile, runtimeDirs = [], runtimeFiles = [],
       modelBroker = false, runtimeCheckpoint = false, implementationGroupPlan = false,
       reviewSession = false, reviewWait = false, reviewTranscript = false, reviewSnapshotOnly = false,
       reviewGroundedSynthesis = false, deviceTimings = false,
-      resources, capabilities = [] } = value ?? {};
+      resources, capabilities = [], researchStage } = value ?? {};
     if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/.test(name) ||
         !stringArray(argv) || !argv.length || !isAbsolute(argv[0]) ||
         !validSandboxTimeout(timeoutMs) ||
@@ -114,17 +120,18 @@ export async function loadProfiles(path, platform = process.platform) {
       throw new Error(`Invalid Device profile: ${name}`);
     }
     if (Object.keys(value).some((key) => !supported.has(key))) throw new Error(`Unsupported sandbox setting: ${name}`);
-    validateResources(resources, name, platform);
     const profile = {
-      modelBroker, runtimeCheckpoint, implementationGroupPlan, reviewSession, reviewWait,
-      reviewTranscript, reviewSnapshotOnly, reviewGroundedSynthesis, resources, capabilities,
+      argv, modelBroker, runtimeCheckpoint, implementationGroupPlan, reviewSession, reviewWait,
+      reviewTranscript, reviewSnapshotOnly, reviewGroundedSynthesis, resources, capabilities, researchStage,
     };
+    if (!validResearchProfile(name, profile, platform)) throw new Error(`Invalid Device research profile: ${name}`);
+    validateResources(resources, name, platform);
     if (!validCapabilities(capabilities) || !capabilities.every(label => label.startsWith("toolchain.")) ||
         profileCapabilities(profile, platform).length > maxCapabilities) {
       throw new Error(`Invalid Device profile capabilities: ${name}`);
     }
     const manual = capabilities.length ? { capabilities } : {};
-    const planning = implementationGroupPlan ? { implementationGroupPlan } : {};
+    const planning = { ...(implementationGroupPlan && { implementationGroupPlan }), ...(researchStage && { researchStage }) };
     const persistence = { ...(runtimeCheckpoint && { runtimeCheckpoint }), ...(reviewSession && { reviewSession }),
       ...(reviewWait && { reviewWait }), ...(reviewTranscript && { reviewTranscript }),
       ...(reviewSnapshotOnly && { reviewSnapshotOnly }), ...(reviewGroundedSynthesis && { reviewGroundedSynthesis }) };
@@ -157,16 +164,22 @@ async function readStoreClosure(path) {
   return paths;
 }
 
-function linuxCommand(bwrap, profile, input, snapshot, resources) {
+function linuxCommand(bwrap, profile, input, snapshot, document, resources, attemptResources) {
+  const checkedOutRepository = profile.researchStage === "trial" && snapshot;
+  const workspaceBytes = checkedOutRepository ? attemptResources?.memoryBytes ?? profile.resources.memoryBytes : 64 * 1024 * 1024;
   const args = ["--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-    "--cap-drop", "ALL", "--clearenv", "--proc", "/proc", "--dev", "/dev",
-    "--size", "67108864", "--tmpfs", "/work", "--chdir", "/work",
+    "--cap-drop", "ALL", "--clearenv", "--dev", "/dev",
+    "--size", String(workspaceBytes), "--tmpfs", "/work", "--chdir", "/work",
     "--setenv", "HOME", "/work", "--setenv", "TMPDIR", "/work", "--setenv", "LANG", "C",
     "--setenv", "PATH", profile.paths.map((path) => path + "/bin").join(":")];
+  // Repository commands must not be able to reopen the runtime's model pipes through procfs.
+  if (checkedOutRepository) args.push("--seccomp", String(researchProcessFilterFd));
+  else args.push("--proc", "/proc");
   if (resources) args.push("--unshare-cgroup");
   for (const path of profile.paths) args.push("--ro-bind", path, path);
   if (input) args.push("--ro-bind", input.source, artifactPath, "--setenv", "LAPSPAN_SANDBOX_INPUT", artifactPath);
   if (snapshot) args.push("--ro-bind", snapshot.source, snapshotPath, "--setenv", "LAPSPAN_SANDBOX_SOURCE_SNAPSHOT", snapshotPath);
+  if (document) args.push("--ro-bind", document.source, researchDocumentPath, "--setenv", "LAPSPAN_RESEARCH_DOCUMENT", researchDocumentPath);
   return [bwrap, ...args, "--", ...profile.argv];
 }
 
@@ -191,7 +204,8 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       throw new Error("Linux requires bubblewrap and a Nix sandbox probe");
     }
     const paths = await readStoreClosure(env.LAPSPAN_SANDBOX_PROBE_CLOSURE);
-    command = (profile, input, snapshot) => linuxCommand(bwrap, profile, input, snapshot, resources);
+    command = (profile, input, snapshot, document, attemptResources) =>
+      linuxCommand(bwrap, profile, input, snapshot, document, resources, attemptResources);
     probe = { argv: [executable], paths, timeoutMs: 5_000 };
   } else if (process.platform === "darwin") {
     command = macCommand;
@@ -200,8 +214,18 @@ export async function createSandbox(state, env = process.env, signal = new Abort
     throw new Error("No Device sandbox is available on this host");
   }
   signal.throwIfAborted();
-  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup, checkpoint, attemptResources) {
-    const execute = (scoped) => runProcess(scoped, timeout, lifetime, probeOnly, model, checkpoint);
+  function launch(argv, timeout, lifetime, probeOnly, model, confirmScopeCleanup, checkpoint, attemptResources, profile, verifiedInputs) {
+    async function execute(scoped, observed) {
+      const research = model?.researchModel;
+      const sandbox = research && researchSandboxManifest(profile, observed, verifiedInputs);
+      if (research && !matchesResearchSandbox(model.projectRequest, sandbox)) return { reason: "research_sandbox_mismatch" };
+      const started = performance.now();
+      const processFilter = verifiedInputs?.repositoryDigest && await openResearchProcessFilter(env);
+      let result;
+      try { result = await runProcess(scoped, timeout, lifetime, probeOnly, model, checkpoint, processFilter); }
+      finally { if (processFilter) await processFilter.close(); }
+      return research ? { ...result, researchSandbox: sandbox, researchDurationMs: Math.round(performance.now() - started) } : result;
+    }
     return resources ? resources.run(argv, execute, lifetime, confirmScopeCleanup, attemptResources) : execute(argv);
   }
   const result = await launch(command(probe), probe.timeoutMs, signal, true);
@@ -216,6 +240,14 @@ export async function createSandbox(state, env = process.env, signal = new Abort
   return async (profile, input, signal, model, confirmCleanup, fetchSource, checkpoint, attemptResources) => {
     if ((profile.resources || attemptResources !== undefined) && !resources) {
       throw new Error("Device profile requires a bounded sandbox");
+    }
+    if (profile.researchStage) {
+      const arm = profile.researchStage === "trial" && model?.projectRequest?.arm;
+      if (!model?.researchModel || model.projectRequest?.stage !== profile.researchStage || checkpoint ||
+          input?.sourceSnapshotSha256 !== arm?.repositoryDigest || !!fetchSource !== !!arm?.repositoryDigest ||
+          input?.researchDocumentSha256 !== arm?.documentDigest || !!model.fetchResearchDocument !== !!arm?.documentDigest) {
+        throw new Error("Invalid research sandbox invocation");
+      }
     }
     const timings = {};
     let checkpointRecovery;
@@ -252,13 +284,19 @@ export async function createSandbox(state, env = process.env, signal = new Abort
         const error = await transferSource(snapshot, fetchSource, signal);
         if (error) return resultWithTimings(failed(error));
       }
+      const documentDigest = profile.researchStage === "trial" && input.researchDocumentSha256;
+      const document = documentDigest && { source: join(directory, "research-document"), digest: documentDigest };
+      if (document) {
+        const error = await transferResearchDocument(document, model.fetchResearchDocument, signal);
+        if (error) return resultWithTimings(failed(error));
+      }
       mark("transfer");
       const invocation = model ? { ...profile, argv: [...profile.argv, "--model-broker"] } : profile;
-      const argv = command(invocation, { source, digest: input.artifact.sha256 }, snapshot);
+      const argv = command(invocation, { source, digest: input.artifact.sha256 }, snapshot, document, attemptResources);
       signal.throwIfAborted();
       terminated = false;
       const result = await launch(argv, profile.timeoutMs, signal, false, model, () => { terminated = true; }, checkpoint,
-        attemptResources);
+        attemptResources, profile, { repositoryDigest: snapshot?.digest, documentDigest: document?.digest });
       if (!resources) terminated = result.terminated;
       checkpointRecovery = result.checkpointRecovery;
       signal.throwIfAborted();
@@ -279,6 +317,11 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       try { output = JSON.parse(result.stdout); }
       catch { return resultWithTimings(failed("invalid_output")); }
       if (output === null || typeof output !== "object" || Array.isArray(output)) return resultWithTimings(failed("invalid_output"));
+      if (profile.researchStage) {
+        if (model.containsProviderCredential?.(JSON.stringify(output))) return failed("invalid_research_output");
+        output = researchObservation(model.projectRequest, output, result.researchSandbox, model.researchModel, result.researchDurationMs);
+        if (!output) return failed("invalid_research_output");
+      }
       delete output.modelRecovery;
       delete output.checkpointRecovery;
       const recovery = model?.recovery?.();
@@ -289,6 +332,37 @@ export async function createSandbox(state, env = process.env, signal = new Abort
       if (terminated) confirmCleanup?.();
     }
   };
+}
+
+async function openResearchProcessFilter(env) {
+  const path = env.LAPSPAN_DEVICE_RESEARCH_PROCESS_FILTER;
+  if (typeof path !== "string" || !storePath.test(dirname(path))) {
+    throw new Error("Research repositories require an immutable Linux process filter");
+  }
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || !info.size || info.size > 4096) throw new Error("Invalid Linux research process filter");
+    return file;
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+export async function verifyResearchProcessFilter(env = process.env) {
+  const file = await openResearchProcessFilter(env);
+  await file.close();
+}
+
+async function transferResearchDocument(document, fetchDocument, signal) {
+  try {
+    const bytes = await fetchDocument(document.digest, signal);
+    await stageInput(Readable.from([bytes]), document.source, document.digest, { limit: 48 * 1024, signal });
+  } catch (error) {
+    signal.throwIfAborted();
+    return error instanceof InputVerificationError ? "invalid_research_document" : "research_document_unavailable";
+  }
 }
 
 async function transferSource(snapshot, fetchSource, signal) {
@@ -320,12 +394,14 @@ function failed(reason, sessionId) {
   return { state: "failed", output: { reason, ...(sessionId && { sessionId }) } };
 }
 
-async function runProcess([executable, ...args], timeoutMs, signal, probe = false, model, checkpoint) {
+async function runProcess([executable, ...args], timeoutMs, signal, probe = false, model, checkpoint, processFilter) {
   const mac = process.platform === "darwin";
   const pipeLifetime = (model || checkpoint) && new AbortController();
+  const stdio = [pipeLifetime ? "pipe" : "ignore", "pipe", probe ? "pipe" : "ignore", mac ? "pipe" : "ignore", mac ? "pipe" : "ignore"];
+  if (processFilter) stdio[researchProcessFilterFd] = processFilter.fd;
   const child = spawn(executable, args, {
     cwd: dirname(executable), env: { LANG: "C" }, detached: true,
-    stdio: [pipeLifetime ? "pipe" : "ignore", "pipe", probe ? "pipe" : "ignore", mac ? "pipe" : "ignore", mac ? "pipe" : "ignore"],
+    stdio,
   });
   const chunks = [];
   let outputSize = 0;

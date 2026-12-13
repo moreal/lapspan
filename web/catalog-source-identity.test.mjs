@@ -42,7 +42,9 @@ test("product and Storybook load one token and component stylesheet graph", asyn
   assert.match(preview, /import "\.\.\/src\/styles\.css"/);
   assert.match(styles, /@import "\.\/theme\.css"/);
   assert.match(theme, /@import "\.\/design-tokens\.css"/);
-  assert.match(styles, /@layer base, workspace, design-system/);
+  assert.match(styles, /^@layer base, workspace, design-system/);
+  assert.ok(styles.includes('@import "./ui/agent-avatar.css" layer(design-system);'));
+  assert.doesNotMatch(await source("src/ui/agent-avatar.tsx"), /import .*\.css/);
   assert.match(styles, /@import "\.\/ui\/component-tokens\.css" layer\(design-system\)/);
   assert.match(styles, /@import "\.\/ui\/primitives\.css" layer\(design-system\)/);
   assert.match(styles, /@import "\.\/patterns\/patterns\.css" layer\(design-system\)/);

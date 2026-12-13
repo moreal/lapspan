@@ -8,7 +8,7 @@
   background: var(--color-bg-canvas);
 }
 .screen-login > .ui-surface { inline-size: min(100%, var(--layout-content-low)); display: grid; gap: var(--scale-space-5); box-shadow: var(--surface-shadow-floating); }
-.screen-login > .brand-mark { inline-size: var(--scale-size-12); block-size: var(--scale-size-12); border-radius: var(--component-surface-radius); font-size: var(--scale-font-size-9); }
+.screen-login > .brand-mark { inline-size: var(--scale-size-12); block-size: var(--scale-size-12); }
 .screen-login-heading { display: grid; gap: var(--scale-space-2); }
 .screen-login-method, .screen-login form { display: grid; gap: var(--scale-space-3); padding: var(--scale-space-0); }
 .screen-issue-collection { display: grid; gap: var(--scale-space-4); }
@@ -30,3 +30,5 @@
 .issue-triage-control[data-status="in_progress"] { color: var(--color-status-active-fg); }
 .issue-triage-control[data-status="done"] { color: var(--color-status-success-fg); }
 .issue-triage-control[data-priority="urgent"] { color: var(--color-status-danger-fg); background: var(--color-status-danger-bg); }
+
+.screen-passkey-recovery summary { color: var(--color-fg-secondary); font-size: var(--type-label-size); }

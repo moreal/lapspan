@@ -1,4 +1,12 @@
+export { PanelTabs, type PanelTab, type PanelTabsProps } from "./panel-tabs";
+export { FormField } from "./form-field";
+export { SegmentedFilter } from "./segmented-filter";
+export { PaginationControls, type PaginationControlsProps } from "./pagination-controls";
+export { ConfirmationDialog, type ConfirmationDialogProps } from "./confirmation-dialog";
+export { RouteTabs, type RouteTab, type RouteTabsProps } from "./route-tabs";
+export { ActionMenu, type ActionMenuProps, type ActionMenuItem } from "./action-menu";
 export { ActionButton, ActionLink, type ActionButtonProps, type ActionLinkProps } from "./action";
+export { AgentAvatar, type AgentAvatarProps, type AgentCue, type AgentKind } from "./agent-avatar";
 export { Badge, type BadgeProps } from "./badge";
 export { Dialog } from "./dialog";
 export { EmptyState } from "./empty-state";

@@ -24,6 +24,7 @@ pub struct WorkspaceUi {
     root: PathBuf,
     pub operator: Option<[u8; 32]>,
     pub oidc: Option<WorkspaceAuth>,
+    pub local: Option<std::sync::Arc<crate::local_access::LocalAccess>>,
 }
 
 impl WorkspaceUi {
@@ -40,6 +41,7 @@ impl WorkspaceUi {
             root,
             operator,
             oidc,
+            local: None,
         })
     }
 
@@ -52,6 +54,7 @@ impl WorkspaceUi {
 
 pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
+        .merge(crate::local_access::routes::<Q>())
         .route("/", get(home::<Q>))
         .route("/workspace", get(index::<Q>))
         .route("/workspace/{*path}", get(index::<Q>))
@@ -64,8 +67,11 @@ pub fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
         .route("/v1/operator/logout", post(logout::<Q>))
 }
 
-async fn sign_in<Q>(State(central): State<Central<Q>>) -> Reply {
+async fn sign_in<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
     let ui = central.workspace_ui.ok_or(ApiError::NotFound)?;
+    if ui.local.is_some() {
+        return crate::local_access::methods(&headers);
+    }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         axum::Json(serde_json::json!({
@@ -119,7 +125,10 @@ async fn callback<Q>(
         .and_then(|ui| ui.oidc)
         .ok_or(ApiError::NotFound)?;
     let mut response = match (query.state, query.code) {
-        (Some(state), Some(code)) => match oidc.finish(central.reviews.pool(), &headers, &state, code).await {
+        (Some(state), Some(code)) => match oidc
+            .finish(central.reviews.pool(), &headers, &state, code)
+            .await
+        {
             Ok((destination, session)) => {
                 let mut response = redirect(&destination);
                 response.headers_mut().append(header::SET_COOKIE, session);
@@ -136,6 +145,13 @@ async fn callback<Q>(
 }
 
 async fn logout<Q>(State(central): State<Central<Q>>, headers: HeaderMap) -> Reply {
+    if let Some(local) = central
+        .workspace_ui
+        .as_ref()
+        .and_then(|ui| ui.local.as_ref())
+    {
+        return local.logout(&headers);
+    }
     let oidc = central
         .workspace_ui
         .and_then(|ui| ui.oidc)
@@ -230,20 +246,25 @@ async fn profile<Q: Queue + Clone>(
 ) -> Reply {
     let principal = central.workspace_principal(&headers)?;
     let mut profile = principal.public_profile();
+    if let Some(device) = central
+        .workspace_ui
+        .as_ref()
+        .and_then(|ui| ui.local.as_ref())
+        .and_then(|local| local.device.as_ref())
+    {
+        profile["localDevice"] = device.profile(&central.registry).await?;
+    }
     if principal.can_manage_device_grants() {
         profile["canManageDeviceGrants"] = true.into();
     }
     if principal.can_manage_model_settings() {
         profile["canManageModelSettings"] = true.into();
     }
-    if query.draft_scope && matches!(principal, WorkspacePrincipal::Account(_))
+    if query.draft_scope
+        && matches!(principal, WorkspacePrincipal::Account(_))
         && let Some(scope) = browser_draft_scope(&headers)
     {
         profile["draftScope"] = scope.into();
     }
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        axum::Json(profile),
-    )
-        .into_response())
+    Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(profile)).into_response())
 }

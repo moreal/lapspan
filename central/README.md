@@ -7,6 +7,49 @@ files, then run `lapspan-central`. The default address is `127.0.0.1:8765`.
 
 ## Browser workspace
 
+See [Research sessions and experiments](RESEARCH.md) for Loop proposals, evaluation sets, isolated trials and version rollback.
+
+### Single-user local access
+
+On a trusted personal computer, set `LAPSPAN_LOCAL_WORKSPACE=1` and
+`LAPSPAN_CENTRAL_WEB_ROOT` with the database and admin files above. Leave
+the operator token and OIDC configuration unset. Bind to `127.0.0.1` and
+open <http://localhost:8765/workspace> (adjust the port if configured).
+Existing IP workspace links redirect to the same page on localhost.
+
+Local mode automatically enrolls this host as a Device for all current and
+future projects in this database, with one slot and the bundled orchestrator,
+correctness and tests profiles. The **Devices and workers** page shows
+enrollment separately from worker availability. Enrollment starts no workers,
+model calls or project executors. Revoked credentials stay revoked on restart.
+
+The daemon-compatible state lives at
+`$XDG_STATE_HOME/lapspan/device-<port>` (default `~/.local/state/lapspan/device-<port>`).
+Keep the directory private and use the same `STATE_DIRECTORY` when starting
+a Device with the numeric loopback origin. Override the path with an absolute
+`LAPSPAN_LOCAL_DEVICE_STATE` for isolated workspaces. Set `LAPSPAN_LOCAL_DEVICE=0`
+to skip automatic enrollment and grant updates. This does not revoke existing grants.
+
+The workspace opens with operator permissions. Before enrollment, anyone
+with access to the computer can use it and register the first key. Use
+**Set up passkey** in the sidebar to protect subsequent sessions. This
+single-user mode supports one passkey per database. Its public credential
+persists in PostgreSQL. Sessions expire after eight hours, sign-out or
+a Central restart. Keep the passkey available on a second device through
+your password manager. If you lose it, stop Central and switch to the
+operator-token configuration below to recover workspace access.
+
+Do not expose this listener through proxies, port forwarding or tunnels.
+Use a trusted machine with trusted localhost services. Browser cookies and
+WebAuthn credentials are scoped by host across ports.
+
+To verify registration and sign-in, run Central on a fresh disposable
+database with the local option and the built web app. Run
+`LAPSPAN_DISPOSABLE_WORKSPACE=1 node central/verify-local-access.mjs http://localhost:8765`.
+The test enrolls a virtual authenticator that disappears on browser exit.
+
+### Operator token
+
 Set `LAPSPAN_OPERATOR_TOKEN_FILE` to a file containing a separate 32-byte
 hexadecimal token and open `/workspace` through the Central HTTPS origin.
 The Nix package includes the web build. When running a Cargo build locally,
@@ -185,6 +228,7 @@ on the same project's runtime page.
 | `POST /v1/reviews/{id}/cancel` | Admin | Returns 202 after recording cancellation. Central cancels active child jobs and advances the review to `cancelled`. |
 | `POST /v1/projects/{project}/issues/{issue}/reviews/{id}/retry` | Operator or admin | JSON `requestId`. Starts a new run from the original inputs of a failed or partial standalone review. Returns 201 with the new ID, or 200 with the same ID for an identical retry. The new run records `retryOf`. |
 | `GET /v1/projects/{project}/issues/{issue}/implementations/{id}/input-artifacts/{name}` | Operator or admin | Downloads the exact UTF-8 bytes of a saved implementation input in that issue. Returns 404 when the task or named file does not belong to the issue. |
+| `GET /v1/runtime/projects?after={id}` | Operator or admin | Returns up to 100 projects in ID order with executor presence, enrolled Device counts and online worker counts. Shared Devices count once per project. |
 | `GET /v1/projects?after={id}` | Admin | Lists projects in ID order. The cursor is optional. |
 | `PUT /v1/projects/{project}` | Admin | Registers a project with JSON `name`. Repeating the same registration returns the existing project. |
 | `PUT /v1/projects/{project}/review-snapshots/{sha256}` | Admin | Registers an immutable source manifest from up to 32 MiB of raw JSON. The lowercase SHA-256 is computed over the exact request bytes. Returns 201 for a new snapshot or 200 for an identical replay. |

@@ -406,7 +406,7 @@ function normalizeCodexStream(response) {
   return new Response(body, { headers: sseHeaders });
 }
 
-async function loadModelProvider(env) {
+async function loadModelProvider(env, research = false) {
   const path = env.LAPSPAN_DEVICE_MODEL_CONFIG_FILE;
   if (!path) return;
   const raw = await readFile(path, "utf8");
@@ -417,6 +417,9 @@ async function loadModelProvider(env) {
   const { endpoint, provider, id, version, contextWindow, maxTokens, auth = "api-key", allowedProjects } = config;
   const url = typeof endpoint === "string" && URL.parse(endpoint);
   const responses = url && url.pathname.endsWith("/responses");
+  if (research && !responses) {
+    throw new Error("Device research models require a Responses API endpoint");
+  }
   const loopback = ["127.0.0.1", "[::1]"].includes(url?.hostname) && env.LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
   if (!url || (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
       url.username || url.password || url.hash || url.search || (!responses && !url.pathname.endsWith("/chat/completions")) ||
@@ -431,7 +434,8 @@ async function loadModelProvider(env) {
     const subscription = env.LAPSPAN_DEVICE_SUBSCRIPTION_DIR;
     if (url.href !== "https://chatgpt.com/backend-api/codex/responses" || provider !== "openai-codex" ||
         !subscription || !Array.isArray(allowedProjects) || !allowedProjects.length ||
-        !allowedProjects.every((project) => typeof project === "string" && identifier.test(project))) {
+        !allowedProjects.every((project) => typeof project === "string" && identifier.test(project)) ||
+        (research && (env.LAPSPAN_DEVICE_MODEL_TOKEN_FILE || new Set(allowedProjects).size !== allowedProjects.length))) {
       throw new Error("The Pi subscription requires its Codex endpoint, Device credential directory, and allowed projects.");
     }
     const { openDeviceSubscription } = await import("../pi-runtime/device-subscription.mjs");
@@ -524,8 +528,8 @@ export async function checkDeviceModel(signal, env = process.env) {
   if (firstOutput === undefined && usage.output === 0) throw new ModelProbeError("invalid_response", "Model provider did not generate output");
 }
 
-export async function loadModelBroker(state, env = process.env) {
-  const model = await loadModelProvider(env);
+export async function loadModelBroker(state, env = process.env, { research = false } = {}) {
+  const model = await loadModelProvider(env, research);
   if (!model) return;
   const { url, provider, id, version, contextWindow, maxTokens, responses } = model;
   const journal = join(state, "model-settlements");
@@ -552,6 +556,7 @@ export async function loadModelBroker(state, env = process.env) {
   }
 
   return {
+    model: Object.freeze({ id, provider, version, ...(responses && { api: "openai-responses" }) }),
     flush,
     forLease({ job, key }, put, getCheckpoint) {
       const checkpointing = getCheckpoint && reviewJob.test(job.id ?? "");

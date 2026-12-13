@@ -6,12 +6,14 @@ import { implementationLink, issueActivityEventLink, projectActivityLink, review
 import { activityLabel } from "./issue-activity";
 import { refreshWhenVisible } from "./visible-refresh";
 import { ActionButton, ActionLink, Surface } from "./ui";
+import { RouteTabs } from "./ui/route-tabs";
 
 const activityFilters = [
   { kind: undefined, label: "All activity", empty: "No project activity yet." },
   { kind: "comment", label: "Comments", empty: "No comments yet." },
   { kind: "work", label: "Work", empty: "No implementation or review activity yet." },
 ] satisfies { kind: ProjectActivityQuery["kind"]; label: string; empty: string }[];
+const activityTabs = activityFilters.map(({ kind, label }) => ({ id: kind ?? "all" as const, label }));
 
 export function ProjectActivity(props: {
   client: CentralClient;
@@ -58,12 +60,8 @@ export function ProjectActivity(props: {
     <Surface as="section" bordered class="issue-detail" aria-labelledby="project-activity-title">
       <h2 id="project-activity-title">Project activity</h2>
       {props.navigation}
-      <nav class="issue-view-tabs" aria-label="Activity filter">
-        <For each={activityFilters}>{(filter) =>
-          <a href={path(filter.kind)} aria-current={query().kind === filter.kind ? "page" : undefined}
-            onClick={(event) => props.onFollow(event, path(filter.kind))}>{filter.label}</a>
-        }</For>
-      </nav>
+      <RouteTabs label="Activity filter" items={activityTabs} current={query().kind ?? "all"} onFollow={props.onFollow}
+        href={(kind) => path(kind === "all" ? undefined : kind)} />
       <Show when={current()?.error}>{(message) =>
         <p class="error" role="alert">{message()} <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
       }</Show>

@@ -1,4 +1,4 @@
-import { createUniqueId } from "solid-js";
+import { FormField } from "./ui/form-field";
 
 const fieldName = "criteria";
 const maxCriteria = 8;
@@ -22,12 +22,7 @@ export function reviewCriteria(form: FormData) {
 }
 
 export function ReviewCriteriaField(props: { disabled?: boolean; value?: string; onInput?: (value: string) => void }) {
-  const id = createUniqueId();
-  const guidance = `${id}-guidance`;
-  return <div class="ui-field">
-    <label for={id}>Acceptance criteria (optional)</label>
-    <textarea id={id} name={fieldName} rows={3} class="ui-input" disabled={props.disabled}
-      value={props.value} aria-describedby={guidance} onInput={(event) => props.onInput?.(event.currentTarget.value)} />
-    <small id={guidance}>Enter one per line, up to {maxCriteria}. Leave blank to have the planner propose criteria.</small>
-  </div>;
+  return <FormField.TextArea label="Acceptance criteria (optional)" name={fieldName} rows={3} disabled={props.disabled}
+    description={`Enter one per line, up to ${maxCriteria}. Leave blank to have the planner propose criteria.`}
+    value={props.value} onInput={(event) => props.onInput?.(event.currentTarget.value)} />;
 }

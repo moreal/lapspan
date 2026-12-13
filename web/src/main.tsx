@@ -1,4 +1,4 @@
-import { TextField } from "@kobalte/core/text-field";
+import { Field } from "./ui/field";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
@@ -290,10 +290,10 @@ function App() {
                   <ActionLink variant="secondary" href={entityLink("issues", { issue: issueId() })}>View issue</ActionLink>
                 </div>
               </Show>
-              <TextField class="ui-field" value={prompt()} onChange={setDraftPrompt} required>
-                <TextField.Label>Task instructions</TextField.Label>
+              <Field value={prompt()} onChange={setDraftPrompt} required>
+                <Field.Label>Task instructions</Field.Label>
                 <TextArea rows={3} placeholder="Describe what changed and what reviewers should verify." />
-              </TextField>
+              </Field>
               <Show when={formError()}><p class="error" role="alert">{formError()}</p></Show>
               <div class="form-footer">
                 <ActionButton type="submit" variant="primary" busy={submitting()} busyLabel="Submitting…">Start run</ActionButton>

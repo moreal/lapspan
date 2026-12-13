@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { budgetHoldMessage } from "./budget";
@@ -339,19 +340,15 @@ export function IssueImplementationPanel(props: {
             }}>Close follow-up</ActionButton>
           </div>
         }</Show>
-        <label class="ui-field">Desired outcome
-          <textarea ref={outcomeInput} name="outcome" class="ui-input" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
+        <FormField.TextArea label="Desired outcome" ref={outcomeInput} name="outcome" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
             onInput={(event) => updateDraft({ outcome: event.currentTarget.value })} disabled={busy()}
             placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={instructionLimit} />
-        </label>
-        <label class="ui-field">Import Markdown
-          <input name="instructionFile" type="file" accept=".md,.markdown,text/markdown"
+        <FormField.Input label="Import Markdown" name="instructionFile" type="file" accept=".md,.markdown,text/markdown"
             aria-describedby="implementation-instruction-limit" disabled={busy() || readingInstructions()} onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
               if (file) void importInstructions(file);
             }} />
-        </label>
         <p id="implementation-instruction-limit" class="ui-field-description">Adds to any outcome you have edited. Instructions share a 16 KiB limit.</p>
         <Show when={instructionFeedback()}>{(feedback) => {
           const message = () => {
@@ -368,24 +365,17 @@ export function IssueImplementationPanel(props: {
         <details open={Boolean(draft()?.constraints || draft()?.criteria)}>
           <summary>Task instructions</summary>
           <p class="ui-field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
-          <label class="ui-field">Additional constraints
-            <textarea name="constraints" class="ui-input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.constraints ?? ""}
+          <FormField.TextArea label="Additional constraints" name="constraints" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.constraints ?? ""}
               onInput={(event) => updateDraft({ constraints: event.currentTarget.value })} />
-          </label>
-          <label class="ui-field">Additional completion criteria
-            <textarea name="criteria" class="ui-input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.criteria ?? ""}
+          <FormField.TextArea label="Additional completion criteria" name="criteria" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.criteria ?? ""}
               onInput={(event) => updateDraft({ criteria: event.currentTarget.value })} />
-          </label>
         </details>
-        <label class="ui-field">
-          Input files
-          <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" disabled={busy()}
+        <FormField.Input label="Input files" name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" disabled={busy()}
             onChange={(event) => {
               const files = Array.from(event.currentTarget.files ?? []);
               if (files.length) updateDraft({ files });
               event.currentTarget.value = "";
             }} />
-        </label>
         <p id="implementation-input-limits" class="ui-field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
         <Show when={followUp()}>{(source) =>
           <Show when={source().inputArtifacts?.length && !draft()?.files?.length}>

@@ -1,3 +1,5 @@
+pub(crate) mod local;
+
 use axum::{
     Json as ResponseJson,
     extract::{Path, State},
@@ -110,6 +112,7 @@ impl Registry {
             (4, include_str!("../migrations/004_device_setup_status.sql")),
             (5, include_str!("../migrations/005_device_worker_capacity.sql")),
             (6, include_str!("../migrations/006_device_model_check_reason.sql")),
+            (7, include_str!("../migrations/007_local_device.sql")),
         ] {
             let pending = sqlx::query(
                 "INSERT INTO pika_device_migrations VALUES ($1) ON CONFLICT DO NOTHING",
@@ -156,7 +159,7 @@ impl Registry {
              VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (id) DO UPDATE SET enrollment_digest = EXCLUDED.enrollment_digest,
                  projects = EXCLUDED.projects, profiles = EXCLUDED.profiles, capacity = EXCLUDED.capacity,
-                 credential_digest = NULL, revoked_at = NULL, grant_version = registry.grant_version + 1
+                 credential_digest = NULL, revoked_at = NULL, local_device = false, grant_version = registry.grant_version + 1
              WHERE registry.revoked_at IS NOT NULL",
         ).bind(device).bind(enrollment.as_slice()).bind(&grant.projects).bind(&grant.profiles).bind(grant.capacity)
             .execute(&mut *tx).await?.rows_affected() == 1;
@@ -317,7 +320,7 @@ async fn record_token(
 
 const MIN_WORKER_STALENESS_MS: i64 = 3_000;
 
-fn worker_staleness_ms(ttl: Duration) -> i64 {
+pub(crate) fn worker_staleness_ms(ttl: Duration) -> i64 {
     (ttl.as_millis() as i64).max(MIN_WORKER_STALENESS_MS)
 }
 

@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Session } from "./api";
 import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
@@ -127,21 +128,15 @@ export function InventoryPanel(props: {
       </header>
       <Surface as="section" bordered padding="none" class="inventory" aria-labelledby="inventory-title">
       <div class="table-toolbar">
-        <label class="table-search">
-          <span class="visually-hidden">Search {sections[props.section].toLowerCase()}</span>
-          <input class="ui-input" type="search" value={search()} onInput={(event) => setSearch(event.currentTarget.value)}
+        <FormField.InlineInput class="table-search" label={`Search ${sections[props.section].toLowerCase()}`} type="search" value={search()} onInput={(event) => setSearch(event.currentTarget.value)}
             placeholder={`Search ${sections[props.section].toLowerCase()}…`} />
-        </label>
         <Show when={props.section === "issues" && issueStatuses().length}>
-          <label class="issue-status-filter">
-            <span class="visually-hidden">Filter by status</span>
-            <select class="ui-input" value={issueStatus()} onChange={(event) => setIssueStatus(event.currentTarget.value)}>
+          <FormField.InlineSelect label="Filter by status" value={issueStatus()} onChange={(event) => setIssueStatus(event.currentTarget.value)}>
               <option value="">All statuses</option>
               <For each={issueStatuses()}>{(status) => <option value={status}>
                 {status === "error" ? "Failed" : status.charAt(0).toUpperCase() + status.slice(1)}
               </option>}</For>
-            </select>
-          </label>
+            </FormField.InlineSelect>
         </Show>
         <Show when={visible()}>{(rows) =>
           <span class="record-count" aria-live="polite">{rows()[props.section].length} {rows()[props.section].length === 1 ? "record" : "records"}</span>

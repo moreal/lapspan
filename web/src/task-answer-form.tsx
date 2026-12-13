@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createContext, createMemo, createSignal, createUniqueId, Show, useContext } from "solid-js";
 import type { AnswerSubmission, WorkspaceDrafts } from "./task-drafts";
 import { ActionButton } from "./ui";
@@ -54,14 +55,14 @@ export function TaskAnswerForm(props: {
 
   return <Show when={submission() !== "sent"} fallback={<p class="muted" role="status">Answer sent.</p>}>
     <form aria-label={props.label} onSubmit={submit}>
-      <label class="ui-field">Your answer<textarea name="answer" class="ui-input" required rows={3} maxlength={4096}
+      <FormField.TextArea label="Your answer" name="answer" required rows={3} maxlength={4096}
         readOnly={busy()} value={value()} aria-invalid={tooLong() || undefined} aria-describedby={tooLong() ? errorId : undefined}
         onInput={(event) => edit(event.currentTarget.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
           }
-        }} /></label>
+        }} />
       <Show when={tooLong()}><p class="error" id={errorId} role="alert">The answer exceeds 4 KiB.</p></Show>
       <ActionButton variant="primary" type="submit" disabled={busy() || !value().trim() || tooLong()}
         aria-keyshortcuts="Control+Enter Meta+Enter">{submission() === "sending" ? "Sending…" : "Send answer"}</ActionButton>

@@ -112,6 +112,13 @@
   align-items: baseline;
 }
 
+.agent-trajectory .trajectory-session-role {
+  display: flex;
+  align-items: center;
+  gap: var(--scale-space-2);
+  min-inline-size: 0;
+}
+
 .agent-trajectory .trajectory-chevron {
   display: inline-block;
   inline-size: var(--scale-space-1-5);

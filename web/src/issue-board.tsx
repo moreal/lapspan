@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, RunRequestError } from "./api";
@@ -9,6 +10,7 @@ import { IssueDueDate } from "./issue-due-date";
 import { isIssueStatus, issuePriorities, issueStatuses, type IssueFilters, type IssueStatus } from "./issue-triage";
 import { refreshWhenVisible } from "./visible-refresh";
 import { ActionButton } from "./ui";
+import { PaginationControls } from "./ui/pagination-controls";
 
 const statuses = Object.keys(issueStatuses).filter(isIssueStatus);
 
@@ -157,14 +159,14 @@ function BoardColumn(props: {
               <IssueDueDate issue={issue} />
               <Show when={issue.assigneeName}>{(name) => <bdi class="issue-board-assignee">{name()}</bdi>}</Show>
               <Show when={issue.duplicate_of_issue_id} fallback={
-                <select aria-label={`Change status for ${issue.title}`} class="ui-input" value={issue.status} disabled={Boolean(props.saving)}
+                <FormField.InlineSelect label={`Change status for ${issue.title}`} value={issue.status} disabled={Boolean(props.saving)}
                   onChange={(event) => {
                     const status = event.currentTarget.value;
                     event.currentTarget.value = issue.status;
                     if (isIssueStatus(status)) void props.onMove(issue, status);
                   }}>
                   <For each={statuses}>{(status) => <option value={status}>{issueStatuses[status]}</option>}</For>
-                </select>
+                </FormField.InlineSelect>
               }>
                 <span class="issue-status" data-status={issue.status}>Duplicate</span>
               </Show>
@@ -173,10 +175,8 @@ function BoardColumn(props: {
         </ul>
       </Show>
       <div class="issue-list-actions">
-        <Show when={cursor()}><ActionButton variant="tertiary" type="button" onClick={() => setCursor("")}>First page</ActionButton></Show>
-        <Show when={rows.issues.length === 100 && rows.issues.at(-1)?.id}>{(next) =>
-          <ActionButton variant="tertiary" type="button" onClick={() => setCursor(next())}>Next issues</ActionButton>
-        }</Show>
+        <PaginationControls after={cursor()} nextCursor={rows.issues.length === 100 ? rows.issues.at(-1)?.id : undefined}
+          nextLabel="Next issues" busy={page.loading} onPageChange={(after) => setCursor(after ?? "")} />
       </div>
   </section>;
 }

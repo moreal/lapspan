@@ -1,0 +1,68 @@
+.ui-route-tabs {
+  box-sizing: border-box;
+  display: inline-flex;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  gap: var(--scale-space-0-5);
+  overflow-x: auto;
+  padding: var(--scale-space-0-5);
+  border: 1px solid var(--color-stroke-subtle);
+  border-radius: var(--component-surface-radius);
+  background: var(--color-bg-subtle);
+}
+
+.ui-route-tabs > a {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  max-inline-size: 100%;
+  min-block-size: var(--component-control-height);
+  padding-inline: var(--component-control-padding-inline);
+  border-radius: var(--component-tab-radius);
+  color: var(--color-fg-secondary);
+  font-size: var(--type-label-size);
+  font-weight: var(--type-label-weight);
+  line-height: var(--type-label-line-height);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.ui-route-tabs > a[aria-current="page"] {
+  background: var(--color-bg-surface);
+  color: var(--color-fg-primary);
+  box-shadow: var(--surface-shadow-base);
+}
+
+.ui-route-tabs > a:focus-visible {
+  outline: var(--component-focus-ring-width) solid var(--color-stroke-focus);
+  outline-offset: calc(var(--component-focus-ring-width) * -1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ui-route-tabs > a:not([aria-current="page"]):hover {
+    background: var(--color-bg-hover);
+    color: var(--color-fg-primary);
+  }
+}
+
+.ui-route-tabs[data-variant="underline"] {
+  display: flex;
+  gap: var(--scale-space-3);
+  background: transparent;
+  padding: var(--scale-space-0);
+  border: none;
+  border-block-end: 1px solid var(--color-stroke-subtle);
+  border-radius: var(--scale-space-0);
+}
+.ui-route-tabs[data-variant="underline"] > a {
+  background: transparent;
+  padding-inline: var(--scale-space-0);
+  border-block-end: var(--scale-space-0-5) solid transparent;
+  border-radius: var(--scale-space-0);
+  box-shadow: none;
+}
+.ui-route-tabs[data-variant="underline"] > a[aria-current="page"] {
+  color: var(--color-fg-brand);
+  border-color: currentColor;
+}

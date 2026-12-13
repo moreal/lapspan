@@ -188,9 +188,10 @@ then use the Device's model broker. A standalone Device can set
 `"modelBroker": true` on the selected profile.
 
 Use `sudo systemctl start lapspan-device-model-check.service` to check the
-model connection before queuing a review. Read the result with
-`journalctl -u lapspan-device-model-check.service`. For a standalone Device,
-run `lapspan-device --check-model` with the same model configuration and
+model connection before queuing a review. After enrollment, the last reported
+result appears on that Device's **Configure review workers** page. Read failure
+details with `journalctl -u lapspan-device-model-check.service`. For a standalone
+Device, run `lapspan-device --check-model` with the same model configuration and
 token file. The check sends a short provider request, which may incur model
 charges. It uses no project context or budget reservation.
 

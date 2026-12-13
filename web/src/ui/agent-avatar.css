@@ -1,0 +1,95 @@
+.ui-agent-avatar {
+  block-size: var(--agent-avatar-size);
+  inline-size: var(--agent-avatar-size);
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+
+.ui-agent-avatar[data-size="inline"] {
+  --agent-avatar-size: var(--component-agent-avatar-size-inline);
+  --agent-size-offset: -4.3s;
+  --agent-lift: -2%;
+}
+.ui-agent-avatar[data-size="row"] {
+  --agent-avatar-size: var(--component-agent-avatar-size-row);
+  --agent-size-offset: -1.5s;
+}
+.ui-agent-avatar[data-size="hero"] { --agent-avatar-size: var(--component-agent-avatar-size-hero); }
+
+.ui-agent-avatar[data-agent="loop"] {
+  --agent-avatar-fill: var(--color-agent-loop);
+  --agent-period: 3.6s;
+  --agent-tilt: 5deg;
+  --agent-offset: 0s;
+}
+.ui-agent-avatar[data-agent="build"] {
+  --agent-avatar-fill: var(--color-agent-build);
+  --agent-period: 4.4s;
+  --agent-tilt: -2deg;
+  --agent-offset: -1.2s;
+}
+.ui-agent-avatar[data-agent="review"] {
+  --agent-avatar-fill: var(--color-agent-review);
+  --agent-period: 4.9s;
+  --agent-tilt: -5deg;
+  --agent-offset: -3.8s;
+}
+.ui-agent-avatar[data-agent="test"] {
+  --agent-avatar-fill: var(--color-agent-test);
+  --agent-period: 2.9s;
+  --agent-tilt: 3deg;
+  --agent-offset: -5.3s;
+}
+.ui-agent-avatar[data-agent="ship"] {
+  --agent-avatar-fill: var(--color-agent-ship);
+  --agent-period: 4.1s;
+  --agent-tilt: 4deg;
+  --agent-offset: -6.7s;
+}
+
+.ui-agent-avatar-shape { fill: var(--agent-avatar-fill); }
+.ui-agent-avatar-eyes { stroke: var(--color-agent-ink); }
+
+.ui-agent-avatar-idle,
+.ui-agent-avatar-eyelids,
+.ui-agent-avatar-body {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduce"]) .ui-agent-avatar-idle {
+    animation: ui-agent-avatar-breathe var(--agent-period) ease-in-out infinite;
+    animation-delay: var(--agent-size-offset, 0s);
+  }
+
+  :root:not([data-motion="reduce"]) .ui-agent-avatar-eyelids {
+    animation: ui-agent-avatar-idle-blink var(--component-agent-avatar-blink-period) ease-in-out infinite;
+    animation-delay: calc(var(--agent-offset) + var(--agent-size-offset, 0s));
+  }
+
+  :root:not([data-motion="reduce"]) .ui-agent-avatar-body[data-playing] {
+    animation: var(--agent-avatar-animation, ui-agent-avatar-receive) var(--component-agent-avatar-cue-duration) var(--scale-ease-standard) both;
+  }
+}
+
+@media (forced-colors: active) {
+  .ui-agent-avatar-shape { fill: CanvasText; }
+  .ui-agent-avatar-eyes { stroke: Canvas; }
+}
+
+@keyframes ui-agent-avatar-breathe {
+  0%, 100% { transform: none; }
+  42% { transform: translateY(var(--agent-lift, -4%)) rotate(var(--agent-tilt)) scale(.985, 1.02); }
+  78% { transform: translateY(1%) scale(1.015, .985); }
+}
+
+@keyframes ui-agent-avatar-idle-blink {
+  0%, 24%, 26.5%, 70%, 72.5%, 74%, 76.5%, 100% { transform: none; }
+  25%, 71%, 75% { transform: scaleY(.13); }
+}
+
+@keyframes ui-agent-avatar-receive {
+  50% { transform: scale(var(--component-agent-avatar-cue-scale)); }
+}

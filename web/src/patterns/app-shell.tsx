@@ -2,17 +2,27 @@ import { For, Show, type JSX } from "solid-js";
 import { BrandMark, productName } from "../brand-mark";
 import { ActionButton, ActionLink } from "../ui/action";
 
+type NavigationLink = {
+  label: string;
+  href: string;
+  current?: boolean;
+  badge?: string;
+  ariaLabel?: string;
+  onClick?: JSX.EventHandler<HTMLAnchorElement, MouseEvent>;
+};
+
 export type AppShellNavigationGroup = {
   label: string;
-  items: readonly {
-    label: string;
-    href: string;
-    current?: boolean;
-    badge?: string;
-    ariaLabel?: string;
-    onClick?: JSX.EventHandler<HTMLAnchorElement, MouseEvent>;
-  }[];
+  items: readonly (NavigationLink & { children?: readonly NavigationLink[] })[];
 };
+
+function NavigationItem(props: { item: NavigationLink }) {
+  return <a href={props.item.href} aria-current={props.item.current ? "page" : undefined}
+    aria-label={props.item.ariaLabel} onClick={props.item.onClick}>
+    <span>{props.item.label}</span>
+    <Show when={props.item.badge}><span class="pattern-app-nav-badge" aria-hidden="true">{props.item.badge}</span></Show>
+  </a>;
+}
 
 export function AppShell(props: {
   brandHref?: string;
@@ -46,10 +56,14 @@ export function AppShell(props: {
             <div class="pattern-app-nav-group" role="group" aria-label={group.label}>
               <span class="pattern-app-nav-label">{group.label}</span>
               <For each={group.items}>{(item) =>
-                <a href={item.href} aria-current={item.current ? "page" : undefined} aria-label={item.ariaLabel} onClick={item.onClick}>
-                  <span>{item.label}</span>
-                  <Show when={item.badge}><span class="pattern-app-nav-badge" aria-hidden="true">{item.badge}</span></Show>
-                </a>
+                <Show when={item.children?.length} fallback={<NavigationItem item={item} />}>
+                  <div class="pattern-app-branch" role="group" aria-label={item.label}>
+                    <NavigationItem item={item} />
+                    <div class="pattern-app-children">
+                      <For each={item.children}>{(child) => <NavigationItem item={child} />}</For>
+                    </div>
+                  </div>
+                </Show>
               }</For>
             </div>
           }</For>

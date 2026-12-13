@@ -126,3 +126,13 @@ test("product CSS uses the shared color roles and every design token resolves", 
     }
   }
 });
+
+test("workspace menus use the design system overlay boundary", () => {
+  const violations = [];
+  for (const file of readdirSync(sourceRoot, { recursive: true })) {
+    if (!file.endsWith(".tsx") || file.startsWith("ui/") || file.endsWith(".stories.tsx")) continue;
+    const source = readFileSync(path.join(sourceRoot, file), "utf8");
+    if (/@kobalte\/core\/(dropdown-menu|menu)\b|\b(?:role|aria-haspopup)=["']menu["']/.test(source)) violations.push(file);
+  }
+  assert.deepEqual(violations, [], "Use ActionMenu from the shared UI package");
+});

@@ -1,6 +1,7 @@
+import { SegmentedFilter } from "./ui/segmented-filter";
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { TextField } from "@kobalte/core/text-field";
+import { Field } from "./ui/field";
 import { errorMessage, RunRequestError } from "./api";
 import { Markdown } from "./markdown";
 import { CopyLink } from "./copy-link";
@@ -115,11 +116,11 @@ function IssueComment(props: {
     </Show>
   </>}>{(draft) =>
     <form aria-label="Edit comment" onSubmit={save}>
-      <TextField class="ui-field" required disabled={saving()} value={draft().body}
+      <Field required disabled={saving()} value={draft().body}
         onChange={(body) => setEdit((current) => current && { ...current, body })}>
-        <TextField.Label>Comment text</TextField.Label>
+        <Field.Label>Comment text</Field.Label>
         <TextArea ref={input} rows={3} maxlength={16_384} />
-      </TextField>
+      </Field>
       <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <div class="issue-list-actions">
         <ActionButton variant="primary" type="submit" disabled={saving() || !draft().body.trim()}>Save comment</ActionButton>
@@ -248,25 +249,20 @@ export function IssueActivity(props: {
   return <Surface as="section" bordered class="issue-detail issue-activity" aria-labelledby="discussion">
     <div class="issue-activity-heading">
       <h2 id="discussion" ref={heading} tabindex={-1}>Activity</h2>
-      <div class="issue-view-tabs" role="group" aria-label="Filter activity">
-        <For each={activityFilters}>{({ kind, label }) =>
-          <button type="button" aria-pressed={query().kind === kind}
-            onClick={() => props.onNavigate(activityUrl({ kind }))}>{label}</button>
-        }</For>
-      </div>
+      <SegmentedFilter label="Filter activity" options={activityFilters} value={query().kind} onChange={kind => props.onNavigate(activityUrl({ kind }))} />
     </div>
     <form aria-label="Post comment" onSubmit={postComment}>
-      <TextField class="ui-field" required disabled={posting()} value={body()} onChange={(value) => {
+      <Field required disabled={posting()} value={body()} onChange={(value) => {
         if (value !== body()) updateDraft(value, mentions());
       }}>
-        <TextField.Label>Comment</TextField.Label>
+        <Field.Label>Comment</Field.Label>
         <TextArea rows={2} maxlength={16384} onKeyDown={(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
           }
         }} />
-      </TextField>
+      </Field>
       <Show when={props.canMention}>
         <CommentMentions client={props.client} disabled={posting()} selected={mentions()}
           onChange={(members) => updateDraft(body(), members)} />

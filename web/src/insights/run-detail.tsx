@@ -6,6 +6,7 @@ import { refreshWhenVisible } from "../visible-refresh";
 import { TraceReference } from "../trace-reference";
 import { ReviewConversationPanel, type LoadReviewConversation } from "../review-conversation";
 import { ActionButton, Status, Text } from "../ui";
+import { AgentAvatar } from "../ui/agent-avatar";
 import type { InsightsClient } from "./data";
 import { Trajectory } from "./trajectory";
 import { Usage } from "./usage";
@@ -105,7 +106,7 @@ export function RunDetail(props: {
         <Show when={!result().value}><p role="alert">Run details unavailable. Refresh to try again.</p></Show>
         <Show when={implementation()}>{task => <>
           <Show when={task().commitSha && task().state === "succeeded"}>
-            <p class="ins-success">Applied · <code>{task().commitSha}</code></p>
+            <p class="ins-success"><AgentAvatar agent="ship" size="inline" /><span>Applied · <code>{task().commitSha}</code></span></p>
           </Show>
           <Show when={task().state !== "succeeded" && task().phase === "reviewed"}><p>Reviewed · application not confirmed</p></Show>
           <Show when={task().question}>{q => <p class="ins-note">{q().question}</p>}</Show>

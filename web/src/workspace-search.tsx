@@ -1,3 +1,5 @@
+import { FormField } from "./ui/form-field";
+import { SegmentedFilter } from "./ui/segmented-filter";
 import { createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import type { CentralClient, WorkspaceSearchHit } from "./central-api";
 import { implementationLink, issueActivityEventLink, issueLink, projectLink, reviewLink } from "./central-routes";
@@ -139,22 +141,16 @@ export function WorkspaceSearch(props: {
         <ActionButton variant="tertiary" type="button" onClick={() => dialog.close()}>Close</ActionButton>
       </div>
       <div role="search">
-        <input class="ui-input" type="search" aria-label="Search workspace" placeholder={kind() === "comment" ? "Search comment text" :
+        <FormField.InlineInput type="search" label="Search workspace" placeholder={kind() === "comment" ? "Search comment text" :
           kind() === "task" ? "Search task requests, results or commits" : "Search issues, comments, projects or tasks"} maxlength={200}
           aria-describedby="workspace-search-hint" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
           enterkeyhint="search" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
         <p class="workspace-search-hint muted" id="workspace-search-hint">Type <kbd>&gt;</kbd> to search actions only.</p>
         <Show when={!actionsOnly()}>
           <div class="workspace-search-filters">
-            <div class="issue-view-tabs" role="group" aria-label="Search scope">
-              <For each={resultFilters}>{(filter) => <button type="button" aria-pressed={kind() === filter.kind}
-                onClick={() => setKind(filter.kind)}>{filter.label}</button>}</For>
-            </div>
+            <SegmentedFilter label="Search scope" options={resultFilters} value={kind()} onChange={setKind} />
             <Show when={props.location.project}>
-              <label class="issue-select-toggle">
-                <input type="checkbox" checked={currentProject()} onChange={(event) => setCurrentProject(event.currentTarget.checked)} />
-                This project
-              </label>
+              <FormField.Checkbox label="This project" checked={currentProject()} onChange={(event) => setCurrentProject(event.currentTarget.checked)} />
             </Show>
           </div>
         </Show>

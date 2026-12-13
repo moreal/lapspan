@@ -7,7 +7,18 @@ const provider = "openai-codex";
 
 async function subscriptionDirectory(path) {
   const normalized = resolve(path);
-  const parent = await realpath(dirname(normalized));
+  const missing = [];
+  let parent = dirname(normalized);
+  while (true) {
+    try {
+      parent = await realpath(parent);
+      break;
+    } catch (error) {
+      if (error.code !== "ENOENT" || parent === dirname(parent)) throw error;
+      missing.unshift(basename(parent));
+      parent = dirname(parent);
+    }
+  }
   const ancestors = [parent];
   while (dirname(ancestors[0]) !== ancestors[0]) ancestors.unshift(dirname(ancestors[0]));
   for (const ancestor of ancestors) {
@@ -17,7 +28,7 @@ async function subscriptionDirectory(path) {
       throw new Error("Use a subscription path protected from changes by other users.");
     }
   }
-  return join(parent, basename(normalized));
+  return join(parent, ...missing, basename(normalized));
 }
 
 async function privatePath(path, kind) {
@@ -116,6 +127,8 @@ async function run([action, path, ...extra], signal) {
   const directory = await subscriptionDirectory(path);
   if (action === "login") {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Start subscription login from a private terminal.");
+    await mkdir(dirname(directory), { recursive: true, mode: 0o700 });
+    if (await subscriptionDirectory(path) !== directory) throw new Error("Subscription parent changed during login.");
     await mkdir(directory, { mode: 0o700 }).catch((error) => {
       if (error.code !== "EEXIST") throw error;
     });

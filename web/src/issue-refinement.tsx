@@ -1,6 +1,7 @@
+import { FormField } from "./ui/form-field";
 import { sessionLink } from "./routes";
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { TextField } from "@kobalte/core/text-field";
+import { Field } from "./ui/field";
 import { errorMessage } from "./api";
 import type { Issue } from "./inventory";
 import { ActionButton, TextArea } from "./ui";
@@ -95,29 +96,27 @@ export function IssueRefinement(props: { issue: Issue; onUpdate: (issue: Issue) 
       <Show when={open()}>
         <div class="refinement-editor">
           <p class="muted">The refinement tool drafts from the issue and context you provide using a deterministic Pi model. It has no repository access.</p>
-          <TextField class="ui-field" value={context()} onChange={setContext} disabled={busy()}>
-            <TextField.Label>Context (optional)</TextField.Label>
+          <Field value={context()} onChange={setContext} disabled={busy()}>
+            <Field.Label>Context (optional)</Field.Label>
             <TextArea rows={3} placeholder="Relevant behavior, constraints, or examples" />
-          </TextField>
+          </Field>
           <div><ActionButton type="button" disabled={busy()} onClick={() => void update(false)}>Generate draft</ActionButton></div>
           <Show when={draft()}>{(current) =>
             <div class="refinement-editor">
-              <label class="ui-field">Draft
-                <select class="ui-input" value={String(current().id)} onChange={(event) => {
+              <FormField.Select label="Draft" value={String(current().id)} onChange={(event) => {
                   setSelected(Number(event.currentTarget.value));
                   setChanges({});
                 }}>
                   <For each={props.issue.refinements}>{(entry) => <option value={entry.id}>Draft {entry.id} · based on v{entry.baseVersion}</option>}</For>
-                </select>
-              </label>
+                </FormField.Select>
               <Show when={current().sessionId}>{(id) =>
                 <a href={sessionLink(null, id())}>View refinement session</a>
               }</Show>
               <For each={fields}>{([field, label]) =>
-                <TextField class="ui-field" value={value(field)} disabled={busy()} onChange={(text) => setChanges((previous) => ({ ...previous, [field]: text }))}>
-                  <TextField.Label>{label}</TextField.Label>
+                <Field value={value(field)} disabled={busy()} onChange={(text) => setChanges((previous) => ({ ...previous, [field]: text }))}>
+                  <Field.Label>{label}</Field.Label>
                   <TextArea rows={3} />
-                </TextField>
+                </Field>
               }</For>
               <div><ActionButton type="button"
                 disabled={busy() || current().baseVersion !== version()} onClick={() => void update(true)}>Adopt requirements</ActionButton></div>

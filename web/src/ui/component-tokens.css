@@ -32,6 +32,12 @@
   --component-badge-padding-inline: var(--scale-space-1-5);
   --component-tab-radius: var(--scale-radius-1-5);
   --component-empty-state-min-height: var(--scale-space-16);
+  --component-agent-avatar-size-inline: var(--scale-size-5);
+  --component-agent-avatar-size-row: var(--scale-size-9);
+  --component-agent-avatar-size-hero: var(--scale-size-16);
+  --component-agent-avatar-cue-duration: var(--scale-duration-fast);
+  --component-agent-avatar-cue-scale: .96;
+  --component-agent-avatar-blink-period: 8s;
 }
 
 @media (pointer: coarse), (max-width: 47.99rem) {
@@ -40,4 +46,8 @@
     --component-control-height-large: var(--scale-size-12);
     --component-icon-button-size: var(--scale-size-11);
   }
+}
+
+@media (max-width: 47.99rem) {
+  :root { --component-agent-avatar-size-hero: var(--scale-size-11); }
 }

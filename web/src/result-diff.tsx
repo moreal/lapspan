@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { CodeBlock } from "./code-block";
 import { CopyLink } from "./copy-link";
@@ -55,12 +56,10 @@ export function ResultDiff(props: {
   return <div class="result-diff" ref={preview}>
     <div class="result-diff-actions">
       <Show when={files().length > 1}>
-        <label class="ui-field">Changed files
-          <select class="ui-input" onChange={(event) => setChoice({ requested: props.requestedFile, index: event.currentTarget.value })}>
+        <FormField.Select label="Changed files" onChange={(event) => setChoice({ requested: props.requestedFile, index: event.currentTarget.value })}>
             <option value="" selected={!selection()}>All files ({files().length})</option>
             <For each={files()}>{(file, index) => <option value={String(index())} selected={selection() === String(index())}>{file.path}</option>}</For>
-          </select>
-        </label>
+          </FormField.Select>
       </Show>
       <ActionButton type="button" onClick={() => downloadText(props.filename, props.source, "text/x-diff")}>
         Download patch

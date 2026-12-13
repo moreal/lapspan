@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, IssueLabel, IssueLocation } from "./central-api";
@@ -77,11 +78,11 @@ export function IssueLabelEditor(props: {
               setLabelId("");
             });
           }}>
-            <label class="ui-field">Project label<select class="ui-input" required value={labelId()} disabled={busy()}
+            <FormField.Select label="Project label" required value={labelId()} disabled={busy()}
               onChange={(event) => setLabelId(event.currentTarget.value)}>
               <option value="">Choose a label</option>
               <For each={available()}>{(label) => <option value={label.id}>{label.name}</option>}</For>
-            </select></label>
+            </FormField.Select>
             <div><ActionButton variant="primary" type="submit" disabled={busy() || !labelId()}>Add to issue</ActionButton></div>
           </form>
         </Show>
@@ -97,7 +98,7 @@ export function IssueLabelEditor(props: {
             form.reset();
           });
         }}>
-          <label class="ui-field">New label name<input class="ui-input" name="name" required maxlength={48} disabled={busy()} /></label>
+          <FormField.Input label="New label name" name="name" required maxlength={48} disabled={busy()} />
           <div><ActionButton variant="primary" type="submit" disabled={busy()}>Create and add</ActionButton></div>
         </form>
       </div>

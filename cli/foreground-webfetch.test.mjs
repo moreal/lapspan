@@ -12,10 +12,10 @@ function incoming(chunks, headers = {}, statusCode = 200) {
   });
 }
 
-function fixture({ answers = ["93.184.216.34"], response = () => incoming([Buffer.from("public")]), timeoutMs = 1_000, resolve } = {}) {
+function fixture({ answers = ["93.184.216.34"], response = () => incoming([Buffer.from("public")]), timeoutMs = 1_000, resolve, preserveUtf8Bom } = {}) {
   const queries = [];
   const connections = [];
-  const fetch = createWebFetch({ origins: ["https://EXAMPLE.org:443/", "https://example.org:444"], timeoutMs }, {
+  const fetch = createWebFetch({ origins: ["https://EXAMPLE.org:443/", "https://example.org:444"], timeoutMs, preserveUtf8Bom }, {
     resolve(hostname, signal) {
       queries.push({ hostname, signal });
       return resolve ? resolve(hostname, signal) : answers;
@@ -34,6 +34,15 @@ function fixture({ answers = ["93.184.216.34"], response = () => incoming([Buffe
   });
   return { fetch, queries, connections };
 }
+
+test("pinned UTF-8 callers can digest the exact body including a byte order mark", async () => {
+  const bytes = Buffer.from("\ufefffixture text");
+  const response = () => incoming([bytes]);
+  const normal = fixture({ response });
+  const pinned = fixture({ response, preserveUtf8Bom: true });
+  assert.equal((await normal.fetch("https://example.org/")).body, "fixture text");
+  assert.deepEqual(Buffer.from((await pinned.fetch("https://example.org/")).body), bytes);
+});
 
 test("rejects unauthorized targets before DNS or connection and does not reflect credentials", async () => {
   const { fetch, queries, connections } = fixture();

@@ -1,4 +1,4 @@
-import { expect } from "storybook/test";
+import { expect, within } from "storybook/test";
 import preview from "../../.storybook/preview";
 import { Text } from "../ui";
 import { AppShell, type AppShellNavigationGroup } from "./app-shell";
@@ -13,6 +13,10 @@ const catalogNavigation = [
     { label: "Devices", href: "#devices" },
     { label: "Workers", href: "#workers" },
     { label: "Task groups", href: "#groups" },
+  ] },
+  { label: "Projects", items: [
+    { label: "Orbit", href: "#orbit", children: [{ label: "Research", href: "#orbit-research" }] },
+    { label: "Atlas", href: "#atlas" },
   ] },
 ] satisfies readonly AppShellNavigationGroup[];
 
@@ -30,9 +34,31 @@ export const Desktop = meta.story({
   render: renderShell,
   play: async ({ canvas, userEvent }) => {
     await expect(canvas.getByRole("link", { name: /^Lapspan$/ })).toBeVisible();
+    const projects = within(canvas.getByRole("group", { name: "Projects" }));
+    const orbit = within(projects.getByRole("group", { name: "Orbit" }));
+    await expect(orbit.getByRole("link", { name: "Research" })).toHaveAttribute("href", "#orbit-research");
+    await expect(orbit.queryByRole("link", { name: "Atlas" })).toBeNull();
     await userEvent.tab();
     await expect(canvas.getByRole("link", { name: "Skip to content" })).toHaveFocus();
     await expect(canvas.getByRole("main")).toHaveAttribute("tabindex", "-1");
+  },
+});
+
+export const DarkSidebar = meta.story({
+  globals: { theme: "dark" },
+  render: renderShell,
+  play: async ({ canvas, userEvent }) => {
+    const action = canvas.getByRole("link", { name: "New issue" });
+    const reference = document.createElement("span");
+    reference.style.color = "var(--color-fg-on-brand)";
+    action.append(reference);
+    try {
+      await expect(getComputedStyle(action).color).toBe(getComputedStyle(reference).color);
+      await userEvent.hover(action);
+      await expect(getComputedStyle(action).color).toBe(getComputedStyle(reference).color);
+    } finally {
+      reference.remove();
+    }
   },
 });
 

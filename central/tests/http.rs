@@ -15563,3 +15563,92 @@ async fn project_sandbox_restrictions_survive_replay_and_fence_executor_slot_adm
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
+async fn runtime_overview_uses_active_grants_and_fresh_worker_counts() {
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-runtime-web-{}", std::process::id()));
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("central.html"), "<title>Runtime</title>").unwrap();
+    let operator = "09".repeat(32);
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_workspace_ui(&assets, &operator)
+        .unwrap()
+        .with_implementation_executors(
+            &json!({
+                "a":{"executorId":"file","token":GRANT},
+                "c":{"executorId":"offline","token":OTHER}
+            })
+            .to_string(),
+        )
+        .unwrap()
+        .router();
+    let pool = sqlx::PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO pika_projects (id,name) VALUES ('a','Alpha'),('b','Beta'),('c','Gamma'),('d','Delta');
+         INSERT INTO pika_implementation_executor_issued_tokens SELECT sha256(id::bytea) FROM pika_projects;
+         INSERT INTO pika_implementation_executor_grants(project,executor_id,credential_digest)
+            SELECT id,'workspace',sha256(id::bytea) FROM pika_projects WHERE id IN ('a','b');
+         INSERT INTO pika_implementation_executor_bindings(project,executor_id,instance_id,last_poll_at)
+            VALUES ('a','workspace','a',now()), ('b','workspace','b',now()), ('c','offline','c',now()-interval '3 minutes');
+         INSERT INTO pika_device_registry(id,enrollment_digest,credential_digest,projects,profiles,capacity,revoked_at)
+            SELECT id,sha256(id::bytea),CASE WHEN id!='c' THEN sha256(name::bytea) END,
+                   CASE WHEN id='a' THEN ARRAY['a','b'] ELSE ARRAY['b'] END,ARRAY['tests'],2,
+                   CASE WHEN id='d' THEN now() END
+            FROM pika_projects;
+         INSERT INTO pika_device_workers(device,worker,profile_capabilities,last_seen_at)
+            VALUES ('a','one','{}',now()), ('a','two','{}',now()), ('b','old','{}',now()-interval '2 minutes'),
+                   ('c','pending','{}',now()), ('d','revoked','{}',now())"
+    ).execute(&pool).await.unwrap();
+    let path = "/v1/runtime/projects";
+    call(
+        &app,
+        "GET",
+        path,
+        GRANT,
+        Value::Null,
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(path)
+                .header("authorization", format!("Bearer {operator}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let result: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        result,
+        json!([
+            {"id":"a","name":"Alpha","executor":"awaiting_connection","enrolledDevices":1,"onlineWorkers":2},
+            {"id":"b","name":"Beta","executor":"online","enrolledDevices":2,"onlineWorkers":2},
+            {"id":"c","name":"Gamma","executor":"stale","enrolledDevices":0,"onlineWorkers":0},
+            {"id":"d","name":"Delta","executor":"unconfigured","enrolledDevices":0,"onlineWorkers":0}
+        ])
+    );
+    let after = call(
+        &app,
+        "GET",
+        "/v1/runtime/projects?after=c",
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after, json!([result[3]]));
+    sqlx::query("INSERT INTO pika_projects (id,name) SELECT 'z'||i,'Example' FROM generate_series(1,100) AS i")
+        .execute(&pool).await.unwrap();
+    let first = call(&app, "GET", path, ADMIN, Value::Null, StatusCode::OK).await;
+    assert_eq!(first.as_array().unwrap().len(), 100);
+    std::fs::remove_dir_all(&assets).unwrap();
+}

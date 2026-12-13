@@ -1,17 +1,19 @@
 mod budget;
 mod execution_resources;
 mod implementation_tasks;
+mod local_access;
 mod model_check;
 mod model_checkpoints;
 mod registry;
+mod research;
 mod review_snapshots;
 mod reviews;
 mod runtime_checkpoints;
 mod telemetry;
 mod workspace;
 mod workspace_auth;
-mod workspace_ui;
 mod workspace_task_updates;
+mod workspace_ui;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -79,6 +81,26 @@ impl Central<PgQueue> {
             task_updates: Arc::default(),
             ttl,
         })
+    }
+
+    pub async fn with_local_workspace(
+        mut self,
+        path: &std::path::Path,
+        address: std::net::SocketAddr,
+        device_state: Option<&std::path::Path>,
+    ) -> Result<Self, StartupError> {
+        if self.workspace_ui.is_some() {
+            return Err("local workspace cannot be combined with OIDC or operator tokens".into());
+        }
+        let mut ui = workspace_ui::WorkspaceUi::open(path, None, None)?;
+        let mut local = local_access::LocalAccess::new(address)?;
+        if let Some(dir) = device_state {
+            local.device =
+                Some(registry::local::LocalDevice::register(&self.registry, dir, address).await?);
+        }
+        ui.local = Some(Arc::new(local));
+        self.workspace_ui = Some(ui);
+        Ok(self)
     }
 
     pub fn with_workspace_ui(
@@ -170,7 +192,8 @@ impl<Q: Queue> Central<Q> {
         ExecutionSlots {
             shared_remaining: (i64::from(self.execution_concurrency) - implementations - leases)
                 .max(0),
-            implementation_remaining: (i64::from(self.implementation_concurrency) - implementations)
+            implementation_remaining: (i64::from(self.implementation_concurrency)
+                - implementations)
                 .max(0),
         }
     }
@@ -223,6 +246,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
     pub fn router(&self) -> Router {
         Router::new()
             .merge(budget::routes::<Q>())
+            .merge(research::routes::<Q>())
             .merge(workspace::routes::<Q>())
             .merge(workspace_ui::routes::<Q>())
             .merge(reviews::tasks::routes::<Q>())
@@ -279,7 +303,10 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
                 post(confirm_fenced_cleanup::<Q>),
             )
             .route("/v1/devices/{device}/enroll", post(enroll::<Q>))
-            .route("/v1/devices/{device}/setup-status", post(registry::report_setup::<Q>))
+            .route(
+                "/v1/devices/{device}/setup-status",
+                post(registry::report_setup::<Q>),
+            )
             .route("/v1/devices/{device}/claim", post(claim::<Q>))
             .route("/v1/devices/{device}/renew", post(renew::<Q>))
             .route("/v1/devices/{device}/complete", post(complete::<Q>))
@@ -319,6 +346,12 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .map_err(|_| "could not advance implementation group plans")
     }
 
+    pub async fn advance_research(&self) -> Result<(), &'static str> {
+        research::advance(self)
+            .await
+            .map_err(|_| "could not advance research")
+    }
+
     pub async fn advance_reviews(&self) -> Result<(), &'static str> {
         let advanced = self.reviews.advance(&self.queue).await;
         budget::resume_holds(self.reviews.pool(), &self.queue)
@@ -338,7 +371,10 @@ impl<Q> Central<Q> {
     }
 
     fn require_device_grant_manager(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        if self.workspace_principal(headers)?.can_manage_device_grants() {
+        if self
+            .workspace_principal(headers)?
+            .can_manage_device_grants()
+        {
             Ok(())
         } else {
             Err(ApiError::Unauthorized)
@@ -346,7 +382,10 @@ impl<Q> Central<Q> {
     }
 
     fn require_model_manager(&self, headers: &HeaderMap) -> Result<(), ApiError> {
-        if self.workspace_principal(headers)?.can_manage_model_settings() {
+        if self
+            .workspace_principal(headers)?
+            .can_manage_model_settings()
+        {
             Ok(())
         } else {
             Err(ApiError::Unauthorized)
@@ -365,6 +404,14 @@ impl<Q> Central<Q> {
 
     fn workspace_principal(&self, headers: &HeaderMap) -> Result<WorkspacePrincipal, ApiError> {
         if !headers.contains_key(AUTHORIZATION) {
+            if self
+                .workspace_ui
+                .as_ref()
+                .is_some_and(|ui| ui.local.is_some())
+                && local_access::authorized(headers)
+            {
+                return Ok(WorkspacePrincipal::OperatorToken);
+            }
             return self
                 .workspace_ui
                 .as_ref()
@@ -408,12 +455,20 @@ impl<Q> Central<Q> {
 
 async fn workspace_origin<Q>(
     State(central): State<Central<Q>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Reply
 where
     Q: Send + Sync,
 {
+    if let Some(local) = central
+        .workspace_ui
+        .as_ref()
+        .and_then(|ui| ui.local.as_ref())
+        && let Some(response) = local.prepare(&mut request, central.reviews.pool()).await?
+    {
+        return Ok(response);
+    }
     if !request.method().is_safe()
         && !request.headers().contains_key(AUTHORIZATION)
         && let Some(oidc) = central
@@ -548,6 +603,7 @@ async fn provision<Q: Queue + Clone>(
     check_identifier(&device)?;
     check_names(&request.grant.projects)?;
     check_names(&request.grant.profiles)?;
+    research::check_grant(&request.grant.profiles)?;
     check_capacity(request.grant.capacity)?;
     let token = enrollment_token(&central, &request.enrollment_token)?;
     request.grant.projects.sort_unstable();
@@ -671,6 +727,7 @@ async fn claim<Q: Queue + Clone>(
         .authorize(&device, &central.device_token(&headers)?)
         .await?;
     worker.validate()?;
+    research::check_grant(&access.grant.profiles)?;
     worker
         .profiles
         .retain(|profile| access.grant.profiles.contains(profile));
@@ -686,7 +743,12 @@ async fn claim<Q: Queue + Clone>(
     }
     let (admission, slots, resources) = central.execution_admission().await?;
     access
-        .record_worker(&device, &worker.worker, &worker.profile_capabilities, worker.capacity)
+        .record_worker(
+            &device,
+            &worker.worker,
+            &worker.profile_capabilities,
+            worker.capacity,
+        )
         .await?;
     if slots.shared_remaining == 0 {
         access.commit().await?;
@@ -699,7 +761,9 @@ async fn claim<Q: Queue + Clone>(
         .map(String::as_str)
         .collect::<Vec<_>>();
     let uses_broker = |profile: &str| {
-        worker.profile_capabilities.get(profile)
+        worker
+            .profile_capabilities
+            .get(profile)
             .is_some_and(|capabilities| registry::uses_model_broker(capabilities))
     };
     if profiles.iter().any(|profile| uses_broker(profile))
@@ -841,6 +905,9 @@ async fn submit<Q: Queue + Clone>(
 ) -> Reply {
     central.admin(&headers)?;
     check_identifier(&job.id)?;
+    if job.id.starts_with("research-") || job.profile.starts_with("research-") {
+        return Err(ApiError::Invalid("reserved research job"));
+    }
     if job.id.starts_with(reviews::CHILD_PREFIX) {
         return Err(ApiError::Invalid("job ID is reserved for review workflows"));
     }

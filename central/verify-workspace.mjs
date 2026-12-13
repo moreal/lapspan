@@ -1146,12 +1146,14 @@ try {
   await waitFor(bodyHas("Register your first Device"), "project link leads to the Device registration empty state");
   await click("document.querySelector('.brand')");
   await click("document.querySelector('nav a[href=\"/workspace/-/-/devices\"]')");
-  await waitFor(bodyHas("Connect a project executor to implement issues."), "workspace runtime picker");
-  const setupGroup = 'main [aria-label="Setup for Browser verification"]';
+  const setup = 'main button[aria-label="Set up Browser verification"]';
+  await waitFor(`Boolean(document.querySelector(${JSON.stringify(setup)}))`, "workspace runtime picker");
+  await click(`document.querySelector(${JSON.stringify(setup)})`);
+  const setupGroup = '[role="menu"][aria-label="Set up Browser verification"]';
   for (const route of ["executor", "register", "review-workers"]) {
     await waitFor(`document.querySelector(${JSON.stringify(setupGroup + ` a[href="${runtimePath}/${route}"]`)}) !== null`, `direct ${route} setup link`);
   }
-  await followPath(runtimePath + "/executor");
+  await click(`document.querySelector(${JSON.stringify(setupGroup + ` a[href="${runtimePath}/executor"]`)})`);
   assert.equal(await evaluate("location.pathname"), runtimePath + "/executor");
   const executorForm = 'form[aria-label="NixOS executor configuration"]';
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
@@ -1913,7 +1915,7 @@ try {
   const boardTitle = "Verify board movement";
   const boardDraft = { title: boardTitle, description: "Verify that status changes preserve concurrent edits.", criteria: "Confirm both move controls.", status: "todo", priority: "normal", dueDate: "2030-08-09" };
   const original = await central(boardIssue, boardDraft, token);
-  await click("document.querySelector('.issue-view-tabs a[href*=\"/-/board\"]')");
+  await click("document.querySelector('nav[aria-label=\"Project views\"] a[href*=\"/-/board\"]')");
   await waitFor("document.querySelector('[data-board-status=in_progress]')?.innerText.includes('Keep the form open')", "board shares list filters");
   assert.equal(await evaluate("document.querySelectorAll('.issue-board-column').length"), 1);
   assert.equal(await evaluate("new URLSearchParams(location.search).get('priority')"), "urgent");
@@ -1953,7 +1955,7 @@ try {
   assert.equal(boardSaved.title, freshTitle);
   assert.equal(boardSaved.due_date, "2030-08-09");
   assert.equal(boardSaved.criteria, boardDraft.criteria);
-  await click("document.querySelector('.issue-view-tabs a:not([aria-current])')");
+  await click("document.querySelector('nav[aria-label=\"Project views\"] a:not([aria-current])')");
   await waitFor(`${issueTable}?.innerText.includes('Keep the form open')`, "returned to the issue list");
   await click("document.querySelector('.issue-row-link[href$=\"/file-stays-open\"]')");
   await openIssueSection("Reviews");

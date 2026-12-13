@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, MyIssuesQuery, WorkspaceActor } from "./central-api";
@@ -6,6 +7,7 @@ import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { issueBlockedFilter, issuePriorities, issueStatuses } from "./issue-triage";
 import { ActionButton, Surface } from "./ui";
+import { PaginationControls } from "./ui/pagination-controls";
 
 export function MyIssues(props: {
   client: CentralClient;
@@ -52,11 +54,8 @@ export function MyIssues(props: {
       }>
         <div class="my-issues-filters">
           <IssueDependencyFilter blocked={query().blocked} onChange={(blocked) => change({ ...query(), blocked, after: undefined })} />
-          <label class="my-issues-filter">
-            <input type="checkbox" checked={query().includeClosed}
+          <FormField.Checkbox label="Include done and canceled issues" checked={query().includeClosed}
               onChange={(event) => change({ ...query(), includeClosed: event.currentTarget.checked, after: undefined })} />
-            Include done and canceled issues
-          </label>
         </div>
         <Show when={current()?.error}>{(message) =>
           <p class="error" role="alert">{message()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
@@ -80,10 +79,8 @@ export function MyIssues(props: {
             }}</For>
           </ul>
           <div class="issue-list-actions">
-            <Show when={query().after}><ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: undefined })}>First page</ActionButton></Show>
-            <Show when={page().nextCursor}>{(after) =>
-              <ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: after() })}>Next issues</ActionButton>
-            }</Show>
+            <PaginationControls after={query().after} nextCursor={page().nextCursor} nextLabel="Next issues"
+              busy={result.loading} onPageChange={(after) => change({ ...query(), after })} />
           </div>
         </>}</Show>
       </Show>

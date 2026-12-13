@@ -1,6 +1,5 @@
 import type { CollectionState } from "../patterns/pattern-model";
-
-export type SignInMethods = { oidc: boolean; token: boolean };
+import type { SignInMethods } from "../local-access";
 
 export function loginMethods(methods?: SignInMethods): ("oidc" | "token")[] {
   if (!methods) return [];

@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type {
@@ -104,16 +105,14 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
     <Show when={ordered().length} fallback={<p class="muted">No tool activity recorded.</p>}>
       <Show when={props.filterable}>
         <div class="issue-list-actions">
-          <label class="ui-field">Tool
-            <select class="ui-input" value={toolName()} onChange={(event) => { setToolName(event.currentTarget.value); setLimit(visibleBatch); }}>
+          <FormField.Select label="Tool" value={toolName()} onChange={(event) => { setToolName(event.currentTarget.value); setLimit(visibleBatch); }}>
               <option value="">All tools</option>
               <For each={Object.entries(toolLabels)}>{([name, label]) =>
                 <option value={name}>{label}</option>
               }</For>
-            </select>
-          </label>
-          <label><input type="checkbox" checked={failedOnly()}
-            onChange={(event) => { setFailedOnly(event.currentTarget.checked); setLimit(visibleBatch); }} /> Failed calls only</label>
+            </FormField.Select>
+          <FormField.Checkbox label="Failed calls only" checked={failedOnly()}
+            onChange={(event) => { setFailedOnly(event.currentTarget.checked); setLimit(visibleBatch); }} />
         </div>
       </Show>
       <Show when={visible().length} fallback={<p class="muted">No tool calls match these filters.</p>}>

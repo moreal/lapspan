@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { errorMessage, isTerminal, phases, type Evidence, type Finding, type Run } from "./api";
 import { budgetHoldMessage } from "./budget";
@@ -324,10 +325,7 @@ function AnswerQuestion(props: {
             setPending(false);
           }
         }}>
-          <label class="ui-field">
-            <span>Your answer</span>
-            <textarea class="ui-input" name="answer" rows={3} required maxLength={16_384} />
-          </label>
+          <FormField.TextArea label="Your answer" name="answer" rows={3} required maxLength={16_384} />
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
           <div class="form-footer">
             <ActionButton variant="primary" type="submit" disabled={pending()}>{pending() ? "Sending…" : "Send answer"}</ActionButton>

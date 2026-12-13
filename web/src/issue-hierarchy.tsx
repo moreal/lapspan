@@ -1,9 +1,11 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueLocation } from "./central-api";
 import { issueLink, newSubIssueLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
 import { ActionButton, ActionLink, Surface } from "./ui";
+import { PaginationControls } from "./ui/pagination-controls";
 
 export function IssueHierarchyPanel(props: {
   active: boolean;
@@ -82,10 +84,8 @@ export function IssueHierarchyPanel(props: {
           }}</For>
         </ul>
         <div class="issue-list-actions">
-          <Show when={cursor()}><ActionButton variant="tertiary" type="button" onClick={() => setCursor("")}>First page</ActionButton></Show>
-          <Show when={!result.loading && data().nextCursor}>{(after) =>
-            <ActionButton variant="tertiary" type="button" onClick={() => setCursor(after())}>Next sub-issues</ActionButton>
-          }</Show>
+          <PaginationControls after={cursor()} nextCursor={result.loading ? undefined : data().nextCursor}
+            nextLabel="Next sub-issues" busy={result.loading} onPageChange={(after) => setCursor(after ?? "")} />
         </div>
       </Show>
     </>}</Show>
@@ -96,7 +96,7 @@ export function IssueHierarchyPanel(props: {
         const value = new FormData(event.currentTarget).get("q");
         if (typeof value === "string") setTerm(value.trim());
       }}>
-        <label class="ui-field">Search by title or ID<input class="ui-input" type="search" name="q" required maxlength={200} /></label>
+        <FormField.Input label="Search by title or ID" type="search" name="q" required maxlength={200} />
         <div><ActionButton variant="primary" type="submit">Search</ActionButton></div>
       </form>
       <Show when={term()}>

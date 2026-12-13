@@ -1,3 +1,4 @@
+import { FormField } from "./ui/form-field";
 import { createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { formatNanoUsd } from "./budget";
@@ -89,9 +90,7 @@ export function ModelBudget(props: {
         event.preventDefault();
         setFilter(runField?.value.trim() ?? "");
       }}>
-        <label class="ui-field">Run ID
-          <input ref={runField} name="usage-run" class="ui-input" maxlength={128} spellcheck={false} />
-        </label>
+        <FormField.Input label="Run ID" ref={runField} name="usage-run" maxlength={128} spellcheck={false} />
         <ActionButton variant="primary" type="submit">View run</ActionButton>
         <Show when={filter()}><ActionButton variant="tertiary" onClick={() => {
           if (runField) {

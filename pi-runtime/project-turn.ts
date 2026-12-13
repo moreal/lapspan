@@ -46,6 +46,11 @@ type ProjectModelPipe = Pick<Awaited<ReturnType<typeof openModelPipe>>, "model" 
   saveProjectSession?(checkpoint: ReviewSessionSnapshot): Promise<void>;
   recordProjectTool?(observation: ToolObservation): void;
 };
+type TrialWorkspace = {
+  root: string;
+  path(input: string, writable: boolean): Promise<string>;
+  list(cursor: number): { entries: string; nextCursor: number | null };
+};
 
 function parseField(value: unknown): Field {
   if (isRecord(value)) {
@@ -246,7 +251,7 @@ function savedProfile(manager: SessionManager): unknown {
   return entry?.type === "custom" ? entry.data : undefined;
 }
 
-export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdkDir?: string) {
+export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdkDir?: string, workspace?: TrialWorkspace) {
   const { role, sessionId, revision, prompt, fields, profile, webOrigins, trajectoryContent } = parseRequest(value);
   const trajectory = createProjectTrajectory(trajectoryContent);
   const tools: readonly ProjectTool[] = profile?.tools ?? projectTools[role]
@@ -274,7 +279,7 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
   const { sdk, sdkEntry, Type, piAi } = await loadPi(sdkDir ?? process.env.PI_SDK_DIR);
   const responses: typeof import("@earendil-works/pi-ai/api/openai-responses") =
     await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-responses", sdkEntry));
-  const cwd = resolve(process.env.LAPSPAN_PROJECT_WORKSPACE ?? process.cwd());
+  const cwd = workspace?.root ?? resolve(process.env.LAPSPAN_PROJECT_WORKSPACE ?? process.cwd());
   const agentDir = await mkdtemp(join(tmpdir(), "lapspan-project-turn-"));
   try {
     return await runTurn(agentDir);
@@ -379,11 +384,39 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
     const isAllowedTool = (name: string): name is ProjectTool => tools.some((tool) => tool === name);
     const read = sdk.createReadToolDefinition(cwd);
     const scopedRead = sdk.defineTool({ ...read, async execute(id, input, signal, update, ctx) {
-      const path = skillFiles.get(input.path);
-      if (!path && input.path.startsWith(skillPrefix)) throw new Error("The skill is outside the selected project profile");
+      const skill = skillFiles.get(input.path);
+      if (!skill && input.path.startsWith(skillPrefix)) throw new Error("The skill is outside the selected project profile");
+      const path = skill ?? await workspace?.path(input.path, false);
       return await read.execute(id, path ? { ...input, path } : input, signal, update, ctx);
     } });
     const write = sdk.createWriteToolDefinition(cwd);
+    const edit = sdk.createEditToolDefinition(cwd);
+    const workspaceTools = workspace ? [
+      sdk.defineTool({ ...write, async execute(id, input, signal, update, ctx) {
+        return await write.execute(id, { ...input, path: await workspace.path(input.path, true) }, signal, update, ctx);
+      } }),
+      sdk.defineTool({ ...edit, async execute(id, input, signal, update, ctx) {
+        return await edit.execute(id, { ...input, path: await workspace.path(input.path, true) }, signal, update, ctx);
+      } }),
+    ].filter(({ name }) => isAllowedTool(name)) : [];
+    const list = workspace && sdk.defineTool({
+      name: "list_repository",
+      label: "List frozen repository files",
+      description: "List a page of frozen source paths. Start at cursor 0 and use the returned nextCursor until it is null.",
+      parameters: Type.Object({ cursor: Type.Integer({ minimum: 0 }) }, { additionalProperties: false }),
+      executionMode: "sequential",
+      async execute(_id, { cursor }) {
+        const finish = trajectory.begin({ kind: "tool", name: "list_repository" });
+        try {
+          const listing = workspace.list(cursor);
+          finish?.("succeeded");
+          return { content: [{ type: "text", text: JSON.stringify(listing) }], details: null };
+        } catch (error) {
+          finish?.("failed");
+          throw error;
+        }
+      },
+    });
     const observedWrite = trajectoryContent && tools.includes("write") ? sdk.defineTool({
       ...write,
       async execute(id, input, signal, update, ctx) {
@@ -447,10 +480,10 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
       settingsManager: sdk.SettingsManager.inMemory({ retry: { enabled: false },
         ...(persistence && { compaction: { enabled: false } }) }),
       resourceLoader,
-      tools: [...tools, finalTool],
+      tools: [...tools, ...(list ? [list.name] : []), finalTool],
       customTools: [complete, ...(tools.includes("read") ? [scopedRead] : []), ...(tools.includes("bash") ? [sdk.createBashToolDefinition(cwd, {
         shellPath: process.env.LAPSPAN_PROJECT_BASH, exposeSessionEnvironment: false,
-      })] : []), ...(webfetch ? [webfetch] : []), ...(observedWrite ? [observedWrite] : [])],
+      })] : []), ...(webfetch ? [webfetch] : []), ...(observedWrite && !workspace ? [observedWrite] : []), ...workspaceTools, ...(list ? [list] : [])],
     });
     const observations: ToolObservation[] = [];
     const started = new Map<string, ToolTiming>();

@@ -2,6 +2,9 @@
 @import "./theme.css";
 @import "./ui/component-tokens.css" layer(design-system);
 @import "./ui/primitives.css" layer(design-system);
+@import "./ui/confirmation-dialog.css" layer(design-system);
+@import "./ui/route-tabs.css" layer(design-system);
+@import "./ui/agent-avatar.css" layer(design-system);
 @import "./patterns/patterns.css" layer(design-system);
 @import "./screens/screens.css" layer(design-system);
 @import "./insights/project-insights.css" layer(design-system);
@@ -107,9 +110,45 @@ form { display: grid; gap: var(--scale-space-5); }
 .runtime-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--scale-space-2) var(--scale-space-4); }
 .runtime-steps { display: grid; gap: var(--scale-space-2); margin: 0; padding-inline-start: var(--scale-space-6); overflow-wrap: anywhere; }
 .executor-setup { max-width: 36rem; }
-.executor-model-option { display: flex; align-items: center; gap: var(--scale-space-2); margin-block: var(--scale-space-3); }
-.runtime-projects { display: grid; gap: var(--scale-space-2); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
-.runtime-projects li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--scale-space-2) var(--scale-space-4); }
+.executor-model-option { margin-block: var(--scale-space-3); }
+.runtime-local { display: grid; gap: var(--scale-space-1); margin-block-end: var(--scale-space-5); }
+.runtime-local-title { display: flex; gap: var(--scale-space-2); align-items: center; }
+.runtime-local code, .runtime-name code { font: var(--type-meta-size)/var(--type-meta-line-height) var(--mono); color: var(--color-fg-secondary); }
+.runtime-overview { container-type: inline-size; }
+.runtime-overview > h2, .runtime-empty, .runtime-overview > .runtime-actions, .runtime-overview > p { padding: var(--scale-space-4); }
+.runtime-projects { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.runtime-project { border-block-start: 1px solid var(--color-stroke-subtle); }
+.runtime-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 10rem 8rem 8rem 6rem;
+  gap: var(--scale-space-3);
+  padding: var(--scale-space-3) var(--scale-space-4);
+  align-items: center;
+}
+.runtime-labels, .runtime-value-label {
+  color: var(--color-fg-secondary);
+  font-size: var(--type-meta-size);
+  font-weight: var(--type-label-weight);
+}
+.runtime-labels { background: var(--color-bg-subtle); padding-block: var(--scale-space-2); }
+.runtime-name {
+  display: grid;
+  align-content: center;
+  min-block-size: var(--component-control-height);
+  color: var(--color-fg-primary);
+  text-decoration: none;
+}
+.runtime-name strong { color: var(--color-fg-link); }
+.runtime-name:is(:hover, :focus-visible) strong { text-decoration: underline; }
+.runtime-value { font-variant-numeric: tabular-nums; }
+.runtime-value-label { position: absolute; clip-path: inset(50%); }
+@container (max-width: 43rem) {
+  .runtime-labels { display: none; }
+  .runtime-project .runtime-columns { grid-template-columns: minmax(0, 1fr) auto; gap: var(--scale-space-2); }
+  .runtime-columns > button { grid-area: 1 / 2; }
+  .runtime-value { display: flex; grid-column: 1 / -1; align-items: center; justify-content: space-between; gap: var(--scale-space-2); }
+  .runtime-value-label { position: static; clip-path: none; }
+}
 
 .visually-hidden {
   position: absolute;
@@ -389,10 +428,7 @@ form { display: grid; gap: var(--scale-space-5); }
 .implementation-thread-heading > strong { font-size: var(--type-label-size); }
 .implementation-thread-progress .central-progress { margin-block: 0; }
 .implementation-result { display: grid; min-inline-size: 0; gap: var(--scale-space-3); border: 1px solid var(--color-stroke-subtle); border-radius: var(--component-surface-radius); padding: var(--scale-space-3); }
-.work-inbox-nav { display: flex; flex-wrap: wrap; gap: var(--scale-space-2); margin-block-end: var(--scale-space-3); }
-.work-inbox-nav a { display: inline-flex; align-items: center; min-block-size: var(--component-control-height); padding-inline: var(--scale-space-3); border-radius: var(--component-control-radius); text-decoration: none; }
-.work-inbox-nav a[aria-current="page"] { background: var(--color-bg-brand-weak); }
-.work-project-trigger { text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.work-inbox-nav { margin-block-end: var(--scale-space-3); }
 .workspace-picker-options { display: grid; align-content: start; justify-items: start; gap: var(--scale-space-2); }
 .workspace-picker-options form, .workspace-picker-options ul { inline-size: 100%; }
 .workspace-picker-options li > button { display: block; inline-size: 100%; min-block-size: var(--component-control-height); padding: var(--scale-space-2); border: 0; border-radius: var(--component-control-radius); background: transparent; color: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
@@ -429,7 +465,7 @@ form { display: grid; gap: var(--scale-space-5); }
 .notification-empty { padding-block: var(--scale-space-3); }
 .issue-detail-actions { margin-block: var(--scale-space-2); }
 @media (hover: hover) and (pointer: fine) {
-  .work-inbox-entry:hover, .work-inbox-nav a:hover { background: var(--color-bg-hover); }
+  .work-inbox-entry:hover { background: var(--color-bg-hover); }
 }
 .executor-status { margin-block: var(--scale-space-2); }
 .executor-status-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--scale-space-1) var(--scale-space-3); }
@@ -651,32 +687,7 @@ form { display: grid; gap: var(--scale-space-5); }
 .issue-list-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--scale-space-2); }
 .issue-list-actions:empty { display: none; }
 
-.issue-select-toggle { display: inline-flex; align-items: center; gap: var(--scale-space-1-5); min-block-size: var(--component-control-height); cursor: pointer; }
-.issue-select-toggle input { inline-size: 1rem; block-size: 1rem; }
 
-.issue-view-tabs {
-  display: inline-flex;
-  max-inline-size: 100%;
-  flex-wrap: wrap;
-  gap: var(--scale-space-0-5);
-  padding: var(--scale-space-0-5);
-  border: 1px solid var(--color-stroke-subtle);
-  border-radius: var(--component-surface-radius);
-  background: var(--color-bg-subtle);
-}
-.issue-view-tabs a, .issue-view-tabs button {
-  display: inline-flex;
-  min-block-size: var(--component-control-height);
-  align-items: center;
-  padding-inline: var(--component-control-padding-inline);
-  border-radius: var(--component-tab-radius);
-  color: var(--color-fg-secondary);
-  font-size: var(--type-label-size);
-  font-weight: var(--type-label-weight);
-  text-decoration: none;
-}
-.issue-view-tabs button { border: 0; background: transparent; cursor: pointer; }
-.issue-view-tabs :is([aria-current="page"], [aria-pressed="true"]) { background: var(--color-bg-surface); color: var(--color-fg-primary); box-shadow: var(--surface-shadow-base); }
 .issue-overview:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1.8fr) minmax(17rem, .8fr);
@@ -686,9 +697,6 @@ form { display: grid; gap: var(--scale-space-5); }
 .issue-overview-primary, .issue-overview-sidebar { display: grid; min-inline-size: 0; gap: var(--scale-space-4); }
 @media (max-width: 940px) {
   .issue-overview:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
-}
-@media (hover: hover) and (pointer: fine) {
-  .issue-view-tabs :is(a, button):not([aria-current="page"], [aria-pressed="true"]):hover { background: var(--color-bg-hover); color: var(--color-fg-primary); }
 }
 .issue-recent-work .work-inbox-entry strong {
   display: -webkit-box;
@@ -757,10 +765,8 @@ form { display: grid; gap: var(--scale-space-5); }
 .issue-board-assignee { color: var(--color-fg-secondary); font-size: var(--type-meta-size); }
 .issue-assignee { min-inline-size: 0; overflow-wrap: anywhere; }
 .issue-assignee > button { max-inline-size: 100%; }
-.my-issues-filter { display: flex; align-items: center; gap: var(--scale-space-2); font-size: var(--scale-font-size-4); }
 .my-issues-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--scale-space-3) var(--scale-space-4); }
 .my-issues-filters .ui-field { min-inline-size: min(100%, 10rem); }
-.my-issues-filters .my-issues-filter { min-block-size: var(--component-control-height); }
 .my-issues-empty { padding-block: var(--scale-space-3); }
 
 @media (max-width: 550px) {

@@ -130,7 +130,10 @@ test("blocks launch when memory readback exceeds policy or files disappear while
   assert.equal(tooLarge.groups.size, 0);
   const tighter = fixture({ readbacks: { "memory.max": "4096" } });
   const bounded = await createCgroups({ memoryBytes: 4097 }, env, tighter.host);
-  await bounded.run(["/bin/true"], () => { executed = true; });
+  await bounded.run(["/bin/true"], (_argv, observed) => {
+    assert.deepEqual(observed, { memoryBytes: 4096 });
+    executed = true;
+  });
   assert.equal(executed, true);
 
   const vanished = fixture();

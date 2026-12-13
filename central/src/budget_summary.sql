@@ -1,8 +1,4 @@
-WITH project_total AS (
-    SELECT COALESCE(sum(cost_nano_usd), 0) AS spent,
-           COALESCE(sum(reserved_nano_usd) FILTER (WHERE cost_nano_usd IS NULL), 0) AS reserved
-    FROM pika_model_requests WHERE project = $1
-), usage_total AS (
+WITH usage_total AS (
     SELECT COALESCE(sum(cost_nano_usd), 0) AS spent,
            count(*) FILTER (WHERE reported AND usage IS NULL) AS unknown,
            count(*) FILTER (WHERE usage IS NOT NULL) AS known,
@@ -54,7 +50,7 @@ WITH project_total AS (
     FROM listed_calls
 )
 SELECT jsonb_build_object(
-    'project', id,
+    'project', project_total.project,
     'run', $2::text,
     'budget', jsonb_build_object(
         'limitNanoUsd', budget_nano_usd::text,
@@ -74,4 +70,6 @@ SELECT jsonb_build_object(
 ) || CASE WHEN calls IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('modelCalls', calls) END
   || CASE WHEN (SELECT count(*) FROM recent_calls) > 128
           THEN jsonb_build_object('modelCallsTruncated', true) ELSE '{}'::jsonb END
-FROM pika_projects CROSS JOIN project_total CROSS JOIN usage_total CROSS JOIN call_list WHERE id = $1
+FROM pika_project_model_budget AS project_total
+CROSS JOIN usage_total CROSS JOIN call_list
+WHERE project_total.project = $1
