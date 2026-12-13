@@ -11,6 +11,47 @@ WITH project_total AS (
            COALESCE(sum((usage->>'cacheRead')::bigint), 0) AS cache_read,
            COALESCE(sum((usage->>'cacheWrite')::bigint), 0) AS cache_write
     FROM pika_model_requests WHERE project = $1 AND ($2::text IS NULL OR run = $2)
+), run_calls AS (
+    SELECT id, provider, model, usage, cost_nano_usd, reserved_at,
+           CASE WHEN trace_observation->>'outcome' IN ('succeeded','failed','cancelled')
+                THEN trace_observation->>'outcome' END AS outcome,
+           CASE WHEN lease_owner->>'kind' = 'project_executor' THEN lease_owner->>'session_id' END AS session_id,
+           CASE WHEN jsonb_typeof(trace_observation->'startedAtMs') = 'number'
+                THEN (trace_observation->>'startedAtMs')::numeric END AS observed_start,
+           CASE WHEN jsonb_typeof(trace_observation->'durationMs') = 'number'
+                THEN (trace_observation->>'durationMs')::numeric END AS observed_duration
+    FROM pika_model_requests WHERE project = $1 AND run = $2
+), timed_calls AS (
+    SELECT *, CASE WHEN observed_start >= 1 AND observed_duration BETWEEN 0 AND 3600000
+                       AND observed_start + observed_duration < 10000000000000
+                   THEN observed_start END AS start_ms
+    FROM run_calls
+), recent_calls AS (
+    SELECT *, COALESCE(start_ms, EXTRACT(EPOCH FROM reserved_at) * 1000) AS sort_ms
+    FROM timed_calls
+    ORDER BY sort_ms DESC NULLS LAST, id DESC
+    LIMIT 129
+), listed_calls AS (
+    SELECT id, sort_ms, jsonb_strip_nulls(jsonb_build_object(
+        'requestId', id,
+        'model', model,
+        'provider', provider,
+        'sessionId', session_id,
+        'startedAtMs', start_ms,
+        'finishedAtMs', start_ms + observed_duration,
+        'state', outcome,
+        'inputTokens', usage->'input',
+        'outputTokens', usage->'output',
+        'cacheReadTokens', usage->'cacheRead',
+        'cacheWriteTokens', usage->'cacheWrite',
+        'costNanoUsd', cost_nano_usd::text
+    )) AS model_call
+    FROM recent_calls
+    ORDER BY sort_ms DESC NULLS LAST, id DESC
+    LIMIT 128
+), call_list AS (
+    SELECT jsonb_agg(model_call ORDER BY sort_ms DESC NULLS LAST, id DESC) AS calls
+    FROM listed_calls
 )
 SELECT jsonb_build_object(
     'project', id,
@@ -30,5 +71,7 @@ SELECT jsonb_build_object(
             'cacheRead', cache_read::text, 'cacheWrite', cache_write::text
         )
     )
-)
-FROM pika_projects CROSS JOIN project_total CROSS JOIN usage_total WHERE id = $1
+) || CASE WHEN calls IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('modelCalls', calls) END
+  || CASE WHEN (SELECT count(*) FROM recent_calls) > 128
+          THEN jsonb_build_object('modelCallsTruncated', true) ELSE '{}'::jsonb END
+FROM pika_projects CROSS JOIN project_total CROSS JOIN usage_total CROSS JOIN call_list WHERE id = $1

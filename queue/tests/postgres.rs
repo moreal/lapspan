@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, env, time::Duration};
 
-use pika_pi_queue::{
+use lapspan_queue::{
     AttemptState, Claim, CleanupConfirmation, Completion, ExecutionResources, Job, JobState,
     LeaseKey, PgQueue, Queue, QueueError,
 };
@@ -10,7 +10,7 @@ use sqlx::PgPool;
 fn job(id: &str, max_attempts: i32) -> Job {
     Job {
         id: id.into(),
-        project: "pika".into(),
+        project: "lapspan".into(),
         profile: "isolated".into(),
         required_capabilities: Vec::new(),
         input: json!({"revision":"test-base"}),
@@ -24,7 +24,7 @@ fn worker<'a>(device: &'a str, worker: &'a str, capacity: i64) -> Claim<'a> {
         device,
         worker,
         capacity,
-        projects: &["pika"],
+        projects: &["lapspan"],
         profiles: &["isolated"],
         profile_capabilities: &NO_CAPABILITIES,
         ttl: Duration::from_secs(30),
@@ -32,9 +32,9 @@ fn worker<'a>(device: &'a str, worker: &'a str, capacity: i64) -> Claim<'a> {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_QUEUE_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_QUEUE_TEST_DATABASE"]
 async fn queue_contract() {
-    let url = env::var("PIKA_QUEUE_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_QUEUE_TEST_DATABASE").unwrap();
     let first = PgQueue::connect(&url).await.unwrap();
     let second = PgQueue::connect(&url).await.unwrap();
     let job_a = job("work-a", 3);
@@ -86,7 +86,7 @@ async fn queue_contract() {
             .is_none()
     );
     let guard = first.lock_live_lease(&b.key).await.unwrap().unwrap();
-    assert_eq!(guard.project, "pika");
+    assert_eq!(guard.project, "lapspan");
     assert_eq!(guard.profile, "isolated");
     assert!(guard.required_capabilities.is_empty());
     let cancelling_queue = second.clone();
@@ -311,7 +311,7 @@ async fn queue_contract() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_QUEUE_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_QUEUE_TEST_DATABASE"]
 async fn cleanup_confirmation_migrates_existing_attempts() {
     let url = isolated_queue_schema("prior_queue", "CREATE SCHEMA prior_queue").await;
     let pool = PgPool::connect(&url).await.unwrap();
@@ -327,7 +327,7 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
         "CREATE TABLE pika_queue_migrations (version integer PRIMARY KEY);
          INSERT INTO pika_queue_migrations VALUES (1), (2);
          INSERT INTO pika_queue_jobs (id, project, profile, input, max_attempts, generation, state)
-         VALUES ('existing', 'pika', 'isolated', '{}', 2, 1, 'cancelled');
+         VALUES ('existing', 'lapspan', 'isolated', '{}', 2, 1, 'cancelled');
          INSERT INTO pika_queue_attempts (job_id, generation, device, worker, state, expires_at, finished_at)
          VALUES ('existing', 1, 'device-a', 'worker-0', 'cancelled', now(), now());",
     )
@@ -360,7 +360,7 @@ async fn cleanup_confirmation_migrates_existing_attempts() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_QUEUE_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_QUEUE_TEST_DATABASE"]
 async fn resource_reservations_follow_attempts_and_cleanup_across_restarts() {
     let url = isolated_queue_schema("weighted_queue", "CREATE SCHEMA weighted_queue").await;
     let queue = PgQueue::connect(&url).await.unwrap();
@@ -502,7 +502,7 @@ async fn resource_reservations_follow_attempts_and_cleanup_across_restarts() {
 }
 
 async fn isolated_queue_schema(schema: &str, create: &'static str) -> String {
-    let url = env::var("PIKA_QUEUE_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_QUEUE_TEST_DATABASE").unwrap();
     let pool = PgPool::connect(&url).await.unwrap();
     sqlx::query(create).execute(&pool).await.unwrap();
     pool.close().await;

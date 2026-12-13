@@ -84,9 +84,9 @@ test("fresh Device sandboxes send identical provider requests and can read the d
     const pipe = reviewModel((messages) => {
       const system = messages.find(({ role }) => role === "system");
       const results = messages.filter(({ role }) => role === "tool");
-      const alias = "/pika-review/skills/review-evidence/SKILL.md";
+      const alias = "/lapspan-review/skills/review-evidence/SKILL.md";
       assert.ok(system?.content.includes(alias));
-      assert.ok(system?.content.includes("<cwd>\n/pika-review\n</cwd>"));
+      assert.ok(system?.content.includes("<cwd>\n/lapspan-review\n</cwd>"));
       if (results.length === 0) return { name: "read", arguments: { path: alias } };
       assert.match(results[0].content, /name: review-evidence/);
       if (results.length === 1) return { name: "read_patch", arguments: {} };
@@ -131,7 +131,7 @@ test("the Device provider reads the declared diff and authors the findings", asy
 });
 
 for (const auth of ["api-key", "pi-codex"]) test(`a ${auth} Responses review runs Pi tools, settles usage, and replays across lease generations`, async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-responses-review-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-responses-review-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "model.json");
   const token = join(directory, "token");
@@ -148,8 +148,8 @@ for (const auth of ["api-key", "pi-codex"]) test(`a ${auth} Responses review run
     }), { mode: 0o600 });
   } else await writeFile(token, bearer, { mode: 0o600 });
   const broker = await loadModelBroker(directory, {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: config,
-    ...(subscription ? { PIKA_DEVICE_SUBSCRIPTION_DIR: directory } : { PIKA_DEVICE_MODEL_TOKEN_FILE: token }),
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config,
+    ...(subscription ? { LAPSPAN_DEVICE_SUBSCRIPTION_DIR: directory } : { LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token }),
   });
   const finding = { file: "src/settings.rs", line: 2, severity: "warning", evidence: "// TODO check failed saves",
     message: "Check failed saves before returning success." };
@@ -680,7 +680,7 @@ test("manifest pages preserve complete UTF-8 file metadata across page boundarie
 });
 
 async function stageSnapshot(t: TestContext, snapshot: object) {
-  const directory = await mkdtemp(join(tmpdir(), "pika-pi-source-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-source-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "source.json");
   const bytes = JSON.stringify(snapshot);
@@ -883,7 +883,7 @@ test("the Device rejects malformed and mis-scoped review sessions before a model
   const provider = reviewModel(() => assert.fail("the checkpoint must be rejected before starting the model"));
   const saveReviewSession = async () => assert.fail("the rejected checkpoint must never be saved");
   const sessionId = "01a2327e-7001-7542-97de-16faff6b8b6f";
-  const header = { type: "session", version: 3, id: sessionId, cwd: "/pika-review", timestamp: "2026-01-01T00:00:00.000Z" };
+  const header = { type: "session", version: 3, id: sessionId, cwd: "/lapspan-review", timestamp: "2026-01-01T00:00:00.000Z" };
   const body = Buffer.from(JSON.stringify({ version: 1, entries: [header, {
     type: "message", id: "disconnected", parentId: "no-such-entry", timestamp: header.timestamp,
     message: { role: "user", content: [], timestamp: 1 },

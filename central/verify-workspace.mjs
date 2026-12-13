@@ -44,11 +44,11 @@ const entryPath = liveSession.length
   : artifactArgs.length
   ? `/workspace/${encodeURIComponent(artifactProject)}/${encodeURIComponent(artifactIssue)}`
   : implementationQuestion.length ? attentionPath : "/workspace";
-const chrome = process.env.PIKA_CHROME_EXECUTABLE ??
+const chrome = process.env.LAPSPAN_CHROME_EXECUTABLE ??
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const token = (await readFile(credentialFile, "utf8")).trim();
 const admin = adminFile && (await readFile(adminFile, "utf8")).trim();
-const directory = await mkdtemp(join(tmpdir(), "pika-workspace-browser-"));
+const directory = await mkdtemp(join(tmpdir(), "lapspan-workspace-browser-"));
 const profile = join(directory, "chrome");
 const patch = join(directory, "changes.patch");
 const project = "browser-" + randomBytes(6).toString("hex");
@@ -140,7 +140,7 @@ try {
   const submit = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).requestSubmit()`);
   async function verifySubscriptionRateSetup(form) {
     const mode = form + ' select:has(option[value="subscription"])';
-    const hint = bodyHas("pika-pi-device-subscription models");
+    const hint = bodyHas("lapspan-device-subscription models");
     assert.equal(await evaluate(hint), false);
     await fill(mode, "subscription");
     await waitFor(hint, "Pi model catalog command in subscription setup");
@@ -200,30 +200,31 @@ try {
   }
   async function verifyDesignFoundation() {
     await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await waitFor("Boolean(document.querySelector('.workspace-account button'))", "signed-in workspace shell");
+    await waitFor("Boolean(document.querySelector('.pattern-app-account button'))", "signed-in workspace shell");
     const foundation = await evaluate(`(() => {
       const root = getComputedStyle(document.documentElement);
       const main = document.querySelector('main');
-      const accountButton = document.querySelector('.workspace-account button');
+      const accountButton = document.querySelector('.pattern-app-account button');
+      const primary = document.querySelector('.pattern-app-sidebar .ui-action[data-variant="primary"]');
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = 'light-dark(var(--scale-color-accent-600), var(--scale-color-accent-400))';
+      document.body.append(probe);
+      const expectedAccent = getComputedStyle(probe).backgroundColor;
+      probe.remove();
       return {
         viewport: document.querySelector('meta[name=viewport]')?.content ?? '',
         themeColor: document.querySelector('meta[name=theme-color]')?.content ?? '',
         mainWidth: main?.getBoundingClientRect().width ?? 0,
         mainTabIndex: main?.tabIndex,
         accountButtonHeight: accountButton?.getBoundingClientRect().height ?? 0,
-        labels: [...document.querySelectorAll('.nav-label')].map((label) => label.textContent),
-        waiting: root.getPropertyValue('--waiting-bg').trim(),
-        active: root.getPropertyValue('--active-bg').trim(),
-        success: root.getPropertyValue('--success-bg').trim(),
-        danger: root.getPropertyValue('--danger-bg').trim(),
-        designSystem: {
-          scaleSpace4: root.getPropertyValue('--scale-space-4').trim(),
-          semanticSurface: root.getPropertyValue('--color-bg-surface').trim(),
-          semanticText: root.getPropertyValue('--color-fg-primary').trim(),
-          bodySize: root.getPropertyValue('--type-body-size').trim(),
-          controlHeight: root.getPropertyValue('--control-height-md').trim(),
-          surfaceRadius: root.getPropertyValue('--surface-radius-base').trim(),
-        },
+        labels: [...document.querySelectorAll('.pattern-app-nav-label')].map((label) => label.textContent),
+        waiting: root.getPropertyValue('--color-status-waiting-bg').trim(),
+        active: root.getPropertyValue('--color-status-active-bg').trim(),
+        success: root.getPropertyValue('--color-status-success-bg').trim(),
+        danger: root.getPropertyValue('--color-status-danger-bg').trim(),
+        expectedAccent,
+        primary: getComputedStyle(primary).backgroundColor,
+        controlHeight: parseFloat(root.getPropertyValue('--component-control-height')),
       };
     })()`);
     assert.match(foundation.viewport, /viewport-fit=cover/);
@@ -231,16 +232,15 @@ try {
     assert.ok(foundation.themeColor);
     assert.ok(foundation.mainWidth >= 1100, `workspace uses only ${foundation.mainWidth}px at 1440px`);
     assert.equal(foundation.mainTabIndex, -1);
-    assert.ok(foundation.accountButtonHeight >= 44, `account action is only ${foundation.accountButtonHeight}px tall`);
+    assert.ok(foundation.accountButtonHeight >= foundation.controlHeight, `account action is only ${foundation.accountButtonHeight}px tall`);
     assert.ok(foundation.labels.includes('Work'));
     assert.ok(foundation.labels.includes('Runtime'));
     assert.equal(new Set([foundation.waiting, foundation.active, foundation.success, foundation.danger]).size, 4);
-    assert.deepEqual(foundation.designSystem, {
-      scaleSpace4: '16px', semanticSurface: '#ffffff', semanticText: '#202a26', bodySize: '1rem',
-      controlHeight: '44px', surfaceRadius: '10px',
-    });
+    assert.ok(foundation.controlHeight >= 32);
+    assert.match(foundation.expectedAccent, /^oklch\(/);
+    assert.equal(foundation.primary, foundation.expectedAccent);
     await send("Emulation.clearDeviceMetricsOverride");
-    console.log("PASS: shared product shell has semantic status colors, full-width workspace, mobile metadata, focusable content, and 44px controls");
+    console.log("PASS: shared product shell has semantic status colors, full-width workspace, mobile metadata, focusable content, and the shared accent");
   }
   async function answerInboxTask(id, question, reason, answer, expectedDraft) {
     const entry = `document.querySelector('.work-inbox-entry[href$="/${id}"]')`;
@@ -529,7 +529,7 @@ try {
     const inboxEntry = (outcome) => `[...document.querySelectorAll('.work-inbox-entry')].find(link =>
       link.querySelector('strong')?.textContent === ${JSON.stringify(outcome)})`;
     const inboxLink = `document.querySelector('nav[aria-label="Workspace"] a[href="${attentionPath}"]')`;
-    const inboxBadge = `(${inboxLink}).querySelector('.workspace-nav-count')`;
+    const inboxBadge = `(${inboxLink}).querySelector('.pattern-app-nav-badge')`;
     await waitFor(`Boolean(${inboxEntry(title)})`, "review question in the work inbox");
     await waitFor(`${inboxBadge}?.textContent === '1'`, "one pending task in the workspace menu");
     assert.equal(await evaluate(`${inboxLink}.getAttribute('aria-label')`), "Work inbox, 1 task needs an answer");
@@ -1156,10 +1156,10 @@ try {
   const executorForm = 'form[aria-label="NixOS executor configuration"]';
   await send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: directory });
   await fill(executorForm + ' [name="executorId"]', "browser-builder");
-  await fill(executorForm + ' [name="checkout"]', '/var/lib/pika/test ${checkout}');
-  await fill(executorForm + ' [name="user"]', "pika-builder");
+  await fill(executorForm + ' [name="checkout"]', '/var/lib/lapspan/test ${checkout}');
+  await fill(executorForm + ' [name="user"]', "lapspan-builder");
   await submit(executorForm);
-  const moduleFile = join(directory, `pika-pi-executor-${project}.nix`);
+  const moduleFile = join(directory, `lapspan-executor-${project}.nix`);
   const executorModule = await until(async () => {
     try { return await readFile(moduleFile, "utf8"); }
     catch (error) { if (error.code === "ENOENT") return null; throw error; }
@@ -1167,9 +1167,9 @@ try {
   assert.ok(executorModule.includes(`project = "${project}";`));
   assert.ok(executorModule.includes(`centralUrl = "${new URL(origin).origin}";`));
   assert.ok(executorModule.includes('executorId = "browser-builder";'));
-  assert.ok(executorModule.includes('checkout = "/var/lib/pika/test \\${checkout}";'));
-  assert.ok(executorModule.includes('user = "pika-builder";'));
-  assert.ok(executorModule.includes("builtins.readFile ./pika-pi-model.json"));
+  assert.ok(executorModule.includes('checkout = "/var/lib/lapspan/test \\${checkout}";'));
+  assert.ok(executorModule.includes('user = "lapspan-builder";'));
+  assert.ok(executorModule.includes("builtins.readFile ./lapspan-model.json"));
   await waitFor("Boolean(document.querySelector('details.executor-setup summary'))", "file-based executor setup");
   await click("document.querySelector('details.executor-setup summary')");
   await waitFor(bodyHas("implementationExecutorsFile"), "file-based executor settings");
@@ -1199,7 +1199,7 @@ try {
   assert.ok(completeModule.includes('upstreamUrl = "https://models.example.org/v1/responses";'));
   assert.ok(completeModule.includes('model = "provider/test-model";'));
   assert.ok(completeModule.includes("maxOutputTokens = 1024;"));
-  assert.ok(completeModule.includes('upstreamTokenFile = "/run/secrets/pika-pi-project-model-token";'));
+  assert.ok(completeModule.includes('upstreamTokenFile = "/run/secrets/lapspan-project-model-token";'));
   assert.ok(!completeModule.includes("builtins.readFile") && !completeModule.includes("secrettest") && !completeModule.includes(generated));
   await click("[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Clear generated token')");
   assert.equal(await evaluate("document.querySelector('.executor-setup input[readonly]')"), null);
@@ -1295,7 +1295,7 @@ try {
   const modelTokenFile = join(directory, "fixture-provider-token");
   await writeFile(modelTokenFile, randomBytes(32).toString("hex"), { mode: 0o600 });
   const broker = await loadModelBroker(directory, {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: modelFile, PIKA_DEVICE_MODEL_TOKEN_FILE: modelTokenFile,
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: modelFile, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: modelTokenFile,
   });
   assert.deepEqual(broker.forLease({ job: { id: "fixture" } }).descriptor,
     { id: expectedReviewModel.id, contextWindow: 4096, maxTokens: 1024 });
@@ -1369,18 +1369,18 @@ try {
     assert.equal(inventory.devices[0].status, "pending");
     assert.deepEqual(inventory.devices[0].profiles, ["correctness", "orchestrator", "tests"]);
     assert.deepEqual(inventory.devices[0].workers, []);
-    await waitFor(bodyHas("services.pika-pi.device.enrollmentOnly = true"), "enrollment-only instructions");
+    await waitFor(bodyHas("services.lapspan.device.enrollmentOnly = true"), "enrollment-only instructions");
     const enrollment = await evaluate("document.querySelector('[aria-label=\"Enrollment token\"]').value");
     await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Download enrollment-only module')");
     const enrollModule = await until(async () => {
-      try { return await readFile(join(directory, `pika-pi-device-${project}-device-enroll.nix`), "utf8"); }
+      try { return await readFile(join(directory, `lapspan-device-${project}-device-enroll.nix`), "utf8"); }
       catch (error) { if (error.code === "ENOENT") return null; throw error; }
     }, "enrollment-only NixOS module download");
     assert.ok(enrollModule.includes("enrollmentOnly = true;"));
     assert.ok(!enrollModule.includes(enrollment));
     const standalone = await evaluate("document.querySelector('pre[aria-label=\"Enroll a standalone Device\"]').textContent");
-    assert.ok(standalone.includes(`PIKA_DEVICE_ID='${project}-device'`));
-    assert.ok(standalone.endsWith("pika-pi-device --enroll-only") && !standalone.includes(enrollment));
+    assert.ok(standalone.includes(`LAPSPAN_DEVICE_ID='${project}-device'`));
+    assert.ok(standalone.endsWith("lapspan-device --enroll-only") && !standalone.includes(enrollment));
     const deviceSetup = runtimePath + "/review-workers/" + project + "-device";
     const registrationLink = `[aria-label="Device registration"] a[href="${deviceSetup}"]`;
     assert.ok(await evaluate(`Boolean(document.querySelector(${JSON.stringify(registrationLink)}))`));
@@ -1403,7 +1403,7 @@ try {
     await waitFor(`Boolean(${downloadDevice})`, "Device configuration available after leaving registration");
     await click(downloadDevice);
     const deviceModule = await until(async () => {
-      try { return await readFile(join(directory, `pika-pi-device-${project}-device.nix`), "utf8"); }
+      try { return await readFile(join(directory, `lapspan-device-${project}-device.nix`), "utf8"); }
       catch (error) { if (error.code === "ENOENT") return null; throw error; }
     }, "existing Device module download");
     assert.ok(deviceModule.includes(`deviceId = "${project}-device";`));
@@ -1438,9 +1438,9 @@ try {
         id: "fixture", provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 40 }));
       const checkHost = async (expected) => {
         const child = spawn(process.execPath, ["device/daemon.mjs", "--check-model"], { stdio: "ignore", env: {
-          PIKA_CENTRAL_URL: origin, PIKA_DEVICE_ID: `${project}-device`, STATE_DIRECTORY: state,
-          PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1", PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
-          PIKA_DEVICE_MODEL_CONFIG_FILE: model, PIKA_DEVICE_MODEL_TOKEN_FILE: modelToken,
+          LAPSPAN_CENTRAL_URL: origin, LAPSPAN_DEVICE_ID: `${project}-device`, STATE_DIRECTORY: state,
+          LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1", LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+          LAPSPAN_DEVICE_MODEL_CONFIG_FILE: model, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: modelToken,
         } });
         const [exitCode] = await once(child, "exit");
         assert.equal(exitCode, expected);
@@ -1607,7 +1607,7 @@ try {
   await fill(childForm + " [name=title]", "Draft validation checks");
   await fill(childForm + " [name=description]", "Validate a draft.");
   await fill(childForm + " [name=status]", "done");
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   const browseForm = 'form[aria-label="Create issue"]';
   await waitFor(`Boolean(document.querySelector(${JSON.stringify(browseForm)}))`, "opened a top-level draft");
   assert.equal(await evaluate("document.querySelector('[name=title]').value"), "");
@@ -2297,7 +2297,7 @@ try {
     await waitFor(bodyHas("The model provider rejected authentication or access."), "original failure history preserved");
     console.log("PASS: rerunning a review survives a lost receipt, retains its input, and links back to the original failure");
   }
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   const draftForm = "form[aria-label='Create issue']";
   await waitFor("document.querySelector('form[aria-label=\"Create issue\"] [name=title]')?.value === ''", "saved issue draft cleared");
   await fill(draftForm + " [name=title]", "An issue submitted once");
@@ -2324,7 +2324,7 @@ try {
   await waitFor("document.querySelector('[name=title]')?.value === 'An issue submitted once'", "retried issue draft restored");
   await submit(draftForm);
   await waitFor(`location.pathname === ${JSON.stringify(originalIssueUrl.replace("/v1/projects/", "/workspace/").replace("/issues/", "/"))}`, "retry opens the original issue");
-  await click("document.querySelector('.workspace-create-issue')");
+  await click("document.querySelector('.pattern-app-sidebar-body > .ui-action[data-variant=primary]')");
   await waitFor("document.querySelector('[name=title]')?.value === ''", "retried draft cleared on success");
   await fill(draftForm + " [name=title]", "Temporary draft");
   await click("[...document.querySelectorAll('button')].find(button => button.textContent === 'Discard draft')");

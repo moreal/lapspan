@@ -11,14 +11,14 @@ import { fileURLToPath } from "node:url";
 
 const [central, adminFile] = process.argv.slice(2);
 const admin = (await readFile(adminFile, "utf8")).trim();
-const cwd = await mkdtemp(join(tmpdir(), "pika-device-verify-"));
+const cwd = await mkdtemp(join(tmpdir(), "lapspan-device-verify-"));
 const state = join(cwd, "state");
 const profiles = join(cwd, "profiles.json");
 const enrollmentFile = join(cwd, "enrollment");
 const device = "verification-" + randomBytes(8).toString("hex");
 const enrollment = randomBytes(32).toString("hex");
 const listener = createServer((socket) => socket.end("host listener\n"));
-const resources = process.env.PIKA_TEST_DEVICE_RESOURCES === "1";
+const resources = process.env.LAPSPAN_TEST_DEVICE_RESOURCES === "1";
 let child;
 
 async function call(method, path, status, body) {
@@ -42,12 +42,12 @@ async function waitFor(predicate) {
 }
 
 function launch(overrides = {}) {
-  const executable = process.env.PIKA_TEST_DEVICE ?? process.execPath;
-  const args = process.env.PIKA_TEST_DEVICE ? [] : [fileURLToPath(new URL("./daemon.mjs", import.meta.url))];
+  const executable = process.env.LAPSPAN_TEST_DEVICE ?? process.execPath;
+  const args = process.env.LAPSPAN_TEST_DEVICE ? [] : [fileURLToPath(new URL("./daemon.mjs", import.meta.url))];
   child = spawn(executable, args, {
-    env: { ...process.env, PIKA_CENTRAL_URL: central, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
-      PIKA_DEVICE_ID: device, PIKA_DEVICE_CAPACITY: "2", STATE_DIRECTORY: state,
-      PIKA_DEVICE_PROFILES_FILE: profiles, PIKA_ENROLLMENT_TOKEN_FILE: enrollmentFile, ...overrides },
+    env: { ...process.env, LAPSPAN_CENTRAL_URL: central, LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
+      LAPSPAN_DEVICE_ID: device, LAPSPAN_DEVICE_CAPACITY: "2", STATE_DIRECTORY: state,
+      LAPSPAN_DEVICE_PROFILES_FILE: profiles, LAPSPAN_ENROLLMENT_TOKEN_FILE: enrollmentFile, ...overrides },
     stdio: ["ignore", "ignore", "inherit"],
   });
   return child;
@@ -84,37 +84,37 @@ try {
     "IFS= read -r membership < /proc/self/cgroup || exit 18",
     '[ "$membership" = "0::/" ] || exit 19',
     "[ ! -e /sys/fs/cgroup/cgroup.procs ] || exit 20",
-    '[ -z "${PIKA_CGROUP_ROOT-}${PIKA_CGROUP_JOIN-}" ] || exit 21',
+    '[ -z "${LAPSPAN_CGROUP_ROOT-}${LAPSPAN_CGROUP_JOIN-}" ] || exit 21',
   ].join("\n") : "";
   const command = `
     if { IFS= read -r secret < "$1"; } 2>/dev/null; then exit 10; fi
     if { exec 3<>"/dev/tcp/127.0.0.1/$2"; } 2>/dev/null; then exit 11; fi
-    if [ -n "$PIKA_ENROLLMENT_TOKEN_FILE" ]; then exit 12; fi
-    IFS= read -r input < "$PIKA_SANDBOX_INPUT" || exit 13
-    if { printf altered > "$PIKA_SANDBOX_INPUT"; } 2>/dev/null; then exit 14; fi
+    if [ -n "$LAPSPAN_ENROLLMENT_TOKEN_FILE" ]; then exit 12; fi
+    IFS= read -r input < "$LAPSPAN_SANDBOX_INPUT" || exit 13
+    if { printf altered > "$LAPSPAN_SANDBOX_INPUT"; } 2>/dev/null; then exit 14; fi
     printf scratch > scratch || exit 15
     ${checkCgroup}
     if [ "$input" = long ]; then while :; do :; done; fi
     if [ "$input" = snapshot ]; then
-      IFS= read -r -d '' snapshot < "$PIKA_SANDBOX_SOURCE_SNAPSHOT"
+      IFS= read -r -d '' snapshot < "$LAPSPAN_SANDBOX_SOURCE_SNAPSHOT"
       case "$snapshot" in *Y29tbWl0dGVkCg==*) ;; *) exit 16;; esac
-      if { printf altered > "$PIKA_SANDBOX_SOURCE_SNAPSHOT"; } 2>/dev/null; then exit 17; fi
+      if { printf altered > "$LAPSPAN_SANDBOX_SOURCE_SNAPSHOT"; } 2>/dev/null; then exit 17; fi
     fi
     printf '{"verified":"%s"}' "$input"
   `;
-  const runner = process.env.PIKA_TEST_WORKER ?? "/bin/bash";
+  const runner = process.env.LAPSPAN_TEST_WORKER ?? "/bin/bash";
   const profile = { argv: [runner, "-c", command, "verify", adminFile, String(listener.address().port)], timeoutMs: 30_000 };
-  if (process.platform === "linux") profile.runtimePathsFile = process.env.PIKA_TEST_WORKER_CLOSURE;
+  if (process.platform === "linux") profile.runtimePathsFile = process.env.LAPSPAN_TEST_WORKER_CLOSURE;
   if (resources) {
     assert.equal(process.platform, "linux");
-    assert.ok(process.env.PIKA_CGROUP_ROOT);
+    assert.ok(process.env.LAPSPAN_CGROUP_ROOT);
     profile.resources = { cpuPercent: 60, memoryBytes: 128 * 1024 * 1024, maxProcesses: 32 };
   }
   await writeFile(profiles, JSON.stringify({ verify: profile }));
   const registry = "/v1/admin/devices/" + device;
   await call("PUT", registry, 201, { enrollment_token: enrollment, projects: [device], profiles: ["verify"], capacity: 2 });
   if (resources) {
-    const rejected = launch({ PIKA_CGROUP_ROOT: "/no-delegated-cgroup" });
+    const rejected = launch({ LAPSPAN_CGROUP_ROOT: "/no-delegated-cgroup" });
     const [status] = await once(rejected, "exit");
     assert.equal(status, 1);
     assert.equal(await exists(join(state, "identity.json")), false);
@@ -128,10 +128,10 @@ try {
   });
   await waitFor(async () => (await readdir(join(state, "attempts"))).length);
   if (resources) {
-    const root = process.env.PIKA_CGROUP_ROOT;
+    const root = process.env.LAPSPAN_CGROUP_ROOT;
     const limits = await waitFor(async () => {
       for (const name of await readdir(root)) {
-        if (!name.startsWith("pika-tool-")) continue;
+        if (!name.startsWith("lapspan-tool-")) continue;
         const group = join(root, name);
         try {
           if (!(await readFile(join(group, "cgroup.events"), "utf8")).includes("populated 1")) continue;
@@ -183,7 +183,7 @@ try {
   assert.equal(rejected.state, "failed");
   assert.equal(rejected.attempts[0].output.reason, "invalid_input_artifact");
   if (resources) {
-    await waitFor(async () => (await readdir(process.env.PIKA_CGROUP_ROOT)).every((name) => !name.startsWith("pika-tool-")));
+    await waitFor(async () => (await readdir(process.env.LAPSPAN_CGROUP_ROOT)).every((name) => !name.startsWith("lapspan-tool-")));
   }
   console.log("PASS: durable enrollment, parallel isolated execution, cancellation, and verified read-only inputs");
 } finally {

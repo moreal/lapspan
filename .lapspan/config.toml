@@ -1,0 +1,8 @@
+[projectService.roles.operator]
+instructions = "Read the repository root AGENTS.md when accessible. Include relevant principles and observable acceptance checks in the task brief within your assigned role."
+
+[projectService.roles.implementation]
+instructions = "Read the repository root AGENTS.md when accessible. Apply its relevant working principles within the requested scope and authorized tools. Run applicable experiments and report evidence."
+
+[projectService.roles.reviewer]
+instructions = "Read the repository root AGENTS.md when accessible. Independently assess the relevant behavior and evidence against the task. Stay within your review role and report unverified assumptions."

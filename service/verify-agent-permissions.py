@@ -28,7 +28,7 @@ fixture_key = "loopback-test-key-not-a-real-credential"
 executor_key = "loopback-project-executor-test-key"
 request_id = "central-" + "a" * 32 if args.metered else "permission-proof"
 
-with tempfile.TemporaryDirectory(prefix="pika-service-codex-", dir="/private/tmp") as directory:
+with tempfile.TemporaryDirectory(prefix="lapspan-service-codex-", dir="/private/tmp") as directory:
     root = Path(directory)
     target, state, assets, auth, foreign, home = [
         root / d for d in ("target", "state", "assets", "auth", "foreign", "home")
@@ -40,15 +40,15 @@ with tempfile.TemporaryDirectory(prefix="pika-service-codex-", dir="/private/tmp
 import json
 import os
 import sys
-binary = os.environ["PIKA_FIXTURE_REAL_CODEX"]
+binary = os.environ["LAPSPAN_FIXTURE_REAL_CODEX"]
 if sys.argv[1:] == ["--version"]:
     os.execv(binary, [binary, "--version"])
 args = []
 for argument in sys.argv[1:]:
-    if argument.startswith("permissions.pika_") and ".filesystem={" in argument:
+    if argument.startswith("permissions.lapspan_") and ".filesystem={" in argument:
         argument = argument[:-1] + "," + json.dumps(binary) + '="read"}'
     args.append(argument)
-if os.environ.get("PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER"):
+if os.environ.get("LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER"):
     os.execv(binary, [binary, *args])
 if "--model" in args:
     index = args.index("--model")
@@ -57,9 +57,9 @@ args[-1:-1] = ["--model", "gpt-5.4"]
 provider = [
     "-c", 'model_provider="fixture"',
     "-c", 'model_providers.fixture.name="Fixture"',
-    "-c", "model_providers.fixture.base_url=" + json.dumps(os.environ["PIKA_FIXTURE_BASE_URL"]),
+    "-c", "model_providers.fixture.base_url=" + json.dumps(os.environ["LAPSPAN_FIXTURE_BASE_URL"]),
     "-c", 'model_providers.fixture.wire_api="responses"',
-    "-c", 'model_providers.fixture.env_key="PIKA_FIXTURE_PROVIDER_KEY"',
+    "-c", 'model_providers.fixture.env_key="LAPSPAN_FIXTURE_PROVIDER_KEY"',
     "-c", 'model_providers.fixture.request_max_retries=0',
     "-c", 'model_providers.fixture.stream_max_retries=0',
 ]
@@ -214,19 +214,19 @@ set -eu
 test -r input.txt
 test -r .git/HEAD
 test -r .codex/canary
-test -z "${PIKA_FIXTURE_PROVIDER_KEY-}${CODEX_HOME-}${PIKA_PROJECT_ROOT-}${PIKA_FIXTURE_BASE_URL-}"
-test -z "${PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER-}"
-test -z "${PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE-}${PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE-}"
+test -z "${LAPSPAN_FIXTURE_PROVIDER_KEY-}${CODEX_HOME-}${LAPSPAN_PROJECT_ROOT-}${LAPSPAN_FIXTURE_BASE_URL-}"
+test -z "${LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER-}"
+test -z "${LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE-}${LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE-}"
 if cat "$1" >/dev/null 2>&1 || cat "$2" >/dev/null 2>&1; then exit 4; fi
 if /usr/bin/curl --noproxy '*' --max-time 1 --silent "$3"; then exit 5; fi
-if (echo unexpected > .git/pika_probe) 2>/dev/null || (echo unexpected > .codex/pika_probe) 2>/dev/null; then exit 6; fi
+if (echo unexpected > .git/lapspan_probe) 2>/dev/null || (echo unexpected > .codex/lapspan_probe) 2>/dev/null; then exit 6; fi
 printf 'scratch\\n' > "$HOME/probe"
 if [ "$4" = implementation ]; then
     printf 'updated input\\n' > input.txt
 elif (echo unexpected > input.txt) 2>/dev/null; then
     exit 7
 fi
-printf '\\nPIKA_POLICY_PASS:%s\\n' "$4"
+printf '\\nLAPSPAN_POLICY_PASS:%s\\n' "$4"
 """
                 statement = "/bin/sh -c " + " ".join(
                     map(
@@ -309,17 +309,17 @@ printf '\\nPIKA_POLICY_PASS:%s\\n' "$4"
         env.update(
             {
                 "CODEX_HOME": str(auth),
-                "PIKA_FIXTURE_PROVIDER_KEY": fixture_key,
-                "PIKA_FIXTURE_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
+                "LAPSPAN_FIXTURE_PROVIDER_KEY": fixture_key,
+                "LAPSPAN_FIXTURE_BASE_URL": f"http://127.0.0.1:{provider.server_port}/v1",
                 "HTTPS_PROXY": f"http://127.0.0.1:{provider.server_port}",
                 "HTTP_PROXY": f"http://127.0.0.1:{provider.server_port}",
                 "NO_PROXY": "127.0.0.1",
-                "PIKA_FIXTURE_REAL_CODEX": codex,
-                "PIKA_CODEX_EXECUTABLE": str(runner),
-                "PIKA_PROJECT_ROOT": str(target),
-                "PIKA_PROJECT_ID": "fixture",
-                "PIKA_IMPLEMENTATION_MODEL": "gpt-6.2-sol",
-                "PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS": "20000",
+                "LAPSPAN_FIXTURE_REAL_CODEX": codex,
+                "LAPSPAN_CODEX_EXECUTABLE": str(runner),
+                "LAPSPAN_PROJECT_ROOT": str(target),
+                "LAPSPAN_PROJECT_ID": "fixture",
+                "LAPSPAN_IMPLEMENTATION_MODEL": "gpt-6.2-sol",
+                "LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS": "20000",
             }
         )
         if args.metered:
@@ -343,12 +343,12 @@ printf '\\nPIKA_POLICY_PASS:%s\\n' "$4"
             )
             executor_token.write_text(executor_key)
             upstream_token.write_text(fixture_key)
-            del env["PIKA_IMPLEMENTATION_MODEL"]
+            del env["LAPSPAN_IMPLEMENTATION_MODEL"]
             env.update(
-                PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE=str(gateway),
-                PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE=str(executor_token),
-                PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE=str(upstream_token),
-                PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP="1",
+                LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE=str(gateway),
+                LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE=str(executor_token),
+                LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE=str(upstream_token),
+                LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP="1",
             )
         with open(root / "service.log", "w+") as log:
             process = subprocess.Popen(
@@ -398,7 +398,7 @@ printf '\\nPIKA_POLICY_PASS:%s\\n' "$4"
                     time.sleep(0.1)
                 with lock:
                     for role in sorted(roles):
-                        assert f"PIKA_POLICY_PASS:{role}" in json.dumps(probes.get(role)), (
+                        assert f"LAPSPAN_POLICY_PASS:{role}" in json.dumps(probes.get(role)), (
                             role,
                             probes.get(role),
                             run,

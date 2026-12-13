@@ -14,7 +14,7 @@ const artifact = "declared patch\n";
 const digest = createHash("sha256").update(artifact).digest("hex");
 
 function fixture(t) {
-  const directory = mkdtempSync("/private/tmp/pika-sandbox-test-");
+  const directory = mkdtempSync("/private/tmp/lapspan-sandbox-test-");
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const source = join(directory, "source");
   writeFileSync(source, artifact);
@@ -45,7 +45,7 @@ test("rejects a symlink as the artifact source", (t) => {
 
 test("requires a staged artifact when the command uses the artifact marker", () => {
   const result = spawnSync(process.execPath, [
-    launcher, "--", "/bin/echo", "@PIKA_SANDBOX_INPUT@",
+    launcher, "--", "/bin/echo", "@LAPSPAN_SANDBOX_INPUT@",
   ], { encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /artifact marker requires --artifact/);
@@ -72,7 +72,7 @@ test("refuses shell mode without the host lifetime channel", () => {
 });
 
 test("terminates the detached Device worker when its owner pipe closes", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
   timeout: 6_000,
 }, async (t) => {
   const child = spawn(process.execPath, [
@@ -108,7 +108,7 @@ test("terminates the detached Device worker when its owner pipe closes", {
 });
 
 test("reports Device cleanup after a normal worker exit with the owner pipe open", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
   timeout: 6_000,
 }, async (t) => {
   const child = spawn(process.execPath, [
@@ -127,31 +127,31 @@ test("reports Device cleanup after a normal worker exit with the owner pipe open
 });
 
 test("isolates the staged input, scratch, and environment", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, (t) => {
   const source = fixture(t);
   const result = spawnSync(process.execPath, [
     launcher, "--artifact", source, digest, "--", "/bin/bash", "-c", `
-      read -r artifact < "$PIKA_SANDBOX_INPUT" || exit 10
+      read -r artifact < "$LAPSPAN_SANDBOX_INPUT" || exit 10
       [ "$artifact" = 'declared patch' ] || exit 11
-      [ "$2" = "$PIKA_SANDBOX_INPUT" ] || exit 18
-      if { printf bad > "$PIKA_SANDBOX_INPUT"; } 2>/dev/null; then exit 12; fi
+      [ "$2" = "$LAPSPAN_SANDBOX_INPUT" ] || exit 18
+      if { printf bad > "$LAPSPAN_SANDBOX_INPUT"; } 2>/dev/null; then exit 12; fi
       if { read -r host < "$1"; } 2>/dev/null; then exit 13; fi
       if { read -r host < /private/etc/hosts; } 2>/dev/null; then exit 14; fi
       if { read -r host < "$3"; } 2>/dev/null; then exit 19; fi
-      [ -z "\${PIKA_TEST_CREDENTIAL-}" ] || exit 15
+      [ -z "\${LAPSPAN_TEST_CREDENTIAL-}" ] || exit 15
       printf scratch > scratch || exit 16
       shopt -s execfail
       if exec /bin/echo unrestricted; then exit 17; fi
       printf qualified
-    `, "probe", source, "@PIKA_SANDBOX_INPUT@", fileURLToPath(import.meta.url),
-  ], { encoding: "utf8", env: { ...process.env, PIKA_TEST_CREDENTIAL: "secret" } });
+    `, "probe", source, "@LAPSPAN_SANDBOX_INPUT@", fileURLToPath(import.meta.url),
+  ], { encoding: "utf8", env: { ...process.env, LAPSPAN_TEST_CREDENTIAL: "secret" } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, "qualified");
 });
 
 test("reads the declared workspace and executes only an explicitly named utility", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, (t) => {
   const source = fixture(t);
   const workspace = source + "-workspace";
@@ -160,13 +160,13 @@ test("reads the declared workspace and executes only an explicitly named utility
   symlinkSync(source, join(workspace, "outside"));
   const result = spawnSync(process.execPath, [
     launcher, "--workspace", workspace, "--runtime-executable", "/bin/cat", "--", "/bin/bash", "-c", `
-      [ "$PWD" = "$HOME" ] && [ "$HOME" != "$PIKA_SANDBOX_WORKSPACE" ] || exit 10
+      [ "$PWD" = "$HOME" ] && [ "$HOME" != "$LAPSPAN_SANDBOX_WORKSPACE" ] || exit 10
       printf scratch > scratch || exit 11
-      if { printf changed > "$PIKA_SANDBOX_WORKSPACE/input"; } 2>/dev/null; then exit 12; fi
-      if { read -r outside < "$PIKA_SANDBOX_WORKSPACE/outside"; } 2>/dev/null; then exit 13; fi
+      if { printf changed > "$LAPSPAN_SANDBOX_WORKSPACE/input"; } 2>/dev/null; then exit 12; fi
+      if { read -r outside < "$LAPSPAN_SANDBOX_WORKSPACE/outside"; } 2>/dev/null; then exit 13; fi
       shopt -s execfail
       if exec /bin/echo unrestricted; then exit 14; fi
-      exec /bin/cat "$PIKA_SANDBOX_WORKSPACE/input"
+      exec /bin/cat "$LAPSPAN_SANDBOX_WORKSPACE/input"
     `,
   ], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
@@ -174,7 +174,7 @@ test("reads the declared workspace and executes only an explicitly named utility
 });
 
 test("ends a running sandbox when its deadline elapses", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, () => {
   const result = spawnSync(process.execPath, [
     launcher, "--timeout-ms", "750", "--", "/bin/bash", "-c", "printf started; while :; do :; done",
@@ -184,7 +184,7 @@ test("ends a running sandbox when its deadline elapses", {
 });
 
 test("terminates the local sandbox when its launcher is killed", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1" || !process.env.PIKA_TEST_LOCAL_SERVICE,
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1" || !process.env.LAPSPAN_TEST_LOCAL_SERVICE,
   timeout: 10_000,
 }, async (t) => {
   const fence = fixture(t) + "-fence";
@@ -192,8 +192,8 @@ test("terminates the local sandbox when its launcher is killed", {
   const child = spawn(process.execPath, [launcher, "--", "/bin/bash", "-c",
     'read -r input; printf "%s %s\\n" "$$" "$input"; while :; do :; done',
   ], {
-    env: { ...process.env, PIKA_LOCAL_WORKER_SUPERVISOR: process.env.PIKA_TEST_LOCAL_SERVICE,
-      PIKA_LOCAL_WORKER_FENCE: fence },
+    env: { ...process.env, LAPSPAN_LOCAL_WORKER_SUPERVISOR: process.env.LAPSPAN_TEST_LOCAL_SERVICE,
+      LAPSPAN_LOCAL_WORKER_FENCE: fence },
     stdio: ["pipe", "pipe", "inherit"],
   });
   t.after(() => child.kill("SIGKILL"));
@@ -225,15 +225,15 @@ test("terminates the local sandbox when its launcher is killed", {
 });
 
 test("terminates foreground Bash descendants when its host dies after the terminal receipt", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1" || !process.env.PIKA_FOREGROUND_BASH ||
-    !process.env.PIKA_FOREGROUND_SHELL_CLOSURE,
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1" || !process.env.LAPSPAN_FOREGROUND_BASH ||
+    !process.env.LAPSPAN_FOREGROUND_SHELL_CLOSURE,
   timeout: 12_000,
 }, async (t) => {
-  const scratch = mkdtempSync("/private/tmp/pika-foreground-terminal-");
+  const scratch = mkdtempSync("/private/tmp/lapspan-foreground-terminal-");
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
-  const closure = readFileSync(process.env.PIKA_FOREGROUND_SHELL_CLOSURE, "utf8").trim().split("\n");
+  const closure = readFileSync(process.env.LAPSPAN_FOREGROUND_SHELL_CLOSURE, "utf8").trim().split("\n");
   const args = [launcher, "--shell", "--owner-fd", "4", "--cleanup-fd", "3", "--runtime-executable", "/bin/sleep",
-    ...closure.flatMap((path) => ["--runtime-dir", path]), "--", process.env.PIKA_FOREGROUND_BASH,
+    ...closure.flatMap((path) => ["--runtime-dir", path]), "--", process.env.LAPSPAN_FOREGROUND_BASH,
     "--noprofile", "--norc", "-c",
     'set -m 2>/dev/null || :; /bin/sleep 30 </dev/null >/dev/null 2>&1 & printf "%s\\n" "$!"; exit 27',
   ];
@@ -284,7 +284,7 @@ test("terminates foreground Bash descendants when its host dies after the termin
 });
 
 test("denies loopback connections to a reachable listener", {
-  skip: process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, async (t) => {
   const server = createServer((socket) => socket.end("available\n"));
   await new Promise((ready) => server.listen(0, "127.0.0.1", ready));

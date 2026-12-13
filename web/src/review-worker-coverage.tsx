@@ -1,6 +1,7 @@
 import { createResource, For, onCleanup, Show } from "solid-js";
 import type { CentralClient } from "./central-api";
 import { devicesLink, deviceSetupLink, reviewWorkerSetupLink } from "./central-routes";
+import { ActionLink } from "./ui";
 
 export function ReviewWorkerCoverage(props: {
   client: CentralClient;
@@ -46,8 +47,8 @@ export function ReviewWorkerCoverage(props: {
           <Show when={data().onlineWorkers > 0} fallback={<>
             <p class="muted" role="status">No review workers online. A submitted review can queue until workers connect.</p>
             <div class="runtime-actions">
-              <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register a Device</a>
-              <a href={setup()} onClick={(event) => props.onFollow(event, setup())}>Configure review workers</a>
+              <ActionLink href={register()} onClick={(event) => props.onFollow(event, register())}>Register a Device</ActionLink>
+              <ActionLink href={setup()} onClick={(event) => props.onFollow(event, setup())}>Configure review workers</ActionLink>
             </div>
           </>}>
             <Show when={data().missing.length > 0} fallback={
@@ -67,7 +68,7 @@ export function ReviewWorkerCoverage(props: {
                   }</For>
                 </ul>
               </details>
-              <a href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>View Devices and workers</a>
+              <ActionLink href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>View Devices and workers</ActionLink>
             </Show>
           </Show>
         </Show>

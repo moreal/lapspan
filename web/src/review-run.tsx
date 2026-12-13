@@ -10,6 +10,7 @@ import { Diff } from "./patterns/diff";
 import { RunMetrics } from "./run-metrics";
 import { TraceReference } from "./trace-reference";
 import { VerificationResults } from "./verification-results";
+import { ActionButton, ActionLink, Badge, Surface } from "./ui";
 
 const stageLabels = {
   queued: "Queued",
@@ -98,13 +99,13 @@ function RunProgress(props: { run: Run }) {
         <code class="run-id" title={props.run.id}>{props.run.id}</code>
       </div>
       <div class="entity-links run-links">
-        <a href={entityLink("runs", { issue: props.run.issueId ?? props.run.id })}>Issue runs</a>
-        <a href={sessionLink(props.run.id)}>Run sessions</a>
+        <ActionLink variant="tertiary" href={entityLink("runs", { issue: props.run.issueId ?? props.run.id })}>Issue runs</ActionLink>
+        <ActionLink variant="tertiary" href={sessionLink(props.run.id)}>Run sessions</ActionLink>
         <Show when={props.run.plan?.sessionId}>
-          {(id) => <a href={sessionLink(props.run.id, id())}>Planning</a>}
+          {(id) => <ActionLink variant="tertiary" href={sessionLink(props.run.id, id())}>Planning</ActionLink>}
         </Show>
         <Show when={props.run.finalTurn?.sessionId}>
-          {(id) => <a href={sessionLink(props.run.id, id())}>Synthesis</a>}
+          {(id) => <ActionLink variant="tertiary" href={sessionLink(props.run.id, id())}>Synthesis</ActionLink>}
         </Show>
       </div>
       <Show when={props.run.phase === "failed" || props.run.phase === "error"}>
@@ -159,13 +160,13 @@ function ReviewReport(props: { run: Run }) {
   const findingGroups = () => groups().filter((group) => group.findings.length > 0);
   const otherCitations = () => groups().filter((group) => group.findings.length === 0);
   return (
-    <section class="card report" aria-labelledby="report-title">
+    <Surface as="section" bordered padding="none" class="report" aria-labelledby="report-title">
       <div class="card-header">
         <div>
           <h2 id="report-title">Review report</h2>
           <p>Final findings with their cited source lines.</p>
         </div>
-        <span class="count">{findings().length} {findings().length === 1 ? "finding" : "findings"}</span>
+        <Badge>{findings().length} {findings().length === 1 ? "finding" : "findings"}</Badge>
       </div>
       <div class="report-content">
         <dl class="metadata">
@@ -196,7 +197,7 @@ function ReviewReport(props: { run: Run }) {
           </details>
         </Show>
       </div>
-    </section>
+    </Surface>
   );
 }
 
@@ -218,15 +219,15 @@ function ImplementationResult(props: { run: Run; error: string }) {
   };
   return (
     <div class="run-report">
-      <section class="card" aria-labelledby="implementation-status">
+      <Surface as="section" bordered padding="none" aria-labelledby="implementation-status">
         <div class="card-header">
           <h2 id="implementation-status">Implementation status</h2>
           <span role="status"><StatusLabel phase={props.run.phase} kind="implementation" commitSha={props.run.commitSha} label={status()} /></span>
         </div>
         <div class="report-content">
           <div class="entity-links">
-            <Show when={props.run.issueId}>{(id) => <a href={entityLink("issues", { issue: id() })}>Open issue</a>}</Show>
-            <Show when={props.run.implementationSessions?.length}><a href={sessionLink(props.run.id)}>Run sessions</a></Show>
+            <Show when={props.run.issueId}>{(id) => <ActionLink variant="tertiary" href={entityLink("issues", { issue: id() })}>Open issue</ActionLink>}</Show>
+            <Show when={props.run.implementationSessions?.length}><ActionLink variant="tertiary" href={sessionLink(props.run.id)}>Run sessions</ActionLink></Show>
           </div>
           <Show when={props.error || props.run.error}>
             <p class="error" role="alert">{errorMessage(props.error || props.run.error, "Implementation stopped.")}</p>
@@ -245,15 +246,15 @@ function ImplementationResult(props: { run: Run; error: string }) {
             }</Show>
           }</Show>
         </div>
-      </section>
+      </Surface>
       <Show when={props.run.implementationReviewPlan}>{(plan) =>
-        <div class="card report-content">
+        <Surface as="div" bordered class="report-content">
           <ImplementationReviewRoster plan={plan()} reviews={props.run.implementationReviews}
             patchSha256={props.run.patchSha256} finished={isTerminal(props.run.phase)} heading="h2" />
-        </div>
+        </Surface>
       }</Show>
       <Show when={props.run.implementationReviews?.length}>
-        <section class="card" aria-labelledby="implementation-reviews">
+        <Surface as="section" bordered padding="none" aria-labelledby="implementation-reviews">
           <div class="card-header"><h2 id="implementation-reviews">Independent reviews</h2></div>
           <div class="report-content findings">
             <For each={props.run.implementationReviews}>{(review) =>
@@ -271,10 +272,10 @@ function ImplementationResult(props: { run: Run; error: string }) {
               </article>
             }</For>
           </div>
-        </section>
+        </Surface>
       </Show>
       <Show when={props.run.implementationVerification?.requiredChecks.length ? props.run.implementationVerification : undefined}>
-        {(verification) => <section class="card" aria-labelledby="implementation-verification">
+        {(verification) => <Surface as="section" bordered padding="none" aria-labelledby="implementation-verification">
           <div class="card-header"><h2 id="implementation-verification">Required verification</h2></div>
           <VerificationResults
             verification={verification()}
@@ -282,15 +283,15 @@ function ImplementationResult(props: { run: Run; error: string }) {
             heading="h3"
             artifactBase={`/v1/tasks/${encodeURIComponent(props.run.id)}/verification-artifacts`}
           />
-        </section>}
+        </Surface>}
       </Show>
       <Show when={props.run.resultDiff} keyed>{(patch) =>
-        <section class="card" aria-labelledby="implementation-diff">
+        <Surface as="section" bordered padding="none" aria-labelledby="implementation-diff">
           <div class="card-header"><h2 id="implementation-diff">Result diff</h2></div>
           <div class="report-content">
             <Diff source={patch} filename={`${props.run.id}.patch`} checksum={props.run.patchSha256} />
           </div>
-        </section>
+        </Surface>
       }</Show>
     </div>
   );
@@ -303,7 +304,7 @@ function AnswerQuestion(props: {
   const [pending, setPending] = createSignal(false);
   const [error, setError] = createSignal("");
   return (
-    <section class="card run-placeholder" aria-labelledby="pending-question">
+    <Surface as="section" bordered class="run-placeholder" aria-labelledby="pending-question">
       <h2 id="pending-question">Waiting for your answer</h2>
       <p>{props.question.question}</p>
       <p>{props.question.reason}</p>
@@ -323,17 +324,17 @@ function AnswerQuestion(props: {
             setPending(false);
           }
         }}>
-          <label class="field">
+          <label class="ui-field">
             <span>Your answer</span>
-            <textarea class="input" name="answer" rows={3} required maxLength={16_384} />
+            <textarea class="ui-input" name="answer" rows={3} required maxLength={16_384} />
           </label>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
           <div class="form-footer">
-            <button type="submit" disabled={pending()}>{pending() ? "Sending…" : "Send answer"}</button>
+            <ActionButton variant="primary" type="submit" disabled={pending()}>{pending() ? "Sending…" : "Send answer"}</ActionButton>
           </div>
         </form>
       )}</Show>
-    </section>
+    </Surface>
   );
 }
 
@@ -352,12 +353,12 @@ export function ReviewRun(props: {
   return (
     <>
       <div class="page-heading">
-        <a class="back-link" href={entityLink("runs")}>‹ Run history</a>
+        <ActionLink variant="tertiary" href={entityLink("runs")}>‹ Run history</ActionLink>
         <h1 tabindex={-1}>{props.run?.kind === "implementation" ? "Implementation run" : "Review run"}</h1>
         <Show when={props.run?.prompt}>{(value) => <p class="run-prompt">{value()}</p>}</Show>
         <Show when={cancellable()}>{(run) =>
-          <button class="review-action" type="button" disabled={props.cancelling}
-            onClick={() => props.onCancel(run().id)}>{props.cancelling ? "Cancelling…" : "Cancel run"}</button>
+          <ActionButton variant="danger" type="button" disabled={props.cancelling}
+            onClick={() => props.onCancel(run().id)}>{props.cancelling ? "Cancelling…" : "Cancel run"}</ActionButton>
         }</Show>
       </div>
       <Show when={props.run?.phase === "waiting" && props.run.question}>{(question) =>
@@ -368,26 +369,26 @@ export function ReviewRun(props: {
         </Show>
       }</Show>
       <Show when={props.run} fallback={
-        <div class="card run-placeholder">
+        <Surface as="div" bordered class="run-placeholder">
           <Show when={props.error} fallback={<p role="status">Loading review…</p>}>
             <p class="error" role="alert">{props.error}</p>
           </Show>
-        </div>
+        </Surface>
       }>{(current) => <Show when={current().kind === "implementation"}
         fallback={<div class="run-layout">
-        <section class="card progress" aria-labelledby="progress-title">
+        <Surface as="section" bordered padding="none" class="progress" aria-labelledby="progress-title">
           <div class="card-header"><h2 id="progress-title">Run progress</h2></div>
           <div class="progress-content">
             <span class="visually-hidden" role="status">{`Review ${stageLabels[current().phase]}`}</span>
             <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
             <RunProgress run={current()} />
           </div>
-        </section>
+        </Surface>
         <div class="run-report">
           <Show when={current().phase === "completed"} fallback={
-            <section class="card run-placeholder" aria-labelledby="result-title">
+            <Surface as="section" bordered class="run-placeholder" aria-labelledby="result-title">
               <h2 id="result-title">Review report</h2><p>{["failed", "cancelled"].includes(current().phase) ? "The run ended before producing a report." : "The final report will appear here when the review completes."}</p>
-            </section>
+            </Surface>
           }><ReviewReport run={current()} /></Show>
           <RunMetrics run={current()} />
         </div>

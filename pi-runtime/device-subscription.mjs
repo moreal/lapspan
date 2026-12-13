@@ -48,7 +48,7 @@ function openRuntime(authPath) {
 }
 
 async function listModels(signal) {
-  const scratch = await mkdtemp(join(tmpdir(), "pika-subscription-models-"));
+  const scratch = await mkdtemp(join(tmpdir(), "lapspan-subscription-models-"));
   try {
     const runtime = await openRuntime(join(scratch, "auth.json"));
     signal.throwIfAborted();
@@ -111,7 +111,7 @@ async function run([action, path, ...extra], signal) {
   if (action === "models" && path === undefined) return listModels(signal);
   if (!["login", "status", "logout", "probe"].includes(action) || !path || !isAbsolute(path) ||
       extra.length !== (action === "probe" ? 1 : 0)) {
-    throw new Error("Usage: pika-pi-device-subscription models, login|status|logout DIRECTORY, or probe DIRECTORY MODEL. Use an absolute directory.");
+    throw new Error("Usage: lapspan-device-subscription models, login|status|logout DIRECTORY, or probe DIRECTORY MODEL. Use an absolute directory.");
   }
   const directory = await subscriptionDirectory(path);
   if (action === "login") {

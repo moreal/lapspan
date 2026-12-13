@@ -119,16 +119,16 @@ export async function createCgroups(baseLimits, env = process.env, host = system
   const { cpuPercent, memoryBytes, maxProcesses } = baseLimits;
   const limits = { cpuPercent, memoryBytes, maxProcesses };
   const settings = settingsFor(limits);
-  const { PIKA_CGROUP_ROOT: root, PIKA_CGROUP_JOIN: helper } = env;
+  const { LAPSPAN_CGROUP_ROOT: root, LAPSPAN_CGROUP_JOIN: helper } = env;
   try {
     if (typeof root !== "string" || !root.startsWith(host.mount + "/") || root === host.mount + "/" ||
         await host.realpath(root) !== root || !(await host.stat(root)).isDirectory() ||
         (await host.statfs(root, { bigint: true })).type !== cgroupMagic) {
-      throw new CgroupError("PIKA_CGROUP_ROOT must be a canonical delegated cgroup v2 subtree");
+      throw new CgroupError("LAPSPAN_CGROUP_ROOT must be a canonical delegated cgroup v2 subtree");
     }
     if (typeof helper !== "string" || !joinExecutable.test(helper) ||
         await host.realpath(helper) !== helper || !(await host.stat(helper)).isFile()) {
-      throw new CgroupError("PIKA_CGROUP_JOIN must be the packaged Linux cgroup helper");
+      throw new CgroupError("LAPSPAN_CGROUP_JOIN must be the packaged Linux cgroup helper");
     }
     await host.access(root, constants.W_OK | constants.X_OK);
     await host.access(helper, constants.X_OK);
@@ -150,7 +150,7 @@ export async function createCgroups(baseLimits, env = process.env, host = system
       try {
         signal?.throwIfAborted();
         try {
-          group = await host.mkdtemp(join(root, "pika-tool-"));
+          group = await host.mkdtemp(join(root, "lapspan-tool-"));
           await configure(group, effective, host, signal);
         } catch (error) {
           signal?.throwIfAborted();

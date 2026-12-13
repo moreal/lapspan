@@ -17,6 +17,7 @@ const renderSignedOut = () => {
 export const SignedOut = meta.story({
   render: renderSignedOut,
   play: async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("heading", { name: "Welcome to Lapspan" })).toBeVisible();
     const token = canvas.getByLabelText("Operator token");
     await userEvent.type(token, "fixture-token");
     await expect(token).toHaveValue("fixture-token");
@@ -31,4 +32,7 @@ export const Busy = meta.story({ render: () => <LoginScreen methods={{ oidc: fal
 export const Mobile320Dark = meta.story({
   globals: { viewport: { value: "mobile320", isRotated: false }, theme: "dark", motion: "reduce" },
   render: renderSignedOut,
+  play: async ({ canvas }) => {
+    await expect(canvas.getByRole("heading", { name: "Welcome to Lapspan" })).toBeVisible();
+  },
 });

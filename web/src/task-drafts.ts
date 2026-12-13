@@ -35,6 +35,7 @@ type CommentDraft = { id: string; body: string; mentions: CommentMention[] } & (
 );
 
 type StoredComment = Pick<CommentDraft, "id" | "body" | "mentions">;
+// These keys identify saved data in existing tabs across deployments.
 const itemKey = "pika-pi.comment-drafts.v1";
 const answerKey = "pika-pi.answer-drafts.v1";
 const issueKey = "pika-pi.issue-drafts.v1";

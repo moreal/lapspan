@@ -1,5 +1,5 @@
 [package]
-name = "pika-pi-central"
+name = "lapspan-central"
 version = "0.1.0"
 edition = "2024"
 
@@ -8,8 +8,8 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hex = "0.4"
-pika-pi-domain = { path = "../domain" }
-pika-pi-queue = { path = "../queue" }
+lapspan-domain = { path = "../domain" }
+lapspan-queue = { path = "../queue" }
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }

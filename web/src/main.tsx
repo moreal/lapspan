@@ -1,14 +1,17 @@
 import { TextField } from "@kobalte/core/text-field";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, isTerminal, requestRun, RunRequestError, type Run } from "./api";
+import { productName } from "./brand-mark";
 import { InventoryPanel, type Inventory } from "./inventory";
-import { entityLink, readRoute, reviewLink, runLink, sections } from "./routes";
+import { entityLink, readRoute, reviewLink, runLink, sections, type Section } from "./routes";
 import { NewIssue } from "./new-issue";
 import { ReviewRun } from "./review-run";
 import { SessionDetail } from "./session-detail";
 import { beginTaskRequest } from "./task-requests";
+import { AppShell } from "./patterns/app-shell";
+import { ActionButton, ActionLink, Surface, TextArea } from "./ui";
 import "./styles.css";
 
 const taskPath = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
@@ -224,92 +227,82 @@ function App() {
     }
   }
 
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const links = (items: Section[]) => items.map(item => ({
+    href: entityLink(item),
+    label: sections[item],
+    current: section() === item || (item === "runs" && section() === "review" && !!runId()),
+  }));
+
   return (
-    <div class="console-shell">
-      <a class="skip-link" href="#main-content">Skip to content</a>
-      <aside class="console-sidebar" aria-label="Workspace navigation">
-        <a class="brand" href="/" aria-label="pika-pi issues"><span class="brand-mark" aria-hidden="true">π</span> pika-pi</a>
-        <a class="review-action nav-action" href="/issues/new" aria-current={section() === "new-issue" ? "page" : undefined}>New issue</a>
-        <nav class="workspace-nav" aria-label="Workspace">
-          <For each={[
-            { label: "Work", items: ["issues", "runs", "sessions"] as const },
-            { label: "Runtime", items: ["agents", "toolCalls", "devices", "workers", "profiles"] as const },
-          ]}>{(group) =>
-            <div class="nav-group" aria-label={group.label} role="group">
-              <span class="nav-label">{group.label}</span>
-              <For each={group.items}>{(item) =>
-                <a href={entityLink(item)} aria-current={section() === item || (item === "runs" && section() === "review" && !!runId()) ? "page" : undefined}>{sections[item]}</a>
-              }</For>
-            </div>
-          }</For>
-        </nav>
-      </aside>
-      <main class="page" id="main-content" tabindex={-1}>
-        <Show when={section() === "not-found"}>
+    <AppShell menuOpen={menuOpen()} onMenuToggle={() => setMenuOpen(open => !open)}
+      primaryAction={{ label: "New issue", href: "/issues/new", current: section() === "new-issue" }}
+      navigation={[
+        { label: "Work", items: links(["issues", "runs", "sessions"]) },
+        { label: "Runtime", items: links(["agents", "toolCalls", "devices", "workers", "profiles"]) },
+      ]}>
+      <Show when={section() === "not-found"}>
+        <div class="page-heading">
+          <h1 tabindex={-1}>Page not found</h1>
+          <a class="back-link" href={entityLink("issues")}>‹ Issues</a>
+        </div>
+      </Show>
+      <Show when={section() === "new-issue"}>
+        <NewIssue onCreated={(id) => navigate(entityLink("issues", { issue: id }))} />
+      </Show>
+      <Show when={viewingSession()}>
+        <Show when={selectedSession()} fallback={
           <div class="page-heading">
-            <h1 tabindex={-1}>Page not found</h1>
-            <a class="back-link" href={entityLink("issues")}>‹ Issues</a>
+            <a class="back-link" href={entityLink("sessions")}>‹ Sessions</a>
+            <h1 tabindex={-1}>Session detail</h1>
+            <p>{statusError() || (run() || (!runId() && inventoryLoaded()) ? "Session unavailable." : "Loading session…")}</p>
           </div>
-        </Show>
-        <Show when={section() === "new-issue"}>
-          <NewIssue onCreated={(id) => navigate(entityLink("issues", { issue: id }))} />
-        </Show>
-        <Show when={viewingSession()}>
-          <Show when={selectedSession()} fallback={
-            <div class="page-heading">
-              <a class="back-link" href={entityLink("sessions")}>‹ Sessions</a>
-              <h1 tabindex={-1}>Session detail</h1>
-              <p>{statusError() || (run() || (!runId() && inventoryLoaded()) ? "Session unavailable." : "Loading session…")}</p>
-            </div>
-          }>{(session) => <SessionDetail run={run()} issueId={refinementSession()?.issueId} session={session()} toolId={query().get("tool")} />}</Show>
-        </Show>
-        <Show when={section() !== "review" && section() !== "new-issue" && section() !== "not-found" && !viewingSession()}>
-          <InventoryPanel section={section() as keyof typeof sections} inventory={inventoryLoaded() ? inventory : undefined} error={inventoryError()}
-            query={query()}
-            updateIssue={(saved) => setInventory("issues", (issue) => issue.id === saved.id, (issue) => ({
-              ...issue, ...saved, phase: issue.phase, latestRunId: issue.latestRunId, runCount: issue.runCount,
-            }))}
-            followUp={(issue) => {
-              setRun(undefined);
-              setRunId(null);
-              setFormError("");
-              setDraftPrompt(undefined);
-              navigate(reviewLink(issue.id));
-            }} />
-        </Show>
-        <Show when={section() === "review"}>
-          <Show when={!runId()} fallback={
-            <ReviewRun run={run()} error={statusError()} cancelling={cancelling()} onCancel={cancelRun} onAnswer={answerRun} />
-          }>
-            <div class="page-heading">
-              <h1 tabindex={-1}>{issueId() ? "Run issue" : "Review patch"}</h1>
-              <p>{issueId()
-                ? "Describe what to implement. pika-pi will apply changes after independent review."
-                : "Describe what to verify in the registered project’s Git changes."}</p>
-            </div>
-            <section class="card review-form" aria-label="Review submission">
-              <form onSubmit={submit}>
-                <Show when={issueId()}>
-                  <div class="follow-up">
-                    <a href={entityLink("issues", { issue: issueId() })}>View issue</a>
-                  </div>
-                </Show>
-                <TextField class="field" value={prompt()} onChange={setDraftPrompt} required>
-                  <TextField.Label>Task instructions</TextField.Label>
-                  <TextField.TextArea class="input" rows={3} placeholder="Describe what changed and what reviewers should verify." />
-                </TextField>
-                <Show when={formError()}><p class="error" role="alert">{formError()}</p></Show>
-                <div class="form-footer">
-                  <button type="submit" disabled={submitting()}>
-                    {submitting() ? "Submitting…" : "Start run"}
-                  </button>
+        }>{(session) => <SessionDetail run={run()} issueId={refinementSession()?.issueId} session={session()} toolId={query().get("tool")} />}</Show>
+      </Show>
+      <Show when={section() !== "review" && section() !== "new-issue" && section() !== "not-found" && !viewingSession()}>
+        <InventoryPanel section={section() as keyof typeof sections} inventory={inventoryLoaded() ? inventory : undefined} error={inventoryError()}
+          query={query()}
+          updateIssue={(saved) => setInventory("issues", (issue) => issue.id === saved.id, (issue) => ({
+            ...issue, ...saved, phase: issue.phase, latestRunId: issue.latestRunId, runCount: issue.runCount,
+          }))}
+          followUp={(issue) => {
+            setRun(undefined);
+            setRunId(null);
+            setFormError("");
+            setDraftPrompt(undefined);
+            navigate(reviewLink(issue.id));
+          }} />
+      </Show>
+      <Show when={section() === "review"}>
+        <Show when={!runId()} fallback={
+          <ReviewRun run={run()} error={statusError()} cancelling={cancelling()} onCancel={cancelRun} onAnswer={answerRun} />
+        }>
+          <div class="page-heading">
+            <h1 tabindex={-1}>{issueId() ? "Run issue" : "Review patch"}</h1>
+            <p>{issueId()
+              ? `Describe what to implement. ${productName} will apply changes after independent review.`
+              : "Describe what to verify in the registered project’s Git changes."}</p>
+          </div>
+          <Surface as="section" bordered padding="none" class="review-form" aria-label="Review submission">
+            <form onSubmit={submit}>
+              <Show when={issueId()}>
+                <div class="follow-up">
+                  <ActionLink variant="secondary" href={entityLink("issues", { issue: issueId() })}>View issue</ActionLink>
                 </div>
-              </form>
-            </section>
-          </Show>
+              </Show>
+              <TextField class="ui-field" value={prompt()} onChange={setDraftPrompt} required>
+                <TextField.Label>Task instructions</TextField.Label>
+                <TextArea rows={3} placeholder="Describe what changed and what reviewers should verify." />
+              </TextField>
+              <Show when={formError()}><p class="error" role="alert">{formError()}</p></Show>
+              <div class="form-footer">
+                <ActionButton type="submit" variant="primary" busy={submitting()} busyLabel="Submitting…">Start run</ActionButton>
+              </div>
+            </form>
+          </Surface>
         </Show>
-      </main>
-    </div>
+      </Show>
+    </AppShell>
   );
 }
 

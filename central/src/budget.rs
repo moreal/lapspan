@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, put},
 };
-use pika_pi_queue::{LeaseKey, Queue};
+use lapspan_queue::{LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};
@@ -327,8 +327,8 @@ impl ModelCall {
         );
         let mut tags = context.to_vec();
         tags.extend([
-            ("pika.run.id", self.run.as_str()),
-            ("pika.model.request.id", self.request_id.as_str()),
+            ("lapspan.run.id", self.run.as_str()),
+            ("lapspan.model.request.id", self.request_id.as_str()),
             ("gen_ai.operation.name", "chat"),
             ("gen_ai.provider.name", self.provider.as_str()),
             ("gen_ai.request.model", self.model.as_str()),
@@ -364,13 +364,13 @@ impl ModelCall {
         }
         if let Some(first) = self.timing.first_output_ms {
             attributes.push(json!({
-                "key":"pika.model.time_to_first_output","value":{"doubleValue":first / 1_000.0}
+                "key":"lapspan.model.time_to_first_output","value":{"doubleValue":first / 1_000.0}
             }));
             if let (Some(last), Some(usage)) = (self.timing.last_output_ms, self.usage) {
                 let rate = usage.output as f64 * 1_000.0 / (last - first);
                 if last > first && rate.is_finite() {
                     attributes.push(json!({
-                        "key":"pika.model.output_tokens_per_second","value":{"doubleValue":rate}
+                        "key":"lapspan.model.output_tokens_per_second","value":{"doubleValue":rate}
                     }));
                 }
             }

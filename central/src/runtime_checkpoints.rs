@@ -8,7 +8,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{LeaseKey, LockedLease, Queue, valid_capability};
+use lapspan_queue::{LeaseKey, LockedLease, Queue, valid_capability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};

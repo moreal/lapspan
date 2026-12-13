@@ -6,11 +6,12 @@ import { ModelRateFields } from "./model-rate-fields";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 import { ProjectExecutorCredential, type ExecutorCredentialAction } from "./project-executor-credential";
+import { ActionButton } from "./ui";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const validId = new RegExp(`^${identifierPattern}$`);
 const codexEndpoint = "https://chatgpt.com/backend-api/codex/responses";
-const subscriptionDirectory = "/var/lib/pika-pi-executor-subscription";
+const subscriptionDirectory = "/var/lib/lapspan-executor-subscription";
 
 interface ExecutorModel {
   upstreamUrl: string;
@@ -44,23 +45,23 @@ function executorModule(settings: {
     contextWindow = ${model.contextWindow};
     maxOutputTokens = ${model.maxOutputTokens};
     ${model.authentication ? `authentication = { type = "pi-codex"; project = ${nixString(settings.project)}; };` : ""}
-  }` : "builtins.fromJSON (builtins.readFile ./pika-pi-model.json)";
+  }` : "builtins.fromJSON (builtins.readFile ./lapspan-model.json)";
   return `{ config, inputs, pkgs, ... }:
 let
   project = ${nixString(settings.project)};
   centralUrl = ${nixString(settings.centralUrl)};
   executorId = ${nixString(settings.executorId)};
-  executorTokenFile = "/run/secrets/pika-pi-project-executor-token";
+  executorTokenFile = "/run/secrets/lapspan-project-executor-token";
   model = ${modelValue};
   subscription = (model.authentication.type or "api-key") == "pi-codex";
 in
 {
   imports = [
-    inputs.pika-pi.nixosModules.project-service
-    inputs.pika-pi.nixosModules.project-executor
+    inputs.lapspan.nixosModules.project-service
+    inputs.lapspan.nixosModules.project-executor
   ];
 
-  services.pika-pi.project-service = {
+  services.lapspan.project-service = {
     enable = true;
     inherit project;
     checkout = ${nixString(settings.checkout)};
@@ -68,7 +69,7 @@ in
     implementationBackend = "pi";
     projectPiResourceLimits = true;
     modelGateway = {
-      configFile = toString (pkgs.writeText "pika-pi-project-model.json" (builtins.toJSON ({
+      configFile = toString (pkgs.writeText "lapspan-project-model.json" (builtins.toJSON ({
         inherit centralUrl executorId;
         inherit (model) upstreamUrl provider model version contextWindow maxOutputTokens;
       } // (if subscription then { inherit (model) authentication; } else {}))));
@@ -76,20 +77,20 @@ in
     } // (if subscription then {
       subscriptionDirectory = ${nixString(subscriptionDirectory)};
     } else {
-      upstreamTokenFile = "/run/secrets/pika-pi-project-model-token";
+      upstreamTokenFile = "/run/secrets/lapspan-project-model-token";
     });
   };
 
-  services.pika-pi.project-executor = {
+  services.lapspan.project-executor = {
     enable = true;
     inherit project centralUrl executorId;
-    localUrl = "http://127.0.0.1:\${toString config.services.pika-pi.project-service.port}";
+    localUrl = "http://127.0.0.1:\${toString config.services.lapspan.project-service.port}";
     tokenFile = executorTokenFile;
   };
 
-  systemd.services.pika-pi-project-executor = {
-    wants = [ "pika-pi-project-service.service" ];
-    after = [ "pika-pi-project-service.service" ];
+  systemd.services.lapspan-project-executor = {
+    wants = [ "lapspan-project-service.service" ];
+    after = [ "lapspan-project-service.service" ];
   };
 }
 `;
@@ -164,17 +165,17 @@ export function ProjectExecutorSetup(props: {
         user: String(fields.get("user")),
         model,
       });
-      downloadNixModule(`pika-pi-executor-${props.project}.nix`, module);
+      downloadNixModule(`lapspan-executor-${props.project}.nix`, module);
     }}>
-      <label class="field">Executor ID
-        <input class="input" name="executorId" required pattern={identifierPattern} value={executorId()}
+      <label class="ui-field">Executor ID
+        <input class="ui-input" name="executorId" required pattern={identifierPattern} value={executorId()}
           readOnly={Boolean(lockedId())} onInput={(event) => setDraftId(event.currentTarget.value)} />
       </label>
-      <label class="field">Git checkout path
-        <input class="input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/pika-pi/workspace" />
+      <label class="ui-field">Git checkout path
+        <input class="ui-input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/lapspan/workspace" />
       </label>
-      <label class="field">Checkout owner
-        <input class="input" name="user" required pattern="(?!root$)[^\s:]+" placeholder="pika-pi" />
+      <label class="ui-field">Checkout owner
+        <input class="ui-input" name="user" required pattern="(?!root$)[^\s:]+" placeholder="lapspan" />
       </label>
       <label class="executor-model-option">
         <input type="checkbox" checked={includeModel()} onChange={(event) => {
@@ -184,8 +185,8 @@ export function ProjectExecutorSetup(props: {
         Include model settings in the module
       </label>
       <Show when={includeModel()}>
-        <label class="field">Model authentication
-          <select class="input" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
+        <label class="ui-field">Model authentication
+          <select class="ui-input" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
             setSubscription(event.currentTarget.value === "subscription");
             setFormError("");
           }}>
@@ -194,19 +195,19 @@ export function ProjectExecutorSetup(props: {
           </select>
         </label>
         <Show when={!subscription()} fallback={<p>Implementation work submitted to <code>{props.project}</code> uses the signed-in account’s subscription allowance.</p>}>
-          <label class="field">Responses API endpoint
-            <input class="input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
+          <label class="ui-field">Responses API endpoint
+            <input class="ui-input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
           </label>
         </Show>
         <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={() => setFormError("")} />
-        <label class="field">Context window<input class="input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
-        <label class="field">Maximum output tokens<input class="input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
+        <label class="ui-field">Context window<input class="ui-input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
+        <label class="ui-field">Maximum output tokens<input class="ui-input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
       </Show>
       <Show when={formError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-      <div><button class="review-action" type="submit">Download executor NixOS module</button></div>
+      <div><ActionButton variant="primary" type="submit">Download executor NixOS module</ActionButton></div>
     </form>
     <Show when={grantResult()?.error}>{(error) =>
-      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refreshGrant()}>Retry</button></p>
+      <p class="error" role="alert">{error()} <ActionButton variant="tertiary" onClick={() => void refreshGrant()}>Retry</ActionButton></p>
     }</Show>
     <ProjectExecutorCredential project={props.project} action={credentialAction()}
       visible={registrationOpen() || Boolean(pendingId() || grant())}
@@ -218,36 +219,36 @@ export function ProjectExecutorSetup(props: {
     <Show when={grant() === null && !pendingId()}>
       <details class="executor-setup">
         <summary>File-based executor configuration</summary>
-        <p class="field-description">Merge the project entry into Central’s <code>implementationExecutorsFile</code> and deploy Central before starting the checkout host.</p>
+        <p class="ui-field-description">Merge the project entry into Central’s <code>implementationExecutorsFile</code> and deploy Central before starting the checkout host.</p>
         <Show when={token()} fallback={
-          <button class="review-action" type="button" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
+          <ActionButton variant="secondary" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
             Generate executor token
-          </button>
+          </ActionButton>
         }>
-          <label class="field">Host token
-            <input class="input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
+          <label class="ui-field">Host token
+            <input class="ui-input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
           </label>
           <Show when={validId.test(executorId())}>
-            <label class="field">Central executor configuration
-              <textarea class="input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
+            <label class="ui-field">Central executor configuration
+              <textarea class="ui-input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
             </label>
           </Show>
-          <button class="review-action" type="button" onClick={() => setToken("")}>Clear generated token</button>
+          <ActionButton variant="tertiary" onClick={() => setToken("")}>Clear generated token</ActionButton>
         </Show>
       </details>
     </Show>
     <ol class="runtime-steps">
-      <li>Import the downloaded module on the NixOS host with a current <code>pika-pi</code> flake input in <code>specialArgs.inputs</code>. The checkout must already exist and be writable by its unprivileged owner.</li>
-      <li>For modules downloaded without model settings, put <code>pika-pi-model.json</code> next to the module with <code>upstreamUrl</code>, <code>provider</code>, <code>model</code>, <code>version</code>, <code>contextWindow</code>, and <code>maxOutputTokens</code>.</li>
-      <li>On the checkout host, provide the registered executor token at <code>/run/secrets/pika-pi-project-executor-token</code>.</li>
+      <li>Import the downloaded module on the NixOS host with a current <code>lapspan</code> flake input in <code>specialArgs.inputs</code>. The checkout must already exist and be writable by its unprivileged owner.</li>
+      <li>For modules downloaded without model settings, put <code>lapspan-model.json</code> next to the module with <code>upstreamUrl</code>, <code>provider</code>, <code>model</code>, <code>version</code>, <code>contextWindow</code>, and <code>maxOutputTokens</code>.</li>
+      <li>On the checkout host, provide the registered executor token at <code>/run/secrets/lapspan-project-executor-token</code>.</li>
       <Show when={includeModel() && subscription()} fallback={
-        <li>For provider API authentication, save the model token at <code>/run/secrets/pika-pi-project-model-token</code>.</li>
+        <li>For provider API authentication, save the model token at <code>/run/secrets/lapspan-project-model-token</code>.</li>
       }>
-        <li>Create <code>{subscriptionDirectory}</code> with mode <code>0700</code> and ownership matching the checkout owner. As that account, run <code>pika-pi-device-subscription login {subscriptionDirectory}</code> and complete the browser prompt.</li>
+        <li>Create <code>{subscriptionDirectory}</code> with mode <code>0700</code> and ownership matching the checkout owner. As that account, run <code>lapspan-device-subscription login {subscriptionDirectory}</code> and complete the browser prompt.</li>
       </Show>
       <li>Deploy the checkout host. In <a href={budgetLink(props.project)}
         onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Model settings</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
-      <li>On hosts with a model gateway, run <code>sudo systemctl start pika-pi-project-model-check.service</code> to report a short model check. See the result under Last model check.</li>
+      <li>On hosts with a model gateway, run <code>sudo systemctl start lapspan-project-model-check.service</code> to report a short model check. See the result under Last model check.</li>
     </ol>
   </>;
 }

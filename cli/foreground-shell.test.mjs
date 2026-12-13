@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { runForegroundShell } from "./foreground-shell.mjs";
 
 test("Bash connects only to its granted egress socket", {
-  skip: !process.env.PIKA_FOREGROUND_BASH || !process.env.PIKA_FOREGROUND_CURL,
+  skip: !process.env.LAPSPAN_FOREGROUND_BASH || !process.env.LAPSPAN_FOREGROUND_CURL,
 }, async (context) => {
-  const directory = await mkdtemp(join(await realpath("/tmp"), "pika-test-egress-"));
+  const directory = await mkdtemp(join(await realpath("/tmp"), "lapspan-test-egress-"));
   const grantedSocket = join(directory, "granted.sock");
   const unrelatedSocket = join(directory, "unrelated.sock");
   const requests = [];
@@ -38,12 +38,12 @@ test("Bash connects only to its granted egress socket", {
   const run = (command, egressSocket) => runForegroundShell({
     command, directory, egressSocket, timeoutMs: 5_000, signal: new AbortController().signal, env: process.env,
   });
-  const noEgress = await run('test -z "${PIKA_EGRESS_SOCKET-}" && ! curl --version');
+  const noEgress = await run('test -z "${LAPSPAN_EGRESS_SOCKET-}" && ! curl --version');
   assert.equal(noEgress.exitCode, 0, noEgress.stderr);
   const response = await run([
     "set -e",
-    `test "$(curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" http://pika/granted)" = granted`,
-    `if curl -fsS --unix-socket "${unrelatedSocket}" http://pika/unrelated 2>/dev/null; then exit 41; fi`,
+    `test "$(curl -fsS --unix-socket "$LAPSPAN_EGRESS_SOCKET" http://lapspan/granted)" = granted`,
+    `if curl -fsS --unix-socket "${unrelatedSocket}" http://lapspan/unrelated 2>/dev/null; then exit 41; fi`,
     `if curl -fsS --noproxy '*' http://127.0.0.1:${tcp.address().port}/ 2>/dev/null; then exit 42; fi`,
   ].join("\n"), grantedSocket);
   assert.equal(response.exitCode, 0, response.stderr);

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
-use pika_pi_domain::project_sandbox::SandboxResources;
-use pika_pi_queue::valid_capability;
+use lapspan_domain::project_sandbox::SandboxResources;
+use lapspan_queue::valid_capability;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::PROFILES;

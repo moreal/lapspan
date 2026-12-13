@@ -252,7 +252,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = std::env::temp_dir().join(format!(
-                "pika-model-settlements-{}-{}",
+                "lapspan-model-settlements-{}-{}",
                 std::process::id(),
                 TEMPORARY_ID.fetch_add(1, Ordering::Relaxed)
             ));

@@ -534,6 +534,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"lapspan-hatchet@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "lapspan-hatchet@workspace:."
+  dependencies:
+    "@hatchet-dev/typescript-sdk": "npm:1.49.1"
+    zod: "npm:4.6.7"
+  languageName: unknown
+  linkType: soft
+
 "lodash.camelcase@npm:^4.3.0":
   version: 4.3.0
   resolution: "lodash.camelcase@npm:4.3.0"
@@ -604,15 +613,6 @@ __metadata:
   checksum: 10c0/15b78267566dc96ac8407b20f404879203383f76ade0a08a6684476c08ea7f58ba26c746b5aaac63d4e634534d778586f4bda767ce139b166e7dc4794518a3c5
   languageName: node
   linkType: hard
-
-"pika-pi-hatchet@workspace:.":
-  version: 0.0.0-use.local
-  resolution: "pika-pi-hatchet@workspace:."
-  dependencies:
-    "@hatchet-dev/typescript-sdk": "npm:1.49.1"
-    zod: "npm:4.6.7"
-  languageName: unknown
-  linkType: soft
 
 "protobufjs@npm:^7.5.5":
   version: 7.6.6

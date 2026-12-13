@@ -14,7 +14,7 @@ for (const [name, path] of Object.entries(roots)) {
   if (!path) throw new Error("usage: node service/nix-profiles.mjs ORCHESTRATOR CORRECTNESS TESTS");
   const root = realpathSync(path);
   if (!storePath.test(root)) throw new Error(`Expected a Nix store output for ${name}`);
-  const manifest = JSON.parse(readFileSync(join(root, "share/pika-pi/runtime.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(root, "share/lapspan/runtime.json"), "utf8"));
   const role = name === "orchestrator" ? name : "reviewer";
   if (manifest.version !== 1 || manifest.profile !== name || manifest.role !== role ||
       !Array.isArray(manifest.args) || !manifest.args.every((arg) => typeof arg === "string")) {

@@ -335,6 +335,21 @@ function resolveWorkflows(catalog: Catalog): Workflow[] {
   });
 }
 
+async function existingConfig(preferred: string, legacy: string): Promise<string | undefined> {
+  for (const file of [preferred, legacy]) {
+    try {
+      await access(file);
+      return file;
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
+  }
+}
+
+function projectConfig(directory: string) {
+  return existingConfig(join(directory, ".lapspan", "config.toml"), join(directory, ".pika-pi", "config.toml"));
+}
+
 async function projectRoot(start: string): Promise<string> {
   const cwd = await realpath(start);
   let root: string;
@@ -351,12 +366,7 @@ async function projectRoot(start: string): Promise<string> {
   }
 
   for (let directory = cwd; directory !== root; directory = dirname(directory)) {
-    try {
-      await access(join(directory, ".pika-pi", "config.toml"));
-      return directory;
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
+    if (await projectConfig(directory)) return directory;
     if (dirname(directory) === directory) throw new Error("Current directory is outside the Git worktree");
   }
   return root;
@@ -438,10 +448,13 @@ async function readConfig(file: string, catalog: Catalog, project?: string): Pro
   }
 }
 
-function defaultUserConfig(): string {
-  const override = process.env.PIKA_USER_CONFIG_FILE;
-  if (override === undefined) return join(homedir(), ".config", "pika-pi", "config.toml");
-  if (!isAbsolute(override)) throw new Error("PIKA_USER_CONFIG_FILE must be an absolute path");
+async function defaultUserConfig(): Promise<string | undefined> {
+  const override = process.env.LAPSPAN_USER_CONFIG_FILE;
+  if (override === undefined) {
+    const directory = join(homedir(), ".config");
+    return existingConfig(join(directory, "lapspan", "config.toml"), join(directory, "pika-pi", "config.toml"));
+  }
+  if (!isAbsolute(override)) throw new Error("LAPSPAN_USER_CONFIG_FILE must be an absolute path");
   return override;
 }
 
@@ -457,8 +470,10 @@ export async function resolveAgent(options: {
     userSkills: new Map(), projectSkills: new Map(), agents: new Map(), workflows: new Map(),
     sandbox: { workspace: "none", network: "none", timeoutMs: 10_000, tools: ["read"], webOrigins: [] },
   };
-  await readConfig(options.userConfig ?? defaultUserConfig(), catalog);
-  await readConfig(join(root, ".pika-pi", "config.toml"), catalog, root);
+  const user = options.userConfig ?? await defaultUserConfig();
+  if (user) await readConfig(user, catalog);
+  const local = await projectConfig(root);
+  if (local) await readConfig(local, catalog, root);
   for (const [name, agent] of catalog.agents) {
     for (const skill of agent.skills ?? []) {
       if (!catalog.projectSkills.has(skill) && !catalog.userSkills.has(skill)) {

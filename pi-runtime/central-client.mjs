@@ -1,15 +1,15 @@
 import { readFile } from "node:fs/promises";
 
 export async function centralClient(env) {
-  const base = new URL(env.PIKA_CENTRAL_URL ?? "");
+  const base = new URL(env.LAPSPAN_CENTRAL_URL ?? "");
   const loopback = ["127.0.0.1", "[::1]"].includes(base.hostname);
   if ((base.protocol !== "https:" &&
-      !(loopback && base.protocol === "http:" && env.PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP === "1")) ||
+      !(loopback && base.protocol === "http:" && env.LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP === "1")) ||
       base.username || base.password || base.pathname !== "/" || base.search || base.hash) {
-    throw new Error("PIKA_CENTRAL_URL must be an HTTPS origin");
+    throw new Error("LAPSPAN_CENTRAL_URL must be an HTTPS origin");
   }
-  const file = env.PIKA_ADMIN_TOKEN_FILE;
-  if (!file) throw new Error("PIKA_ADMIN_TOKEN_FILE is required");
+  const file = env.LAPSPAN_ADMIN_TOKEN_FILE;
+  if (!file) throw new Error("LAPSPAN_ADMIN_TOKEN_FILE is required");
   const token = (await readFile(file, "utf8")).trim();
   if (!/^[a-f0-9]{64}$/i.test(token)) throw new Error("Invalid Central administrator token");
   async function send(path, method = "GET", body, traceparent) {

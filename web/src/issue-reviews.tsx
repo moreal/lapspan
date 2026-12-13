@@ -10,6 +10,7 @@ import { ReviewPatchDialog } from "./review-patch-dialog";
 import { TaskQuestionHistory } from "./task-question-history";
 import { beginTaskRequest } from "./task-requests";
 import { TraceReference } from "./trace-reference";
+import { ActionButton, Surface, TextArea } from "./ui";
 
 export const labels: Record<string, string> = {
   planning: "Planning", waiting: "Waiting for input", reviewing: "Reviewing", synthesizing: "Synthesizing", cancelling: "Cancelling",
@@ -461,27 +462,27 @@ export function IssueReviews(props: { issueId: string }) {
 
   return (
     <Show when={history()?.enabled || history()?.error}>
-      <section class="card issue-detail central-reviews" aria-labelledby="central-reviews">
+      <Surface as="section" bordered class="issue-detail central-reviews" aria-labelledby="central-reviews">
         <h2 id="central-reviews">Central reviews</h2>
         <Show when={history()?.error}>{(error) => <>
           <p class="error" role="alert">{error()}</p>
-          <button type="button" disabled={history.loading} onClick={() => void refreshHistory()}>Retry</button>
+          <ActionButton variant="tertiary" type="button" disabled={history.loading} onClick={() => void refreshHistory()}>Retry</ActionButton>
         </>}</Show>
         <Show when={history()?.enabled}>
           <form onSubmit={(event) => {
             event.preventDefault();
             void submit(event.currentTarget);
           }}>
-            <TextField class="field" required disabled={busy()} value={prompt()} onChange={setPrompt}>
+            <TextField class="ui-field" required disabled={busy()} value={prompt()} onChange={setPrompt}>
               <TextField.Label>Review instructions</TextField.Label>
-              <TextField.TextArea class="input" rows={3} maxlength={8192} />
+              <TextArea rows={3} maxlength={8192} />
             </TextField>
             <ReviewCriteriaField disabled={busy()} />
             <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
               onChange={(event) => setSourceOnly(event.currentTarget.checked)} /> Source snapshot only</label>
             <p>{sourceOnly() ? "Reviews the committed source without a patch." :
               "Reviews the current Git changes, or the latest commit when the worktree is clean."}</p>
-            <button class="review-action" disabled={busy() || !prompt().trim()} type="submit">Start Central review</button>
+            <ActionButton variant="primary" disabled={busy() || !prompt().trim()} type="submit">Start Central review</ActionButton>
           </form>
           <Show when={actionError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
           <Show when={history()?.reviews?.length} fallback={<p>No Central reviews yet.</p>}>
@@ -500,7 +501,7 @@ export function IssueReviews(props: { issueId: string }) {
               onAnswer={answer} loadTranscript={loadTranscript} />
           }</Show>
         </Show>
-      </section>
+      </Surface>
     </Show>
   );
 }
@@ -567,12 +568,12 @@ function ReviewAttemptHistory(props: { reviewId: string; review: ReviewDetail; l
                 <span>{attempt.key.generation == null ? "—" : `#${attempt.key.generation}`}</span>
                 <Show when={attempt.key.job}>{(job) => <code class="review-attempt-job">{job()}</code>}</Show>
                 <Show when={generation}>{(available) =>
-                  <button type="button" aria-expanded={expanded()} aria-controls={expanded() ? conversationId : undefined}
+                  <ActionButton type="button" aria-expanded={expanded()} aria-controls={expanded() ? conversationId : undefined}
                     aria-label={`Conversation for ${reviewStageLabel(stage)} attempt #${available()}`}
                     onClick={(event) => {
                       if (expanded()) setSelected(undefined);
                       else setSelected({ attempt: { stage, generation: available() }, opener: event.currentTarget });
-                    }}>Conversation</button>
+                    }}>Conversation</ActionButton>
                 }</Show>
               </th>
               <td><Show when={attempt.state} fallback="—">{(state) =>
@@ -634,8 +635,8 @@ function ReviewCitation(props: { citation: Citation; openPatch?: OpenPatch }) {
   return <Show when={props.citation.excerpt} fallback={<code class="wrap-path">{location()}</code>}>{(excerpt) => <>
     <CodeBlock source={excerpt()} label={location()} language={languageForFile(props.citation.file)} />
     <Show when={props.openPatch}>{(open) =>
-      <button type="button" aria-label={`View ${location()} in patch`} onClick={(event) => open()(event.currentTarget,
-        { file: props.citation.file, line: props.citation.line, excerpt: excerpt() })}>View in patch</button>
+      <ActionButton type="button" aria-label={`View ${location()} in patch`} onClick={(event) => open()(event.currentTarget,
+        { file: props.citation.file, line: props.citation.line, excerpt: excerpt() })}>View in patch</ActionButton>
     }</Show>
   </>}</Show>;
 }
@@ -738,7 +739,7 @@ export function ReviewDetails(props: {
         }</Show>
       </dl>
       <Show when={patchLoader()}>{(load) => <>
-        <button type="button" class="review-action" onClick={(event) => openPatch(event.currentTarget)}>Open submitted patch</button>
+        <ActionButton type="button" onClick={(event) => openPatch(event.currentTarget)}>Open submitted patch</ActionButton>
         <Show when={patchTarget()} keyed>{({ id, opener, citation }) =>
           <ReviewPatchDialog id={id} citation={citation} load={load()} onClose={() => {
             setPatchPreview(undefined);
@@ -836,7 +837,7 @@ export function ReviewDetails(props: {
         </section>
       }</Show>
       <Show when={isActive(current().phase) && current().phase !== "cancelling"}>
-        <button type="button" disabled={props.busy} onClick={() => props.onCancel(current().id)}>Cancel review</button>
+        <ActionButton type="button" disabled={props.busy} onClick={() => props.onCancel(current().id)}>Cancel review</ActionButton>
       </Show>
     </section>
   );

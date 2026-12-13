@@ -53,11 +53,11 @@ async function snapshotSkill(path, limit) {
 
 async function sandboxProfile(timeoutMs, env) {
   if (process.platform === "darwin") {
-    return { argv: ["/bin/cat", "@PIKA_SANDBOX_INPUT@"], runtimeDirs: [], runtimeFiles: [], timeoutMs };
+    return { argv: ["/bin/cat", "@LAPSPAN_SANDBOX_INPUT@"], runtimeDirs: [], runtimeFiles: [], timeoutMs };
   }
   if (process.platform !== "linux") throw new Error("No foreground tool sandbox is available on this host");
-  const cat = env.PIKA_FOREGROUND_CAT ?? "";
-  const closure = env.PIKA_SANDBOX_PROBE_CLOSURE ?? "";
+  const cat = env.LAPSPAN_FOREGROUND_CAT ?? "";
+  const closure = env.LAPSPAN_SANDBOX_PROBE_CLOSURE ?? "";
   if (!isAbsolute(cat) || !isAbsolute(closure)) throw new Error("Linux foreground tools require a Nix sandbox reader");
   const paths = (await readFile(closure, "utf8")).trim().split("\n");
   if (!paths.some((path) => cat.startsWith(path + "/"))) throw new Error("Foreground reader is outside its Nix sandbox closure");
@@ -100,7 +100,7 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
   const controller = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   lifetime.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "pika-foreground-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-foreground-"));
   const pending = new Set();
   let cleanup;
   function close() {
@@ -178,7 +178,7 @@ async function openTools({ skills, sandbox, role }, openProject, signal) {
     }
     if (shell && !useLima) {
       const command = egress
-        ? `test "$(curl -sS --max-time 2 --unix-socket "$PIKA_EGRESS_SOCKET" -o /dev/null -w '%{http_code}' http://pika/v1/fetch)" = 400`
+        ? `test "$(curl -sS --max-time 2 --unix-socket "$LAPSPAN_EGRESS_SOCKET" -o /dev/null -w '%{http_code}' http://lapspan/v1/fetch)" = 400`
         : "exit 0";
       const probe = await executeShell(command, 5_000, lifetime);
       if (probe.exitCode !== 0) throw new Error(`Foreground Bash sandbox startup check failed (${probe.stderr.trim() || probe.exitCode})`);

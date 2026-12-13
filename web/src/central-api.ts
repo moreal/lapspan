@@ -1,3 +1,4 @@
+import { projectTrajectory, projectModelCalls, type ModelCall, type TrajectoryEvent } from "./trajectory-events";
 import {
   isImplementationReview, isImplementationReviewPlan, isOperatorSessionId, isVerificationEvidence, RunRequestError,
   type ImplementationReview, type ImplementationReviewPlan, type VerificationArtifactReference,
@@ -321,6 +322,10 @@ export type ImplementationToolEvent = ImplementationToolSpan & { cursor: number 
 export type ImplementationPreparationSpan = TimedImplementationStep<(typeof preparationNames)[number]>;
 
 export interface ImplementationAttempt {
+  trajectoryEvents?: TrajectoryEvent[];
+  trajectoryTruncated?: boolean;
+  slotId?: string | null;
+  retryOf?: string | null;
   role: (typeof implementationRoles)[number];
   sessionId: string;
   state: (typeof terminalStates)[number];
@@ -419,6 +424,8 @@ type ObservedImplementationDetail = Omit<ImplementationDetail, "implementationSp
 };
 
 export interface BudgetSummary {
+  modelCalls?: ModelCall[];
+  modelCallsTruncated?: boolean;
   project: string;
   run: string | null;
   budget: {
@@ -713,6 +720,10 @@ function projectAttempt(attempt: ObservedImplementationAttempt): ImplementationA
   const { role, sessionId, state, startedAtMs, finishedAtMs } = attempt;
   return {
     role, sessionId, state, startedAtMs, finishedAtMs,
+    trajectoryEvents: projectTrajectory(attempt.trajectoryEvents, attempt),
+    trajectoryTruncated: attempt.trajectoryTruncated === true,
+    slotId: typeof attempt.slotId === "string" && /^[a-z0-9-]{1,40}$/.test(attempt.slotId) ? attempt.slotId : null,
+    retryOf: isAttemptSessionId(attempt.retryOf) && attempt.retryOf !== sessionId ? attempt.retryOf : null,
     toolSpans: projectTimedSteps(attempt.toolSpans, toolNames, maxToolSpans, attempt),
     preparationSpans: projectTimedSteps(attempt.preparationSpans, preparationNames, preparationNames.length, attempt),
   };
@@ -1064,8 +1075,10 @@ export function centralClient(token?: string) {
     replaceDeviceEnrollmentToken: (grant: { id: string; grantVersion: number; enrollmentToken: string }, signal: AbortSignal) =>
       request(`${adminDevicePath(grant.id)}/grants/${grant.grantVersion}/enrollment-token`, "PUT",
         { enrollment_token: grant.enrollmentToken }, signal),
-    budget: async (project: string, run?: string) =>
-      decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary),
+    budget: async (project: string, run?: string): Promise<BudgetSummary> => {
+      const report = decode(await request(`${projectPath(project)}/budget${run ? `?run=${encodeURIComponent(run)}` : ""}`), isBudgetSummary);
+      return { ...report, modelCalls: projectModelCalls(report.modelCalls), modelCallsTruncated: report.modelCallsTruncated === true };
+    },
     registerModelRate: (rate: ModelRate, signal?: AbortSignal) =>
       request("/v1/admin/model-rates", "PUT", rate, signal),
     modelRates: (query: ModelRateQuery) => modelRatePage("/v1/admin/model-rates", query, isModelRate),

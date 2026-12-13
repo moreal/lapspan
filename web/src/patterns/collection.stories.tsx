@@ -10,8 +10,8 @@ import { IssueRow } from "./issue-row";
 const issues = Array.from({ length: 18 }, (_, index) => ({
   ...catalogIssue,
   id: `${catalogIssue.id}-${index + 1}`,
-  issue_key: `PIK-${142 - index}`,
-  title: index === 2 ? `${catalogIssue.title} /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-pika-pi-design-catalog` : catalogIssue.title,
+  issue_key: `LAP-${142 - index}`,
+  title: index === 2 ? `${catalogIssue.title} /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-lapspan-design-catalog` : catalogIssue.title,
 }));
 
 const meta = preview.meta({
@@ -47,7 +47,7 @@ export const Empty = meta.story({ render: () => <Collection title="Issues" count
   emptyAction={<ActionLink variant="primary" href="#new">Create issue</ActionLink>}><span /></Collection> });
 export const Error = meta.story({ render: () => <Collection title="Issues" state={{ kind: "error", label: "Check the Central connection and try again." }}><span /></Collection> });
 export const StaleRefreshError = meta.story({ render: () => <Collection title="Issues" count={1} state={{ kind: "error", label: "Refresh failed. Showing the last known issues.", stale: true }}>
-  <IssueRow issue={catalogIssue} href="#PIK-142" />
+  <IssueRow issue={catalogIssue} href="#LAP-142" />
 </Collection> });
 
 export const NarrowLongData = meta.story({
@@ -70,7 +70,7 @@ export const MobileShortRow = meta.story({
     <IssueRow issue={{ ...catalogIssue, title: "Fix login focus", labels: [] }} href="#short-row" />
   </Collection>,
   play: async ({ canvas }) => {
-    const link = canvas.getByRole("link", { name: /PIK-142.*Fix login focus/ });
+    const link = canvas.getByRole("link", { name: /LAP-142.*Fix login focus/ });
     await expect(link.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
   },
 });

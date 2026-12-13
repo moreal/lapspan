@@ -8,9 +8,9 @@ import { test } from "node:test";
 import { createCgroups } from "./cgroup.mjs";
 
 test("a delegated Linux cgroup enforces narrower per-attempt CPU, memory, and task limits", {
-  skip: process.platform !== "linux" || process.env.PIKA_TEST_LINUX_RESOURCES !== "1",
+  skip: process.platform !== "linux" || process.env.LAPSPAN_TEST_LINUX_RESOURCES !== "1",
 }, async () => {
-  const root = process.env.PIKA_CGROUP_ROOT;
+  const root = process.env.LAPSPAN_CGROUP_ROOT;
   const before = await readdir(root);
   const resources = await createCgroups({ cpuPercent: 100, memoryBytes: 256 * 1024 * 1024, maxProcesses: 64 });
   const limits = { cpuPercent: 15, memoryBytes: 32 * 1024 * 1024, maxProcesses: 4 };

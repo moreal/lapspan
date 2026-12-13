@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage, requestOperatorSession } from "./api";
 import { runLink } from "./routes";
+import { ActionButton } from "./ui";
 
 const decisionLabels = { delegate: "Delegated", swarm: "Started swarm", ask: "Requested input" };
 
@@ -41,7 +42,7 @@ export function ProjectOperatorSession(props: { project: string; sessionId: stri
       <Show when={failure()}>{(message) => (
         <>
           <p class="error" role="alert">{message()}</p>
-          <button type="button" onClick={() => void refetch()}>Retry</button>
+          <ActionButton variant="tertiary" onClick={() => void refetch()}>Retry</ActionButton>
         </>
       )}</Show>
       <Show when={turns()}>{(decisions) => (

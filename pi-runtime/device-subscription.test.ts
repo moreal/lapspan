@@ -49,7 +49,7 @@ const authFixture = `
 `;
 
 test("Model discovery lists the packaged Codex catalog without accessing local credentials or the network", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-codex-catalog-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-codex-catalog-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const authPath = join(directory, "auth.json");
   const fixture = 'globalThis.fetch = () => { throw new Error("Model discovery tried to use the network"); };';
@@ -69,7 +69,7 @@ test("Model discovery lists the packaged Codex catalog without accessing local c
 });
 
 test("Device subscription credentials are created by Pi, shown only as status, and removed by logout", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pika-device-subscription-"));
+  const root = await mkdtemp(join(tmpdir(), "lapspan-device-subscription-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "subscription");
   const authPath = join(directory, "auth.json");

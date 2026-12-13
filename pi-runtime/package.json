@@ -1,5 +1,5 @@
 {
-  "name": "pika-pi-runtime",
+  "name": "lapspan-runtime",
   "private": true,
   "type": "module",
   "scripts": {

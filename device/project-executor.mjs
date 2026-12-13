@@ -44,6 +44,11 @@ const remoteReviewIdPattern = /^implementation-review-[a-f0-9]{32}$/;
 const remoteReviewDenied = [400, 403, 413];
 const maxImplementationSpans = 64;
 const implementationToolNames = ["command", "edit", "read", "webfetch", "write"];
+const trajectoryKinds = new Set(["generation", "tool", "decision", "context", "compaction", "delegation", "recovery"]);
+const maxTrajectoryEvents = 32;
+const maxTrajectoryBytes = 24 * 1024;
+const trajectoryTokenFields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens",
+  "contextTokens", "contextWindow", "beforeTokens", "afterTokens"];
 const pageSize = 100;
 
 function origin(value, label, loopbackOnly, allowHttp) {
@@ -62,20 +67,20 @@ function origin(value, label, loopbackOnly, allowHttp) {
 }
 
 export async function projectExecutorConfig(env) {
-  const project = env.PIKA_PROJECT_EXECUTOR_PROJECT;
-  const executorId = env.PIKA_PROJECT_EXECUTOR_ID;
+  const project = env.LAPSPAN_PROJECT_EXECUTOR_PROJECT;
+  const executorId = env.LAPSPAN_PROJECT_EXECUTOR_ID;
   if (typeof project !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(project) || project === "." || project === ".." ||
       typeof executorId !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(executorId) ||
       executorId === "." || executorId === "..") {
     throw new Error("Invalid project or project executor identifier.");
   }
-  const central = origin(env.PIKA_CENTRAL_URL, "Central", false,
-    env.PIKA_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP === "1");
-  const local = origin(env.PIKA_PROJECT_EXECUTOR_LOCAL_URL, "local service", true, false);
+  const central = origin(env.LAPSPAN_CENTRAL_URL, "Central", false,
+    env.LAPSPAN_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP === "1");
+  const local = origin(env.LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL, "local service", true, false);
   if (central === local) throw new Error("Central and the local service need distinct origins.");
   let token;
   try {
-    token = (await readFile(env.PIKA_PROJECT_EXECUTOR_TOKEN_FILE, "utf8")).trim();
+    token = (await readFile(env.LAPSPAN_PROJECT_EXECUTOR_TOKEN_FILE, "utf8")).trim();
   } catch {
     throw new Error("Could not read the project executor credential.");
   }
@@ -374,7 +379,52 @@ function verificationCheck(value, includeArtifact = false) {
   return check;
 }
 
-function implementationSpan(value) {
+function trajectoryIdentifier(value, limit, invalidCharacters) {
+  return typeof value === "string" && value.length > 0 && value.length <= limit && !invalidCharacters.test(value);
+}
+
+function trajectorySession(value, prefix) {
+  return trajectoryIdentifier(value, 160, /[^A-Za-z0-9-]/) && value.startsWith(prefix) && value.length > prefix.length;
+}
+
+function projectTrajectory(span, value, prefix) {
+  const source = Array.isArray(value.trajectoryEvents) ? value.trajectoryEvents : [];
+  const ordered = source.filter(event => object(event) && trajectoryKinds.has(event.kind) && terminal.has(event.state) &&
+    implementationTimestamp(event.startedAtMs) && implementationTimestamp(event.finishedAtMs) &&
+    span.startedAtMs <= event.startedAtMs && event.startedAtMs <= event.finishedAtMs && event.finishedAtMs <= span.finishedAtMs)
+    .sort((left, right) => left.startedAtMs - right.startedAtMs);
+  const events = [];
+  let bytes = 2;
+  for (const sourceEvent of ordered.slice(0, maxTrajectoryEvents)) {
+    const { kind, state, startedAtMs, finishedAtMs } = sourceEvent;
+    const event = { kind, state, startedAtMs, finishedAtMs };
+    if (trajectoryIdentifier(sourceEvent.name, 64, /[^A-Za-z0-9._:-]/)) event.name = sourceEvent.name;
+    for (const field of ["requestId", "model"]) {
+      const candidate = sourceEvent[field];
+      if (trajectoryIdentifier(candidate, 256, /[^A-Za-z0-9._:/-]/)) event[field] = candidate;
+    }
+    for (const field of ["parentSessionId", "childSessionId", "retryOf"]) {
+      const candidate = sourceEvent[field];
+      if (trajectorySession(candidate, prefix)) event[field] = candidate;
+    }
+    for (const field of ["input", "output", "diff", "reason", "nextAction"]) {
+      const candidate = sourceEvent[field];
+      if (typeof candidate === "string" && candidate.length <= 1024 &&
+          !/[\0\p{Surrogate}]/u.test(candidate) && [...candidate].length <= 512) event[field] = candidate;
+    }
+    for (const field of trajectoryTokenFields) {
+      const candidate = sourceEvent[field];
+      if (natural(candidate)) event[field] = candidate;
+    }
+    bytes += Buffer.byteLength(JSON.stringify(event)) + (events.length ? 1 : 0);
+    if (bytes > maxTrajectoryBytes) break;
+    events.push(event);
+  }
+  if (events.length) span.trajectoryEvents = events;
+  if (value.trajectoryTruncated === true || events.length < ordered.length) span.trajectoryTruncated = true;
+}
+
+function implementationSpan(value, trajectoryPrefix) {
   if (!object(value)) return undefined;
   const { role, sessionId, startedAtMs, finishedAtMs, state } = value;
   if (!implementationRoles.has(role) || !terminal.has(state) ||
@@ -397,6 +447,7 @@ function implementationSpan(value) {
       return [{ name, startedAtMs: start, finishedAtMs: end, state }];
     });
   }
+  if (trajectorySession(sessionId, trajectoryPrefix)) projectTrajectory(span, value, trajectoryPrefix);
   return span;
 }
 
@@ -503,7 +554,8 @@ function observation(detail, includeVerificationArtifacts) {
     result.traceId = detail.traceId;
     const spans = detail.implementationSpans;
     if (Array.isArray(spans) && spans.length <= maxImplementationSpans) {
-      const projected = spans.map(implementationSpan).filter(Boolean);
+      const trajectoryPrefix = `${detail.id}-`;
+      const projected = spans.map(span => implementationSpan(span, trajectoryPrefix)).filter(Boolean);
       if (projected.length) result.implementationSpans = projected;
     }
   }

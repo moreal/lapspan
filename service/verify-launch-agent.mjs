@@ -11,20 +11,20 @@ import { promisify } from "node:util";
 
 assert.equal(process.platform, "darwin", "LaunchAgent verification requires macOS");
 const [service, cli, assets, template = fileURLToPath(new URL(
-  "../nix/examples/macos/pika-pi-project-service.plist", import.meta.url,
+  "../nix/examples/macos/lapspan-project-service.plist", import.meta.url,
 ))] = process.argv.slice(2);
 assert.ok([service, cli, assets, template].every((path) => path && isAbsolute(path)),
   "Usage: node service/verify-launch-agent.mjs SERVICE CLI WEB_ASSETS [PLIST] (absolute paths)");
 
 const run = promisify(execFile);
 const launchctl = "/bin/launchctl";
-const label = "dev.moreal.pika-pi-fixture." + randomUUID();
+const label = "dev.moreal.lapspan-fixture." + randomUUID();
 const domain = "gui/" + process.getuid();
 const job = domain + "/" + label;
 const project = "terminal-fixture";
 const request = "close-terminal";
 const id = "task-" + request;
-const temporary = await mkdtemp(join(tmpdir(), "pika launch agent "));
+const temporary = await mkdtemp(join(tmpdir(), "lapspan launch agent "));
 const target = join(temporary, "checkout");
 const state = join(temporary, "state");
 const codexHome = join(temporary, "codex");
@@ -58,7 +58,7 @@ fi
 write=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    default_permissions=pika_implement) write=1 ;;
+    default_permissions=lapspan_implement) write=1 ;;
     --output-last-message) output="$2"; shift ;;
   esac
   shift
@@ -74,7 +74,7 @@ case "$output" in
     printf '%s' "$prompt" | grep -Fq '${operatorEvidence}'
     printf '%s' "$prompt" | grep -Fq '${operatorVerification}'
     if [ "$write" = 1 ]; then
-      while [ ! -f "$PIKA_TEST_RELEASE_WORKER" ]; do /bin/sleep 0.1; done
+      while [ ! -f "$LAPSPAN_TEST_RELEASE_WORKER" ]; do /bin/sleep 0.1; done
       printf '%s\n' 'body { color: black; }' > theme.css
       printf '%s\n' '{"status":"ready","summary":"Updated the stylesheet.","question":"","reason":""}' > "$output"
     else
@@ -136,7 +136,7 @@ try {
 
   const address = "127.0.0.1:" + await fixturePort();
   const base = "http://" + address;
-  const cliEnv = { ...process.env, PIKA_SERVICE_URL: base };
+  const cliEnv = { ...process.env, LAPSPAN_SERVICE_URL: base };
   const taskPath = base + "/v1/tasks/" + id;
   async function get(url) {
     const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
@@ -148,8 +148,8 @@ try {
       Label: label,
       ProgramArguments: [service, "serve", address, state, assets, profiles],
       EnvironmentVariables: {
-        PIKA_PROJECT_ROOT: target, PIKA_PROJECT_ID: project, PIKA_IMPLEMENTATION_MODEL: "gpt-6.2-sol",
-        PIKA_CODEX_EXECUTABLE: runner, CODEX_HOME: codexHome, PIKA_TEST_RELEASE_WORKER: release,
+        LAPSPAN_PROJECT_ROOT: target, LAPSPAN_PROJECT_ID: project, LAPSPAN_IMPLEMENTATION_MODEL: "gpt-6.2-sol",
+        LAPSPAN_CODEX_EXECUTABLE: runner, CODEX_HOME: codexHome, LAPSPAN_TEST_RELEASE_WORKER: release,
       },
       StandardOutPath: output, StandardErrorPath: errors,
     }),

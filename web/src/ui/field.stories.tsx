@@ -1,5 +1,6 @@
 import { expect } from "storybook/test";
 import preview from "../../.storybook/preview";
+import { ActionButton } from "./action";
 import { Field } from "./field";
 import { Input, TextArea } from "./input";
 
@@ -51,7 +52,7 @@ export const DarkStates = meta.story({
 export const LongContent = meta.story({
   render: () => <Field>
     <Field.Label>Implementation instructions</Field.Label>
-    <TextArea rows={5} value="Verify that extremely long paths such as /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-pika-pi-design-catalog/share/storybook-static never force the page itself beyond a 320px viewport." />
+    <TextArea rows={5} value="Verify that extremely long paths such as /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-lapspan-design-catalog/share/storybook-static never force the page itself beyond a 320px viewport." />
     <Field.Description>Long prose wraps; code and paths remain selectable.</Field.Description>
   </Field>,
 });
@@ -72,5 +73,24 @@ export const KeyboardAndLabel = meta.story({
     await expect(Math.round(input.getBoundingClientRect().height)).toBe(32);
     await expect(getComputedStyle(input).borderColor).toBe(focusBorder);
     await expect(getComputedStyle(input).boxShadow).not.toBe("none");
+  },
+});
+
+export const NativeControls = meta.story({
+  render: () => <div class="catalog-grid">
+    <label class="ui-field">Workflow
+      <select class="ui-input"><option>Review</option><option>Implement</option></select>
+    </label>
+    <label class="ui-field">Input files<input type="file" multiple /></label>
+    <label><input type="checkbox" /> Include model settings</label>
+    <div><ActionButton>Cancel</ActionButton></div>
+  </div>,
+  play: async ({ canvas }) => {
+    const upload = getComputedStyle(canvas.getByLabelText("Input files"), "::file-selector-button");
+    const action = getComputedStyle(canvas.getByRole("button", { name: "Cancel" }));
+    await expect(upload.backgroundColor).toBe(action.backgroundColor);
+    await expect(upload.borderRadius).toBe(action.borderRadius);
+    await expect(upload.minHeight).toBe(action.minHeight);
+    await expect(getComputedStyle(canvas.getByRole("combobox")).minHeight).toBe(action.minHeight);
   },
 });

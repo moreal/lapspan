@@ -17,7 +17,7 @@ const database = (await readFile(databaseFile, "utf8")).trim();
 const modules = await realpath(dependencies);
 const { version } = JSON.parse(await readFile(join(modules, "@earendil-works/pi-durable/package.json"), "utf8"));
 assert.equal(version, "1.7.0");
-const temporary = await mkdtemp("/private/tmp/pika-device-checkpoint-");
+const temporary = await mkdtemp("/private/tmp/lapspan-device-checkpoint-");
 const runtime = join(temporary, "runtime");
 const files = join(temporary, "profiles.json");
 const deviceId = `durable-verify-${randomBytes(8).toString("hex")}`;
@@ -77,7 +77,7 @@ async function request(method, path, status, body, token = admin) {
 }
 
 function storedCheckpoint() {
-  const row = execFileSync(process.env.PIKA_TEST_PSQL ?? "psql", [
+  const row = execFileSync(process.env.LAPSPAN_TEST_PSQL ?? "psql", [
     "--dbname", database, "--no-psqlrc", "--quiet", "--tuples-only", "--no-align", "--set", "ON_ERROR_STOP=1",
   ], { input: `SELECT json_build_object('generation', generation, 'sequence', sequence,
         'sha256', sha256, 'bodyBase64', replace(encode(content, 'base64'), chr(10), ''))
@@ -119,12 +119,12 @@ async function prepareDevice(suffix) {
 }
 
 function launch(device) {
-  const executable = process.env.PIKA_TEST_DEVICE ?? process.execPath;
-  const args = process.env.PIKA_TEST_DEVICE ? [] : [fileURLToPath(new URL("./daemon.mjs", import.meta.url))];
+  const executable = process.env.LAPSPAN_TEST_DEVICE ?? process.execPath;
+  const args = process.env.LAPSPAN_TEST_DEVICE ? [] : [fileURLToPath(new URL("./daemon.mjs", import.meta.url))];
   const child = spawn(executable, args, {
-    env: { ...process.env, PIKA_CENTRAL_URL: origin, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
-      PIKA_DEVICE_ID: device.id, PIKA_DEVICE_CAPACITY: "1", STATE_DIRECTORY: device.state,
-      PIKA_DEVICE_PROFILES_FILE: files, PIKA_ENROLLMENT_TOKEN_FILE: device.enrollment },
+    env: { ...process.env, LAPSPAN_CENTRAL_URL: origin, LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
+      LAPSPAN_DEVICE_ID: device.id, LAPSPAN_DEVICE_CAPACITY: "1", STATE_DIRECTORY: device.state,
+      LAPSPAN_DEVICE_PROFILES_FILE: files, LAPSPAN_ENROLLMENT_TOKEN_FILE: device.enrollment },
     stdio: ["ignore", "ignore", "inherit"],
   });
   children.push(child);
@@ -148,12 +148,12 @@ async function recoveryTrace(path) {
     const lines = text.slice(0, text.lastIndexOf("\n") + 1).split("\n").filter(Boolean);
     const spans = lines.flatMap(line => JSON.parse(line).resourceSpans ?? [])
       .flatMap(resource => resource.scopeSpans).flatMap(scope => scope.spans)
-      .filter(span => span.attributes?.some(({ key, value }) => key === "pika.run.id" && value.stringValue === jobId));
-    return spans.some(span => span.name === "pika.runtime.recovery") && spans;
+      .filter(span => span.attributes?.some(({ key, value }) => key === "lapspan.run.id" && value.stringValue === jobId));
+    return spans.some(span => span.name === "lapspan.runtime.recovery") && spans;
   });
-  const root = spans.find(span => span.name === "pika.runtime");
-  const attempts = spans.filter(span => span.name === "pika.device.attempt");
-  const restored = spans.filter(span => span.name === "pika.runtime.recovery");
+  const root = spans.find(span => span.name === "lapspan.runtime");
+  const attempts = spans.filter(span => span.name === "lapspan.device.attempt");
+  const restored = spans.filter(span => span.name === "lapspan.runtime.recovery");
   assert.ok(root);
   assert.equal(attempts.length, 2);
   assert.equal(restored.length, 1);
@@ -174,7 +174,7 @@ try {
   const fixture = join(runtime, "worker.mjs");
   await cp(fileURLToPath(new URL("../pi-runtime/durable-device-fixture.mjs", import.meta.url)), fixture);
   await cp(fileURLToPath(new URL("../pi-runtime/model-pipe.mjs", import.meta.url)), join(runtime, "model-pipe.mjs"));
-  const node = await realpath(process.env.PIKA_TEST_CHECKPOINT_NODE ?? process.execPath);
+  const node = await realpath(process.env.LAPSPAN_TEST_CHECKPOINT_NODE ?? process.execPath);
   await writeFile(files, JSON.stringify({ [profile]: {
     argv: [node, fixture], runtimeCheckpoint: true, timeoutMs: 25_000,
     runtimeDirs: [runtime, ...await nodeLibraries(node)],
@@ -243,7 +243,7 @@ try {
   assert.ok(Number.isSafeInteger(checkpointRecovery.startedAtMs) && checkpointRecovery.startedAtMs > 0);
   assert.ok(Number.isFinite(checkpointRecovery.durationMs) && checkpointRecovery.durationMs >= 0);
   const events = await request("GET", `/v1/jobs/${jobId}/events`, 200);
-  const trace = process.env.PIKA_TEST_CHECKPOINT_TRACE_FILE;
+  const trace = process.env.LAPSPAN_TEST_CHECKPOINT_TRACE_FILE;
   for (const value of [finished, events, ...(trace ? [await recoveryTrace(trace)] : [])]) {
     const publicJson = JSON.stringify(value);
     for (const secret of [saved.bodyBase64, saved.sha256, privateMarker, "bodyBase64", "donorPid"]) assert.ok(!publicJson.includes(secret));

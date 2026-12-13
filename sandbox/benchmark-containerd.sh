@@ -41,11 +41,11 @@ workload = Path(sys.argv[1])
 backend = sys.argv[2]
 kata = backend == "kata"
 try:
-    rounds = int(os.environ.get("PIKA_BENCH_ROUNDS", "5"))
+    rounds = int(os.environ.get("LAPSPAN_BENCH_ROUNDS", "5"))
     if rounds < 1:
         raise ValueError
 except ValueError:
-    raise SystemExit("PIKA_BENCH_ROUNDS must be a positive integer.") from None
+    raise SystemExit("LAPSPAN_BENCH_ROUNDS must be a positive integer.") from None
 if kata:
     import tomllib
 
@@ -91,9 +91,9 @@ probe = """
     /bin/busybox mv /out/done.tmp /out/done
     exec /bin/busybox sleep 180
 """
-scope = Path(tempfile.mkdtemp(prefix=f"pika-{backend}-benchmark.", dir="/tmp"))
+scope = Path(tempfile.mkdtemp(prefix=f"lapspan-{backend}-benchmark.", dir="/tmp"))
 socket = scope / "containerd.sock"
-namespace = "pika-benchmark"
+namespace = "lapspan-benchmark"
 runsc_root = scope / "runsc" / namespace
 runsc = shutil.which("runsc")
 runtime_name = "io.containerd.kata.v2" if kata else "io.containerd.runsc.v1"

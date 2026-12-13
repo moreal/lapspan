@@ -1,5 +1,10 @@
 # Model performance in Grafana
 
+When upgrading from Pika Pi, deploy the Collector configuration with the
+renamed services and reimport both dashboards. Renamed Prometheus metrics and
+labels start new series. Historical samples remain queryable with their
+original metric and label names.
+
 Import [model-performance.json](model-performance.json) in Grafana under **Dashboards → New → Import** and select a Prometheus data source. The dashboard opens on **Device** measurements. Select **CLI** for direct CLI calls, **Implementation** for project gateway calls, or **Group planning** for Central's observations of task group planner calls. Filter by provider, model, and outcome. [Grafana dashboard import](https://grafana.com/docs/grafana/latest/visualizations/dashboards/build-dashboards/import-dashboards/)
 
 Each row compares per-provider and per-model p50, p95, and p99 over time. The adjacent heatmap shows the bucket distribution for the selected models combined. Select one model to inspect its distribution. The bottom panel shows the observation rate for each metric and model.
@@ -26,15 +31,15 @@ Central saves the timing with billing and exports live traces on a best-effort
 basis. An unavailable Collector does not delay settlement.
 
 Implementation traces include up to 16 command or edit calls per agent attempt.
-Central exports a `pika.tool` span when Codex emits both the start and the
+Central exports a `lapspan.tool` span when Codex emits both the start and the
 completion event. The span is a child of that attempt and carries the tool
 category, timing, and outcome.
 
 Implementation attempts also time checkout preparation and, for local
 reviewers, applying the candidate patch to the isolated checkout. Grafana
-shows these as `pika.sandbox.setup` and `pika.input.transfer`.
+shows these as `lapspan.sandbox.setup` and `lapspan.input.transfer`.
 
-`pika.implementation.apply` measures the elapsed time from the start of Git
+`lapspan.implementation.apply` measures the elapsed time from the start of Git
 application until the project service saves the final result. The start time
 is persisted before Git is updated, so the span includes time spent recovering
 an application across a service restart.
@@ -86,7 +91,7 @@ Collector scrape endpoint for the histogram counts.
 
 ```sh
 curl -fsS http://127.0.0.1:9464/metrics |
-  awk '/^(gen_ai_client_operation_duration|pika_model_time_to_first_output|pika_model_output_tokens_per_second)_count[{]/'
+  awk '/^(gen_ai_client_operation_duration|lapspan_model_time_to_first_output|lapspan_model_output_tokens_per_second)_count[{]/'
 ```
 
 Run more requests after the first scrape and verify that Grafana shows observations for the selected provider and model. If the throughput panel is empty, check whether the provider reported usage and produced multiple output events.
@@ -95,19 +100,19 @@ Check that the Collector exposes the Central workflow distributions and counts.
 
 ```sh
 curl -fsS http://127.0.0.1:9464/metrics |
-  awk '/^pika_workflow_(duration_(bucket|count)|calls)[{]/'
+  awk '/^lapspan_workflow_(duration_(bucket|count)|calls)[{]/'
 ```
 
 ## Use an existing Collector
 
-Reuse the processors and Prometheus exporter in [collector.yaml](collector.yaml) with an OTLP/HTTP JSON receiver. The source processor maps the instrumentation scopes `pika-pi.device` and `pika-pi.runtime` to the dashboard label `pika_telemetry_source`. Keep the exporter's `UnderscoreEscapingWithoutSuffixes` strategy so the dashboard finds the expected names. Unique run and request IDs are trace attributes and are absent from the histogram labels. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.133.0/exporter/prometheusexporter/README.md)
+Reuse the processors and Prometheus exporter in [collector.yaml](collector.yaml) with an OTLP/HTTP JSON receiver. The source processor maps the instrumentation scopes `lapspan.device` and `lapspan.runtime` to the dashboard label `lapspan_telemetry_source`. Keep the exporter's `UnderscoreEscapingWithoutSuffixes` strategy so the dashboard finds the expected names. Unique run and request IDs are trace attributes and are absent from the histogram labels. [Prometheus exporter configuration](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.133.0/exporter/prometheusexporter/README.md)
 
 The implementation pipeline derives histograms with the signal-to-metrics
-connector from `pika-pi.central` spans and labels them
-`pika_telemetry_source="implementation"`. It retains the provider, model,
+connector from `lapspan.central` spans and labels them
+`lapspan_telemetry_source="implementation"`. It retains the provider, model,
 agent role and outcome, and assigns processing timestamps to deltas before
 accumulation. Central task group planner spans pass through the same pipeline
-with `pika_telemetry_source="group-planning"` and the `orchestrator` role. Use
+with `lapspan_telemetry_source="group-planning"` and the `orchestrator` role. Use
 one source per comparison because a Device can report the same planner call.
 [Signal-to-metrics connector](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.133.0/connector/signaltometricsconnector)
 

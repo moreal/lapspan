@@ -21,7 +21,7 @@ assert.ok(workers.length >= 1 && workers.length <= 16 &&
     slot !== "plan" && slot !== "synthesis" && reviewProfiles.includes(agent) && rest.length === 0) &&
   new Set(workers.map(([slot]) => slot)).size === workers.length, usage);
 const stageNames = workers.map(([slot]) => slot);
-const expectedConcurrency = process.env.PIKA_TEST_SWARM_CONCURRENCY;
+const expectedConcurrency = process.env.LAPSPAN_TEST_SWARM_CONCURRENCY;
 const concurrency = expectedConcurrency === undefined ? undefined : Number(expectedConcurrency);
 assert.ok(concurrency === undefined || Number.isInteger(concurrency) &&
   concurrency >= 1 && concurrency <= workers.length, "Expected a reviewer concurrency within the slot count");
@@ -32,7 +32,7 @@ const mode = process.platform;
 const project = "review-verification-" + randomBytes(8).toString("hex");
 const enrollment = randomBytes(32).toString("hex");
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-const location = await mkdtemp(join(tmpdir(), "pika-device-pi-"));
+const location = await mkdtemp(join(tmpdir(), "lapspan-device-pi-"));
 const profilesFile = join(location, "profiles.json");
 const enrollmentFile = join(location, "enrollment-token");
 const patchFile = join(location, "review.patch");
@@ -40,7 +40,7 @@ const run = promisify(execFile);
 
 async function profile(name) {
   const root = packages[name];
-  const manifest = JSON.parse(await readFile(join(root, "share/pika-pi/runtime.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(root, "share/lapspan/runtime.json"), "utf8"));
   const closure = (await run("nix", ["--extra-experimental-features", "nix-command", "path-info", "--recursive", root])).stdout.trim();
   const argv = [manifest.executable, ...manifest.args, "--device-review"];
   if (mode === "linux") {
@@ -58,12 +58,12 @@ async function profile(name) {
 }
 
 async function cli(group, ...args) {
-  const receiver = process.env.PIKA_TEST_SUBMISSION_TRACES_ENDPOINT;
-  const output = await run(join(packages["pika-pi"], "bin/pika-pi"), [group, ...args], {
-    env: { ...process.env, PIKA_CENTRAL_URL: central, PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1", PIKA_ADMIN_TOKEN_FILE: adminFile,
+  const receiver = process.env.LAPSPAN_TEST_SUBMISSION_TRACES_ENDPOINT;
+  const output = await run(join(packages["lapspan"], "bin/lapspan"), [group, ...args], {
+    env: { ...process.env, LAPSPAN_CENTRAL_URL: central, LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1", LAPSPAN_ADMIN_TOKEN_FILE: adminFile,
       ...(receiver && group === "review" && args[0] === "submit"
         ? { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: receiver, OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
-          OTEL_EXPORTER_OTLP_HEADERS: process.env.PIKA_TEST_SUBMISSION_TRACES_HEADERS } : {}),
+          OTEL_EXPORTER_OTLP_HEADERS: process.env.LAPSPAN_TEST_SUBMISSION_TRACES_HEADERS } : {}),
     },
   });
   return JSON.parse(output.stdout);
@@ -119,10 +119,10 @@ try {
     return [name, id];
   }));
 
-  child = spawn(join(packages.device, "bin/pika-pi-device"), [], {
-    env: { ...process.env, PIKA_CENTRAL_URL: central, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
-      PIKA_DEVICE_ID: project, PIKA_DEVICE_CAPACITY: String(capacity), STATE_DIRECTORY: join(location, "device"),
-      PIKA_DEVICE_PROFILES_FILE: profilesFile, PIKA_ENROLLMENT_TOKEN_FILE: enrollmentFile },
+  child = spawn(join(packages.device, "bin/lapspan-device"), [], {
+    env: { ...process.env, LAPSPAN_CENTRAL_URL: central, LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
+      LAPSPAN_DEVICE_ID: project, LAPSPAN_DEVICE_CAPACITY: String(capacity), STATE_DIRECTORY: join(location, "device"),
+      LAPSPAN_DEVICE_PROFILES_FILE: profilesFile, LAPSPAN_ENROLLMENT_TOKEN_FILE: enrollmentFile },
     stdio: "inherit",
   });
 
@@ -154,7 +154,7 @@ try {
   const workflow = project + "-swarm";
   const submission = ["submit", project, revision, patchFile, "Check settings behavior and coverage.", workflow];
   if (workflowName !== undefined) submission.push(`--workflow=${workflowName}`);
-  const traceFile = process.env.PIKA_TEST_TRACE_FILE;
+  const traceFile = process.env.LAPSPAN_TEST_TRACE_FILE;
   if (traceFile) assert.ok(child.kill("SIGSTOP"), "Could not pause the test Device");
   try {
     assert.deepEqual(await workflowCli(...submission), { id: workflow });
@@ -231,39 +231,39 @@ try {
         .flatMap((resource) => resource.scopeSpans)
         .flatMap((scope) => scope.spans)
         .filter((span) => span.traceId === status.traceId);
-      if (!spans.some(({ name }) => name === "pika.review")) {
+      if (!spans.some(({ name }) => name === "lapspan.review")) {
         spans = undefined;
         await sleep(100);
       }
     }
     assert.ok(spans, "Central did not send the completed review to OTLP");
     assert.doesNotMatch(JSON.stringify(spans), /TODO check failed saves|Check settings behavior|src\/settings\.rs|artifactSha256/);
-    const root = spans.find(({ name }) => name === "pika.review");
+    const root = spans.find(({ name }) => name === "lapspan.review");
     assert.ok(root);
     assert.match(root.parentSpanId, /^[a-f0-9]{16}$/);
-    if (process.env.PIKA_TEST_SUBMISSION_TRACES_ENDPOINT) {
-      const submitted = spans.find(({ name }) => name === "pika.review.submit");
+    if (process.env.LAPSPAN_TEST_SUBMISSION_TRACES_ENDPOINT) {
+      const submitted = spans.find(({ name }) => name === "lapspan.review.submit");
       assert.ok(submitted);
       assert.equal(submitted.parentSpanId, undefined);
       assert.equal(root.parentSpanId, submitted.spanId);
     }
     assert.equal(new Set(spans.map(({ spanId }) => spanId)).size, spans.length);
     const tag = (span, name) => span.attributes.find(({ key }) => key === name)?.value.stringValue;
-    const spanFor = (name, stage) => spans.find((s) => s.name === name && tag(s, "pika.stage") === stage);
+    const spanFor = (name, stage) => spans.find((s) => s.name === name && tag(s, "lapspan.stage") === stage);
     for (const [stage, job] of Object.entries(status.stages)) {
-      const wait = spanFor("pika.queue.wait", stage);
-      const attempt = spanFor("pika.device.attempt", stage);
-      const agent = spanFor("pika.agent", stage);
+      const wait = spanFor("lapspan.queue.wait", stage);
+      const attempt = spanFor("lapspan.device.attempt", stage);
+      const agent = spanFor("lapspan.agent", stage);
       assert.ok(wait && attempt && agent, stage);
       const profile = workers.find(([slot]) => slot === stage)?.[1] ?? "orchestrator";
-      assert.equal(tag(wait, "pika.agent.role"), profile);
-      assert.equal(tag(attempt, "pika.agent.role"), profile);
+      assert.equal(tag(wait, "lapspan.agent.role"), profile);
+      assert.equal(tag(attempt, "lapspan.agent.role"), profile);
       assert.equal(wait.endTimeUnixNano, attempt.startTimeUnixNano);
       assert.equal(attempt.startTimeUnixNano, String(BigInt(job.attempts[0].started_at_ms) * 1_000_000n));
       assert.equal(agent.parentSpanId, attempt.spanId);
       assert.equal(agent.spanId, job.attempts[0].output.span.spanId);
       assert.equal(wait.parentSpanId, attempt.parentSpanId);
-      const startup = ["pika.input.verify", "pika.sandbox.prepare", "pika.input.transfer"]
+      const startup = ["lapspan.input.verify", "lapspan.sandbox.prepare", "lapspan.input.transfer"]
         .map((name) => spanFor(name, stage));
       let previousEnd = 0n;
       for (const span of startup) {
@@ -277,12 +277,12 @@ try {
       assert.ok(BigInt(agent.startTimeUnixNano) >= previousEnd);
       if (stageNames.includes(stage)) {
         assert.equal(attempt.parentSpanId, job.attempts[0].output.span.parentSpanId);
-        assert.equal(spans.find(({ spanId }) => spanId === attempt.parentSpanId)?.name, "pika.swarm");
+        assert.equal(spans.find(({ spanId }) => spanId === attempt.parentSpanId)?.name, "lapspan.swarm");
       }
     }
-    assert.equal(spanFor("pika.device.attempt", "plan").parentSpanId, root.spanId);
+    assert.equal(spanFor("lapspan.device.attempt", "plan").parentSpanId, root.spanId);
     assert.equal(plan.span.parentSpanId, root.spanId);
-    const planWait = spanFor("pika.queue.wait", "plan");
+    const planWait = spanFor("lapspan.queue.wait", "plan");
     assert.ok(BigInt(planWait.endTimeUnixNano) - BigInt(planWait.startTimeUnixNano) >= 200_000_000n);
   }
   console.log("PASS: packaged CLI and Device handled named swarm scheduling, synthesis and stored review evidence");

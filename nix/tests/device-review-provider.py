@@ -40,18 +40,18 @@ question = {
     "reason": "The criterion does not specify what the operator needs from a rejection.",
 }
 answer = "Prioritize a useful error for empty patches and unchanged inputs."
-initial_marker = "pika-review-resume-private-initial"
-follow_up_marker = "pika-review-resume-private-follow-up"
-wake_marker = "pika-review-resume-private-wake"
-failure_marker = "pika-review-resume-private-incomplete"
+initial_marker = "lapspan-review-resume-private-initial"
+follow_up_marker = "lapspan-review-resume-private-follow-up"
+wake_marker = "lapspan-review-resume-private-wake"
+failure_marker = "lapspan-review-resume-private-incomplete"
 snapshot_prompt = "Review the pinned repository snapshot."
-snapshot_private = "pika-fixture-private-source-sentinel"
+snapshot_private = "lapspan-fixture-private-source-sentinel"
 snapshot_finding = {
     "file": "src/settings.py", "line": 2, "evidence": "DEFAULT_RETRY_LIMIT = 0",
     "severity": "warning", "message": "Automatic retries are disabled by default.",
 }
 cancel_prompt = "Cancel this review after both reviewers read the patch."
-cancel_patch_marker = "pika-cancel-private-review-patch-7fdb43"
+cancel_patch_marker = "lapspan-cancel-private-review-patch-7fdb43"
 cancel_briefs = [
     {
         "slot": slot,
@@ -158,7 +158,7 @@ def next_call(payload):
         assert step == 1
         return "Project plan recorded."
     if "swarm" in tools:
-        assert user.startswith("Review pika-pi patch admission.") and step <= 1
+        assert user.startswith("Review lapspan patch admission.") and step <= 1
         if "Operator clarifications for this review" not in user:
             assert "ask" in tools and initial_marker not in history
             if step == 0:

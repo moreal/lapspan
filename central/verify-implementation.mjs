@@ -11,16 +11,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-const databaseUrl = process.env.PIKA_TEST_IMPLEMENTATION_DATABASE_URL;
-assert.ok(databaseUrl, "PIKA_TEST_IMPLEMENTATION_DATABASE_URL must name an isolated loopback database");
+const databaseUrl = process.env.LAPSPAN_TEST_IMPLEMENTATION_DATABASE_URL;
+assert.ok(databaseUrl, "LAPSPAN_TEST_IMPLEMENTATION_DATABASE_URL must name an isolated loopback database");
 const database = new URL(databaseUrl);
 assert.ok(["postgres:", "postgresql:"].includes(database.protocol));
 assert.ok(["127.0.0.1", "[::1]"].includes(database.hostname), "Use a loopback PostgreSQL database");
 assert.ok([...database.searchParams.keys()].every((key) => key === "sslmode"));
 
 const repository = new URL("../", import.meta.url);
-const centralBinary = process.env.PIKA_TEST_CENTRAL_BINARY ?? fileURLToPath(new URL("central/target/debug/pika-pi-central", repository));
-const localBinary = process.env.PIKA_TEST_SERVICE_BINARY ?? fileURLToPath(new URL("service/target/debug/pika-pi-service", repository));
+const centralBinary = process.env.LAPSPAN_TEST_CENTRAL_BINARY ?? fileURLToPath(new URL("central/target/debug/lapspan-central", repository));
+const localBinary = process.env.LAPSPAN_TEST_SERVICE_BINARY ?? fileURLToPath(new URL("service/target/debug/lapspan-service", repository));
 const executorScript = fileURLToPath(new URL("device/project-executor.mjs", repository));
 const project = "implementation.test_" + randomBytes(6).toString("hex");
 const requestKey = project.replace(/[._]/g, "-");
@@ -32,7 +32,7 @@ const operator = randomBytes(32).toString("hex");
 const executorToken = randomBytes(32).toString("hex");
 const otherToken = randomBytes(32).toString("hex");
 const otherInstance = randomBytes(16).toString("hex");
-const temporary = await mkdtemp(join(tmpdir(), "pika-central-implementation-"));
+const temporary = await mkdtemp(join(tmpdir(), "lapspan-central-implementation-"));
 const target = join(temporary, "target");
 const state = join(temporary, "state");
 const assets = join(temporary, "assets");
@@ -99,7 +99,7 @@ const upstream = createHttpServer(async (request, response) => {
   } } };
   response.end(`event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`);
 });
-const processEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PIKA_") && key !== "CREDENTIALS_DIRECTORY"));
+const processEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LAPSPAN_") && key !== "CREDENTIALS_DIRECTORY"));
 
 let central;
 let local;
@@ -187,8 +187,8 @@ function attribute(span, key) {
 }
 
 try {
-  const verifyInBrowser = verifyStyle && process.env.PIKA_TEST_IMPLEMENTATION_BROWSER === "1";
-  const candidate = process.env.PIKA_CHROME_EXECUTABLE ??
+  const verifyInBrowser = verifyStyle && process.env.LAPSPAN_TEST_IMPLEMENTATION_BROWSER === "1";
+  const candidate = process.env.LAPSPAN_CHROME_EXECUTABLE ??
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   const browserExecutable = verifyInBrowser
     ? await access(candidate, constants.X_OK).then(() => candidate, () => undefined)
@@ -219,9 +219,9 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     features.multi_agent=false) multi_agent=off;;
     features.multi_agent_v2=false) multi_agent_v2=off;;
-    default_permissions=pika_inspect) mode=read-only;;
-    default_permissions=pika_implement) mode=workspace-write;;
-    model_providers.pika-implementation-gateway.base_url=*)
+    default_permissions=lapspan_inspect) mode=read-only;;
+    default_permissions=lapspan_implement) mode=workspace-write;;
+    model_providers.lapspan-implementation-gateway.base_url=*)
       gateway=$(printf '%s' "$1" | cut -d '"' -f 2)
       ;;
     --output-last-message) output="$2"; shift;;
@@ -231,7 +231,7 @@ done
 [ "$multi_agent" = off ] && [ "$multi_agent_v2" = off ] || exit 1
 prompt=$(cat)
 if [ "$mode" = workspace-write ] && printf '%s' "$prompt" | grep -q 'Stop a running implementation'; then
-  printf '%s\\n' "$$" > "$PIKA_TEST_CANCEL_PID"
+  printf '%s\\n' "$$" > "$LAPSPAN_TEST_CANCEL_PID"
   sleep 45
   exit 1
 fi
@@ -243,7 +243,7 @@ printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"
 printf '%s\\n' '{"type":"item.started","item":{"type":"command_execution","id":"command-1","status":"in_progress","command":"${privateTranscript}"}}'
 case "$output" in
   */tests.json)
-    if [ ! -f "$PIKA_TEST_INTERRUPTED_REVIEWER" ]; then
+    if [ ! -f "$LAPSPAN_TEST_INTERRUPTED_REVIEWER" ]; then
       printf '%s\\n' '{"type":"item.completed","item":{"type":"command_execution","id":"command-1","status":"completed","command":"${privateTranscript}","aggregated_output":"${privateTranscript}","exit_code":0}}'
       call=2
       while [ "$call" -le 16 ]; do
@@ -253,7 +253,7 @@ case "$output" in
       done
       printf '%s\\n' '{"type":"item.started","item":{"type":"file_change","id":"edit-17"}}'
       printf '%s\\n' '{"type":"item.completed","item":{"type":"file_change","id":"edit-17","status":"completed","changes":"${privateTranscript}"}}'
-      printf '%s\\n' "$$" > "$PIKA_TEST_INTERRUPTED_REVIEWER"
+      printf '%s\\n' "$$" > "$LAPSPAN_TEST_INTERRUPTED_REVIEWER"
       sleep 45
       exit 1
     fi
@@ -268,7 +268,7 @@ case "$output" in
     test "$mode" = read-only
     if printf '%s' "$prompt" | grep -q 'Verify model budget'; then
       /usr/bin/curl --fail --silent --max-time 8 --output /dev/null \
-        -H "Authorization: Bearer $PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
+        -H "Authorization: Bearer $LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
         -H 'Content-Type: application/json' \
         --data '${JSON.stringify({ model: modelRate.model, input: "metered fixture", stream: true })}' "$gateway/responses"
       printf '%s\n' '{"action":"ask","summary":"The request was metered.","scope":"","question":"Close the metered verification?","reason":"The fixture reached the provider.","workflow":"","evidence":"","verification":""}' > "$output"
@@ -318,17 +318,17 @@ fi
   await mkdir(commands);
   await writeFile(join(commands, "git"), `#!/bin/sh
 set -eu
-if [ "$(pwd -P)" = "$PIKA_TEST_APPLICATION_TARGET" ] && [ ! -e "$PIKA_TEST_APPLICATION_MARKER" ]; then
+if [ "$(pwd -P)" = "$LAPSPAN_TEST_APPLICATION_TARGET" ] && [ ! -e "$LAPSPAN_TEST_APPLICATION_MARKER" ]; then
   for arg do
     if [ "$arg" = update-ref ]; then
-      "$PIKA_TEST_GIT" "$@"
-      printf '%s\\n' "$$" > "$PIKA_TEST_APPLICATION_MARKER"
+      "$LAPSPAN_TEST_GIT" "$@"
+      printf '%s\\n' "$$" > "$LAPSPAN_TEST_APPLICATION_MARKER"
       sleep 45
       exit 0
     fi
   done
 fi
-exec "$PIKA_TEST_GIT" "$@"
+exec "$LAPSPAN_TEST_GIT" "$@"
 `, { mode: 0o700 });
 
   const centralPort = await freePort();
@@ -346,22 +346,22 @@ exec "$PIKA_TEST_GIT" "$@"
     ...processEnv, OTEL_SDK_DISABLED: "false", OTEL_TRACES_EXPORTER: "otlp",
     OTEL_METRICS_EXPORTER: "none", OTEL_EXPORTER_OTLP_HEADERS: "", OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
     OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/json", OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: upstreamOrigin + "/v1/traces",
-    PIKA_LISTEN_ADDRESS: "127.0.0.1", PIKA_PORT: String(centralPort),
-    PIKA_DATABASE_URL_FILE: await credential("database-url", databaseUrl),
-    PIKA_ADMIN_TOKEN_FILE: await credential("admin-token", admin),
-    PIKA_OPERATOR_TOKEN_FILE: await credential("operator-token", operator),
-    PIKA_CENTRAL_WEB_ROOT: centralAssets,
-    PIKA_IMPLEMENTATION_EXECUTORS_FILE: await credential("executors.json", JSON.stringify({
+    LAPSPAN_LISTEN_ADDRESS: "127.0.0.1", LAPSPAN_PORT: String(centralPort),
+    LAPSPAN_DATABASE_URL_FILE: await credential("database-url", databaseUrl),
+    LAPSPAN_ADMIN_TOKEN_FILE: await credential("admin-token", admin),
+    LAPSPAN_OPERATOR_TOKEN_FILE: await credential("operator-token", operator),
+    LAPSPAN_CENTRAL_WEB_ROOT: centralAssets,
+    LAPSPAN_IMPLEMENTATION_EXECUTORS_FILE: await credential("executors.json", JSON.stringify({
       [project]: { executorId, token: executorToken },
       [otherProject]: { executorId, token: otherToken },
     })),
   };
   const bridgeEnv = {
-    ...processEnv, PIKA_CENTRAL_URL: centralOrigin,
-    PIKA_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_PROJECT_EXECUTOR_PROJECT: project, PIKA_PROJECT_EXECUTOR_ID: executorId,
-    PIKA_PROJECT_EXECUTOR_LOCAL_URL: localOrigin,
-    PIKA_PROJECT_EXECUTOR_TOKEN_FILE: await credential("executor-token", executorToken),
+    ...processEnv, LAPSPAN_CENTRAL_URL: centralOrigin,
+    LAPSPAN_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_PROJECT_EXECUTOR_PROJECT: project, LAPSPAN_PROJECT_EXECUTOR_ID: executorId,
+    LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL: localOrigin,
+    LAPSPAN_PROJECT_EXECUTOR_TOKEN_FILE: await credential("executor-token", executorToken),
   };
   const checks = verifyStyle ? [{ id: "stylesheet", argv: ["/bin/bash", "-c",
     'printf "%s\\n" "$1"; IFS= read -r line < theme.css && [[ $line == "body { color: indigo; }" ]]',
@@ -369,22 +369,22 @@ exec "$PIKA_TEST_GIT" "$@"
     proof: { assumptions: ["The candidate has a stylesheet."], properties: ["The CSS color is indigo."] },
   }] : [];
   const localEnv = {
-    ...processEnv, PIKA_PROJECT_ID: project, PIKA_PROJECT_ROOT: target,
-    PIKA_CODEX_EXECUTABLE: runner,
-    PIKA_IMPLEMENTATION_CHECKS: JSON.stringify(checks), PIKA_TEST_CANCEL_PID: startedWorker,
-    PIKA_TEST_INTERRUPTED_REVIEWER: interruptedReviewer,
-    PIKA_TEST_APPLICATION_MARKER: interruptedApplication,
-    PIKA_TEST_APPLICATION_TARGET: await realpath(target),
-    PIKA_TEST_GIT: gitBinary,
+    ...processEnv, LAPSPAN_PROJECT_ID: project, LAPSPAN_PROJECT_ROOT: target,
+    LAPSPAN_CODEX_EXECUTABLE: runner,
+    LAPSPAN_IMPLEMENTATION_CHECKS: JSON.stringify(checks), LAPSPAN_TEST_CANCEL_PID: startedWorker,
+    LAPSPAN_TEST_INTERRUPTED_REVIEWER: interruptedReviewer,
+    LAPSPAN_TEST_APPLICATION_MARKER: interruptedApplication,
+    LAPSPAN_TEST_APPLICATION_TARGET: await realpath(target),
+    LAPSPAN_TEST_GIT: gitBinary,
     PATH: commands + ":" + processEnv.PATH,
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE: await credential("model-gateway.json", JSON.stringify({
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE: await credential("model-gateway.json", JSON.stringify({
       ...modelRate, centralUrl: upstreamOrigin, executorId,
       upstreamUrl: `http://127.0.0.1:${upstream.address().port}/v1/responses`,
       contextWindow: 100_000, maxOutputTokens: 1024,
     })),
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE: bridgeEnv.PIKA_PROJECT_EXECUTOR_TOKEN_FILE,
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE: await credential("upstream-token", upstreamToken),
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE: bridgeEnv.LAPSPAN_PROJECT_EXECUTOR_TOKEN_FILE,
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE: await credential("upstream-token", upstreamToken),
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP: "1",
   };
   async function startCentral() {
     central = spawn(centralBinary, [], { env: centralEnv, stdio: ["ignore", "ignore", "inherit"] });
@@ -466,9 +466,9 @@ exec "$PIKA_TEST_GIT" "$@"
   if (browserExecutable) {
     const browser = await promisify(execFile)(process.execPath, [
       fileURLToPath(new URL("central/verify-workspace.mjs", repository)), centralOrigin,
-      centralEnv.PIKA_OPERATOR_TOKEN_FILE, "",
+      centralEnv.LAPSPAN_OPERATOR_TOKEN_FILE, "",
       "--implementation-question", accepted.id, waiting.question.question, waiting.question.reason, answer.answer,
-    ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 });
+    ], { env: { ...processEnv, LAPSPAN_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 });
     process.stdout.write(browser.stdout);
   } else {
     await centralRequest(`${taskPath}/answer`, post(answer, 202));
@@ -526,9 +526,9 @@ exec "$PIKA_TEST_GIT" "$@"
   const browserReady = join(temporary, "live-session-open");
   const liveBrowser = browserExecutable && promisify(execFile)(process.execPath, [
     fileURLToPath(new URL("central/verify-workspace.mjs", repository)),
-    centralOrigin, centralEnv.PIKA_OPERATOR_TOKEN_FILE, centralEnv.PIKA_ADMIN_TOKEN_FILE,
+    centralOrigin, centralEnv.LAPSPAN_OPERATOR_TOKEN_FILE, centralEnv.LAPSPAN_ADMIN_TOKEN_FILE,
     "--live-session", project, issue, accepted.id, dropped.sessionId, browserReady,
-  ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 })
+  ], { env: { ...processEnv, LAPSPAN_CHROME_EXECUTABLE: browserExecutable }, timeout: 60_000 })
     .then(output => ({ output }), error => ({ error }));
   if (liveBrowser) await waitFor("Chrome opens the running session", () => access(browserReady).then(() => true, () => false));
   await stop(bridge);
@@ -641,44 +641,44 @@ exec "$PIKA_TEST_GIT" "$@"
     await centralRequest(path, { token: executorToken, expect: 401 });
     await centralRequest(taskPath + "/verification-artifacts/" + "0".repeat(64), { expect: 404 });
     const cliArtifact = execFileSync(process.execPath, [
-      fileURLToPath(new URL("cli/pika-pi.mjs", repository)),
+      fileURLToPath(new URL("cli/lapspan.mjs", repository)),
       "task", "--central", "verification-artifact", completed.id, sha256,
     ], { encoding: "utf8", env: {
-      ...processEnv, PIKA_CENTRAL_URL: centralOrigin, PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-      PIKA_ADMIN_TOKEN_FILE: centralEnv.PIKA_OPERATOR_TOKEN_FILE,
+      ...processEnv, LAPSPAN_CENTRAL_URL: centralOrigin, LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+      LAPSPAN_ADMIN_TOKEN_FILE: centralEnv.LAPSPAN_OPERATOR_TOKEN_FILE,
     } });
     assert.deepEqual(JSON.parse(cliArtifact), document);
     if (browserExecutable) {
       const browser = await promisify(execFile)(process.execPath, [
         fileURLToPath(new URL("central/verify-workspace.mjs", repository)), centralOrigin,
-        centralEnv.PIKA_OPERATOR_TOKEN_FILE, "", project, issue, input.outcome, completed.id, sha256,
-      ], { env: { ...processEnv, PIKA_CHROME_EXECUTABLE: browserExecutable }, timeout: 90_000 });
+        centralEnv.LAPSPAN_OPERATOR_TOKEN_FILE, "", project, issue, input.outcome, completed.id, sha256,
+      ], { env: { ...processEnv, LAPSPAN_CHROME_EXECUTABLE: browserExecutable }, timeout: 90_000 });
       process.stdout.write(browser.stdout);
     }
     verificationArtifact = { path, document };
   }
   const traceTools = await waitFor("implementation tool spans", () => {
     const tools = traces.filter((span) =>
-      span.name === "pika.tool" && attribute(span, "pika.run.id")?.stringValue === completed.id);
-    const roles = new Set(tools.map((span) => attribute(span, "pika.agent.role")?.stringValue));
+      span.name === "lapspan.tool" && attribute(span, "lapspan.run.id")?.stringValue === completed.id);
+    const roles = new Set(tools.map((span) => attribute(span, "lapspan.agent.role")?.stringValue));
     return roles.size === 4 && tools;
   });
-  const roles = traceTools.map((span) => attribute(span, "pika.agent.role").stringValue);
+  const roles = traceTools.map((span) => attribute(span, "lapspan.agent.role").stringValue);
   assert.ok(!JSON.stringify(traces).includes(verificationOutput));
   assert.deepEqual(new Set(roles), new Set(["operator", "implementation", "correctness", "tests"]));
   for (const tool of traceTools) {
     const parent = traces.find((span) => span.spanId === tool.parentSpanId && span.traceId === tool.traceId);
-    assert.equal(parent.name, "pika.agent");
-    assert.equal(attribute(tool, "pika.tool.name").stringValue, "command");
+    assert.equal(parent.name, "lapspan.agent");
+    assert.equal(attribute(tool, "lapspan.tool.name").stringValue, "command");
     assert.ok(BigInt(tool.endTimeUnixNano) - BigInt(tool.startTimeUnixNano) >= 30_000_000n);
     assert.ok(BigInt(parent.startTimeUnixNano) <= BigInt(tool.startTimeUnixNano));
     assert.ok(BigInt(tool.endTimeUnixNano) <= BigInt(parent.endTimeUnixNano));
     assert.ok(!JSON.stringify(tool).includes(privateTranscript));
     const preparation = traces.filter((span) => span.parentSpanId === parent.spanId && span.traceId === parent.traceId
-      && (span.name === "pika.sandbox.prepare" || span.name === "pika.input.transfer"));
-    const reviewer = ["correctness", "tests"].includes(attribute(tool, "pika.agent.role").stringValue);
+      && (span.name === "lapspan.sandbox.prepare" || span.name === "lapspan.input.transfer"));
+    const reviewer = ["correctness", "tests"].includes(attribute(tool, "lapspan.agent.role").stringValue);
     assert.deepEqual(preparation.map(({ name }) => name), reviewer
-      ? ["pika.sandbox.prepare", "pika.input.transfer"] : ["pika.sandbox.prepare"]);
+      ? ["lapspan.sandbox.prepare", "lapspan.input.transfer"] : ["lapspan.sandbox.prepare"]);
     assert.equal(preparation[0].status.code, 1);
     assert.ok(BigInt(preparation[0].startTimeUnixNano) < BigInt(preparation[0].endTimeUnixNano));
     assert.ok(BigInt(parent.startTimeUnixNano) <= BigInt(preparation[0].startTimeUnixNano));
@@ -688,38 +688,38 @@ exec "$PIKA_TEST_GIT" "$@"
     }
     assert.ok(BigInt(preparation.at(-1).endTimeUnixNano) <= BigInt(tool.startTimeUnixNano));
   }
-  const roleSpans = (role) => traceTools.filter((span) => attribute(span, "pika.agent.role")?.stringValue === role);
+  const roleSpans = (role) => traceTools.filter((span) => attribute(span, "lapspan.agent.role")?.stringValue === role);
   const [correctnessTool] = roleSpans("correctness");
   const [testsTool] = roleSpans("tests");
   const implementationTool = roleSpans("implementation").at(-1);
   assert.ok(BigInt(implementationTool.endTimeUnixNano) <= BigInt(testsTool.startTimeUnixNano));
   assert.ok(BigInt(implementationTool.endTimeUnixNano) <= BigInt(correctnessTool.startTimeUnixNano));
-  const waitSpan = traces.find((span) => span.traceId === testsTool.traceId && span.name === "pika.queue.wait");
+  const waitSpan = traces.find((span) => span.traceId === testsTool.traceId && span.name === "lapspan.queue.wait");
   assert.ok(BigInt(waitSpan.startTimeUnixNano) < BigInt(waitSpan.endTimeUnixNano));
   assert.ok(BigInt(waitSpan.endTimeUnixNano) <= BigInt(implementationTool.startTimeUnixNano));
-  const applications = traces.filter((span) => span.traceId === testsTool.traceId && span.name === "pika.implementation.apply");
+  const applications = traces.filter((span) => span.traceId === testsTool.traceId && span.name === "lapspan.implementation.apply");
   assert.equal(applications.length, 1);
   const [application] = applications;
   const workflow = traces.find((span) => span.traceId === application.traceId && span.spanId === application.parentSpanId);
-  assert.equal(workflow.name, "pika.implementation");
+  assert.equal(workflow.name, "lapspan.implementation");
   assert.equal(BigInt(application.startTimeUnixNano), BigInt(applyingRun.applicationStartedAtMs) * 1_000_000n);
   assert.equal(BigInt(application.endTimeUnixNano), BigInt(completed.finishedAtMs) * 1_000_000n);
   assert.equal(application.status.code, 1);
   assert.ok(BigInt(testsTool.endTimeUnixNano) < BigInt(application.startTimeUnixNano));
   console.log("PASS Git application recovered the original commit after the target branch advanced");
   const testAttempts = traces.filter((span) => span.traceId === testsTool.traceId
-    && span.name === "pika.agent" && attribute(span, "pika.agent.role")?.stringValue === "tests");
+    && span.name === "lapspan.agent" && attribute(span, "lapspan.agent.role")?.stringValue === "tests");
   assert.equal(testAttempts.length, 2);
-  const initialAttempt = testAttempts.find((span) => attribute(span, "pika.attempt.kind")?.stringValue === "initial");
-  const retryAttempt = testAttempts.find((span) => attribute(span, "pika.attempt.kind")?.stringValue === "retry");
-  assert.equal(attribute(initialAttempt, "pika.session.id").stringValue, dropped.sessionId);
-  assert.equal(attribute(initialAttempt, "pika.outcome").stringValue, "interrupted");
+  const initialAttempt = testAttempts.find((span) => attribute(span, "lapspan.attempt.kind")?.stringValue === "initial");
+  const retryAttempt = testAttempts.find((span) => attribute(span, "lapspan.attempt.kind")?.stringValue === "retry");
+  assert.equal(attribute(initialAttempt, "lapspan.session.id").stringValue, dropped.sessionId);
+  assert.equal(attribute(initialAttempt, "lapspan.outcome").stringValue, "interrupted");
   const correctnessAttempt = traces.find((span) => span.spanId === correctnessTool.parentSpanId && span.traceId === correctnessTool.traceId);
   assert.ok(BigInt(correctnessAttempt.endTimeUnixNano) <= BigInt(initialAttempt.startTimeUnixNano));
   assert.ok(BigInt(initialAttempt.endTimeUnixNano) <= BigInt(retryAttempt.startTimeUnixNano));
   assert.equal(retryAttempt.spanId, testsTool.parentSpanId);
   assert.deepEqual(retryAttempt.links, [{ traceId: initialAttempt.traceId, spanId: initialAttempt.spanId, flags: 1 }]);
-  assert.equal(attribute(retryAttempt, "pika.outcome").stringValue, "succeeded");
+  assert.equal(attribute(retryAttempt, "lapspan.outcome").stringValue, "succeeded");
   console.log("PASS Central implementation and both local reviews shared one execution slot, as recorded in the trace");
   console.log("PASS Central labeled an interrupted retry exactly once and linked it to the original attempt");
   console.log("PASS isolated checkout and review patch transfer reported separate stages under the actual agent attempts");
@@ -737,12 +737,12 @@ exec "$PIKA_TEST_GIT" "$@"
   await centralRequest("/v1/tasks", post({ ...followUpRequest, project: otherProject }, 404));
   await centralRequest("/v1/tasks", post({ ...followUpRequest, review: { revision: baseline } }, 400));
   const output = await promisify(execFile)(process.execPath, [
-    fileURLToPath(new URL("cli/pika-pi.mjs", repository)), "task", "--central", "submit", project,
+    fileURLToPath(new URL("cli/lapspan.mjs", repository)), "task", "--central", "submit", project,
     followUpFile, followUpRequest.requestId, "--issue=" + issue, "--constraint=" + filenameConstraint,
     "--criterion=" + taskCriterion, "--follow-up-of=" + completed.id,
   ], { encoding: "utf8", env: {
-    ...processEnv, PIKA_CENTRAL_URL: centralOrigin, PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_ADMIN_TOKEN_FILE: centralEnv.PIKA_OPERATOR_TOKEN_FILE,
+    ...processEnv, LAPSPAN_CENTRAL_URL: centralOrigin, LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_ADMIN_TOKEN_FILE: centralEnv.LAPSPAN_OPERATOR_TOKEN_FILE,
   } });
   const followUp = JSON.parse(output.stdout);
   assert.equal(followUp.state, "queued");
@@ -906,15 +906,15 @@ exec "$PIKA_TEST_GIT" "$@"
   await waitFor("metered task cancellation", async () =>
     (await centralRequest(meteredPath)).state === "cancelled", bridge);
   const modelSpan = await waitFor("metered model trace and parent", () => traces.find((span) =>
-    span.name === "gen_ai.chat" && attribute(span, "pika.run.id")?.stringValue === metered.id
+    span.name === "gen_ai.chat" && attribute(span, "lapspan.run.id")?.stringValue === metered.id
       && traces.some((parent) => parent.spanId === span.parentSpanId && parent.traceId === span.traceId)));
   const modelTrace = traces.filter(({ traceId }) => traceId === modelSpan.traceId);
   const parent = modelTrace.find(({ spanId }) => spanId === modelSpan.parentSpanId);
-  assert.equal(parent.name, "pika.agent");
-  assert.equal(attribute(modelSpan, "pika.agent.role").stringValue, "operator");
+  assert.equal(parent.name, "lapspan.agent");
+  assert.equal(attribute(modelSpan, "lapspan.agent.role").stringValue, "operator");
   assert.equal(attribute(modelSpan, "gen_ai.request.model").stringValue, modelRate.model);
-  assert.ok(attribute(modelSpan, "pika.model.time_to_first_output").doubleValue >= 0);
-  assert.ok(attribute(modelSpan, "pika.model.output_tokens_per_second").doubleValue > 0);
+  assert.ok(attribute(modelSpan, "lapspan.model.time_to_first_output").doubleValue >= 0);
+  assert.ok(attribute(modelSpan, "lapspan.model.output_tokens_per_second").doubleValue > 0);
   assert.equal(modelTrace.filter(({ name }) => name === "gen_ai.chat").length, 1);
   assert.doesNotMatch(JSON.stringify(modelTrace), /metered fixture|Private fixture output|Additional private output/);
   console.log("PASS the metered Responses call reported one child span with first-output latency and output speed");

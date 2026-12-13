@@ -9,7 +9,7 @@ import { AssigneePicker } from "./issue-assignee";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { isCalendarDate, IssueDueDate } from "./issue-due-date";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
-import { ActionButton } from "./ui/action";
+import { ActionButton } from "./ui";
 
 const selectionFor = ({ version, duplicate_of_issue_id, assignmentVersion }: Issue) => ({ version, duplicate_of_issue_id, assignmentVersion });
 type DueDateAction = "keep" | "set" | "clear";
@@ -161,9 +161,9 @@ export function ProjectIssueList(props: {
           }} />Select visible issues</label>
         <Show when={selected().size}>
           <span>{selected().size} selected</span>
-          <button class="review-action" type="button" disabled={!canUpdate()} onClick={() => void changeArchive()}>
+          <ActionButton type="button" disabled={!canUpdate()} onClick={() => void changeArchive()}>
             {props.archived ? "Restore selected" : "Archive selected"}
-          </button>
+          </ActionButton>
           <ActionButton variant="tertiary" disabled={saving()} onClick={() => setSelected(new Map())}>Clear selection</ActionButton>
         </Show>
         <Show when={!props.archived && props.personal && (selected().size || assignmentTargets())}>
@@ -181,7 +181,7 @@ export function ProjectIssueList(props: {
           event.preventDefault();
           void apply();
         }}>
-          <label class="field">Set status<select class="input" name="status" value={duplicateSelected() ? "" : status() ?? ""}
+          <label class="ui-field">Set status<select class="ui-input" name="status" value={duplicateSelected() ? "" : status() ?? ""}
             disabled={saving() || duplicateSelected()}
             onChange={(event) => {
               const value = event.currentTarget.value;
@@ -190,9 +190,9 @@ export function ProjectIssueList(props: {
             <option value="">Keep status</option>
             <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
           </select>
-            <Show when={duplicateSelected()}><small class="field-description">Deselect duplicate issues to change status.</small></Show>
+            <Show when={duplicateSelected()}><small class="ui-field-description">Deselect duplicate issues to change status.</small></Show>
           </label>
-          <label class="field">Set priority<select class="input" name="priority" value={priority() ?? ""} disabled={saving()}
+          <label class="ui-field">Set priority<select class="ui-input" name="priority" value={priority() ?? ""} disabled={saving()}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setPriority(isIssuePriority(value) ? value : undefined);
@@ -200,7 +200,7 @@ export function ProjectIssueList(props: {
             <option value="">Keep priority</option>
             <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
           </select></label>
-          <label class="field">Due date<select class="input" name="dueDateAction" value={dueDateAction()} disabled={saving()}
+          <label class="ui-field">Due date<select class="ui-input" name="dueDateAction" value={dueDateAction()} disabled={saving()}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setDueDateAction(value === "set" || value === "clear" ? value : "keep");
@@ -210,12 +210,12 @@ export function ProjectIssueList(props: {
             <option value="clear">Clear due date</option>
           </select></label>
           <Show when={dueDateAction() === "set"}>
-            <label class="field">New due date<input class="input" type="date" name="dueDate" required max="9999-12-31"
+            <label class="ui-field">New due date<input class="ui-input" type="date" name="dueDate" required max="9999-12-31"
               value={dueDate()} disabled={saving()} onInput={(event) => setDueDate(event.currentTarget.value)} /></label>
           </Show>
-          <div><button class="review-action" type="submit" disabled={!canApply()}>
+          <div><ActionButton variant="primary" type="submit" disabled={!canApply()}>
             {saving() ? "Updating…" : "Apply to selected"}
-          </button></div>
+          </ActionButton></div>
         </form>
       </Show>
     </Show>

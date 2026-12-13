@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, projectActivityLink, taskGroupLink, taskGroupsLink, workspaceRoute } from "./src/central-routes.ts";
+import { devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, projectActivityLink, taskGroupLink, taskGroupsLink, workspaceRoute } from "./src/central-routes.ts";
 
 test("device inventory leaves every single-segment issue path available", () => {
   for (const issue of ["-", "devices", "list"]) {
@@ -32,4 +32,15 @@ test("project activity preserves the activity route for an issue named '-'", () 
   assert.deepEqual(workspaceRoute(projectActivityLink("alpha")), { project: "alpha", issue: "", devices: false, projectActivity: true });
   assert.deepEqual(workspaceRoute(issueSectionLink("alpha", "-", "activity")),
     { project: "alpha", issue: "-", devices: false, issueSection: "activity" });
+});
+
+test("project insights have dedicated pages without stealing issue IDs", () => {
+  for (const view of ["features", "runs", "costs"]) {
+    assert.deepEqual(workspaceRoute(insightsLink("north", view)), {
+      project: "north", issue: "", devices: false, insights: view,
+    });
+    assert.equal(workspaceRoute(issueLink("north", view)).issue, view);
+  }
+  assert.equal(workspaceRoute(issueLink("north", "insights")).issue, "insights");
+  assert.equal(workspaceRoute("/workspace/north/-/insights/runs/extra").insights, undefined);
 });

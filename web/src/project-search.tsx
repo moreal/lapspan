@@ -1,6 +1,7 @@
 import { createSignal, For, Show, type JSX } from "solid-js";
 import type { CentralClient, Project } from "./central-api";
 import { createWorkspaceSearch } from "./workspace-search-data";
+import { ActionButton } from "./ui";
 
 export function ProjectSearch(props: {
   client: CentralClient;
@@ -19,7 +20,7 @@ export function ProjectSearch(props: {
       const first = choices()[0];
       if (first) props.onFirst(first);
     }}>
-      <label class="field">Search projects<input class="input" type="search" value={term()}
+      <label class="ui-field">Search projects<input class="ui-input" type="search" value={term()}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.isComposing) return;
           event.preventDefault();
@@ -29,7 +30,7 @@ export function ProjectSearch(props: {
     </form>
     <Show when={search.state().kind === "loading"}><p class="muted" role="status">Searching projects…</p></Show>
     <Show when={search.error()}>{(message) => <div class="issue-list-actions">
-      <p class="error" role="alert">{message()}</p><button type="button" onClick={search.retry}>Retry</button>
+      <p class="error" role="alert">{message()}</p><ActionButton variant="secondary" type="button" onClick={search.retry}>Retry</ActionButton>
     </div>}</Show>
     <Show when={search.found()?.hasMore}><p class="muted" role="status">Refine your search to see more specific results.</p></Show>
     <Show when={search.found()?.results.length === 0}><p class="muted" role="status">No matching projects.</p></Show>

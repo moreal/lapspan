@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use pika_pi_domain::{
+use lapspan_domain::{
     artifacts::InputArtifacts, implementation_follow_up::ImplementationFollowUp,
     project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
 };
@@ -99,10 +99,10 @@ pub(super) fn routes() -> Router<Arc<Web>> {
 }
 
 pub(super) fn configured_project() -> Outcome<String> {
-    match env::var("PIKA_PROJECT_ID") {
+    match env::var("LAPSPAN_PROJECT_ID") {
         Ok(project) if valid_project_id(&project) => Ok(project),
         Err(env::VarError::NotPresent) => Ok("local".to_owned()),
-        _ => Err("PIKA_PROJECT_ID must be a project identifier.".into()),
+        _ => Err("LAPSPAN_PROJECT_ID must be a project identifier.".into()),
     }
 }
 

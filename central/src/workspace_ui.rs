@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
 

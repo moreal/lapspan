@@ -10,15 +10,15 @@ const identifier = /^(?!\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$/;
 const requestFile = /^([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.json$/;
 
 export async function modelBudget(sessionId: string, env = process.env) {
-  const project = env.PIKA_BUDGET_PROJECT;
-  const version = env.PIKA_BUDGET_RATE_VERSION;
-  const run = env.PIKA_BUDGET_RUN ?? sessionId;
-  if (project === undefined && version === undefined && env.PIKA_BUDGET_RUN === undefined) return;
+  const project = env.LAPSPAN_BUDGET_PROJECT;
+  const version = env.LAPSPAN_BUDGET_RATE_VERSION;
+  const run = env.LAPSPAN_BUDGET_RUN ?? sessionId;
+  if (project === undefined && version === undefined && env.LAPSPAN_BUDGET_RUN === undefined) return;
   if (!project || !version || ![project, version, run].every((value) => identifier.test(value))) {
-    throw new Error("Model budgets require PIKA_BUDGET_PROJECT and PIKA_BUDGET_RATE_VERSION");
+    throw new Error("Model budgets require LAPSPAN_BUDGET_PROJECT and LAPSPAN_BUDGET_RATE_VERSION");
   }
   const request = await centralClient(env);
-  const scope: Scope = { origin: new URL(env.PIKA_CENTRAL_URL ?? "").origin, project };
+  const scope: Scope = { origin: new URL(env.LAPSPAN_CENTRAL_URL ?? "").origin, project };
   const path = (id: string) => `/v1/projects/${encodeURIComponent(project)}/model-requests/${id}`;
   return {
     scope,

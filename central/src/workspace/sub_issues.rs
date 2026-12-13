@@ -5,7 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, put},
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde_json::Value;
 use sqlx::types::Json as DbJson;
 

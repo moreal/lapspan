@@ -10,7 +10,7 @@ const meta = preview.meta({
 const renderRepair = () => <div class="catalog-stack">
   <ReviewTimeline rounds={catalogImplementation.implementationReviewRounds ?? []}
     repair={catalogImplementation.implementationRepair} />
-  <Diff source={catalogDiff} filename="pika-pi-candidate.patch" checksum={catalogImplementation.patchSha256} />
+  <Diff source={catalogDiff} filename="lapspan-candidate.patch" checksum={catalogImplementation.patchSha256} />
 </div>;
 
 export const RepairInProgress = meta.story({

@@ -1,4 +1,5 @@
 import { For, Show, type JSX } from "solid-js";
+import { BrandMark, productName } from "../brand-mark";
 import { ActionButton, ActionLink, Field, Input, Surface, Text } from "../ui";
 import { loginMethods, type SignInMethods } from "./screen-model";
 
@@ -15,10 +16,10 @@ export function LoginScreen(props: {
 }) {
   const methods = () => loginMethods(props.methods);
   return <main class="screen-login">
-    <div class="screen-login-brand" aria-hidden="true">π</div>
+    <BrandMark />
     <Surface as="section" variant="base" bordered padding="spacious" aria-labelledby="login-title">
       <div class="screen-login-heading">
-        <Text role="screen" id="login-title">Welcome to pika-pi</Text>
+        <Text role="screen" id="login-title">Welcome to {productName}</Text>
         <Text tone="secondary">Sign in to plan issues, follow implementation work, and review evidence.</Text>
       </div>
       <Show when={props.loading}><p role="status">Checking available sign-in methods…</p></Show>
@@ -30,7 +31,7 @@ export function LoginScreen(props: {
         <Field required value={props.token} onChange={props.onTokenChange}>
           <Field.Label>Operator token</Field.Label>
           <Input type="password" autocomplete="off" />
-          <Field.Description>Use the token issued by your pika-pi administrator.</Field.Description>
+          <Field.Description>Use the token issued by your {productName} administrator.</Field.Description>
         </Field>
         <ActionButton variant="primary" size="large" wide type="submit" busy={props.busy} busyLabel="Signing in…">Sign in</ActionButton>
       </form>}</For>

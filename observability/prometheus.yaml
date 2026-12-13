@@ -2,6 +2,6 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: pika-pi-otlp
+  - job_name: lapspan-otlp
     static_configs:
       - targets: ["127.0.0.1:9464"]

@@ -31,7 +31,7 @@ pub(crate) struct Capture {
 
 pub(crate) fn capture() -> Outcome<Capture> {
     let root = configured_root()?;
-    let bootstrap = env::var_os("PIKA_BOOTSTRAP_SOURCE").map(PathBuf::from);
+    let bootstrap = env::var_os("LAPSPAN_BOOTSTRAP_SOURCE").map(PathBuf::from);
     let (revision, patch) = snapshot_project(&root, bootstrap.as_deref())?;
     Ok(Capture {
         root,
@@ -47,7 +47,7 @@ pub(crate) fn committed_checkout() -> Outcome<(PathBuf, String)> {
 }
 
 fn configured_root() -> Outcome<PathBuf> {
-    let root = env::var_os("PIKA_PROJECT_ROOT").ok_or("PIKA_PROJECT_ROOT is not configured")?;
+    let root = env::var_os("LAPSPAN_PROJECT_ROOT").ok_or("LAPSPAN_PROJECT_ROOT is not configured")?;
     Ok(PathBuf::from(root).canonicalize()?)
 }
 
@@ -55,7 +55,7 @@ fn snapshot_project(root: &Path, bootstrap: Option<&Path>) -> Outcome<(String, S
     let root = root.canonicalize()?;
     let Some(head) = committed_head(&root)? else {
         let source =
-            bootstrap.ok_or("Git has no HEAD and PIKA_BOOTSTRAP_SOURCE is not configured")?;
+            bootstrap.ok_or("Git has no HEAD and LAPSPAN_BOOTSTRAP_SOURCE is not configured")?;
         return bootstrap_patch(&root, source);
     };
     let patch = git_patch(&root, &["diff"], &[&head])?;
@@ -84,7 +84,7 @@ fn committed_head(root: &Path) -> Outcome<Option<String>> {
         &["rev-parse", "--show-prefix", "--is-inside-work-tree"],
     )? != "\ntrue\n"
     {
-        return Err("PIKA_PROJECT_ROOT must be the Git worktree root".into());
+        return Err("LAPSPAN_PROJECT_ROOT must be the Git worktree root".into());
     }
 
     let (status, head) = git(root, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
@@ -163,25 +163,25 @@ fn bootstrap_patch(root: &Path, source: &Path) -> Outcome<(String, String)> {
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
     {
-        return Err("PIKA_BOOTSTRAP_SOURCE must be a path relative to PIKA_PROJECT_ROOT".into());
+        return Err("LAPSPAN_BOOTSTRAP_SOURCE must be a path relative to LAPSPAN_PROJECT_ROOT".into());
     }
     let path = root.join(source).canonicalize()?;
     if !path.starts_with(root) || !fs::metadata(&path)?.is_file() {
         return Err(
-            "PIKA_BOOTSTRAP_SOURCE must resolve to a regular file inside PIKA_PROJECT_ROOT".into(),
+            "LAPSPAN_BOOTSTRAP_SOURCE must resolve to a regular file inside LAPSPAN_PROJECT_ROOT".into(),
         );
     }
 
     let name = source
         .to_str()
-        .ok_or("PIKA_BOOTSTRAP_SOURCE path must be UTF-8")?;
+        .ok_or("LAPSPAN_BOOTSTRAP_SOURCE path must be UTF-8")?;
     let revision = format!("bootstrap:{name}");
     if revision.len() > 200 || name.chars().any(char::is_control) {
-        return Err("PIKA_BOOTSTRAP_SOURCE path is too long or contains control characters".into());
+        return Err("LAPSPAN_BOOTSTRAP_SOURCE path is too long or contains control characters".into());
     }
     let text = read_snapshot(File::open(path)?)?;
     if text.is_empty() || text.contains('\0') {
-        return Err("PIKA_BOOTSTRAP_SOURCE must contain nonempty UTF-8 text".into());
+        return Err("LAPSPAN_BOOTSTRAP_SOURCE must contain nonempty UTF-8 text".into());
     }
 
     let old = quote_git_path(&format!("a/{name}"));
@@ -240,7 +240,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let root = std::env::temp_dir().join(format!(
-                "pika-project-{}-{}",
+                "lapspan-project-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -255,9 +255,9 @@ mod tests {
                 .current_dir(&self.0)
                 .args([
                     "-c",
-                    "user.name=Pika Test",
+                    "user.name=Lapspan Test",
                     "-c",
-                    "user.email=pika@example.invalid",
+                    "user.email=lapspan@example.invalid",
                     "-c",
                     "commit.gpgsign=false",
                     "-c",

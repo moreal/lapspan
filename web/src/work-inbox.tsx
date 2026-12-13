@@ -7,7 +7,7 @@ import { ProjectSearch } from "./project-search";
 import { QueuedRuntime } from "./queued-runtime";
 import { refreshWhenVisible } from "./visible-refresh";
 import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
-import { ActionButton } from "./ui/action";
+import { ActionButton, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
 import { EmptyState } from "./ui/empty-state";
 
@@ -132,7 +132,7 @@ export function WorkInbox(props: {
       <For each={views}>{(view) => <a href={alternate(view.id)} aria-current={props.mode === view.id ? "page" : undefined}
         onClick={(event) => props.onFollow(event, alternate(view.id))}>{view.label}</a>}</For>
     </nav>
-    <section class="card issue-detail work-inbox" aria-label={attention() ? "Tasks needing an answer" : queued() ? "Queued tasks" : "Workspace tasks"}>
+    <Surface as="section" bordered class="issue-detail work-inbox" aria-label={attention() ? "Tasks needing an answer" : queued() ? "Queued tasks" : "Workspace tasks"}>
       <CollectionToolbar label="Filter work" activeFilters={activeFilters()} onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
@@ -142,26 +142,26 @@ export function WorkInbox(props: {
             state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
             assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
         }}
-        primary={<div class="field">
+        primary={<div class="ui-field">
           <label for="work-project-trigger">Project</label>
-          <button type="button" id="work-project-trigger" class="input work-project-trigger" ref={projectTrigger}
+          <button type="button" id="work-project-trigger" class="ui-input work-project-trigger" ref={projectTrigger}
             aria-haspopup="dialog" aria-label={`Project: ${projectName()}`} onClick={openProjectPicker}>{projectName()}</button>
           <input name="project" type="hidden" value={projectId()} />
         </div>}
         filters={<>
-          <label class="field">Task type<select class="input" name="kind" value={query().kind ?? ""}>
+          <label class="ui-field">Task type<select class="ui-input" name="kind" value={query().kind ?? ""}>
             <option value="">All types</option>
             <option value="implementation">Implementation</option>
             <option value="review">Review</option>
           </select></label>
           <Show when={props.personalAccount || query().assignee}>
-            <label class="field">Issue assignee<select class="input" name="assignee" value={query().assignee ?? ""}>
+            <label class="ui-field">Issue assignee<select class="ui-input" name="assignee" value={query().assignee ?? ""}>
               <option value="">All assignments</option>
               <option value="me" disabled={!props.personalAccount}>Assigned to me</option>
             </select></label>
           </Show>
           <Show when={props.mode === "all"}>
-            <label class="field">Status<select class="input" name="state" value={query().state ?? ""}>
+            <label class="ui-field">Status<select class="ui-input" name="state" value={query().state ?? ""}>
               <option value="">All states</option>
               <For each={taskStates}>{(state) => <option value={state}>{workspaceTaskStates[state]}</option>}</For>
             </select></label>
@@ -177,11 +177,11 @@ export function WorkInbox(props: {
         onClose={() => { setPickerOpen(false); projectTrigger.focus(); }}>
         <div class="workspace-search-header">
           <h2 id="work-project-title">Filter by project</h2>
-          <button type="button" onClick={() => projectDialog.close()}>Close</button>
+          <ActionButton variant="tertiary" type="button" onClick={() => projectDialog.close()}>Close</ActionButton>
         </div>
         <div class="workspace-search-options workspace-picker-options">
           <Show when={pickerOpen()}>
-            <button type="button" class="review-action" onClick={() => chooseProject()}>All projects</button>
+            <ActionButton variant="secondary" type="button" onClick={() => chooseProject()}>All projects</ActionButton>
             <ProjectSearch client={props.client} projects={props.projects} onFirst={chooseProject}
               renderChoice={(project) => <button type="button" onClick={() => chooseProject(project)}>
                 <span><strong>{project.name}</strong><small>{project.id}</small></span>
@@ -192,7 +192,7 @@ export function WorkInbox(props: {
       <Show when={queued() && !query().assignee && query().project} keyed>{(project) =>
         <QueuedRuntime client={props.client} project={project} kind={query().kind} onFollow={props.onFollow} />
       }</Show>
-      <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+      <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>}</Show>
       <p class="work-inbox-feedback" role="status">{answered()}</p>
       <Show when={!current()?.page && result.loading}><p role="status" class="muted">Loading work…</p></Show>
       <Show when={current()?.page}>{(page) => <>
@@ -208,12 +208,12 @@ export function WorkInbox(props: {
               }} /> : undefined} />
         </Show>
         <div class="issue-list-actions">
-          <Show when={query().after}><button type="button" onClick={() => change({ ...query(), after: undefined })}>First page</button></Show>
+          <Show when={query().after}><ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: undefined })}>First page</ActionButton></Show>
           <Show when={page().nextCursor}>{(cursor) =>
-            <button type="button" onClick={() => change({ ...query(), after: cursor() })}>Older tasks</button>
+            <ActionButton variant="secondary" type="button" onClick={() => change({ ...query(), after: cursor() })}>Older tasks</ActionButton>
           }</Show>
         </div>
       </>}</Show>
-    </section>
+    </Surface>
   </>;
 }

@@ -3,7 +3,7 @@ import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueLocation } from "./central-api";
 import { issueLink, newSubIssueLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
-import { ActionButton } from "./ui/action";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 export function IssueHierarchyPanel(props: {
   active: boolean;
@@ -49,14 +49,14 @@ export function IssueHierarchyPanel(props: {
     }
   }
 
-  return <section class="card issue-detail" aria-labelledby="sub-issues-heading">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="sub-issues-heading">
     <div class="issue-create-heading">
       <h2 id="sub-issues-heading">Sub-issues</h2>
-      <a class="review-action" href={newPath} onClick={(event) => props.onFollow(event, newPath)}>New sub-issue</a>
+      <ActionLink href={newPath} onClick={(event) => props.onFollow(event, newPath)}>New sub-issue</ActionLink>
     </div>
     <Show when={result.loading && !result()}><p role="status" class="muted">Loading sub-issues…</p></Show>
     <Show when={result()?.error}>{(message) => <p role="alert" class="error">{message()}
-      <button type="button" onClick={() => void refetch()}>Retry</button>
+      <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton>
     </p>}</Show>
     <Show when={result()?.data}>{(data) => <>
       <Show when={data().parent}>{(parent) => {
@@ -82,9 +82,9 @@ export function IssueHierarchyPanel(props: {
           }}</For>
         </ul>
         <div class="issue-list-actions">
-          <Show when={cursor()}><button type="button" onClick={() => setCursor("")}>First page</button></Show>
+          <Show when={cursor()}><ActionButton variant="tertiary" type="button" onClick={() => setCursor("")}>First page</ActionButton></Show>
           <Show when={!result.loading && data().nextCursor}>{(after) =>
-            <button type="button" onClick={() => setCursor(after())}>Next sub-issues</button>
+            <ActionButton variant="tertiary" type="button" onClick={() => setCursor(after())}>Next sub-issues</ActionButton>
           }</Show>
         </div>
       </Show>
@@ -96,8 +96,8 @@ export function IssueHierarchyPanel(props: {
         const value = new FormData(event.currentTarget).get("q");
         if (typeof value === "string") setTerm(value.trim());
       }}>
-        <label class="field">Search by title or ID<input class="input" type="search" name="q" required maxlength={200} /></label>
-        <div><button class="review-action" type="submit">Search</button></div>
+        <label class="ui-field">Search by title or ID<input class="ui-input" type="search" name="q" required maxlength={200} /></label>
+        <div><ActionButton variant="primary" type="submit">Search</ActionButton></div>
       </form>
       <Show when={term()}>
         <Show when={matches.loading}><p role="status" class="muted">Searching…</p></Show>
@@ -107,8 +107,8 @@ export function IssueHierarchyPanel(props: {
             <ul class="issue-relations-list" aria-label="Matching sub-issues">
               <For each={eligible()}>{(candidate) => <li>
                 <span><strong>{candidate.title}</strong> <small>{candidate.id}</small></span>
-                <button class="review-action" type="button" disabled={busy()} aria-label={`Add sub-issue ${candidate.title}`}
-                  onClick={() => void change(issue, candidate.id, true)}>Add</button>
+                <ActionButton type="button" disabled={busy()} aria-label={`Add sub-issue ${candidate.title}`}
+                  onClick={() => void change(issue, candidate.id, true)}>Add</ActionButton>
               </li>}</For>
             </ul>
           </Show>
@@ -117,5 +117,5 @@ export function IssueHierarchyPanel(props: {
     </details>
     <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
     <Show when={notice()}><p class="muted" role="status">{notice()}</p></Show>
-  </section>;
+  </Surface>;
 }

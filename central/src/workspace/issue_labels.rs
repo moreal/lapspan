@@ -5,7 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, put},
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
 
 use super::{require_issue, require_project};

@@ -29,12 +29,12 @@ NEXT_CONSTRAINT = "Keep the accepted screen color intact."
 NEXT_CRITERION = "Confirm the intended print color before changing the stylesheet."
 NEXT_QUESTION = "Which color should the fixture print rule use?"
 MEMORY_FILE = "operator-context.txt"
-MEMORY = "pika-private-operator-context-31fc2e"
-OPERATOR_INSTRUCTION = "pika-committed-operator-instruction-f9c731"
-SELECTED_SKILL_DESCRIPTION = "pika-selected-skill-descriptor-f9c731"
-SELECTED_SKILL_BODY = "pika-selected-skill-body-f9c731"
-SELECTED_SKILL_PATH = "/pika-project-skills/plan-style/SKILL.md"
-UNSELECTED_SKILL = "pika-unselected-project-skill-582baa"
+MEMORY = "lapspan-private-operator-context-31fc2e"
+OPERATOR_INSTRUCTION = "lapspan-committed-operator-instruction-f9c731"
+SELECTED_SKILL_DESCRIPTION = "lapspan-selected-skill-descriptor-f9c731"
+SELECTED_SKILL_BODY = "lapspan-selected-skill-body-f9c731"
+SELECTED_SKILL_PATH = "/lapspan-project-skills/plan-style/SKILL.md"
+UNSELECTED_SKILL = "lapspan-unselected-project-skill-582baa"
 QUESTION = "Which color should the fixture stylesheet use?"
 REASON = "The requested outcome depends on the selected color."
 ANSWER = "Use navy for the fixture stylesheet."
@@ -52,21 +52,21 @@ PARALLEL_WORKFLOW = "fixture-parallel-review"
 BASELINE = "body { color: green; }"
 CHANGE = "body { color: navy; }"
 ISOLATED = "project-pi-isolation-confirmed"
-ALLOWED_ORIGIN = "https://allowed.pika.test:18443"
-NARROWED_ORIGIN = "https://narrowed.pika.test:18443"
-WEBFETCH_BODY = "pika-stock-webfetch-origin-confirmed"
-BASH_FETCH_BODY = "pika-bash-broker-origin-confirmed"
-NARROWED_BODY = "pika-removed-origin-must-not-be-read"
+ALLOWED_ORIGIN = "https://allowed.lapspan.test:18443"
+NARROWED_ORIGIN = "https://narrowed.lapspan.test:18443"
+WEBFETCH_BODY = "lapspan-stock-webfetch-origin-confirmed"
+BASH_FETCH_BODY = "lapspan-bash-broker-origin-confirmed"
+NARROWED_BODY = "lapspan-removed-origin-must-not-be-read"
 SHARED_EGRESS = "project-pi-shared-egress-confirmed"
 TOOLCHAIN_SCOPED = "project-pi-toolchain-scope-confirmed"
 SANDBOX_PROBE = (
     "set -eu; "
-    "test ! -r /var/lib/pika-fixture-host-canary; "
-    "test ! -r /var/lib/pika-fixture-checkout/theme.css; "
+    "test ! -r /var/lib/lapspan-fixture-host-canary; "
+    "test ! -r /var/lib/lapspan-fixture-checkout/theme.css; "
     "test ! -e /sys/fs/cgroup/cgroup.procs; "
     "test -z \"${CREDENTIALS_DIRECTORY:-}\"; "
     "if (printf '%s\\n' probe >/dev/tcp/127.0.0.1/18787) 2>/dev/null; then exit 1; fi; "
-    "if (printf '%s\\n' probe >.git/pika-fixture-probe) 2>/dev/null; then exit 1; fi; "
+    "if (printf '%s\\n' probe >.git/lapspan-fixture-probe) 2>/dev/null; then exit 1; fi; "
     f"printf '%s\\n' {ISOLATED}"
 )
 ATTEMPT_GATE = (
@@ -83,13 +83,13 @@ REVIEW_GATE = (
 
 def socket_fetch(url):
     return (
-        'curl --silent --show-error --max-time 10 --unix-socket "$PIKA_EGRESS_SOCKET" --get '
-        f'--data-urlencode {shlex.quote("url=" + url)} http://pika/v1/fetch'
+        'curl --silent --show-error --max-time 10 --unix-socket "$LAPSPAN_EGRESS_SOCKET" --get '
+        f'--data-urlencode {shlex.quote("url=" + url)} http://lapspan/v1/fetch'
     )
 
 
 EGRESS_PROBE = (
-    'test -n "$PIKA_EGRESS_SOCKET"; '
+    'test -n "$LAPSPAN_EGRESS_SOCKET"; '
     f'allowed=$({socket_fetch(ALLOWED_ORIGIN + "/bash")} --fail); '
     f'case "$allowed" in *{BASH_FETCH_BODY}*) ;; *) exit 1 ;; esac; '
     f'denied=$({socket_fetch(NARROWED_ORIGIN + "/removed")} --output /dev/null --write-out "%{{http_code}}"); '

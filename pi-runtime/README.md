@@ -42,8 +42,8 @@ printf '%s\n' '{"version":1,"role":"reviewer","prompt":"Load your skill."}' | ya
 
 ## 로컬 대화형 CLI
 
-터미널에서 `pika-pi run <agent>`를 실행하고 프롬프트를 한 줄씩 입력한다.
-첫 응답과 함께 표시되는 세션 ID로 `pika-pi resume <session-id>`를 실행하면
+터미널에서 `lapspan run <agent>`를 실행하고 프롬프트를 한 줄씩 입력한다.
+첫 응답과 함께 표시되는 세션 ID로 `lapspan resume <session-id>`를 실행하면
 이전 대화를 이어갈 수 있다. `/exit` 또는 EOF로 종료한다. Ctrl-C는 실행 중인
 모델 요청을 중단하고 대화를 닫는다.
 
@@ -55,11 +55,24 @@ printf '%s\n' '{"version":1,"role":"reviewer","prompt":"Load your skill."}' | ya
 파일 경로 또는 `-`를 마지막 인자로 전달하면 프롬프트를 한 번 실행하고
 결과를 JSON으로 출력한다.
 
+### 이전 버전에서 업그레이드
+
+`lapspan run`으로 시작한 대화는 `~/.local/state/lapspan/sessions`에 저장한다. `resume`과 `session show`는
+해당 세션이 새 위치에 없으면 `~/.local/state/pika-pi/sessions`에서 찾는다.
+`LAPSPAN_SESSIONS_DIR`에 절대 경로를 지정한 경우에는 해당 경로만 사용한다.
+사용자 설정 `~/.config/lapspan/config.toml`이나 프로젝트 설정 `.lapspan/config.toml`이
+아직 없으면 각각 기존 `~/.config/pika-pi/config.toml`과 `.pika-pi/config.toml`을 읽는다.
+세션에는 프로젝트와 스킬의 절대 경로가 저장된다. 이전 세션을 재개하려면 프로젝트와
+해당 스킬을 기존 위치에서 읽을 수 있어야 한다.
+
+모델 로그인과 프로바이더 설정은 Pi가 관리한다. 기본 위치는 `~/.pi/agent`이며,
+`PI_CODING_AGENT_DIR`로 별도 경로를 지정한 경우에는 그 경로를 계속 사용한다.
+
 ### 대화형 도구 샌드박스
 
 기본 설정에서 에이전트는 선택된 스킬을 읽을 수 있다. 커밋된 프로젝트 파일도
-읽을 수 있게 하려면 사용자 설정 `~/.config/pika-pi/config.toml`에 아래 정책을
-추가한다. `PIKA_USER_CONFIG_FILE`에 절대 경로를 지정해 사용자 설정 파일을
+읽을 수 있게 하려면 사용자 설정 `~/.config/lapspan/config.toml`에 아래 정책을
+추가한다. `LAPSPAN_USER_CONFIG_FILE`에 절대 경로를 지정해 사용자 설정 파일을
 바꿀 수 있다.
 
 ```toml
@@ -73,7 +86,7 @@ timeout_ms = 10000
 새 세션은 `--sandbox`로 그 범위를 더 좁힐 수 있다.
 
 ```sh
-pika-pi run reader --sandbox='{"workspace":"none","network":"none","tools":["read"],"timeout_ms":5000}'
+lapspan run reader --sandbox='{"workspace":"none","network":"none","tools":["read"],"timeout_ms":5000}'
 ```
 
 JSON 키는 TOML의 `sandbox` 항목과 같다. 생략한 항목은 상위 정책을 따르며,
@@ -81,7 +94,7 @@ JSON 키는 TOML의 `sandbox` 항목과 같다. 생략한 항목은 상위 정�
 함께 적용한다. `timeout_ms`는 각 도구 호출의 샌드박스 실행 시간을 제한한다.
 
 `workspace = "none"`은 프로젝트 파일 읽기를 차단한다. `read-only`에서는
-`/pika-project/<프로젝트 상대 경로>`로 턴 시작 시점의 Git HEAD에 있는 일반
+`/lapspan-project/<프로젝트 상대 경로>`로 턴 시작 시점의 Git HEAD에 있는 일반
 파일을 읽는다.
 작업 트리의 미커밋 변경, 미추적 파일과 심볼릭 링크는 제공하지 않는다.
 `resume`은 세션에 저장된 스킬 선택을 사용한다.
@@ -102,7 +115,7 @@ Bash가 필요한 오케스트레이터에는 사용자 설정의 `[sandbox]`에
 Bash를 제공하지 않는다.
 
 Bash 호출마다 새 쓰기 가능한 임시 디렉터리를 사용한다. 읽기 전용 프로젝트가
-허용되면 `$PIKA_SANDBOX_WORKSPACE`에서 커밋된 파일을 읽을 수 있다.
+허용되면 `$LAPSPAN_SANDBOX_WORKSPACE`에서 커밋된 파일을 읽을 수 있다.
 명령의 표준 출력, 표준 오류, 종료 코드를 반환하며 정책의 실행 시간 한도를
 넘으면 종료한다. 명령 입력은 32 KiB, 표준 출력과 오류의 합은 128 KiB로
 제한한다. Nix 패키지 또는 Nix 개발 셸의 샌드박스 실행 환경을 사용한다.
@@ -148,8 +161,8 @@ DNS 응답에서 공인 IP를 확인해 연결 주소를 고정하며, 리디렉
 `tools`에 `bash`를 추가한 뒤 Bash에서 다음 명령으로 JSON 응답을 받을 수 있다.
 
 ```sh
-curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get \
-  --data-urlencode 'url=https://example.com/' http://pika/v1/fetch
+curl -fsS --unix-socket "$LAPSPAN_EGRESS_SOCKET" --get \
+  --data-urlencode 'url=https://example.com/' http://lapspan/v1/fetch
 ```
 
 ### 위임과 Swarm
@@ -165,8 +178,8 @@ curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get \
 더 좁힐 수 있다. 모든 대상을 검증한 뒤 별도 세션으로 시작하고, 요청 순서대로 성공
 응답과 실패를 돌려준다.
 
-사용자 설정 `~/.config/pika-pi/config.toml`과 프로젝트 설정 `.pika-pi/config.toml`에
-이름이 있는 워크플로를 정의할 수 있다. `pika-pi config <agent>`는 해당 에이전트가
+사용자 설정 `~/.config/lapspan/config.toml`과 프로젝트 설정 `.lapspan/config.toml`에
+이름이 있는 워크플로를 정의할 수 있다. `lapspan config <agent>`는 해당 에이전트가
 코디네이터인 워크플로를 반환한다.
 
 ```toml
@@ -208,13 +221,13 @@ aggregation = "review-findings"
 호출자의 범위 안에서 더 제한할 수 있다. 읽기 전용 프로젝트를 공유하는 워커는
 같은 Git 스냅샷을 각자의 샌드박스에서 읽는다. Ctrl-C는 실행 중인 하위 세션에도 전달된다.
 
-`pika-pi session show <session-id>`는 저장된 메시지와 도구 호출을 출력한다.
+`lapspan session show <session-id>`는 저장된 메시지와 도구 호출을 출력한다.
 루트 세션에서 하위 실행 ID를 찾을 수 있다. 하위 세션의 조회 결과에는 부모
 세션 ID와 실행 상태가 포함된다.
 
 ## 로컬 CLI의 OpenTelemetry
 
-`pika-pi run`과 `pika-pi resume`에서 OTLP/HTTP JSON을 활성화하려면 수집기 주소를 지정한다.
+`lapspan run`과 `lapspan resume`에서 OTLP/HTTP JSON을 활성화하려면 수집기 주소를 지정한다.
 
 ```sh
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
@@ -223,26 +236,26 @@ export OTEL_EXPORTER_OTLP_PROTOCOL=http/json
 
 공용 주소에는 신호별 경로 `/v1/traces`, `/v1/metrics`를 붙인다. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`와 `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`는 지정한 URL을 그대로 사용한다. `OTEL_EXPORTER_OTLP_HEADERS`와 `OTEL_EXPORTER_OTLP_TIMEOUT`으로 헤더와 최대 대기 시간(밀리초, 기본 1000)을 설정할 수 있다. 각 신호의 `_HEADERS`와 `_TIMEOUT` 값이 공용 설정보다 우선한다.
 
-CLI 호출마다 새 trace에 사용자 턴, 에이전트 실행, 도구 호출을 기록한다. 대화형 호출의 여러 턴은 하나의 `pika.cli.session` span 아래에 기록한다. 같은 세션을 재개하면 trace ID가 바뀌고 세션 ID가 유지된다. 프롬프트, 스킬 및 코드 본문, 도구 인자와 결과, 자격 증명은 내보내기 데이터에서 제외한다. `pika.agent.duration` 히스토그램은 에이전트 역할과 성공·실패·취소 상태로 집계한다. 수집기에 연결할 수 없어도 실행 결과는 유지된다.
+CLI 호출마다 새 trace에 사용자 턴, 에이전트 실행, 도구 호출을 기록한다. 대화형 호출의 여러 턴은 하나의 `lapspan.cli.session` span 아래에 기록한다. 같은 세션을 재개하면 trace ID가 바뀌고 세션 ID가 유지된다. 프롬프트, 스킬 및 코드 본문, 도구 인자와 결과, 자격 증명은 내보내기 데이터에서 제외한다. `lapspan.agent.duration` 히스토그램은 에이전트 역할과 성공·실패·취소 상태로 집계한다. 수집기에 연결할 수 없어도 실행 결과는 유지된다.
 
 프로바이더를 사용하는 로컬 세션은 Pi가 완료 또는 실패로 반환한 모델 요청을
-`$PIKA_SESSIONS_DIR/<session-id>/model-requests/<request-id>.json`에 저장한다.
+`$LAPSPAN_SESSIONS_DIR/<session-id>/model-requests/<request-id>.json`에 저장한다.
 Pi가 모델 스트림을 새로 여는 재시도는 각각 기록한다. 프로바이더 전송 계층 내부의
 재시도는 같은 SDK 스트림에 포함된다. 토큰 사용량이 보고되지 않으면 `usage`가
 `null`이다. 생성 출력 지연은 첫 생성 조각을 기준으로 한다. 생성 속도는 두 개 이상의
 생성 조각과 보고된 출력 토큰 수가 있을 때 첫 조각부터 마지막 조각까지의 시간으로 계산한다.
 
 OTLP에서는 모델 요청 span과 `gen_ai.client.operation.duration`,
-`gen_ai.client.token.usage`, `pika.model.time_to_first_output`,
-`pika.model.output_tokens_per_second` 히스토그램을 제공한다.
+`gen_ai.client.token.usage`, `lapspan.model.time_to_first_output`,
+`lapspan.model.output_tokens_per_second` 히스토그램을 제공한다.
 세션과 요청 ID는 span에만 기록한다.
 
 ### Central 예산을 사용하는 로컬 세션
 
-`PIKA_CENTRAL_URL`, `PIKA_ADMIN_TOKEN_FILE`, `PIKA_BUDGET_PROJECT`,
-`PIKA_BUDGET_RATE_VERSION`을 설정한다. Central에는 프로젝트와 각 모델의 요율
+`LAPSPAN_CENTRAL_URL`, `LAPSPAN_ADMIN_TOKEN_FILE`, `LAPSPAN_BUDGET_PROJECT`,
+`LAPSPAN_BUDGET_RATE_VERSION`을 설정한다. Central에는 프로젝트와 각 모델의 요율
 버전이 먼저 등록되어 있어야 한다. 실행별 집계에는 세션 ID를 기본으로 사용한다.
-`PIKA_BUDGET_RUN`으로 별도의 실행 ID를 지정할 수 있다.
+`LAPSPAN_BUDGET_RUN`으로 별도의 실행 ID를 지정할 수 있다.
 
 Pi가 추정한 입력 토큰과 요청의 최대 출력 토큰을 기준으로 모델 호출 전에 예약한다.
 예약에 실패하면 해당 모델 호출을 시작하지 않는다. 예산 적용 시 Pi에 공급자
@@ -291,7 +304,7 @@ WAL에 커밋된 내용도 복사한다. [SQLite Online Backup API](https://www.
 
 모델 응답 도중 종료했을 때 재시도 한도 0은 실패를 기록했고, 한도 1은 모델을
 한 번 더 호출했다. 같은 요청 ID로 다른 내용을 제출하면 원래 제출이 반환된다.
-pika-pi는 요청 내용의 충돌 검사와 모델 호출의 재시도 책임을 유지해야 한다.
+lapspan는 요청 내용의 충돌 검사와 모델 호출의 재시도 책임을 유지해야 한다.
 [Pi Durable 재시도 정책](https://github.com/earendil-works/pi/blob/v1.7.0/packages/durable/README.md#failures-and-recovery)
 
 별도의 취소 검증에서 실행 중인 도구에는 취소 신호가 전달됐고, 대기 중인 도구의
@@ -328,6 +341,6 @@ ID에 연결해야 한다.
 
 검토 프로필은 `correctness`와 `tests`다. 각 근거는 `{file, line, evidence}`이며 발견 사항에는 `message`가 추가된다. 합성 턴은 서로 다른 프로필의 보고서 두 건을 받는다.
 
-샌드박스 실행기는 Pi CLI에 검증된 절대 경로로 `--sdk-dir PATH --artifact PATH`를 넘긴다. `--artifact`가 있으면 런처가 지정한 작업 디렉터리에 Pi 임시 데이터를 만든다. 검토 worker의 `review_patch` 도구가 이 경로에서 검토할 Git 패치를 읽는다. `PIKA_SANDBOX_INPUT`과 로컬 테스트용 `patch` 문자열도 받을 수 있다.
+샌드박스 실행기는 Pi CLI에 검증된 절대 경로로 `--sdk-dir PATH --artifact PATH`를 넘긴다. `--artifact`가 있으면 런처가 지정한 작업 디렉터리에 Pi 임시 데이터를 만든다. 검토 worker의 `review_patch` 도구가 이 경로에서 검토할 Git 패치를 읽는다. `LAPSPAN_SANDBOX_INPUT`과 로컬 테스트용 `patch` 문자열도 받을 수 있다.
 
 고정 모델의 correctness 검사는 추가된 TODO와 FIXME 주석을 찾는다. tests 검사는 추가된 테스트 파일과 테스트 코드를 파일 이름으로 확인한다. 각 검사는 보고서에 Git 패치에서 읽은 새 파일 기준 줄 번호와 텍스트를 담는다. 추가된 줄이 없는 패치는 빈 근거 목록을 반환한다.

@@ -5,8 +5,8 @@ use axum::{
     response::IntoResponse,
     routing::{get, patch, post, put},
 };
-use pika_pi_domain::trace_viewer::TraceViewer;
-use pika_pi_queue::Queue;
+use lapspan_domain::trace_viewer::TraceViewer;
+use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};

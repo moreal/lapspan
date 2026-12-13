@@ -1,5 +1,5 @@
 [package]
-name = "pika-pi-domain"
+name = "lapspan-domain"
 version = "0.1.0"
 edition = "2021"
 publish = false

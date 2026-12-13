@@ -102,8 +102,8 @@ function parseRequest(frame) {
 
 async function openSandboxedReader(directory, timeoutMs, limits, resources, env, signal) {
   const sandbox = await createSandbox(directory, env, signal, resources);
-  const cat = env.PIKA_FOREGROUND_CAT ?? "";
-  const closure = env.PIKA_SANDBOX_PROBE_CLOSURE ?? "";
+  const cat = env.LAPSPAN_FOREGROUND_CAT ?? "";
+  const closure = env.LAPSPAN_SANDBOX_PROBE_CLOSURE ?? "";
   if (!isAbsolute(cat) || !isAbsolute(closure) || !cat.endsWith("/bin/cat")) {
     throw new Error("Invalid foreground reader");
   }
@@ -127,7 +127,7 @@ async function runRequest(request, lifetime) {
   const env = process.env;
   const resources = await createCgroups(limits, env);
   signal.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "pika-foreground-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-foreground-"));
   try {
     const fetchWeb = origins?.length ? createWebFetch({ origins, timeoutMs }) : undefined;
     function shell(command, timeoutMs) {
@@ -147,7 +147,7 @@ async function runRequest(request, lifetime) {
     await read("");
     if (request.shell) {
       const check = fetchWeb
-        ? `test "$(curl -sS --max-time 2 --unix-socket "$PIKA_EGRESS_SOCKET" -o /dev/null -w '%{http_code}' http://pika/v1/fetch)" = 400`
+        ? `test "$(curl -sS --max-time 2 --unix-socket "$LAPSPAN_EGRESS_SOCKET" -o /dev/null -w '%{http_code}' http://lapspan/v1/fetch)" = 400`
         : "exit 0";
       if ((await shell(check, 5_000)).exitCode !== 0) throw new Error("Foreground shell probe failed");
     }

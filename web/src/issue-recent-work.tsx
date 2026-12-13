@@ -3,6 +3,7 @@ import { errorMessage } from "./api";
 import type { CentralClient, WorkspaceTask } from "./central-api";
 import { issueSectionLink } from "./central-routes";
 import { WorkspaceTaskList } from "./workspace-task-list";
+import { ActionButton, Surface } from "./ui";
 
 export function IssueRecentWork(props: {
   active: boolean;
@@ -34,10 +35,10 @@ export function IssueRecentWork(props: {
   });
 
   const implementation = () => issueSectionLink(props.project, props.issue, "implementation");
-  return <section class="card issue-detail issue-recent-work" aria-labelledby="issue-recent-work">
+  return <Surface as="section" bordered class="issue-detail issue-recent-work" aria-labelledby="issue-recent-work">
     <h2 id="issue-recent-work">Recent work</h2>
     <Show when={result()?.error}>{(error) =>
-      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{error()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={!result() && result.loading}><p role="status" class="muted">Loading recent work…</p></Show>
     <Show when={result()?.tasks}>{(tasks) =>
@@ -47,5 +48,5 @@ export function IssueRecentWork(props: {
         <WorkspaceTaskList tasks={tasks()} onFollow={props.onFollow} />
       </Show>
     }</Show>
-  </section>;
+  </Surface>;
 }

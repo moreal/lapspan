@@ -334,7 +334,7 @@ fn main() -> Outcome<()> {
         );
     }
     let [operation, database, id, rest @ ..] = args.as_slice() else {
-        return Err("usage: pika-pi-service submit|status|advance DATABASE RUN_ID [REVISION PATCH_SHA256 PROMPT], or serve ADDRESS STATE_DIR ASSETS PROFILES".into());
+        return Err("usage: lapspan-service submit|status|advance DATABASE RUN_ID [REVISION PATCH_SHA256 PROMPT], or serve ADDRESS STATE_DIR ASSETS PROFILES".into());
     };
     if !valid_id(id) {
         return Err("run ID must contain only ASCII letters, digits and hyphens".into());
@@ -366,15 +366,15 @@ fn main() -> Outcome<()> {
         )?,
         ("status", []) => database.load_run(id)?,
         ("advance", []) => {
-            let worker = argv("PIKA_WORKER")?;
+            let worker = argv("LAPSPAN_WORKER")?;
             let workers = json!({"correctness": worker, "tests": worker});
             advance(
                 &database,
                 id,
                 &Runtime {
-                    orchestrator: argv("PIKA_ORCHESTRATOR")?,
+                    orchestrator: argv("LAPSPAN_ORCHESTRATOR")?,
                     workers,
-                    hatchet: argv("PIKA_HATCHET")?,
+                    hatchet: argv("LAPSPAN_HATCHET")?,
                     review_completions: None,
                 },
                 &Cancellation::default(),

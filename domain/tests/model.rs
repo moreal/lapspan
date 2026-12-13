@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use pika_pi_domain::{
+use lapspan_domain::{
     AttemptId, Event, ResultId, Run, Task, TaskId, TaskState, WaitState, Wake,
 };
 

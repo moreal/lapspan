@@ -50,7 +50,7 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
     }
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     const send = (fragment: object) => response.write(`data: ${JSON.stringify({
-      id: "pika-provider-test", object: "chat.completion.chunk", created: 1,
+      id: "lapspan-provider-test", object: "chat.completion.chunk", created: 1,
       model: body.model, ...fragment,
     })}\n\n`);
     await delay(25);
@@ -77,36 +77,36 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
   context.after(() => { server.close(); });
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const temporary = await mkdtemp(join(tmpdir(), "pika-provider-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-provider-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const piDir = join(temporary, "pi");
-  const config = join(temporary, ".pika-pi");
+  const config = join(temporary, ".lapspan");
   await mkdir(piDir);
   await mkdir(config);
-  await writeFile(join(config, "config.toml"), '[agents.pika-provider-test]\n');
+  await writeFile(join(config, "config.toml"), '[agents.lapspan-provider-test]\n');
   await writeFile(join(piDir, "models.json"), JSON.stringify({
     providers: {
-      "pika-test": {
+      "lapspan-test": {
         baseUrl: `http://127.0.0.1:${address.port}/v1`, api: "openai-completions",
-        apiKey: "$PIKA_TEST_PROVIDER_KEY", models: [{ id: "first-model" }, { id: "second-model" }],
+        apiKey: "$LAPSPAN_TEST_PROVIDER_KEY", models: [{ id: "first-model" }, { id: "second-model" }],
       },
     },
   }));
   const settings = (model: string, providerRetries = 0) => writeFile(join(piDir, "settings.json"), JSON.stringify({
-    defaultProvider: "pika-test", defaultModel: model,
+    defaultProvider: "lapspan-test", defaultModel: model,
     retry: { maxRetries: 1, baseDelayMs: 20, provider: { maxRetries: providerRetries } },
   }));
   const brief = join(temporary, "brief.md");
   const cli = async (args: string[], prompt: string, extraEnv: NodeJS.ProcessEnv = {}) => {
     await writeFile(brief, prompt);
-    const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const response = await promisify(execFile)(command, [...args, brief], {
       cwd: temporary, timeout: 15_000,
       env: {
         ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_"))),
         PI_CODING_AGENT_DIR: piDir,
-        PIKA_TEST_PROVIDER_KEY: "fixture-key",
-        PIKA_SESSIONS_DIR: join(temporary, "sessions"),
+        LAPSPAN_TEST_PROVIDER_KEY: "fixture-key",
+        LAPSPAN_SESSIONS_DIR: join(temporary, "sessions"),
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
         OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${address.port}`,
         ...extraEnv,
@@ -117,7 +117,7 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
   };
 
   await settings("first-model");
-  const first = await cli(["run", "pika-provider-test"], "First prompt.");
+  const first = await cli(["run", "lapspan-provider-test"], "First prompt.");
   assert.equal(first.usage.source, "provider");
   assert.match(first.reply, /Configured provider answered/);
   await settings("second-model");
@@ -152,7 +152,7 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
   const exported = telemetry.filter(({ path }) => path === "/v1/traces").flatMap(({ body }) => {
     assert.doesNotMatch(body, /First prompt|Second prompt|Third prompt|PRIVATE_PROVIDER_FAILURE|fixture-key/);
     const spans = JSON.parse(body).resourceSpans[0].scopeSpans[0].spans;
-    const agent = spans.find((span) => span.name === "pika.agent");
+    const agent = spans.find((span) => span.name === "lapspan.agent");
     return spans.filter((span) => span.name === "chat first-model").map((span) => {
       assert.equal(span.parentSpanId, agent.spanId);
       return span;
@@ -166,7 +166,7 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
   });
   assert.equal(metrics.filter(({ name }) => name === "gen_ai.client.operation.duration").length, 3);
   assert.equal(metrics.filter(({ name }) => name === "gen_ai.client.token.usage").length, 1);
-  assert.equal(metrics.filter(({ name }) => name === "pika.model.output_tokens_per_second").length, 1);
+  assert.equal(metrics.filter(({ name }) => name === "lapspan.model.output_tokens_per_second").length, 1);
   const retry = await cli(["resume", first.sessionId], "Retry prompt.");
   assert.equal(retry.sessionId, first.sessionId);
   assert.equal(calls.length, 5);
@@ -179,26 +179,26 @@ test("Pi CLI uses the configured HTTP model and restores it with the saved conve
   assert.equal(retries[0].span.traceId, retries[1].span.traceId);
   const modelsPath = join(piDir, "models.json");
   const models = JSON.parse(await readFile(modelsPath, "utf8"));
-  models.providers["pika-test"].models = [{ id: "second-model" }];
+  models.providers["lapspan-test"].models = [{ id: "second-model" }];
   await writeFile(modelsPath, JSON.stringify(models));
-  await assert.rejects(cli(["resume", first.sessionId], "Third prompt."), /Cannot restore the model pika-test\/first-model/);
+  await assert.rejects(cli(["resume", first.sessionId], "Third prompt."), /Cannot restore the model lapspan-test\/first-model/);
   assert.equal(calls.length, 5);
   const tokenFile = join(temporary, "central-token");
   await writeFile(tokenFile, "e".repeat(64), { mode: 0o600 });
   const billingEnv = {
-    PIKA_CENTRAL_URL: `http://127.0.0.1:${address.port}`,
-    PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_ADMIN_TOKEN_FILE: tokenFile,
-    PIKA_BUDGET_PROJECT: "budget-test",
-    PIKA_BUDGET_RATE_VERSION: "v1",
+    LAPSPAN_CENTRAL_URL: `http://127.0.0.1:${address.port}`,
+    LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_ADMIN_TOKEN_FILE: tokenFile,
+    LAPSPAN_BUDGET_PROJECT: "budget-test",
+    LAPSPAN_BUDGET_RATE_VERSION: "v1",
   };
   budgetEvents.length = 0;
-  await assert.rejects(cli(["run", "pika-provider-test"], "Denied request.", billingEnv), /project budget cannot reserve/);
+  await assert.rejects(cli(["run", "lapspan-provider-test"], "Denied request.", billingEnv), /project budget cannot reserve/);
   assert.deepEqual(budgetEvents.map(({ event }) => event), ["reservation"]);
   assert.equal(calls.length, 5);
   allowBudget = true;
   budgetEvents.length = 0;
-  const funded = await cli(["run", "pika-provider-test"], "Funded request.", billingEnv);
+  const funded = await cli(["run", "lapspan-provider-test"], "Funded request.", billingEnv);
   assert.deepEqual(budgetEvents.map(({ event }) => event), ["reservation", "provider", "settlement"]);
   assert.equal(budgetEvents[0].id, budgetEvents[2].id);
   assert.deepEqual(budgetEvents[2].body, { usage: { input: 25, output: 9, cacheRead: 12, cacheWrite: 3 } });

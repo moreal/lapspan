@@ -10,6 +10,7 @@ import { ReviewWorkerCoverage } from "./review-worker-coverage";
 import type { ReviewDraft, WorkspaceDrafts } from "./task-drafts";
 import { beginTaskRequest } from "./task-requests";
 import { budgetLink, devicesLink, deviceSetupLink, reviewLink, reviewWorkerSetupLink, taskQuestionLink } from "./central-routes";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 const defaultWorkflow = "review";
 type ReviewAction = "detail" | "submit";
@@ -129,7 +130,7 @@ export function IssueReviewPanel(props: {
     });
   }
 
-  return <section class="card issue-detail central-reviews" aria-labelledby="central-review-title">
+  return <Surface as="section" bordered class="issue-detail central-reviews" aria-labelledby="central-review-title">
     <h2 id="central-review-title">Reviews</h2>
     <Show when={history.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <ul class="central-review-list">
@@ -147,9 +148,9 @@ export function IssueReviewPanel(props: {
     </ul>
     <Show when={history.olderError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={history.nextCursor()}>
-      <button type="button" disabled={history.loadingOlder()} onClick={() => void history.loadOlder()}>
+      <ActionButton type="button" disabled={history.loadingOlder()} onClick={() => void history.loadOlder()}>
         {history.loadingOlder() ? "Loading…" : "Load older reviews"}
-      </button>
+      </ActionButton>
     </Show>
     <section id="central-selected-review" tabIndex={selected() ? -1 : undefined} aria-label={selected() ? "Selected review" : undefined}>
       <Show when={review.loading() && !review.data()}><p role="status">Loading review…</p></Show>
@@ -159,10 +160,10 @@ export function IssueReviewPanel(props: {
           <div class="runtime-actions">
             <Show when={current().retryOf}>{(id) => {
               const path = () => reviewLink(props.project, props.issue, id());
-              return <a href={path()} onClick={(event) => props.onFollow(event, path())}>Original review</a>;
+              return <ActionLink variant="tertiary" href={path()} onClick={(event) => props.onFollow(event, path())}>Original review</ActionLink>;
             }}</Show>
             <Show when={current().canRetry && !props.duplicate}>
-              <button class="review-action" disabled={busy()} type="button" onClick={() => retryReview(current().id)}>Run review again</button>
+              <ActionButton disabled={busy()} type="button" onClick={() => retryReview(current().id)}>Run review again</ActionButton>
             </Show>
           </div>
         </Show>
@@ -174,16 +175,16 @@ export function IssueReviewPanel(props: {
           modelSetup={(failure) => {
             const missingRate = failure === "model_rate_missing";
             const path = missingRate ? budgetLink(props.project) : reviewWorkerSetupLink(props.project);
-            return <a href={path} onClick={(event) => props.onFollow(event, path)}>
+            return <ActionLink href={path} onClick={(event) => props.onFollow(event, path)}>
               {missingRate ? "Model settings" : "Configure review workers"}
-            </a>;
+            </ActionLink>;
           }}
           workerSetup={(state) => {
             const needsDevice = state === "no_online_workers";
             const path = needsDevice ? registerDevice() : devicesLink(props.project);
-            return <a href={path} onClick={(event) => props.onFollow(event, path)}>
+            return <ActionLink href={path} onClick={(event) => props.onFollow(event, path)}>
               {needsDevice ? "Register a Device" : "View Devices and workers"}
-            </a>;
+            </ActionLink>;
           }} />
         <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <ModelBudget client={props.client} project={props.project}
@@ -242,7 +243,7 @@ export function IssueReviewPanel(props: {
         });
       }}>
         <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this review draft for reload.</p></Show>
-        <label class="field">Workflow<select name="workflow" class="input"
+        <label class="ui-field">Workflow<select name="workflow" class="ui-input"
           disabled={busy() || workflows.loading || !workflows()?.names?.length} required
           onChange={(event) => updateDraft({ workflow: event.currentTarget.value })}>
           <For each={workflows()?.names} fallback={<option value="">No workflow selected</option>}>{(workflow) =>
@@ -254,23 +255,23 @@ export function IssueReviewPanel(props: {
         <Show when={workflows.loading}><p role="status">Loading review workflows…</p></Show>
         <Show when={!workflows.loading && workflows()?.error}>{(message) => <>
           <p class="error" role="alert">{message()}</p>
-          <button type="button" onClick={() => void refreshWorkflows()}>Retry loading workflows</button>
+          <ActionButton type="button" onClick={() => void refreshWorkflows()}>Retry loading workflows</ActionButton>
         </>}</Show>
         <Show when={!workflows.loading && workflows()?.names?.length === 0}>
           <p role="status">No review workflows are available for this project.</p>
         </Show>
-        <label class="field">Git revision<input name="revision" class="input" required disabled={busy()} pattern="[a-f0-9]{40}|[a-f0-9]{64}"
+        <label class="ui-field">Git revision<input name="revision" class="ui-input" required disabled={busy()} pattern="[a-f0-9]{40}|[a-f0-9]{64}"
           value={draft()?.revision ?? ""} onInput={(event) => updateDraft({ revision: event.currentTarget.value })} /></label>
         <label><input type="checkbox" name="sourceOnly" checked={sourceOnly()} disabled={busy()}
           onChange={(event) => updateDraft({ sourceOnly: event.currentTarget.checked })} /> Source snapshot only</label>
         <Show when={props.active && composerOpen() && selectedWorkflow()} fallback={
-          <a href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</a>
+          <ActionLink href={registerDevice()} onClick={(event) => props.onFollow(event, registerDevice())}>Register a Device</ActionLink>
         }>{(workflow) =>
           <ReviewWorkerCoverage client={props.client} project={props.project} workflow={workflow()}
             sourceOnly={sourceOnly()} onFollow={props.onFollow} />
         }</Show>
         <div hidden={sourceOnly()}>
-          <label class="field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
+          <label class="ui-field">Patch file<input name="patch" type="file" accept=".patch,.diff,text/plain"
             disabled={busy() || sourceOnly()} required={!sourceOnly() && !draft()?.patch}
             onChange={(event) => {
               const patch = event.currentTarget.files?.[0];
@@ -279,27 +280,27 @@ export function IssueReviewPanel(props: {
             }} /></label>
           <Show when={draft()?.patch}>{(patch) => <div class="task-draft-files">
             <p>Selected patch <strong>{patch().name}</strong></p>
-            <button type="button" disabled={busy()} onClick={() => updateDraft({ patch: undefined })}>Remove patch</button>
+            <ActionButton type="button" disabled={busy()} onClick={() => updateDraft({ patch: undefined })}>Remove patch</ActionButton>
           </div>}</Show>
         </div>
-        <label class="field">Registered source snapshot (SHA-256){sourceOnly() ? "" : " · Optional"}
-          <input name="sourceSnapshot" class="input" required={sourceOnly()} disabled={busy()}
+        <label class="ui-field">Registered source snapshot (SHA-256){sourceOnly() ? "" : " · Optional"}
+          <input name="sourceSnapshot" class="ui-input" required={sourceOnly()} disabled={busy()}
             pattern="[a-f0-9]{64}" maxlength={64} spellcheck={false}
             value={draft()?.sourceSnapshot ?? ""} onInput={(event) => updateDraft({ sourceSnapshot: event.currentTarget.value })} />
         </label>
-        <label class="field">Review instructions<textarea name="prompt" rows={3} class="input" required disabled={busy()} maxlength={8192}
+        <label class="ui-field">Review instructions<textarea name="prompt" rows={3} class="ui-input" required disabled={busy()} maxlength={8192}
           value={draft()?.prompt ?? ""} onInput={(event) => updateDraft({ prompt: event.currentTarget.value })} /></label>
         <ReviewCriteriaField disabled={busy()} value={draft()?.criteria ?? ""} onInput={(criteria) => updateDraft({ criteria })} />
         <Show when={draft()}>
           <div class="task-draft-actions">
             <p class="muted">Review draft in this tab.</p>
-            <button type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(), undefined)}>Discard draft</button>
+            <ActionButton type="button" disabled={busy()} onClick={() => props.drafts.set(draftKey(), undefined)}>Discard draft</ActionButton>
           </div>
         </Show>
         <Show when={actionError("submit")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
-        <button class="review-action" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</button>
+        <ActionButton variant="primary" type="submit" disabled={busy() || workflows.loading || !workflows()?.names?.length}>Submit review</ActionButton>
       </form>
       </Show>
     </details>
-  </section>;
+  </Surface>;
 }

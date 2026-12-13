@@ -2,9 +2,9 @@ import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-j
 import type { Run, Session, Span, ToolEvent } from "./api";
 import { Markdown } from "./markdown";
 import { ToolCall as ToolCallPattern } from "./patterns/tool-call";
-
 import { entityLink, runLink, sessionLink } from "./routes";
 import { TraceReference } from "./trace-reference";
+import { ActionLink, Surface } from "./ui";
 
 function spanTime(span: Span) {
   return `${span.durationMs.toLocaleString(undefined, { maximumFractionDigits: 2 })} ms`;
@@ -110,12 +110,12 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
   };
   return <>
     <header class="page-heading">
-      <a class="back-link" href={sessionLink(props.run?.id ?? null)}>‹ Sessions</a>
+      <ActionLink variant="tertiary" href={sessionLink(props.run?.id ?? null)}>‹ Sessions</ActionLink>
       <h1 tabindex={-1}>Session detail</h1>
       <p>{role()}</p>
     </header>
     <div class="session-layout">
-      <section class="card conversation-card" aria-labelledby="conversation-title">
+      <Surface as="section" bordered padding="none" class="conversation-card" aria-labelledby="conversation-title">
         <div class="card-header"><h2 id="conversation-title">Conversation</h2></div>
         <div class="session-detail">
           <Show when={!implementationSession() && !props.session.toolEvents}><p class="muted">This earlier record contains a summary only. Tool payloads and spans were not recorded.</p></Show>
@@ -124,7 +124,7 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
           </Show>
           <Show when={entries().size} fallback={<p class="muted">No recorded messages or tool calls.</p>}>
             <label class="session-filter">Show
-              <select class="input" value={filter()} onChange={(event) => setFilter(event.currentTarget.value)}>
+              <select class="ui-input" value={filter()} onChange={(event) => setFilter(event.currentTarget.value)}>
                 <option value="all">All entries</option>
                 <option value="messages">Messages</option>
                 <option value="tools">Tool calls</option>
@@ -149,21 +149,21 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
             <Show when={!visibleEntries().length}><p role="status" class="muted">No entries match this filter.</p></Show>
           </Show>
         </div>
-      </section>
-      <aside class="card session-meta" aria-label="Session information">
+      </Surface>
+      <Surface as="aside" bordered padding="none" class="session-meta" aria-label="Session information">
         <div class="card-header"><h2>Execution</h2></div>
         <div class="session-detail">
           <div class="entity-links">
             <Show when={props.run}>{(run) => <>
-              <a href={runLink(run().id)}>Open run</a>
+              <ActionLink variant="tertiary" href={runLink(run().id)}>Open run</ActionLink>
               <Show when={!isPlan() && run().plan}>{(plan) =>
-                <a href={sessionLink(run().id, plan().sessionId)}>Parent orchestrator</a>
+                <ActionLink variant="tertiary" href={sessionLink(run().id, plan().sessionId)}>Parent orchestrator</ActionLink>
               }</Show>
             </>}</Show>
             <Show when={props.issueId}>{(issue) =>
-              <a href={entityLink("issues", { issue: issue() })}>Open issue</a>
+              <ActionLink variant="tertiary" href={entityLink("issues", { issue: issue() })}>Open issue</ActionLink>
             }</Show>
-            <a href={entityLink("toolCalls", { session: props.session.sessionId })}>Tool calls</a>
+            <ActionLink variant="tertiary" href={entityLink("toolCalls", { session: props.session.sessionId })}>Tool calls</ActionLink>
           </div>
           <Show when={props.session.span}>{(span) => <SpanDetail span={span()} />}</Show>
           <Show when={(isPlan() || isSynthesis()) && workers().length}>
@@ -174,7 +174,7 @@ export function SessionDetail(props: { run?: Run; issueId?: string | null; toolI
             }</For></ul>
           </Show>
         </div>
-      </aside>
+      </Surface>
     </div>
   </>;
 }

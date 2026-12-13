@@ -3,6 +3,7 @@ import { errorMessage } from "./api";
 import { formatNanoUsd } from "./budget";
 import type { CentralClient, ModelRateCursor } from "./central-api";
 import { DataTable, numericColumn, textColumn } from "./data-table";
+import { ActionButton, Surface } from "./ui";
 
 const price = (perToken: number) => formatNanoUsd(String(BigInt(perToken) * 1_000_000n));
 const rateColumns = [
@@ -17,7 +18,7 @@ export function ModelRateCatalog(props: { client: CentralClient; revision: numbe
       try { return { page: await props.client.modelRates({ q, after }) }; }
       catch (cause) { return { error: errorMessage(cause, "Could not load registered model rates.") }; }
     });
-  return <section class="card issue-detail" aria-labelledby="registered-model-rates">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="registered-model-rates">
     <h2 id="registered-model-rates">Registered model rates</h2>
     <p class="muted">Rates are in USD per million tokens and apply to all projects.</p>
     <form aria-label="Search model rates" onSubmit={(event) => {
@@ -25,13 +26,13 @@ export function ModelRateCatalog(props: { client: CentralClient; revision: numbe
       const q = String(new FormData(event.currentTarget).get("query") ?? "").trim();
       setQuery({ q });
     }}>
-      <label class="field">Search rates<input class="input" type="search" name="query" maxlength={200}
+      <label class="ui-field">Search rates<input class="ui-input" type="search" name="query" maxlength={200}
         placeholder="Provider, model, or rate version" /></label>
-      <div><button class="review-action" type="submit">Search rates</button></div>
+      <div><ActionButton variant="primary" type="submit">Search rates</ActionButton></div>
     </form>
     <Show when={result.loading}><p role="status">Loading model rates…</p></Show>
     <Show when={!result.loading && result()?.error}>{(error) =>
-      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{error()} <ActionButton variant="tertiary" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={!result.loading && result()?.page}>{(page) =>
       <Show when={page().rates.length} fallback={<p class="muted">{query().q ? "No rates match this search." : "No model rates registered."}</p>}>
@@ -49,11 +50,11 @@ export function ModelRateCatalog(props: { client: CentralClient; revision: numbe
       </Show>
     }</Show>
     <div class="issue-list-actions">
-      <Show when={query().after}><button type="button" disabled={result.loading}
-        onClick={() => setQuery({ q: query().q })}>First page</button></Show>
+      <Show when={query().after}><ActionButton variant="tertiary" disabled={result.loading}
+        onClick={() => setQuery({ q: query().q })}>First page</ActionButton></Show>
       <Show when={!result.loading && result()?.page?.nextCursor}>{(after) =>
-        <button type="button" onClick={() => setQuery({ q: query().q, after: after() })}>Next rates</button>
+        <ActionButton variant="tertiary" onClick={() => setQuery({ q: query().q, after: after() })}>Next rates</ActionButton>
       }</Show>
     </div>
-  </section>;
+  </Surface>;
 }

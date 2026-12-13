@@ -10,8 +10,10 @@ use crate::{
     telemetry::{Span, TraceSender, span_id},
 };
 
+mod trajectory;
+
 const MAX_AGENT_SPANS: usize = 64;
-const WORKFLOW_TAG: (&str, &str) = ("pika.workflow.kind", "implementation");
+const WORKFLOW_TAG: (&str, &str) = ("lapspan.workflow.kind", "implementation");
 
 pub(super) fn root_id(trace: &str, task: &str) -> String {
     span_id(trace, &format!("implementation:{task}"), 0)
@@ -71,8 +73,8 @@ fn model_call(
         &parent,
         &[
             WORKFLOW_TAG,
-            ("pika.agent.role", role),
-            ("pika.session.id", session),
+            ("lapspan.agent.role", role),
+            ("lapspan.session.id", session),
         ],
     ))
 }
@@ -166,6 +168,9 @@ pub(super) fn accepted_spans(task: &Value, observation: &Value) -> Option<Value>
                 projected[field] = json!(timings);
             }
         }
+        if session.len() > prefix.len() {
+            trajectory::attach(&mut projected, span, &prefix, start, end);
+        }
         Some(projected)
     }).collect::<Vec<_>>();
     Some(json!(spans))
@@ -204,13 +209,13 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
         return;
     }
     let root = root_id(&trace, task);
-    let tags = [("pika.run.id", task), WORKFLOW_TAG];
+    let tags = [("lapspan.run.id", task), WORKFLOW_TAG];
     let mut spans = vec![
         Span {
             trace: &trace,
             id: &root,
             parent: upstream.as_ref().map(|context| context.parent.as_str()),
-            name: "pika.implementation",
+            name: "lapspan.implementation",
             start: created as f64,
             end: finished as f64,
             outcome: &state,
@@ -254,7 +259,7 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
     if let Some(started) = epoch(&observation["startedAtMs"]) {
         spans.push(child(
             "queue",
-            "pika.queue.wait",
+            "lapspan.queue.wait",
             created,
             started.min(finished),
             "claimed",
@@ -266,7 +271,7 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
     {
         spans.push(child(
             "apply",
-            "pika.implementation.apply",
+            "lapspan.implementation.apply",
             start,
             end,
             &state,
@@ -276,7 +281,7 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
     for (cursor, start, end) in waits {
         spans.push(child(
             &format!("wait:{cursor}"),
-            "pika.operator.wait",
+            "lapspan.operator.wait",
             start,
             end,
             "finished",
@@ -290,15 +295,15 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
         let end = epoch(&span["finishedAtMs"])?;
         let status = span["state"].as_str()?;
         let mut tags = vec![
-            ("pika.run.id", task),
+            ("lapspan.run.id", task),
             WORKFLOW_TAG,
-            ("pika.agent.role", role),
-            ("pika.session.id", session),
+            ("lapspan.agent.role", role),
+            ("lapspan.session.id", session),
         ];
         let retry_of = span.get("retryOf");
         if let Some(previous) = retry_of {
             tags.push((
-                "pika.attempt.kind",
+                "lapspan.attempt.kind",
                 if previous.is_null() {
                     "initial"
                 } else {
@@ -306,7 +311,7 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
                 },
             ));
         }
-        let mut attempt = child(session, "pika.agent", start, end, status, &tags);
+        let mut attempt = child(session, "lapspan.agent", start, end, status, &tags);
         if let Some(previous) = retry_of.and_then(Value::as_str) {
             attempt["links"] = json!([{
                 "traceId": trace,
@@ -324,16 +329,16 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
                 {
                     let name = operation["name"].as_str()?;
                     let mut attributes = vec![
-                        ("pika.run.id", task),
+                        ("lapspan.run.id", task),
                         WORKFLOW_TAG,
-                        ("pika.agent.role", role),
+                        ("lapspan.agent.role", role),
                     ];
                     let (id_prefix, span_name) = match name {
-                        "checkout" => (name, "pika.sandbox.prepare"),
-                        "apply_review_patch" => (name, "pika.input.transfer"),
+                        "checkout" => (name, "lapspan.sandbox.prepare"),
+                        "apply_review_patch" => (name, "lapspan.input.transfer"),
                         _ => {
-                            attributes.push(("pika.tool.name", name));
-                            ("tool", "pika.tool")
+                            attributes.push(("lapspan.tool.name", name));
+                            ("tool", "lapspan.tool")
                         }
                     };
                     let id = child_id(&trace, &parent, &format!("{id_prefix}:{index}"));
@@ -370,7 +375,7 @@ async fn export_task(pool: &PgPool, sender: &TraceSender, task: &str) {
             };
             spans.push(child(
                 &format!("check:{index}"),
-                "pika.implementation.verify",
+                "lapspan.implementation.verify",
                 start,
                 start + duration,
                 outcome,
@@ -494,21 +499,21 @@ mod tests {
         );
         assert_eq!(span["status"]["code"], 2);
         assert_eq!(
-            attribute("pika.workflow.kind")["stringValue"],
+            attribute("lapspan.workflow.kind")["stringValue"],
             "implementation"
         );
         assert_eq!(
-            attribute("pika.agent.role")["stringValue"],
+            attribute("lapspan.agent.role")["stringValue"],
             "implementation"
         );
-        assert_eq!(attribute("pika.session.id")["stringValue"], session);
+        assert_eq!(attribute("lapspan.session.id")["stringValue"], session);
         assert_eq!(attribute("gen_ai.usage.input_tokens")["intValue"], "25");
         assert_eq!(
-            attribute("pika.model.time_to_first_output")["doubleValue"],
+            attribute("lapspan.model.time_to_first_output")["doubleValue"],
             0.1
         );
         assert_eq!(
-            attribute("pika.model.output_tokens_per_second")["doubleValue"],
+            attribute("lapspan.model.output_tokens_per_second")["doubleValue"],
             20.0
         );
 
@@ -527,12 +532,12 @@ mod tests {
         assert!(
             !unknown
                 .to_string()
-                .contains("pika.model.output_tokens_per_second")
+                .contains("lapspan.model.output_tokens_per_second")
         );
         assert!(
             unknown
                 .to_string()
-                .contains("pika.model.time_to_first_output")
+                .contains("lapspan.model.time_to_first_output")
         );
         upstream.flags = 0;
         assert!(

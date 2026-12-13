@@ -15,7 +15,7 @@ usage() {
 command -v limactl >/dev/null || die 'Lima is required.'
 action=$1
 case "$action:$#" in
-  create:1) instance=${PIKA_FOREGROUND_LIMA_INSTANCE:-foreground} ;;
+  create:1) instance=${LAPSPAN_FOREGROUND_LIMA_INSTANCE:-foreground} ;;
   create:2|install:3) instance=$2 ;;
   *) usage ;;
 esac
@@ -25,8 +25,8 @@ esac
 
 umask 077
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-state=${PIKA_FOREGROUND_LIMA_HOME:-"${HOME}/.local/state/pika-pi/foreground-lima"}
-case "$state" in /*) ;; *) die 'PIKA_FOREGROUND_LIMA_HOME must be an absolute path.' ;; esac
+state=${LAPSPAN_FOREGROUND_LIMA_HOME:-"${HOME}/.local/state/lapspan/foreground-lima"}
+case "$state" in /*) ;; *) die 'LAPSPAN_FOREGROUND_LIMA_HOME must be an absolute path.' ;; esac
 if [ "$action" = create ]; then
   mkdir -p "$state"
 fi
@@ -34,7 +34,7 @@ state=$(CDPATH='' cd -- "$state" && pwd -P) || die 'The foreground Lima director
 export LIMA_HOME="$state"
 export SSH=/usr/bin/ssh
 instance_file=$state/$instance/lima.yaml
-profile_receipt=$state/$instance/pika-foreground-profile.sha256
+profile_receipt=$state/$instance/lapspan-foreground-profile.sha256
 for path in "$state/_config/default.yaml" "$state/_config/override.yaml"; do
   [ ! -e "$path" ] && [ ! -L "$path" ] || die 'The dedicated Lima home must not have global configuration overrides.'
 done
@@ -53,9 +53,9 @@ check_instance() {
 check_guest() {
   limactl shell --workdir / "$instance" -- cloud-init status --wait || [ "$?" -eq 2 ]
   limactl shell --workdir / "$instance" -- sh -ec '
-    test -x /usr/local/sbin/pika-pi-foreground-configure
-    test -x /usr/local/libexec/pika-pi-foreground-connect
-    systemctl --quiet is-enabled pika-pi-foreground.socket
+    test -x /usr/local/sbin/lapspan-foreground-configure
+    test -x /usr/local/libexec/lapspan-foreground-connect
+    systemctl --quiet is-enabled lapspan-foreground.socket
   '
 }
 
@@ -85,14 +85,14 @@ install_runtime() {
     work=$(mktemp -d)
     trap '\''rm -rf "$work"'\'' EXIT HUP INT TERM
     tar -xzf - -C "$work" --no-same-owner --no-same-permissions
-    mkdir -p "$HOME/.local/state/pika-pi-foreground"
-    link="$HOME/.local/state/pika-pi-foreground/$(basename "$work")"
-    export NIX_REMOTE=daemon PIKA_LIMA_NIX_LINK="$link" PIKA_LIMA_NIX_INSTALLABLE="path:$work#lima-foreground-runtime"
-    sg nix-users -c '\''nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file --out-link "$PIKA_LIMA_NIX_LINK" "$PIKA_LIMA_NIX_INSTALLABLE"'\''
+    mkdir -p "$HOME/.local/state/lapspan-foreground"
+    link="$HOME/.local/state/lapspan-foreground/$(basename "$work")"
+    export NIX_REMOTE=daemon LAPSPAN_LIMA_NIX_LINK="$link" LAPSPAN_LIMA_NIX_INSTALLABLE="path:$work#lima-foreground-runtime"
+    sg nix-users -c '\''nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file --out-link "$LAPSPAN_LIMA_NIX_LINK" "$LAPSPAN_LIMA_NIX_INSTALLABLE"'\''
     readlink -f "$link"
   ' < "$archive")
-  case "$runtime" in /nix/store/*-pika-pi-lima-foreground-runtime*) ;; *) die 'The guest did not return a foreground runtime store path.' ;; esac
-  printf '%s\n' "$runtime" | limactl shell --workdir / "$instance" -- sudo -n /usr/local/sbin/pika-pi-foreground-configure
+  case "$runtime" in /nix/store/*-lapspan-lima-foreground-runtime*) ;; *) die 'The guest did not return a foreground runtime store path.' ;; esac
+  printf '%s\n' "$runtime" | limactl shell --workdir / "$instance" -- sudo -n /usr/local/sbin/lapspan-foreground-configure
 }
 
 case "$action" in

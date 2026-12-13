@@ -12,7 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use pika_pi_domain::trace_viewer::TraceViewer;
+use lapspan_domain::trace_viewer::TraceViewer;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -56,7 +56,7 @@ impl App {
                 separator..separator,
                 ["--artifact".into(), patch.into(), digest.into()],
             );
-            args.extend(["--artifact".into(), "@PIKA_SANDBOX_INPUT@".into()]);
+            args.extend(["--artifact".into(), "@LAPSPAN_SANDBOX_INPUT@".into()]);
             Ok(args)
         };
         Ok(Runtime {
@@ -384,6 +384,7 @@ impl App {
     }
 
     fn operator_session_id(&self, project_key: &str) -> Outcome<String> {
+        // Keep the persisted operator history keyed to the original domain separator.
         let key = format!(
             "pika-project-operator\n{}\n{project_key}\n{}",
             self.project, self.instance_id

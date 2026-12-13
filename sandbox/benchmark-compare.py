@@ -19,7 +19,7 @@ def emit(record):
 
 
 def run_sample(command):
-    result = subprocess.run(command, env={**os.environ, "PIKA_BENCH_ROUNDS": "1"}, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(command, env={**os.environ, "LAPSPAN_BENCH_ROUNDS": "1"}, stdout=subprocess.PIPE, text=True)
     if result.returncode:
         if result.stdout:
             print(result.stdout, end="", file=sys.stderr)

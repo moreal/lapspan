@@ -28,68 +28,68 @@ for package in "${packages[@]}"; do
 done
 
 if [[ $configure_apparmor == 1 && ! -f /etc/apparmor.d/bwrap-userns-restrict ]]; then
-  cat >/etc/apparmor.d/pika-pi-device-bwrap <<'APPARMOR'
+  cat >/etc/apparmor.d/lapspan-device-bwrap <<'APPARMOR'
 abi <abi/4.0>,
 include <tunables/global>
 
-profile pika-pi-device-bwrap /usr/bin/bwrap flags=(unconfined) {
+profile lapspan-device-bwrap /usr/bin/bwrap flags=(unconfined) {
   userns,
 }
 APPARMOR
-  apparmor_parser -r /etc/apparmor.d/pika-pi-device-bwrap
+  apparmor_parser -r /etc/apparmor.d/lapspan-device-bwrap
 fi
 
-install -d -m 0700 /etc/pika-pi-device
+install -d -m 0700 /etc/lapspan-device
 install -d -m 0755 /usr/local/libexec /usr/local/sbin
-if ! id -u pika-pi-device >/dev/null 2>&1; then
-  useradd --system --user-group --no-create-home --home-dir /var/lib/pika-pi-device --shell /usr/sbin/nologin pika-pi-device
+if ! id -u lapspan-device >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --home-dir /var/lib/lapspan-device --shell /usr/sbin/nologin lapspan-device
 fi
 
-cat >/usr/local/libexec/pika-pi-device-launch <<'LAUNCHER'
+cat >/usr/local/libexec/lapspan-device-launch <<'LAUNCHER'
 #!/bin/bash
 set -euo pipefail
 credentials=${CREDENTIALS_DIRECTORY:?}
 IFS= read -r runtime <"$credentials/runtime"
-if [[ ! $runtime =~ ^/nix/store/[a-z0-9]{32}-pika-pi-lima-device-runtime([._-][a-zA-Z0-9._+-]+)?$ ]]; then
+if [[ ! $runtime =~ ^/nix/store/[a-z0-9]{32}-lapspan-lima-device-runtime([._-][a-zA-Z0-9._+-]+)?$ ]]; then
   printf '%s\n' 'Invalid Device runtime bundle' >&2
   exit 1
 fi
 {
-  IFS= read -r PIKA_CENTRAL_URL
-  IFS= read -r PIKA_DEVICE_ID
-  IFS= read -r PIKA_DEVICE_CAPACITY
+  IFS= read -r LAPSPAN_CENTRAL_URL
+  IFS= read -r LAPSPAN_DEVICE_ID
+  IFS= read -r LAPSPAN_DEVICE_CAPACITY
 } <"$credentials/connection"
-export PIKA_CENTRAL_URL PIKA_DEVICE_ID PIKA_DEVICE_CAPACITY
-export PIKA_BWRAP=/usr/bin/bwrap
-export PIKA_DEVICE_SYSTEMD_NOTIFY=/usr/bin/systemd-notify
-export PIKA_DEVICE_PROFILES_FILE="$runtime/share/pika-pi/profiles.json"
+export LAPSPAN_CENTRAL_URL LAPSPAN_DEVICE_ID LAPSPAN_DEVICE_CAPACITY
+export LAPSPAN_BWRAP=/usr/bin/bwrap
+export LAPSPAN_DEVICE_SYSTEMD_NOTIFY=/usr/bin/systemd-notify
+export LAPSPAN_DEVICE_PROFILES_FILE="$runtime/share/lapspan/profiles.json"
 if [[ -s $credentials/model-config ]]; then
-  export PIKA_DEVICE_MODEL_CONFIG_FILE="$credentials/model-config"
-  export PIKA_DEVICE_MODEL_TOKEN_FILE="$credentials/model-token"
+  export LAPSPAN_DEVICE_MODEL_CONFIG_FILE="$credentials/model-config"
+  export LAPSPAN_DEVICE_MODEL_TOKEN_FILE="$credentials/model-token"
 fi
-exec "$runtime/bin/pika-pi-device-delegated" "$runtime/bin/pika-pi-device" cpu memory pids
+exec "$runtime/bin/lapspan-device-delegated" "$runtime/bin/lapspan-device" cpu memory pids
 LAUNCHER
-chmod 0755 /usr/local/libexec/pika-pi-device-launch
+chmod 0755 /usr/local/libexec/lapspan-device-launch
 
-cat >/etc/systemd/system/pika-pi-device.service <<'UNIT'
+cat >/etc/systemd/system/lapspan-device.service <<'UNIT'
 [Unit]
-Description=pika-pi Device daemon
+Description=lapspan Device daemon
 Wants=network-online.target
 After=network-online.target
-ConditionPathExists=/etc/pika-pi-device/current/connection
+ConditionPathExists=/etc/lapspan-device/current/connection
 
 [Service]
 Type=notify
 NotifyAccess=all
 TimeoutStartSec=35s
-ExecStart=/usr/local/libexec/pika-pi-device-launch
-User=pika-pi-device
-Group=pika-pi-device
+ExecStart=/usr/local/libexec/lapspan-device-launch
+User=lapspan-device
+Group=lapspan-device
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-StateDirectory=pika-pi-device
+StateDirectory=lapspan-device
 StateDirectoryMode=0700
 UMask=0077
 Delegate=cpu memory pids
@@ -98,11 +98,11 @@ CPUQuota=200%
 MemoryMax=2G
 MemorySwapMax=0
 TasksMax=256
-LoadCredential=runtime:/etc/pika-pi-device/current/runtime
-LoadCredential=connection:/etc/pika-pi-device/current/connection
-LoadCredential=enrollment-token:/etc/pika-pi-device/current/enrollment-token
-LoadCredential=model-config:/etc/pika-pi-device/current/model-config
-LoadCredential=model-token:/etc/pika-pi-device/current/model-token
+LoadCredential=runtime:/etc/lapspan-device/current/runtime
+LoadCredential=connection:/etc/lapspan-device/current/connection
+LoadCredential=enrollment-token:/etc/lapspan-device/current/enrollment-token
+LoadCredential=model-config:/etc/lapspan-device/current/model-config
+LoadCredential=model-token:/etc/lapspan-device/current/model-token
 Restart=on-failure
 RestartSec=5s
 
@@ -110,7 +110,7 @@ RestartSec=5s
 WantedBy=multi-user.target
 UNIT
 
-cat >/usr/local/sbin/pika-pi-device-configure <<'CONFIGURE'
+cat >/usr/local/sbin/lapspan-device-configure <<'CONFIGURE'
 #!/bin/bash
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -123,7 +123,7 @@ fail() {
 }
 
 [[ $# == 0 ]] || fail 'This command takes configuration through standard input'
-base=/etc/pika-pi-device
+base=/etc/lapspan-device
 exec 9>"$base/configure.lock"
 flock -x -w 15 9 || fail 'Another Device configuration is in progress'
 stage=$(mktemp -d "$base/release.XXXXXXXX")
@@ -145,10 +145,10 @@ runtime=${records[3]}
   fail 'Device requires a Central HTTPS origin'
 [[ $device =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$ ]] || fail 'Invalid Device ID'
 [[ $capacity =~ ^[1-9][0-9]{0,2}$ && $capacity -le 256 ]] || fail 'Invalid Device capacity'
-[[ $runtime =~ ^/nix/store/[a-z0-9]{32}-pika-pi-lima-device-runtime([._-][a-zA-Z0-9._+-]+)?$ &&
+[[ $runtime =~ ^/nix/store/[a-z0-9]{32}-lapspan-lima-device-runtime([._-][a-zA-Z0-9._+-]+)?$ &&
    -d $runtime && $(realpath -e "$runtime") == "$runtime" &&
-   -x $runtime/bin/pika-pi-device-delegated && -x $runtime/bin/pika-pi-device &&
-   -f $runtime/share/pika-pi/profiles.json ]] || fail 'Invalid Device runtime bundle'
+   -x $runtime/bin/lapspan-device-delegated && -x $runtime/bin/lapspan-device &&
+   -f $runtime/share/lapspan/profiles.json ]] || fail 'Invalid Device runtime bundle'
 nix-store --check-validity "$runtime" >/dev/null 2>&1 || fail 'Device runtime bundle is unavailable'
 
 printf '%s\n' "$runtime" >"$stage/runtime"
@@ -174,15 +174,15 @@ if [[ -n $previous && ! $previous =~ ^release\.[A-Za-z0-9]{8}$ ]]; then
   fail 'Invalid previous Device configuration'
 fi
 ln -s "${stage##*/}" "$stage/next"
-systemctl stop pika-pi-device.service || fail 'Device service could not stop'
+systemctl stop lapspan-device.service || fail 'Device service could not stop'
 keep=1
 mv -Tf -- "$stage/next" "$base/current"
-if ! systemctl start pika-pi-device.service; then
-  systemctl stop pika-pi-device.service || fail 'Device service could not stop after failing to start'
+if ! systemctl start lapspan-device.service; then
+  systemctl stop lapspan-device.service || fail 'Device service could not stop after failing to start'
   if [[ -n $previous ]]; then
     ln -s "$previous" "$stage/previous"
     mv -Tf -- "$stage/previous" "$base/current"
-    systemctl start pika-pi-device.service || :
+    systemctl start lapspan-device.service || :
   else
     rm -f -- "$base/current"
   fi
@@ -191,7 +191,7 @@ if ! systemctl start pika-pi-device.service; then
 fi
 if [[ -n $previous ]]; then rm -rf -- "${base:?}/${previous:?}"; fi
 CONFIGURE
-chmod 0755 /usr/local/sbin/pika-pi-device-configure
+chmod 0755 /usr/local/sbin/lapspan-device-configure
 
 cloud_sudo=/etc/sudoers.d/90-cloud-init-users
 if [[ -f $cloud_sudo ]]; then
@@ -202,8 +202,8 @@ for group in sudo wheel; do
     gpasswd -d "$guest_user" "$group" >/dev/null
   fi
 done
-sudo_rule=/etc/sudoers.d/pika-pi-device
-printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/pika-pi-device-configure ""\n' "$guest_user" >"$sudo_rule"
+sudo_rule=/etc/sudoers.d/lapspan-device
+printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/lapspan-device-configure ""\n' "$guest_user" >"$sudo_rule"
 chmod 0440 "$sudo_rule"
 visudo -cf "$sudo_rule" >/dev/null
 
@@ -212,4 +212,4 @@ if getent group nix-users >/dev/null; then
   usermod -aG nix-users "$guest_user"
 fi
 systemctl enable --now nix-daemon.service
-systemctl enable pika-pi-device.service
+systemctl enable lapspan-device.service

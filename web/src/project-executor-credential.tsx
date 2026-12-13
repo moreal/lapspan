@@ -2,6 +2,7 @@ import { createSignal, onCleanup, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import { centralClient, type CentralClient } from "./central-api";
 import { createRuntimeToken } from "./runtime-token";
+import { ActionButton } from "./ui";
 
 export type ExecutorCredentialAction =
   | { kind: "register"; executorId: string }
@@ -70,14 +71,14 @@ export function ProjectExecutorCredential(props: {
         <p>The previous token stops working immediately. Update the token file on the same checkout host and restart its project service and executor.</p>
       </Show>
       <Show when={!props.grantManager}>
-        <label class="field">Central admin token
-          <input class="input" name="adminToken" type="password" required disabled={busy()} />
-          <span class="field-description">Use a Central admin token or sign in with an Authentik account in Pika Pi Device Managers.</span>
+        <label class="ui-field">Central admin token
+          <input class="ui-input" name="adminToken" type="password" required disabled={busy()} />
+          <span class="ui-field-description">Use a Central admin token or sign in with an Authentik account in Lapspan Device Managers.</span>
         </label>
       </Show>
-      <button class="review-action" type="submit" disabled={busy() || (kind === "register" && !props.validExecutorId)}>
+      <ActionButton variant="primary" type="submit" disabled={busy() || (kind === "register" && !props.validExecutorId)}>
         {busy() ? "Saving…" : kind === "register" ? "Register executor" : "Replace token"}
-      </button>
+      </ActionButton>
     </form>;
 
   return <Show when={props.visible || pending() || credential() || error()}>
@@ -94,10 +95,10 @@ export function ProjectExecutorCredential(props: {
         </Show>}</Show>
       }>{(token) => <>
         <p role="status">Executor credential saved. Copy the host token before leaving this page.</p>
-        <label class="field">Host token
-          <input class="input mono" aria-label="Host token" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
+        <label class="ui-field">Host token
+          <input class="ui-input mono" aria-label="Host token" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
         </label>
-        <button class="review-action" type="button" onClick={() => setCredential("")}>Hide host token</button>
+        <ActionButton variant="tertiary" onClick={() => setCredential("")}>Hide host token</ActionButton>
       </>}</Show>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
     </div>

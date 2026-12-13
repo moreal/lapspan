@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { CentralClient } from "./central-api";
 import type { CommentMention } from "./task-drafts";
 import { createSearch } from "./workspace-search-data";
+import { ActionButton } from "./ui";
 
 const mentionLimit = 10;
 
@@ -26,19 +27,19 @@ export function CommentMentions(props: {
 
   return <div class="comment-mentions">
     <div class="issue-list-actions">
-      <button ref={trigger} type="button" aria-expanded={open()} disabled={props.disabled} onClick={() => {
+      <ActionButton ref={trigger} type="button" aria-expanded={open()} disabled={props.disabled} onClick={() => {
         setOpen(!open());
         if (open()) input?.focus();
-      }}>Mention teammates</button>
+      }}>Mention teammates</ActionButton>
       <For each={props.selected}>{(member) =>
-        <button type="button" aria-label={`Remove mention of ${member.name}`} disabled={props.disabled} onClick={() => remove(member.id)}>
+        <ActionButton variant="tertiary" aria-label={`Remove mention of ${member.name}`} disabled={props.disabled} onClick={() => remove(member.id)}>
           <bdi>@{member.name}</bdi> ×
-        </button>
+        </ActionButton>
       }</For>
     </div>
     <Show when={open() && !props.disabled}>
-      <label class="field">Find teammates
-        <input ref={input} class="input" type="search" maxlength={200} value={term()}
+      <label class="ui-field">Find teammates
+        <input ref={input} class="ui-input" type="search" maxlength={200} value={term()}
           onInput={(event) => setTerm(event.currentTarget.value)} onKeyDown={(event) => {
             if (event.isComposing) return;
             if (event.key === "Enter") event.preventDefault();
@@ -51,17 +52,17 @@ export function CommentMentions(props: {
       <Show when={props.selected.length >= mentionLimit}><p role="status">You can mention up to 10 teammates.</p></Show>
       <Show when={search.state().kind === "loading"}><p class="muted" role="status">Loading teammates…</p></Show>
       <Show when={search.error()}>{(message) => <p class="error" role="alert">{message()}
-        <button type="button" onClick={search.retry}>Retry</button>
+        <ActionButton variant="tertiary" type="button" onClick={search.retry}>Retry</ActionButton>
       </p>}</Show>
       <Show when={teammates()}>{(members) =>
         <Show when={members().length} fallback={<p class="muted" role="status">No matching teammates.</p>}>
           <ul class="workspace-search-results" aria-label="Teammates to mention">
             <For each={members()}>{(member) => <li>
-              <button type="button" aria-pressed={selected(member.id)}
+              <ActionButton variant="secondary" aria-pressed={selected(member.id)}
                 disabled={!selected(member.id) && props.selected.length >= mentionLimit} onClick={() => toggle(member)}>
                 <bdi>{member.name}</bdi>
                 <Show when={member.handle}>{(handle) => <small><bdi>{handle()}</bdi></small>}</Show>
-              </button>
+              </ActionButton>
             </li>}</For>
           </ul>
         </Show>

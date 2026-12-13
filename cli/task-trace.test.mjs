@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import { test } from "node:test";
 
 test("implementation submissions propagate W3C context without including task content in telemetry", async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-cli-task-trace-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-cli-task-trace-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const tokenFile = join(directory, "token");
   await writeFile(tokenFile, "e".repeat(64), { mode: 0o600 });
@@ -42,13 +42,13 @@ test("implementation submissions propagate W3C context without including task co
   const origin = `http://127.0.0.1:${server.address().port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_")));
   const submit = async (args, telemetry = {}) => {
-    const child = spawn(process.execPath, [join(import.meta.dirname, "pika-pi.mjs"), ...args], {
+    const child = spawn(process.execPath, [join(import.meta.dirname, "lapspan.mjs"), ...args], {
       env: {
         ...env,
-        PIKA_SERVICE_URL: origin,
-        PIKA_CENTRAL_URL: origin,
-        PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-        PIKA_ADMIN_TOKEN_FILE: tokenFile,
+        LAPSPAN_SERVICE_URL: origin,
+        LAPSPAN_CENTRAL_URL: origin,
+        LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+        LAPSPAN_ADMIN_TOKEN_FILE: tokenFile,
         OTEL_EXPORTER_OTLP_ENDPOINT: origin,
         ...telemetry,
       },
@@ -79,13 +79,13 @@ test("implementation submissions propagate W3C context without including task co
     assert.equal(Object.hasOwn(request.body, "traceparent"), false);
     assert.equal(Object.hasOwn(request.body, "traceId"), false);
     const span = exports.at(-1).resourceSpans[0].scopeSpans[0].spans[0];
-    assert.equal(span.name, "pika.implementation.submit");
+    assert.equal(span.name, "lapspan.implementation.submit");
     assert.equal(span.kind, 3);
     assert.equal(span.status.code, 1);
     assert.equal(span.traceId, submitted.traceId);
     assert.equal(`00-${span.traceId}-${span.spanId}-01`, request.traceparent);
     assert.equal(submitted.id, id);
-    assert.deepEqual(span.attributes, [{ key: "pika.run.id", value: { stringValue: id } }]);
+    assert.deepEqual(span.attributes, [{ key: "lapspan.run.id", value: { stringValue: id } }]);
     assert.doesNotMatch(JSON.stringify(exports), /private implementation instructions|private-proof/);
   }
   assert.equal(exports.length, 3);

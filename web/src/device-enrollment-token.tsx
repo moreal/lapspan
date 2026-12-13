@@ -2,6 +2,7 @@ import { createSignal, createUniqueId, onCleanup, Show, type JSX } from "solid-j
 import { errorMessage, RunRequestError } from "./api";
 import { centralClient, type CentralClient, type Device } from "./central-api";
 import { createRuntimeToken } from "./runtime-token";
+import { ActionButton } from "./ui";
 
 export function DeviceEnrollmentToken(props: {
   device: Device;
@@ -51,13 +52,13 @@ export function DeviceEnrollmentToken(props: {
 
   return <>
     <Show when={window.isSecureContext && props.device.status === "pending" && props.device.grantVersion !== undefined}>
-      <button class="review-action" type="button" aria-haspopup="dialog" aria-label={`Replace enrollment token for ${props.device.id}`}
+      <ActionButton variant="tertiary" aria-haspopup="dialog" aria-label={`Replace enrollment token for ${props.device.id}`}
         onClick={() => {
           version = props.device.grantVersion;
           setChanged(false);
           setError("");
           dialog.showModal();
-        }}>Replace token</button>
+        }}>Replace token</ActionButton>
     </Show>
     <dialog class="device-grant-dialog" aria-labelledby={`${id}-title`} ref={dialog}
       onCancel={(event) => { if (busy()) event.preventDefault(); }}
@@ -67,21 +68,21 @@ export function DeviceEnrollmentToken(props: {
         <form aria-label="Replace enrollment token" autocomplete="off" onSubmit={replace}>
           <p>The previous token stops working immediately. Save the replacement in the host’s enrollment token file.</p>
           <Show when={!props.grantManager}>
-            <label class="field">Central admin token<input class="input" name="adminToken" type="password" required disabled={busy() || changed()} /></label>
+            <label class="ui-field">Central admin token<input class="ui-input" name="adminToken" type="password" required disabled={busy() || changed()} /></label>
           </Show>
           <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
           <div class="runtime-actions">
-            <button class="review-action" type="button" disabled={busy()} onClick={() => dialog.close()}>Cancel</button>
-            <button class="review-action" type="submit" disabled={busy() || changed()}>{busy() ? "Replacing…" : "Replace token"}</button>
+            <ActionButton variant="tertiary" disabled={busy()} onClick={() => dialog.close()}>Cancel</ActionButton>
+            <ActionButton variant="primary" type="submit" disabled={busy() || changed()}>{busy() ? "Replacing…" : "Replace token"}</ActionButton>
           </div>
         </form>
       }>{(token) => <>
-        <label class="field">Replacement enrollment token
-          <input class="input mono" aria-label="Replacement enrollment token" readOnly value={token()}
+        <label class="ui-field">Replacement enrollment token
+          <input class="ui-input mono" aria-label="Replacement enrollment token" readOnly value={token()}
             ref={(field) => queueMicrotask(() => { field.focus(); field.select(); })} />
         </label>
         <p>Save the token before closing this dialog.</p>
-        <button class="review-action" type="button" onClick={() => dialog.close()}>Done</button>
+        <ActionButton variant="secondary" onClick={() => dialog.close()}>Done</ActionButton>
       </>}</Show>
     </dialog>
   </>;

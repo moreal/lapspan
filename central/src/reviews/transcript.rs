@@ -5,7 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, put},
 };
-use pika_pi_queue::{Attempt, AttemptState, JobSnapshot, JobState, LeaseKey, Queue};
+use lapspan_queue::{Attempt, AttemptState, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 

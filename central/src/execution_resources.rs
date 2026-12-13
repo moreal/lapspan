@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pika_pi_queue::ExecutionResources;
+use lapspan_queue::ExecutionResources;
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 

@@ -4,7 +4,7 @@ use axum::{
     http::HeaderMap,
     response::IntoResponse,
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgPool, types::Json as DbJson};

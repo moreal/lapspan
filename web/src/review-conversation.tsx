@@ -3,6 +3,7 @@ import { errorMessage } from "./api";
 import { Markdown } from "./markdown";
 import { Conversation } from "./patterns/conversation";
 import type { ConversationEntry } from "./patterns/pattern-model";
+import { ActionButton } from "./ui";
 
 export interface ReviewConversation {
   sessionId: string;
@@ -60,12 +61,12 @@ export function ReviewConversationPanel(props: {
     <div class="status-row review-conversation-heading">
       <h4 class="central-copy" id={headingId()} tabIndex={-1}
         ref={(heading) => queueMicrotask(() => heading.focus())}>{props.heading}</h4>
-      <button type="button" onClick={props.close}>Close conversation</button>
+      <ActionButton type="button" onClick={props.close}>Close conversation</ActionButton>
     </div>
     <Show when={result.loading}><p role="status">Loading conversation…</p></Show>
     <Show when={!result.loading && result()?.error}>{(message) => <>
       <p class="error" role="alert">{message()}</p>
-      <button type="button" onClick={() => void refetch()}>Retry loading conversation</button>
+      <ActionButton type="button" onClick={() => void refetch()}>Retry loading conversation</ActionButton>
     </>}</Show>
     <Show when={result()?.conversation}>{(conversation) => <>
       <dl class="metadata"><dt>Session ID</dt><dd><code>{conversation().sessionId}</code></dd></dl>

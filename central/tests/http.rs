@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use pika_pi_central::Central;
+use lapspan_central::Central;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -17,9 +17,9 @@ const OTHER: &str = "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
 const REPLACEMENT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_task_updates_signal_committed_changes_across_central_replicas() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let producer = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -170,9 +170,9 @@ fn review_brief(slot: &str, scope: &str) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn model_checkpoints_are_immutable_and_follow_only_a_live_replacement_lease() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -557,9 +557,9 @@ async fn model_checkpoints_are_immutable_and_follow_only_a_live_replacement_leas
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn budget_holds_review_until_a_reservation_settles() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -726,9 +726,9 @@ async fn budget_holds_review_until_a_reservation_settles() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn device_billing_is_fenced_by_the_leased_attempt() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -1194,9 +1194,9 @@ async fn device_billing_is_fenced_by_the_leased_attempt() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_settlement() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let project = "executor-ledger";
     let foreign = "foreign-executor-ledger";
     let executor = "solver";
@@ -1518,9 +1518,9 @@ async fn project_executor_model_ledger_requires_live_bound_task_and_allows_late_
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn budget_serializes_reservations_and_settles_usage_once() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -1721,10 +1721,10 @@ async fn call(
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_templates_are_project_scoped_versioned_and_archivable() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-template-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-template-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Templates</title>").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -1915,9 +1915,9 @@ async fn issue_templates_are_project_scoped_versioned_and_archivable() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_admission_rejects_display_only_diffs_without_reserving_a_task() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -1994,7 +1994,7 @@ async fn review_admission_rejects_display_only_diffs_without_reserving_a_task() 
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
@@ -2026,7 +2026,7 @@ async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
         body
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -2411,7 +2411,7 @@ async fn review_snapshots_are_immutable_and_fenced_by_the_lease() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn snapshot_only_review_binds_source_and_projects_grounded_results() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
@@ -2441,7 +2441,7 @@ resumeSession = true
 durableWaits = true
 "#;
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -2757,9 +2757,9 @@ durableWaits = true
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn enrolled_device_runs_only_granted_work() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -2768,7 +2768,7 @@ async fn enrolled_device_runs_only_granted_work() {
     let enroll = "/v1/devices/device-a/enroll";
     let claim = "/v1/devices/device-a/claim";
     let grant =
-        json!({"enrollment_token":GRANT,"projects":["pika"],"profiles":["isolated"],"capacity":1});
+        json!({"enrollment_token":GRANT,"projects":["lapspan"],"profiles":["isolated"],"capacity":1});
     let capabilities = json!({"worker":"one","profiles":["isolated","other"],"capacity":3});
     let identity = json!({"credential":DEVICE});
     call(
@@ -2845,9 +2845,9 @@ async fn enrolled_device_runs_only_granted_work() {
     .await;
     for (id, project, profile) in [
         ("wrong-project", "other", "isolated"),
-        ("wrong-profile", "pika", "other"),
-        ("work", "pika", "isolated"),
-        ("work2", "pika", "isolated"),
+        ("wrong-profile", "lapspan", "other"),
+        ("work", "lapspan", "isolated"),
+        ("work2", "lapspan", "isolated"),
     ] {
         let job = json!({"id":id,"project":project,"profile":profile,"input":{"revision":"abc"},"max_attempts":3});
         call(
@@ -2998,7 +2998,7 @@ async fn enrolled_device_runs_only_granted_work() {
         "POST",
         "/v1/jobs",
         ADMIN,
-        json!({"id":"work3","project":"pika","profile":"isolated","input":{},"max_attempts":3}),
+        json!({"id":"work3","project":"lapspan","profile":"isolated","input":{},"max_attempts":3}),
         StatusCode::CREATED,
     )
     .await;
@@ -3057,7 +3057,7 @@ async fn enrolled_device_runs_only_granted_work() {
     )
     .await;
     call(&service, "PUT", register, ADMIN,
-        json!({"enrollment_token":REPLACEMENT,"projects":["pika"],"profiles":["isolated"],"capacity":1}), StatusCode::CREATED).await;
+        json!({"enrollment_token":REPLACEMENT,"projects":["lapspan"],"profiles":["isolated"],"capacity":1}), StatusCode::CREATED).await;
     call(
         &service,
         "POST",
@@ -3100,11 +3100,11 @@ async fn enrolled_device_runs_only_granted_work() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn configured_review_swarm_preserves_order_and_capacity_across_restart() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = r#"
 [workflows.review]
 coordinator = "orchestrator"
@@ -3512,16 +3512,16 @@ projects = ["swarm-project"]
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_recovers_and_synthesizes_a_partial_result() {
     use base64::Engine;
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
     let app = service.router();
     let revision = "a".repeat(40);
-    let request = json!({"id":"recover-review","project":"pika","revision":revision,"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check the patch."});
+    let request = json!({"id":"recover-review","project":"lapspan","revision":revision,"patch":"diff --git a/a b/a\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Check the patch."});
     let review = "/v1/reviews/recover-review";
     let post = "POST";
     let trace = "0123456789abcdef0123456789abcdef";
@@ -3552,7 +3552,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
     .unwrap();
     call(&app, "PUT", "/v1/admin/devices/review-device", ADMIN,
         json!({"enrollment_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-               "projects":["pika"],"profiles":["orchestrator","correctness","tests"],"capacity":2}), StatusCode::CREATED).await;
+               "projects":["lapspan"],"profiles":["orchestrator","correctness","tests"],"capacity":2}), StatusCode::CREATED).await;
     call(
         &app,
         post,
@@ -3731,7 +3731,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
     )
     .await;
 
-    let cancel = json!({"id":"cancel-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."});
+    let cancel = json!({"id":"cancel-review","project":"lapspan","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."});
     call(
         &app,
         post,
@@ -3904,7 +3904,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
             post,
             "/v1/reviews",
             ADMIN,
-            json!({"id":id,"project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}),
+            json!({"id":id,"project":"lapspan","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}),
             StatusCode::CREATED,
         )
         .await;
@@ -3965,7 +3965,7 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
 
     let review = "/v1/reviews/cancel-disconnected-review";
     call(&app, post, "/v1/reviews", ADMIN,
-        json!({"id":"cancel-disconnected-review","project":"pika","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}), StatusCode::CREATED).await;
+        json!({"id":"cancel-disconnected-review","project":"lapspan","revision":revision,"patch":"diff --git a/b b/b\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":"Cancel this."}), StatusCode::CREATED).await;
     short_lease.advance_reviews().await.unwrap();
     let disconnected = call(
         &app,
@@ -4008,9 +4008,9 @@ async fn review_recovers_and_synthesizes_a_partial_result() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn central_issues_preserve_criteria_discussion_and_project_scope() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -4218,9 +4218,9 @@ async fn central_issues_preserve_criteria_discussion_and_project_scope() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -4427,9 +4427,9 @@ async fn issue_activity_combines_durable_events_and_keeps_pagination_scoped() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn workspace_issue_triage_persists_and_filters_before_pagination() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -4603,9 +4603,9 @@ async fn workspace_issue_triage_persists_and_filters_before_pagination() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -4871,9 +4871,9 @@ async fn workspace_search_ranks_scoped_matches_and_accesses_all_projects() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_archive_hides_issues_without_losing_work_or_original_links() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -5035,9 +5035,9 @@ async fn issue_archive_hides_issues_without_losing_work_or_original_links() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_due_dates_filter_before_pagination_and_record_changes() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -5134,9 +5134,9 @@ async fn issue_due_dates_filter_before_pagination_and_record_changes() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn sub_issues_are_atomic_project_scoped_and_cycle_free() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -5355,9 +5355,9 @@ async fn sub_issues_are_atomic_project_scoped_and_cycle_free() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_labels_are_idempotent_project_scoped_and_filter_before_pagination() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -5482,9 +5482,9 @@ async fn issue_labels_are_idempotent_project_scoped_and_filter_before_pagination
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -5671,9 +5671,9 @@ async fn batch_issue_triage_is_atomic_and_deduplicates_unblocked_notifications()
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn duplicate_issues_close_and_restore_across_projects_without_moving_work() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -6063,9 +6063,9 @@ async fn duplicate_issues_close_and_restore_across_projects_without_moving_work(
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -6266,10 +6266,10 @@ async fn issue_relations_are_reciprocal_and_reject_concurrent_cycles() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-operator-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-operator-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(
         assets.join("central.html"),
@@ -6406,14 +6406,14 @@ async fn workspace_operator_cannot_administer_devices_or_unlinked_reviews() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_tasks_share_durable_state_and_operator_permissions() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let grant = "91".repeat(32);
     let device = "92".repeat(32);
-    let assets = env::temp_dir().join(format!("pika-task-web-{}", std::process::id()));
+    let assets = env::temp_dir().join(format!("lapspan-task-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Tasks</title>").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -6694,10 +6694,10 @@ async fn review_tasks_share_durable_state_and_operator_permissions() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn task_pages_keep_scoped_cursors_across_state_transitions() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-task-page-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-task-page-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Task pages</title>").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -6859,12 +6859,12 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_questions_resume_once_with_durable_operator_answers() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-review-questions-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-review-questions-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(
         assets.join("central.html"),
@@ -7343,13 +7343,13 @@ aggregation = "review-findings"
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_outbox_commits_before_publish_and_recovers_without_duplicate_jobs() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use pika_pi_queue::{Job, PgQueue, Queue};
+    use lapspan_queue::{Job, PgQueue, Queue};
     use sqlx::types::Json as DbJson;
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -7623,7 +7623,7 @@ aggregation = "review-findings"
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn grounded_synthesis_preserves_evidence_and_keeps_existing_reviews_compatible() {
     use review_session_helpers::{SessionDevice, artifact_input, completion};
 
@@ -7641,7 +7641,7 @@ workers = [{ slot = "api", agent = "correctness" }, { slot = "coverage", agent =
 concurrency = 3
 aggregation = "review-findings"
 "#;
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let open = async |grounded: bool| {
         let config = if grounded {
             format!("{SWARM}\ngroundedSynthesis = true")
@@ -7916,11 +7916,11 @@ aggregation = "review-findings"
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_criteria_require_grounded_evidence_and_survive_restart() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = r#"
 [workflows.criteria-check]
 coordinator = "orchestrator"
@@ -8144,9 +8144,9 @@ aggregation = "review-findings"
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_wait_reports_matching_workers_without_free_device_slots() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await.unwrap().with_execution_concurrency(1).unwrap();
     let app = service.router();
@@ -8222,11 +8222,11 @@ async fn review_wait_reports_matching_workers_without_free_device_slots() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn named_review_slots_survive_catalog_changes_and_share_an_agent_profile() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = r#"
 [workflows.release-check]
 coordinator = "orchestrator"
@@ -8764,11 +8764,11 @@ projects = ["release-project"]
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
     use sha2::{Digest, Sha256};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = json!({"input-project":{"executorId":"inputs","token":GRANT}});
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
@@ -8932,12 +8932,12 @@ async fn implementation_input_artifacts_are_immutable_and_executor_scoped() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_retry_replays_frozen_inputs_and_preserves_the_original() {
     use sha2::{Digest, Sha256};
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-retry-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-retry-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(
         assets.join("central.html"),
@@ -9253,7 +9253,7 @@ async fn implementation_retry_replays_frozen_inputs_and_preserves_the_original()
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn task_group_submits_atomically_and_replays_scoped_child_events() {
     const COLLECTION: &str = "/v1/task-groups";
 
@@ -9269,8 +9269,8 @@ async fn task_group_submits_atomically_and_replays_scoped_child_events() {
         call(app, "POST", path, token, json!({}), StatusCode::ACCEPTED).await
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-group-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-group-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Task groups</title>").unwrap();
     let executors = json!({
@@ -9529,7 +9529,7 @@ async fn task_group_submits_atomically_and_replays_scoped_child_events() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_restart() {
     const GROUPS: &str = "/v1/task-groups";
     const PROJECTS: [(&str, &str); 4] = [
@@ -9583,7 +9583,7 @@ async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_rest
             "phase":"completed","state":"succeeded","commitSha":"d".repeat(40),
         })
     };
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = Value::Object(
         PROJECTS
             .into_iter()
@@ -9820,7 +9820,7 @@ async fn task_group_dependencies_gate_dispatch_and_propagate_failure_across_rest
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -9839,8 +9839,8 @@ async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan(
     const TRACE_ID: &str = "12ec9e03417caae0148309a843f4f989";
     const CALLER: &str = "24a80d321a800a2a";
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-group-planner-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-group-planner-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Task groups</title>").unwrap();
     let config = json!({
@@ -10235,7 +10235,7 @@ async fn task_group_planner_publishes_scoped_work_and_applies_only_a_valid_plan(
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn task_group_replay_orders_concurrent_child_event_commits() {
     async fn blocked_by(db: &sqlx::PgPool, blocker: i32) -> i32 {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -10258,7 +10258,7 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
         .expect("expected a blocked SQL transaction")
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let db = sqlx::PgPool::connect(&url).await.unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
@@ -10396,9 +10396,9 @@ async fn task_group_replay_orders_concurrent_child_event_commits() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = json!({"grant-static":{"executorId":"fixture","token":GRANT}}).to_string();
     let open = || async {
         Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -10738,9 +10738,9 @@ async fn workspace_executor_grant_is_durable_idempotent_and_project_scoped() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn project_executor_presence_uses_only_the_bound_authenticated_poller() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let config = json!({"executor-project":{"executorId":"fixture","token":GRANT}}).to_string();
     let open = || async {
         Central::connect(&url, ADMIN, Duration::from_secs(30))
@@ -10843,7 +10843,7 @@ async fn project_executor_presence_uses_only_the_bound_authenticated_poller() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_concurrency_is_shared_across_projects_and_survives_restart() {
     struct Executor {
         project: &'static str,
@@ -10927,7 +10927,7 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
         executors[1].project: {"executorId":"solver","token":executors[1].token},
     })
     .to_string();
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let open = || async {
         Central::connect(&url, ADMIN, Duration::from_secs(30))
             .await
@@ -11227,13 +11227,13 @@ async fn implementation_concurrency_is_shared_across_projects_and_survives_resta
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn verification_artifact_publication_is_bound_to_the_assigned_check() {
     use sha2::{Digest, Sha256};
 
     const PROJECT: &str = "verification-artifacts";
     const INSTANCE: &str = "11111111111111111111111111111111";
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -11401,7 +11401,7 @@ async fn verification_artifact_publication_is_bound_to_the_assigned_check() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
@@ -11522,7 +11522,7 @@ async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task()
         foreign.project: { "executorId":"solver", "token":foreign.token, "remoteReviewWorkflows":["review"] },
         disabled.project: { "executorId":"solver", "token":disabled.token }
     });
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -11900,7 +11900,7 @@ async fn implementation_remote_review_is_bound_to_its_executor_and_parent_task()
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_and_device_claims_share_capacity_across_replicas() {
     use sha2::{Digest, Sha256};
 
@@ -11932,7 +11932,7 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let project = "shared-capacity-project";
     let config = json!({
         project: {"executorId":"quota-executor","token":GRANT,"remoteReviewWorkflows":["review"]}
@@ -12264,10 +12264,157 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
+async fn implementation_task_detail_projects_scoped_trajectory_events() {
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "attempt-trajectory";
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({project:{"executorId":"trajectory","token":GRANT}}).to_string(),
+        )
+        .unwrap()
+        .router();
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":"Attempt trajectory"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let task = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":project,"requestId":"attempt-trajectory","outcome":"Verify the retry."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let instance = "c".repeat(32);
+    let executor = format!("/v1/project-executor/{project}");
+    let assignment = call(
+        &app,
+        "POST",
+        &format!("{executor}/poll"),
+        GRANT,
+        json!({"executorId":"trajectory","localInstance":instance}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(assignment["tasks"][0]["id"], id);
+    let local_request = assignment["tasks"][0]["localRequest"]["requestId"]
+        .as_str()
+        .unwrap();
+    let previous = format!("task-{local_request}-tests-{}", "1".repeat(32));
+    let retry = format!("task-{local_request}-tests-{}", "2".repeat(32));
+    let foreign = format!("task-other-tests-{}", "1".repeat(32));
+    let prior_span = json!({
+        "sessionId":previous,"role":"tests","state":"failed","startedAtMs":1,"finishedAtMs":5
+    });
+    let generation = json!({
+        "kind":"generation","state":"succeeded","startedAtMs":7,"finishedAtMs":8,
+        "requestId":"request-42","model":"provider/model","inputTokens":0,"outputTokens":12
+    });
+    let recovery = json!({
+        "kind":"recovery","state":"succeeded","startedAtMs":9,"finishedAtMs":10,
+        "reason":"A retry used the corrected fixture.","retryOf":previous
+    });
+    let mut untrusted_generation = generation.clone();
+    untrusted_generation["systemPrompt"] = json!("Synthetic private instruction");
+    untrusted_generation["name"] = json!("invalid name");
+    untrusted_generation["input"] = json!("bad\0preview");
+    untrusted_generation["output"] = json!("한".repeat(513));
+    untrusted_generation["parentSessionId"] = json!(foreign);
+    untrusted_generation["cacheReadTokens"] = json!(-1);
+    untrusted_generation["cacheWriteTokens"] = json!(9_007_199_254_740_992_u64);
+    let mut outside_attempt = generation.clone();
+    outside_attempt["finishedAtMs"] = json!(13);
+    let mut untrusted_prior = prior_span.clone();
+    untrusted_prior["slotId"] = json!("invalid slot");
+    untrusted_prior["retryOf"] = json!(foreign);
+    untrusted_prior["trajectoryEvents"] = json!([outside_attempt]);
+    untrusted_prior["trajectoryTruncated"] = json!(false);
+    let retry_span = json!({
+        "sessionId":retry,"role":"tests","state":"succeeded","startedAtMs":6,"finishedAtMs":12,
+        "slotId":"regression-tests","retryOf":previous
+    });
+    let mut untrusted_retry = retry_span.clone();
+    untrusted_retry["slotId"] = json!("unverified-slot");
+    untrusted_retry["retryOf"] = json!(foreign);
+    untrusted_retry["trajectoryEvents"] = json!([recovery, outside_attempt, untrusted_generation]);
+    let attempt_event = |cursor, attempt: &Value| {
+        json!({"cursor":cursor,"phase":"delegated","state":"running",
+            "kind":"implementation_attempt","attempt":attempt})
+    };
+    let mut prior_started = prior_span.clone();
+    prior_started["state"] = json!("running");
+    prior_started["finishedAtMs"] = Value::Null;
+    let mut retry_started = retry_span.clone();
+    retry_started["state"] = json!("running");
+    retry_started["finishedAtMs"] = Value::Null;
+    let report = json!({
+        "executorId":"trajectory","localInstance":instance,"after":0,
+        "events":[attempt_event(1, &prior_started),attempt_event(2, &prior_span),
+            attempt_event(3, &retry_started),attempt_event(4, &retry_span)],
+        "observation":{
+            "phase":"delegated","state":"running","traceId":task["traceId"],
+            "implementationSpans":[untrusted_prior, untrusted_retry]
+        }
+    });
+    let sync = format!("{executor}/{id}/sync");
+    call(
+        &app,
+        "POST",
+        &sync,
+        OTHER,
+        report.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(&app, "POST", &sync, GRANT, report, StatusCode::NO_CONTENT).await;
+
+    let path = format!("/v1/tasks/{id}");
+    let session_path = format!("{path}/sessions/{retry}");
+    for endpoint in [&path, &session_path] {
+        call(
+            &app,
+            "GET",
+            endpoint,
+            GRANT,
+            Value::Null,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
+    let session = call(
+        &app,
+        "GET",
+        &session_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(session["attempt"], retry_span);
+    let loaded = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    let mut projected_retry = retry_span;
+    projected_retry["trajectoryEvents"] = json!([generation, recovery]);
+    assert_eq!(
+        loaded["implementationSpans"],
+        json!([prior_span, projected_retry])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_restart() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-attempt-journal-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-attempt-journal-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(
         assets.join("central.html"),
@@ -12760,9 +12907,9 @@ async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_res
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn device_claims_match_required_capabilities_within_the_job_profile() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let open = || async {
         Central::connect(&url, ADMIN, Duration::from_secs(30))
             .await
@@ -13111,7 +13258,7 @@ mod review_session_helpers {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_sessions_resume_approved_lead_across_devices_without_public_transcript() {
     use review_session_helpers::{SessionDevice, checkpoint, checkpoint_at, completion, save};
 
@@ -13129,7 +13276,7 @@ async fn review_sessions_resume_approved_lead_across_devices_without_public_tran
     const FIRST_MARKER: &str = "private transcript from the approved plan";
     const NEXT_MARKER: &str = "private transcript from the resumed plan";
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -13524,7 +13671,7 @@ resumeSession = true
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_waits_resume_same_session_after_buffered_child_and_idle_deadline() {
     use review_session_helpers::{SessionDevice, artifact_input, checkpoint, completion, save};
 
@@ -13557,7 +13704,7 @@ resumeSession = true
 durableWaits = true
 "#;
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -13932,7 +14079,7 @@ durableWaits = true
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn runtime_checkpoints_resume_only_on_live_matching_replacement_leases() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use sha2::{Digest, Sha256};
@@ -13950,7 +14097,7 @@ async fn runtime_checkpoints_resume_only_on_live_matching_replacement_leases() {
         assert_eq!(service.reap_expired().await.unwrap(), 1);
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
@@ -14277,7 +14424,7 @@ async fn runtime_checkpoints_resume_only_on_live_matching_replacement_leases() {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once() {
     async fn poll(app: &Router, project: &str, token: &str, instance: &str) -> Vec<Value> {
         call(
@@ -14294,7 +14441,7 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
             .clone()
     }
 
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let project = "implementation-budget";
     let competing_project = "implementation-budget-other";
     let instance = "1".repeat(32);
@@ -14714,9 +14861,9 @@ async fn implementation_budget_hold_releases_capacity_and_resumes_exactly_once()
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn project_device_presence_distinguishes_worker_loss_from_device_disconnect() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -14939,9 +15086,9 @@ async fn project_device_presence_distinguishes_worker_loss_from_device_disconnec
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn unweighted_executor_assignment_does_not_reuse_an_inactive_reservation() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let first = "weighted-executor-first";
     let second = "weighted-executor-second";
     let first_instance = "1".repeat(32);
@@ -15067,9 +15214,9 @@ async fn unweighted_executor_assignment_does_not_reuse_an_inactive_reservation()
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn project_skill_selections_survive_idempotent_admission_and_executor_dispatch() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let project = "skill-selection";
     let executors = json!({project: {"executorId":"solver","token":GRANT}}).to_string();
     let open = || async {
@@ -15254,9 +15401,9 @@ async fn project_skill_selections_survive_idempotent_admission_and_executor_disp
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn project_sandbox_restrictions_survive_replay_and_fence_executor_slot_admission() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let project = "sandbox-selection";
     let executors = json!({project: {"executorId":"solver","token":GRANT}}).to_string();
     let open = || async {

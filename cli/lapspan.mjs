@@ -12,40 +12,40 @@ import { createForegroundTools } from "./foreground.mjs";
 import { centralClient } from "../pi-runtime/central-client.mjs";
 
 const usage = `Usage:
-  pika-pi submit <issue-id> <markdown-path|-> <request-id>
-  pika-pi config <agent> [--skills=name,...]
-  pika-pi run [--fixture] <agent> [--skills=name,...] [--sandbox=<json>] [<markdown-path|->]
-  pika-pi resume [--fixture] <session-id> [<markdown-path|->]
-  pika-pi session show <session-id>
-  pika-pi list [phase]
-  pika-pi status <run-id>
-  pika-pi cancel <run-id>
-  pika-pi answer <run-id> <question-id> <markdown-path|->
-  pika-pi watch <run-id> [after-cursor]
-  pika-pi task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>]
-  pika-pi task list [--project=<id>] [--state=<state>]
-  pika-pi task status <id>
-  pika-pi task verification-artifact <id> <sha256>
-  pika-pi task watch <id> [after-cursor]
-  pika-pi task answer <id> <question-id> <markdown-path|->
-  pika-pi task cancel <id>
-  pika-pi task operator-session <project>
-  pika-pi task --central submit <project> <markdown-path|-> <request-id> [[--follow-up-of=<task-id>] [--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>] | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
-  pika-pi task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
-  pika-pi task --central verification-artifact <id> <sha256>
-  pika-pi task --central <status|watch|answer|cancel> ...
-  pika-pi task --central group submit <markdown-path|-> <request-id> (--target=<project[:issue]> ... | --targets=<json-path|->) [--planning-project=<project>]
-  pika-pi task --central group status <group-id>
-  pika-pi task --central group watch <group-id> [after-cursor]
-  pika-pi task --central group cancel <group-id>
+  lapspan submit <issue-id> <markdown-path|-> <request-id>
+  lapspan config <agent> [--skills=name,...]
+  lapspan run [--fixture] <agent> [--skills=name,...] [--sandbox=<json>] [<markdown-path|->]
+  lapspan resume [--fixture] <session-id> [<markdown-path|->]
+  lapspan session show <session-id>
+  lapspan list [phase]
+  lapspan status <run-id>
+  lapspan cancel <run-id>
+  lapspan answer <run-id> <question-id> <markdown-path|->
+  lapspan watch <run-id> [after-cursor]
+  lapspan task submit <project> <markdown-path|-> <request-id> [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]... [--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>]
+  lapspan task list [--project=<id>] [--state=<state>]
+  lapspan task status <id>
+  lapspan task verification-artifact <id> <sha256>
+  lapspan task watch <id> [after-cursor]
+  lapspan task answer <id> <question-id> <markdown-path|->
+  lapspan task cancel <id>
+  lapspan task operator-session <project>
+  lapspan task --central submit <project> <markdown-path|-> <request-id> [[--follow-up-of=<task-id>] [--input=<file>]... [--skills=<role>:<name,...>]... [--sandbox=<json>] | --revision=<sha> [--patch=<path|->] [--workflow=<name>] [--checkout=<path> | --patch-only=true]] [--issue=<id>] [--constraint=<text>]... [--criterion=<text>]...
+  lapspan task --central list [--project=<id>] [--issue=<id>] [--kind=<implementation|review>] [--state=<state>]
+  lapspan task --central verification-artifact <id> <sha256>
+  lapspan task --central <status|watch|answer|cancel> ...
+  lapspan task --central group submit <markdown-path|-> <request-id> (--target=<project[:issue]> ... | --targets=<json-path|->) [--planning-project=<project>]
+  lapspan task --central group status <group-id>
+  lapspan task --central group watch <group-id> [after-cursor]
+  lapspan task --central group cancel <group-id>
 ${deviceReviewUsage}
 ${reviewUsage}
 ${workspaceUsage}
 
-PIKA_SERVICE_URL defaults to http://127.0.0.1:8765.`;
+LAPSPAN_SERVICE_URL defaults to http://127.0.0.1:8765.`;
 
 async function request(path, method = "GET", body, traceparent) {
-  const base = process.env.PIKA_SERVICE_URL ?? "http://127.0.0.1:8765";
+  const base = process.env.LAPSPAN_SERVICE_URL ?? "http://127.0.0.1:8765";
   const response = await fetch(new URL(path, base), { method, signal: AbortSignal.timeout(10_000),
     headers: {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
@@ -377,7 +377,7 @@ async function conversation(turn, sessionId) {
   const { interactiveTrace } = await import("../pi-runtime/telemetry.ts");
   const trace = interactiveTrace();
   const terminal = createInterface({
-    input: process.stdin, output: process.stderr, terminal: true, prompt: "pika> ",
+    input: process.stdin, output: process.stderr, terminal: true, prompt: "lapspan> ",
   });
   const lifetime = new AbortController();
   let outcome = "succeeded";
@@ -558,6 +558,6 @@ async function main([command, ...args]) {
 try {
   await main(process.argv.slice(2));
 } catch (error) {
-  process.stderr.write(`pika-pi: ${error.message}\n`);
+  process.stderr.write(`lapspan: ${error.message}\n`);
   process.exitCode = 1;
 }

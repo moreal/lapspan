@@ -26,18 +26,18 @@ export const BadgesAndStatus = meta.story({
 
 export const EntityRows = meta.story({
   render: () => <Surface bordered padding="none">
-    <Entity title={<a href="#pik-142">PIK-142 · Preserve repair-loop evidence across candidates</a>}
+    <Entity title={<a href="#lap-142">LAP-142 · Preserve repair-loop evidence across candidates</a>}
       description="The issue title can wrap without pushing status or actions outside the row."
       metadata="Updated 4m ago · 3 review rounds" status={<Status phase="running" label="In progress" />} />
-    <Entity title={<a href="#pik-141">PIK-141 · Add catalog packaging</a>}
+    <Entity title={<a href="#lap-141">LAP-141 · Add catalog packaging</a>}
       metadata="Unassigned · No due date" status={<Status phase="queued" label="Queued" />} />
   </Surface>,
 });
 
 export const TableReady = meta.story({
   render: () => <DataTable label="Issues" columns={columns} density="high">
-    <tr><th scope="row"><a href="#pik-142">PIK-142 · Repair loop</a></th><td><Status phase="running" label="In progress" /></td><td>Moreal</td></tr>
-    <tr><th scope="row"><a href="#pik-141">PIK-141 · Design catalog</a></th><td><Status phase="queued" label="Queued" /></td><td>Unassigned</td></tr>
+    <tr><th scope="row"><a href="#lap-142">LAP-142 · Repair loop</a></th><td><Status phase="running" label="In progress" /></td><td>Moreal</td></tr>
+    <tr><th scope="row"><a href="#lap-141">LAP-141 · Design catalog</a></th><td><Status phase="queued" label="Queued" /></td><td>Unassigned</td></tr>
   </DataTable>,
 });
 

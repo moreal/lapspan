@@ -4,7 +4,7 @@ use url::{Host, Url};
 
 const TRACE_ID: &str = "{traceId}";
 const MAX_LENGTH: usize = 2_048;
-const VARIABLE: &str = "PIKA_TRACE_VIEWER_URL";
+const VARIABLE: &str = "LAPSPAN_TRACE_VIEWER_URL";
 
 #[derive(Clone)]
 pub struct TraceViewer(String);

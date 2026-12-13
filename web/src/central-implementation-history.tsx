@@ -7,6 +7,7 @@ import type {
 import { DataTable, numericColumn, StatusLabel, textColumn } from "./data-table";
 import { visibleProgress } from "./implementation-progress-model";
 import { ImplementationReviewRoster } from "./implementation-review-roster";
+import { ActionButton } from "./ui";
 
 type EventPage = Awaited<ReturnType<CentralClient["implementationEvents"]>>;
 type ProgressEvent = EventPage["events"][number];
@@ -103,8 +104,8 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
     <Show when={ordered().length} fallback={<p class="muted">No tool activity recorded.</p>}>
       <Show when={props.filterable}>
         <div class="issue-list-actions">
-          <label class="field">Tool
-            <select class="input" value={toolName()} onChange={(event) => { setToolName(event.currentTarget.value); setLimit(visibleBatch); }}>
+          <label class="ui-field">Tool
+            <select class="ui-input" value={toolName()} onChange={(event) => { setToolName(event.currentTarget.value); setLimit(visibleBatch); }}>
               <option value="">All tools</option>
               <For each={Object.entries(toolLabels)}>{([name, label]) =>
                 <option value={name}>{label}</option>
@@ -118,7 +119,7 @@ function ToolActivity(props: { spans?: readonly ImplementationToolSpan[] | null;
       <Show when={visible().length} fallback={<p class="muted">No tool calls match these filters.</p>}>
         <StepTable label="Tool activity" firstColumn="Tool" steps={visible()} names={toolLabels} />
         <Show when={props.filterable && matching().length > limit()}>
-          <button type="button" onClick={() => setLimit((current) => current + visibleBatch)}>Show earlier tool calls</button>
+          <ActionButton type="button" onClick={() => setLimit((current) => current + visibleBatch)}>Show earlier tool calls</ActionButton>
         </Show>
       </Show>
     </Show>
@@ -173,7 +174,7 @@ export function ImplementationSession(props: {
   });
   return <>
     <Show when={result()?.error}>{(message) =>
-      <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{message()} <ActionButton type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={result.loading && !attempt() && (!result() || !sessionMayStart())}><p role="status">Loading execution session…</p></Show>
     <Show when={result() && !result()?.error && !attempt() && (!result.loading || sessionMayStart())}>
@@ -357,7 +358,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
   });
 
   const showEarlier = () => <Show when={visibleLimit() < milestones().length}>
-    <button type="button" onClick={() => setVisibleLimit((limit) => limit + visibleMilestones)}>Show earlier events</button>
+    <ActionButton type="button" onClick={() => setVisibleLimit((limit) => limit + visibleMilestones)}>Show earlier events</ActionButton>
   </Show>;
   const content = () => <>
     <Show when={!caughtUp() && !error()}>
@@ -379,7 +380,7 @@ export function ImplementationProgress<T extends ProgressEvent>(props: {
     <Show when={!thread()}>{showEarlier()}</Show>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={error()}>
-      <button type="button" disabled={loading()} onClick={refresh}>Retry loading progress</button>
+      <ActionButton type="button" disabled={loading()} onClick={refresh}>Retry loading progress</ActionButton>
     </Show>
   </>;
   return <Show when={thread()} fallback={<details open={props.initiallyOpen}>

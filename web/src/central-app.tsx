@@ -13,6 +13,7 @@ import { IssueAssignee } from "./issue-assignee";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { IssueHierarchyPanel } from "./issue-hierarchy";
 import { IssueDueDate } from "./issue-due-date";
+import { mergeIssueEdits } from "./issue-edits";
 import { IssueActivity } from "./issue-activity";
 import { CopyLink } from "./copy-link";
 import { IssueRecentWork } from "./issue-recent-work";
@@ -23,12 +24,13 @@ import { createWorkspaceDrafts, discardSavedWorkspaceDrafts, type IssueDraft, ty
 import { TaskAnswerDraftProvider } from "./task-answer-form";
 import { Markdown } from "./markdown";
 import { MyIssues } from "./my-issues";
+import { ProjectInsights, type ExplorerState } from "./insights/project-insights";
 import { ProjectActivity } from "./project-activity";
 import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { attentionLink, boardLink, devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -37,7 +39,7 @@ import { WorkspaceNotifications } from "./workspace-notifications";
 import { refreshWhenVisible } from "./visible-refresh";
 import { createTaskUpdates } from "./task-updates";
 import { byteLimitMessage } from "./display-values";
-import { ActionButton, ActionLink } from "./ui/action";
+import { ActionButton, ActionLink, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
 import { LoginScreen } from "./screens/login-screen";
 import { IssueCollectionScreen } from "./screens/issue-collection-screen";
@@ -53,8 +55,9 @@ const projectIssueViews = {
   board: { label: "Board", link: boardLink },
   archive: { label: "Archive", link: issueArchiveLink },
   activity: { label: "Activity", link: projectActivityLink },
+  insights: { label: "Insights", link: (project: string) => insightsLink(project, "features") },
 };
-type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity">;
+type ProjectIssueView = Exclude<keyof typeof projectIssueViews, "activity" | "insights">;
 
 function ProjectIssueNavigation(props: {
   project: string;
@@ -64,7 +67,7 @@ function ProjectIssueNavigation(props: {
 }) {
   return <nav class="issue-view-tabs" aria-label="Issue view">
     <For each={Object.entries(projectIssueViews)}>{([mode, view]) => {
-      const path = () => view.link(props.project) + (mode === "activity" ? "" : props.issueSearch ?? "");
+      const path = () => view.link(props.project) + (mode === "activity" || mode === "insights" ? "" : props.issueSearch ?? "");
       return <a aria-current={mode === props.mode ? "page" : undefined} href={path()}
         onClick={(event) => props.onFollow(event, path())}>{view.label}</a>;
     }}</For>
@@ -176,6 +179,7 @@ function readWorkspaceRoute() {
 
 function Workspace(props: { client: CentralClient; onSignOut: () => void; signOutError: string }) {
   const [route, setRoute] = createSignal(readWorkspaceRoute());
+  const insightsMemory = new Map<string, ExplorerState>();
   const [projectPage, setProjectPage] = createSignal("");
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [profile] = createResource(() => capture(props.client.profile));
@@ -313,7 +317,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
       <Show when={profile()?.data}>{(actor) => <bdi class="workspace-account-name">{workspaceActorLabel(actor())}</bdi>}</Show>
       <ActionButton variant="tertiary" wide onClick={props.onSignOut}>Sign out</ActionButton>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
-    </div>} mainClass="page central-workspace">
+    </div>} mainClass="central-workspace">
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">
@@ -368,7 +372,7 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
         <Match when={!route().project}>
           <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>
           <Show when={projects()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
-          <section class="card issue-detail" aria-label="Register a project">
+          <Surface as="section" bordered class="issue-detail" aria-label="Register a project">
             <h2>New project</h2>
             <form onSubmit={(event) => {
               const form = formData(event);
@@ -378,14 +382,20 @@ function Workspace(props: { client: CentralClient; onSignOut: () => void; signOu
                 navigate(projectLink(project.id));
               });
             }}>
-              <label class="field">Project ID<input class="input" name="id" required pattern={idPattern}
+              <label class="ui-field">Project ID<input class="ui-input" name="id" required pattern={idPattern}
                 autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
-              <label class="field">Project name<input class="input" name="name" required maxlength={256} enterkeyhint="done"
+              <label class="ui-field">Project name<input class="ui-input" name="name" required maxlength={256} enterkeyhint="done"
                 onInput={(event) => validateByteLimit(event, "Project name", 256)} /></label>
               <Show when={projectSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
               <ActionButton variant="primary" type="submit" busy={projectSave.busy()} busyLabel="Registering project…">Register project</ActionButton>
             </form>
-          </section>
+          </Surface>
+        </Match>
+        <Match when={route().insights}>
+          <Show when={route().project} keyed>{(project) =>
+            <ProjectInsights memory={insightsMemory} taskRevision={updates.tasks()} client={props.client} project={project} view={route().insights ?? "features"}
+              onFollow={follow} />
+          }</Show>
         </Match>
         <Match when={route().projectActivity}>
           <Show when={route().project} keyed>{(project) =>
@@ -460,29 +470,29 @@ function ProjectView(props: {
   };
   const filterForm = () => <CollectionToolbar label="Filter issues" activeFilters={activeFilters()}
     onSubmit={(event) => updateView(issueFilters(formData(event)))}
-    primary={<label class="field">Search issues<input class="input" type="search" name="q" value={view().filters.q ?? ""}
+    primary={<label class="ui-field">Search issues<input class="ui-input" type="search" name="q" value={view().filters.q ?? ""}
       maxlength={200} enterkeyhint="search" placeholder="Title, description or issue key" /></label>}
     filters={<>
       <TriageFields filters status={view().filters.status} priority={view().filters.priority} />
       <IssueDependencyFilter blocked={view().filters.blocked} />
-      <label class="field">Assignee<select class="input" name="assignee" value={view().filters.assignee ?? ""}>
+      <label class="ui-field">Assignee<select class="ui-input" name="assignee" value={view().filters.assignee ?? ""}>
         <option value="">Any assignee</option>
         <For each={Object.entries(issueAssigneeFilters)}>{([key, label]) =>
           <option value={key} disabled={key === "me" && !props.personal}>{label}</option>
         }</For>
       </select></label>
-      <label class="field">Label<select class="input" name="label">
+      <label class="ui-field">Label<select class="ui-input" name="label">
         <option value="" selected={!view().filters.label}>All labels</option>
         <Show when={labels()?.data?.some(({ id }) => id === view().filters.label) ? undefined : view().filters.label}>{(label) =>
           <option value={label()} selected>Selected label</option>}
         </Show>
         <For each={labels()?.data}>{(label) => <option value={label.id} selected={view().filters.label === label.id}>{label.name}</option>}</For>
       </select></label>
-      <label class="field">Due date<select class="input" name="due" value={view().filters.due ?? ""}>
+      <label class="ui-field">Due date<select class="ui-input" name="due" value={view().filters.due ?? ""}>
         <option value="">Any due date</option>
         <For each={Object.entries(issueDueFilters)}>{([key, label]) => <option value={key}>{label}</option>}</For>
       </select></label>
-      <label class="field">Sort by<select class="input" name="sort" value={view().filters.sort ?? "id"}>
+      <label class="ui-field">Sort by<select class="ui-input" name="sort" value={view().filters.sort ?? "id"}>
         <For each={Object.entries(issueSorts)}>{([key, label]) => <option value={key}>{label}</option>}</For>
       </select></label>
     </>}
@@ -517,7 +527,7 @@ function ProjectView(props: {
           filters={view().filters} onFollow={props.onFollow} /></Show>
         {filterForm()}
         <Show when={labels()?.error}><p class="error" role="alert">Could not load project labels.
-          <button type="button" onClick={() => void refreshLabels()}>Retry labels</button></p></Show>
+          <ActionButton variant="secondary" type="button" onClick={() => void refreshLabels()}>Retry labels</ActionButton></p></Show>
       </>}
       stateAction={collectionState().kind === "error"
         ? <ActionButton variant="secondary" onClick={() => void refetch()}>Retry issues</ActionButton>
@@ -530,9 +540,9 @@ function ProjectView(props: {
             reload={() => void refetch()} onFollow={props.onFollow} />
         }</Show>
         <div class="issue-list-actions">
-          <Show when={view().after}><button type="button" onClick={() => updateView(view().filters)}>First page</button></Show>
+          <Show when={view().after}><ActionButton variant="tertiary" type="button" onClick={() => updateView(view().filters)}>First page</ActionButton></Show>
           <Show when={visibleIssues()?.data?.length === 100 && visibleIssues()?.data?.at(-1)?.id}>{(cursor) =>
-            <button type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</button>
+            <ActionButton variant="secondary" type="button" onClick={() => updateView(view().filters, cursor())}>Next issues</ActionButton>
           }</Show>
         </div>
       </>}>
@@ -571,23 +581,6 @@ function issueFields(form: FormData, read = field): IssueInput {
   const triage = issueFilters(form);
   return { title: read(form, "title"), description: read(form, "description"), criteria: read(form, "criteria"),
     status: triage.status ?? "backlog", priority: triage.priority ?? "none", dueDate: read(form, "dueDate") || null };
-}
-
-function mergeIssueField<T>(label: string, base: T, edited: T, latest: T): T {
-  if (edited === base) return latest;
-  if (latest === base || edited === latest) return edited;
-  throw new Error(`${label} changed while you were editing. Your input is still in the form.`);
-}
-
-function mergeIssueEdits(base: Issue, edited: IssueInput, latest: Issue): IssueInput {
-  return {
-    title: mergeIssueField("Title", base.title, edited.title, latest.title),
-    description: mergeIssueField("Description", base.description, edited.description, latest.description),
-    criteria: mergeIssueField("Completion criteria", base.criteria, edited.criteria, latest.criteria),
-    status: mergeIssueField("Status", base.status, edited.status, latest.status),
-    priority: mergeIssueField("Priority", base.priority, edited.priority, latest.priority),
-    dueDate: mergeIssueField("Due date", base.due_date ?? null, edited.dueDate ?? null, latest.due_date ?? null),
-  };
 }
 
 function CreateIssue(props: {
@@ -643,10 +636,10 @@ function CreateIssue(props: {
     queueMicrotask(() => panel?.querySelector<HTMLInputElement>('input[name="title"]')?.focus());
   }
 
-  return <section ref={panel} class="card issue-detail issue-create-panel" aria-label="Issue details">
+  return <Surface ref={panel} as="section" bordered class="issue-detail issue-create-panel" aria-label="Issue details">
     <Show when={context.loading || props.restoringDraft}><p class="muted" role="status">Loading issue form…</p></Show>
     <Show when={context()?.error}>{(message) => <div class="issue-list-actions">
-      <p class="error" role="alert">{message()}</p><button type="button" onClick={() => void refetch()}>Retry</button>
+      <p class="error" role="alert">{message()}</p><ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton>
     </div>}</Show>
     <Show when={!props.restoringDraft && context()?.data}>{(selected) => <>
       <p class="issue-create-project">Project <strong>{selected().project.name}</strong></p>
@@ -673,18 +666,18 @@ function CreateIssue(props: {
         });
       }} />
     </>}</Show>
-  </section>;
+  </Surface>;
 }
 
 function TriageFields(props: { filters?: boolean; status?: Issue["status"]; priority?: Issue["priority"]; lockStatus?: boolean; disabled?: boolean }) {
   return <>
-    <label class="field">Status<select class="input" name="status" disabled={props.lockStatus || props.disabled}
+    <label class="ui-field">Status<select class="ui-input" name="status" disabled={props.lockStatus || props.disabled}
       value={props.status ?? (props.filters ? "" : "backlog")}>
       <Show when={props.filters}><option value="">All statuses</option></Show>
       <For each={Object.entries(issueStatuses)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
     <Show when={props.lockStatus}><input type="hidden" name="status" value={props.status} /></Show>
-    <label class="field">Priority<select class="input" name="priority" disabled={props.disabled} value={props.priority ?? (props.filters ? "" : "none")}>
+    <label class="ui-field">Priority<select class="ui-input" name="priority" disabled={props.disabled} value={props.priority ?? (props.filters ? "" : "none")}>
       <Show when={props.filters}><option value="">All priorities</option></Show>
       <For each={Object.entries(issuePriorities)}>{([key, label]) => <option value={key}>{label}</option>}</For>
     </select></label>
@@ -704,29 +697,29 @@ function IssueFields(props: { mode: IssueFormMode; busy: boolean; error: string;
   return <form aria-label={creation() ? createLabel() : "Edit issue"}
     onInput={(event) => { if (!props.busy) creation()?.remember(new FormData(event.currentTarget)); }}
     onSubmit={(event) => props.onSave(formData(event))}>
-    <label class="field">Title<input class="input" name="title" ref={title} value={values()?.title ?? ""} readonly={props.busy}
+    <label class="ui-field">Title<input class="ui-input" name="title" ref={title} value={values()?.title ?? ""} readonly={props.busy}
       required maxlength={512} onInput={(event) => validateByteLimit(event, "Title", 512)} /></label>
-    <label class="field">Description<textarea class="input" name="description" value={values()?.description ?? ""} readonly={props.busy}
+    <label class="ui-field">Description<textarea class="ui-input" name="description" value={values()?.description ?? ""} readonly={props.busy}
       required rows={3} maxlength={32768} onInput={(event) => validateByteLimit(event, "Description", 32768)} /></label>
-    <label class="field">Completion criteria<textarea class="input" name="criteria" value={values()?.criteria ?? ""} readonly={props.busy}
+    <label class="ui-field">Completion criteria<textarea class="ui-input" name="criteria" value={values()?.criteria ?? ""} readonly={props.busy}
       rows={3} maxlength={16384} onInput={(event) => validateByteLimit(event, "Completion criteria", 16384)} /></label>
     <div class="issue-triage-fields">
       <TriageFields status={values()?.status} priority={values()?.priority} disabled={props.busy}
         lockStatus={props.mode.kind === "edit" && Boolean(props.mode.issue.duplicateOf)} />
-      <label class="field">Due date<input class="input" type="date" name="dueDate" value={values()?.dueDate ?? ""} readonly={props.busy} max="9999-12-31" /></label>
+      <label class="ui-field">Due date<input class="ui-input" type="date" name="dueDate" value={values()?.dueDate ?? ""} readonly={props.busy} max="9999-12-31" /></label>
     </div>
     <Show when={creation()}>{(mode) => <>
-      <label class="field">Issue ID (optional)<input class="input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""}
+      <label class="ui-field">Issue ID (optional)<input class="ui-input" name="id" pattern={idPattern} value={mode().draft?.customId ?? ""}
         readonly={props.busy} maxlength={128} autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck={false} /></label>
       <Show when={mode().draft}>
         <div class="task-draft-actions">
           <p class="muted">Issue draft in this tab.</p>
-          <button type="button" disabled={props.busy} onClick={() => { mode().discard(); title.focus(); }}>Discard draft</button>
+          <ActionButton variant="tertiary" type="button" disabled={props.busy} onClick={() => { mode().discard(); title.focus(); }}>Discard draft</ActionButton>
         </div>
       </Show>
     </>}</Show>
     <Show when={props.error}><p class="error" role="alert">{props.error}</p></Show>
-    <button class="review-action" type="submit" disabled={props.busy}>{creation() ? createLabel() : "Save issue"}</button>
+    <ActionButton variant="primary" type="submit" disabled={props.busy}>{creation() ? createLabel() : "Save issue"}</ActionButton>
   </form>;
 }
 
@@ -832,7 +825,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       }}</Show>
       <dl class="issue-properties issue-triage-summary">
         <div><dt>Status</dt><dd>
-          <select class="input issue-triage-control" aria-label="Change issue status" data-status={current().status}
+          <select class="ui-input issue-triage-control" aria-label="Change issue status" data-status={current().status}
             value={current().status} disabled={triageDisabled() || Boolean(current().duplicateOf)} onChange={(event) => {
               const status = event.currentTarget.value;
               event.currentTarget.value = current().status;
@@ -842,7 +835,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
           </select>
         </dd></div>
         <div><dt>Priority</dt><dd>
-          <select class="input issue-triage-control" aria-label="Change issue priority" data-priority={current().priority}
+          <select class="ui-input issue-triage-control" aria-label="Change issue priority" data-priority={current().priority}
             value={current().priority} disabled={triageDisabled()} onChange={(event) => {
               const priority = event.currentTarget.value;
               event.currentTarget.value = current().priority;
@@ -863,14 +856,14 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={triageSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
       <div class="issue-list-actions issue-detail-actions">
         <Show when={current().following !== null}>
-          <button class="review-action" type="button" disabled={followSave.busy()}
+          <ActionButton variant="secondary" type="button" disabled={followSave.busy()}
             onClick={() => changeFollowing(!current().following)}>
             {current().following ? "Unfollow issue" : "Follow issue"}
-          </button>
+          </ActionButton>
         </Show>
-        <button type="button" disabled={triageDisabled()} onClick={changeArchive}>
+        <ActionButton variant="secondary" type="button" disabled={triageDisabled()} onClick={changeArchive}>
           {current().archived_at ? "Restore issue" : "Archive issue"}
-        </button>
+        </ActionButton>
         <span class="muted" role="status">{current().archived_at ? "This issue is archived." : restored() ? "Issue restored." : ""}</span>
       </div>
       <Show when={archiveSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
@@ -885,7 +878,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
       <Show when={visited.overview}>
         <div class="issue-overview" hidden={!active("overview")}>
           <div class="issue-overview-primary">
-            <section class="card issue-detail" aria-labelledby="description">
+            <Surface as="section" bordered class="issue-detail" aria-labelledby="description">
             <h2 id="description">Description</h2>
             <Markdown source={current().description} />
             <Show when={current().criteria}><h3>Completion criteria</h3><Markdown source={current().criteria} /></Show>
@@ -918,7 +911,7 @@ function IssueView(props: { client: CentralClient; project: string; id: string; 
                 }} />
               }</Show>
             </details>
-            </section>
+            </Surface>
             <IssueRecentWork active={active("overview")} taskRevision={taskUpdates()} client={props.client} project={props.project} issue={props.id}
               onFollow={props.onFollow} />
           </div>

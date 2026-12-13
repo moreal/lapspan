@@ -3,6 +3,7 @@ import { errorMessage, RunRequestError } from "./api";
 import { usdPerMillionToNanoUsdPerToken, usdToNanoUsd } from "./budget";
 import { centralClient, type CentralClient } from "./central-api";
 import { ModelRateCatalog } from "./model-rate-catalog";
+import { ActionButton, Surface } from "./ui";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
@@ -39,8 +40,8 @@ function budgetAction(
 }
 
 function AdminToken(props: { disabled: boolean }) {
-  return <label class="field">Central admin token
-    <input class="input" name="adminToken" type="password" autocomplete="off" required disabled={props.disabled} />
+  return <label class="ui-field">Central admin token
+    <input class="ui-input" name="adminToken" type="password" autocomplete="off" required disabled={props.disabled} />
   </label>;
 }
 
@@ -76,39 +77,39 @@ export function ModelBudgetSettings(props: { project: string; modelManager?: Cen
   });
 
   return <Show when={window.isSecureContext} fallback={<p>Open the workspace over HTTPS to manage model settings.</p>}>
-    <section class="card issue-detail" aria-labelledby="model-limit-settings">
+    <Surface as="section" bordered class="issue-detail" aria-labelledby="model-limit-settings">
       <h2 id="model-limit-settings">Project spending limit</h2>
       <form aria-label="Set project budget" onSubmit={budget.submit} autocomplete="off">
-        <label class="field">Budget limit (USD)
-          <input class="input" name="budgetUsd" inputmode="decimal" maxlength={20}
+        <label class="ui-field">Budget limit (USD)
+          <input class="ui-input" name="budgetUsd" inputmode="decimal" maxlength={20}
             required={!uncapped()} disabled={uncapped() || budget.busy()} />
-          <span class="field-description">Enter 0 to hold paid model requests for this project.</span>
+          <span class="ui-field-description">Enter 0 to hold paid model requests for this project.</span>
         </label>
         <label><input type="checkbox" name="uncapped" checked={uncapped()} disabled={budget.busy()}
           onChange={(event) => setUncapped(event.currentTarget.checked)} /> No spending limit</label>
         <Show when={!modelManager()}><AdminToken disabled={budget.busy()} /></Show>
         <Show when={budget.error()}><p class="error" role="alert">{budget.error()}</p></Show>
         <Show when={budget.saved()}><p role="status">{budget.saved()}</p></Show>
-        <div><button type="submit" class="review-action" disabled={budget.busy()}>Save project budget</button></div>
+        <div><ActionButton variant="primary" type="submit" disabled={budget.busy()}>Save project budget</ActionButton></div>
       </form>
-    </section>
+    </Surface>
     <Show when={modelManager()}>{(client) => <ModelRateCatalog client={client()} revision={rateRevision()} />}</Show>
-    <section class="card issue-detail" aria-labelledby="model-rate-settings">
+    <Surface as="section" bordered class="issue-detail" aria-labelledby="model-rate-settings">
       <h2 id="model-rate-settings">Register a model rate</h2>
       <p class="muted">Use the provider, model and rate version configured on the Device or project executor. Set prices in USD per million tokens.</p>
       <form aria-label="Register a model rate" onSubmit={rate.submit} autocomplete="off">
-        <label class="field">Provider ID<input class="input" name="provider" required pattern={identifierPattern} disabled={rate.busy()} /></label>
-        <label class="field">Model ID<input class="input" name="model" required pattern={modelPattern} disabled={rate.busy()} /></label>
-        <label class="field">Rate version<input class="input" name="version" required pattern={identifierPattern} disabled={rate.busy()} /></label>
-        <label class="field">Uncached input<input class="input" name="input" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="field">Output<input class="input" name="output" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="field">Cache read<input class="input" name="cacheRead" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
-        <label class="field">Cache write<input class="input" name="cacheWrite" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
+        <label class="ui-field">Provider ID<input class="ui-input" name="provider" required pattern={identifierPattern} disabled={rate.busy()} /></label>
+        <label class="ui-field">Model ID<input class="ui-input" name="model" required pattern={modelPattern} disabled={rate.busy()} /></label>
+        <label class="ui-field">Rate version<input class="ui-input" name="version" required pattern={identifierPattern} disabled={rate.busy()} /></label>
+        <label class="ui-field">Uncached input<input class="ui-input" name="input" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
+        <label class="ui-field">Output<input class="ui-input" name="output" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
+        <label class="ui-field">Cache read<input class="ui-input" name="cacheRead" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
+        <label class="ui-field">Cache write<input class="ui-input" name="cacheWrite" inputmode="decimal" required maxlength={11} disabled={rate.busy()} /></label>
         <Show when={!modelManager()}><AdminToken disabled={rate.busy()} /></Show>
         <Show when={rate.error()}><p class="error" role="alert">{rate.error()}</p></Show>
         <Show when={rate.saved()}><p role="status">{rate.saved()}</p></Show>
-        <div><button type="submit" class="review-action" disabled={rate.busy()}>Save model rate</button></div>
+        <div><ActionButton variant="primary" type="submit" disabled={rate.busy()}>Save model rate</ActionButton></div>
       </form>
-    </section>
+    </Surface>
   </Show>;
 }

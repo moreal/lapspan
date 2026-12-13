@@ -5,6 +5,7 @@ import {
   type VerificationReport, type VerificationStatus,
 } from "./api";
 import { StatusLabel } from "./data-table";
+import { ActionButton, ActionLink } from "./ui";
 
 const verificationLabels = {
   running: { phase: "delegated", label: "Running" },
@@ -54,7 +55,7 @@ function ArtifactDownload(props: {
   }
 
   return <>
-    <button type="button" disabled={pending()} onClick={() => void download()}>Download verification artifact</button>
+    <ActionButton type="button" disabled={pending()} onClick={() => void download()}>Download verification artifact</ActionButton>
     <Show when={pending()}><span role="status"> Downloading…</span></Show>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
   </>;
@@ -87,10 +88,10 @@ export function VerificationResults(props: {
                 {(artifact) => <>
                   <dt>Evidence</dt>
                   <dd>
-                    <Show when={props.artifactBase}>{(base) => <a
+                    <Show when={props.artifactBase}>{(base) => <ActionLink
                       href={`${base()}/${artifact().sha256}`}
                       download={`verification-${artifact().sha256}.json`}
-                    >Download verification artifact</a>}</Show>
+                    >Download verification artifact</ActionLink>}</Show>
                     <Show when={props.loadArtifact}>{(load) =>
                       <Show when={artifact().sha256} keyed>{(sha256) =>
                         <ArtifactDownload sha256={sha256} load={(signal) => load()(artifact(), signal)} />

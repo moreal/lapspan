@@ -109,10 +109,12 @@ export const RevocationBusyLocksDialog = meta.story({
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(canvas.getByRole("button", { name: `Revoke ${catalogDevice.id}` }));
     const dialog = screen.getByRole("dialog", { name: `Revoke ${catalogDevice.id}` });
+    await waitFor(() => expect(dialog).toBeVisible());
     const revoke = screen.getByRole("button", { name: "Revoke Device" });
     await userEvent.click(revoke);
     await expect(revoke).toHaveAttribute("aria-busy", "true");
     await userEvent.keyboard("{Escape}");
+    await expect(dialog).toHaveAttribute("data-expanded");
     await expect(dialog).toBeVisible();
   },
 });

@@ -5,6 +5,7 @@ import { issueLink, myIssuesLink } from "./central-routes";
 import { IssueBlockerBadge } from "./issue-blocker-badge";
 import { IssueDependencyFilter } from "./issue-dependency-filter";
 import { issueBlockedFilter, issuePriorities, issueStatuses } from "./issue-triage";
+import { ActionButton, Surface } from "./ui";
 
 export function MyIssues(props: {
   client: CentralClient;
@@ -45,7 +46,7 @@ export function MyIssues(props: {
 
   return <>
     <header class="page-heading"><h1 tabindex={-1}>My issues</h1></header>
-    <section class="card issue-detail work-inbox" aria-label="Assigned issues">
+    <Surface as="section" bordered class="issue-detail work-inbox" aria-label="Assigned issues">
       <Show when={props.actor?.kind === "account"} fallback={
         <p class="muted">{props.profileLoading ? "Checking your account…" : "Sign in with Authentik to see the issues assigned to you."}</p>
       }>
@@ -58,7 +59,7 @@ export function MyIssues(props: {
           </label>
         </div>
         <Show when={current()?.error}>{(message) =>
-          <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+          <p class="error" role="alert">{message()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
         }</Show>
         <Show when={!current() && result.loading}><p class="muted" role="status">Loading issues…</p></Show>
         <Show when={current()?.page}>{(page) => <>
@@ -79,13 +80,13 @@ export function MyIssues(props: {
             }}</For>
           </ul>
           <div class="issue-list-actions">
-            <Show when={query().after}><button type="button" onClick={() => change({ ...query(), after: undefined })}>First page</button></Show>
+            <Show when={query().after}><ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: undefined })}>First page</ActionButton></Show>
             <Show when={page().nextCursor}>{(after) =>
-              <button type="button" onClick={() => change({ ...query(), after: after() })}>Next issues</button>
+              <ActionButton variant="tertiary" type="button" onClick={() => change({ ...query(), after: after() })}>Next issues</ActionButton>
             }</Show>
           </div>
         </>}</Show>
       </Show>
-    </section>
+    </Surface>
   </>;
 }

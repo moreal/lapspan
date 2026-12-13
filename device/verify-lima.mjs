@@ -24,10 +24,10 @@ const admin = (await readFile(adminFile, "utf8")).trim();
 assert.ok(/^[a-f0-9]{64}$/i.test(admin), "Invalid Central administrator token");
 
 const run = promisify(execFile);
-const directory = await mkdtemp(join(tmpdir(), "pika-lima-verify-"));
+const directory = await mkdtemp(join(tmpdir(), "lapspan-lima-verify-"));
 const fileCanary = join(directory, "host-only");
 const agentCanary = join(directory, "agent.sock");
-const host = createServer((socket) => socket.end("pika-pi host loopback canary\n"));
+const host = createServer((socket) => socket.end("lapspan host loopback canary\n"));
 const agent = createServer((socket) => socket.destroy());
 const probe = String.raw`
 import os, pathlib, socket, sys
@@ -92,7 +92,7 @@ try {
   canaries.child.stdin.on("error", () => {});
   canaries.child.stdin.end(probe);
   await canaries;
-  const audit = ["/usr/bin/sudo", "-n", "/usr/local/libexec/pika-pi-device-verify-cgroups"];
+  const audit = ["/usr/bin/sudo", "-n", "/usr/local/libexec/lapspan-device-verify-cgroups"];
   watcher = guest(...audit, "watch");
   const output = createInterface({ input: watcher.child.stdout });
   const parent = await Promise.race([

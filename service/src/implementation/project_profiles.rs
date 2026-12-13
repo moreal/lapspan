@@ -1,9 +1,9 @@
 use super::{Cancellation, Outcome, git_process};
-use pika_pi_domain::project_sandbox::{
+use lapspan_domain::project_sandbox::{
     ProjectSandbox, SandboxNetwork as Network, SandboxRole, SandboxTool as Tool,
     SandboxWorkspace as Workspace, canonical_web_origin, valid_toolchain_name,
 };
-use pika_pi_domain::project_skills::{ProjectSkills, valid_selection, valid_skill_name};
+use lapspan_domain::project_skills::{ProjectSkills, valid_selection, valid_skill_name};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-const PROJECT_FILE: &str = ".pika-pi/config.toml";
+const PROJECT_FILE: &str = ".lapspan/config.toml";
+const LEGACY_PROJECT_FILE: &str = ".pika-pi/config.toml";
 const CONFIG_BYTES: usize = 64 * 1024;
 const SKILL_BYTES: usize = 16 * 1024;
 const ALL_SKILL_BYTES: usize = 64 * 1024;
@@ -287,7 +288,7 @@ impl ProjectProfiles {
         selections: &ProjectSkills,
         sandbox: &ProjectSandbox,
     ) -> Outcome<Self> {
-        let trusted_file = env::var_os("PIKA_PROJECT_PI_PROFILES_FILE").map(PathBuf::from);
+        let trusted_file = env::var_os("LAPSPAN_PROJECT_PI_PROFILES_FILE").map(PathBuf::from);
         let read_git = |args: &[&str], limit| {
             let mut process = git_process(root, args);
             process.env("GIT_NO_LAZY_FETCH", "1");
@@ -331,7 +332,17 @@ impl ProjectProfiles {
         let trusted = trusted_file
             .map(|file| text_file(file, CONFIG_BYTES))
             .transpose()?;
-        let project = pinned_blob(revision, PROJECT_FILE, CONFIG_BYTES, read_git)?;
+        let (project, project_file) =
+            match pinned_blob(revision, PROJECT_FILE, CONFIG_BYTES, read_git)? {
+                Some(source) => (Some(source), PROJECT_FILE),
+                None => (
+                    pinned_blob(revision, LEGACY_PROJECT_FILE, CONFIG_BYTES, read_git)?,
+                    LEGACY_PROJECT_FILE,
+                ),
+            };
+        let project_base = Path::new(project_file)
+            .parent()
+            .expect("project config directory");
         let trusted = parse_config(trusted.as_deref())?;
         let project = parse_project_config(project.as_deref())?;
         let mut profiles = BTreeMap::new();
@@ -366,6 +377,7 @@ impl ProjectProfiles {
                 let skills = selected_skills(
                     root,
                     revision,
+                    project_base,
                     trusted_base,
                     &trusted,
                     &project,
@@ -505,6 +517,7 @@ fn relative_skill_path(path: &str, base: &Path) -> Outcome<PathBuf> {
 fn selected_skills(
     root: &Path,
     revision: &str,
+    project_base: &Path,
     trusted_base: Option<&Path>,
     trusted: &Config,
     project: &Config,
@@ -534,7 +547,7 @@ fn selected_skills(
     let mut bytes = 0;
     for name in selected.into_iter().flatten() {
         let body = if let Some(path) = project.skills.get(name) {
-            let path = relative_skill_path(path, Path::new(".pika-pi"))?;
+            let path = relative_skill_path(path, project_base)?;
             let path = path.to_str().ok_or("Invalid project Pi skill path")?;
             pinned_blob(revision, path, SKILL_BYTES, read_git)?
                 .ok_or("A selected project Pi skill was not found in the pinned revision")?
@@ -641,7 +654,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let base = env::temp_dir().join(format!(
-                "pika-project-policy-{}-{}",
+                "lapspan-project-policy-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -854,7 +867,7 @@ resources = { cpuPercent = 100, maxProcesses = 30 }
         assert_eq!(operator.agent, operator.legacy_agent);
         assert_eq!(operator.agent.as_ref().unwrap()["skills"], json!([]));
 
-        repo.write(".pika-pi/operator/SKILL.md", "Use this pinned skill.");
+        repo.write(".lapspan/operator/SKILL.md", "Use this pinned skill.");
         repo.write(
             PROJECT_FILE,
             r#"
@@ -871,6 +884,40 @@ resources = { cpuPercent = 100, maxProcesses = 30 }
             operator.agent.as_ref().unwrap()["skills"],
             json!([{"name":"operate-project","body":"Use this pinned skill."}])
         );
+    }
+
+    #[test]
+    fn project_profiles_keep_pinned_legacy_restrictions_and_relative_skills() {
+        let repo = Repo::new();
+        repo.write(
+            LEGACY_PROJECT_FILE,
+            r#"[skills]
+local = "local/SKILL.md"
+[projectService.roles.implementation]
+workspace = "read-only"
+skills = ["local"]
+"#,
+        );
+        repo.write(".pika-pi/local/SKILL.md", "Use the old pinned skill.");
+        let old_revision = repo.pin();
+        repo.write(
+            PROJECT_FILE,
+            "[projectService.roles.implementation]\nskills = []",
+        );
+        let new_revision = repo.pin();
+
+        let old = repo.load(&old_revision, false).unwrap();
+        let old_role = old.role("implementation").unwrap();
+        assert!(!old_role.write);
+        assert_eq!(
+            old_role.agent.as_ref().unwrap()["skills"],
+            json!([{"name":"local","body":"Use the old pinned skill."}])
+        );
+
+        let new = repo.load(&new_revision, false).unwrap();
+        let new_role = new.role("implementation").unwrap();
+        assert!(new_role.write);
+        assert_eq!(new_role.agent.as_ref().unwrap()["skills"], json!([]));
     }
 
     #[test]
@@ -1093,7 +1140,7 @@ resources = { cpuPercent = 100, maxProcesses = 30 }
             skills = ["local"]
         "#,
         );
-        repo.write(".pika-pi/local/SKILL.md", "No read tool for these skills");
+        repo.write(".lapspan/local/SKILL.md", "No read tool for these skills");
         assert!(
             repo.load(&repo.pin(), false)
                 .err()
@@ -1423,7 +1470,7 @@ resources = { cpuPercent = 100, maxProcesses = 30 }
     #[test]
     fn project_profiles_reject_symlink_config_skills_and_unpinned_revisions() {
         let repo = Repo::new();
-        repo.write(".pika-pi/base.toml", "[projectService.roles.operator]\n");
+        repo.write(".lapspan/base.toml", "[projectService.roles.operator]\n");
         std::os::unix::fs::symlink("base.toml", repo.root().join(PROJECT_FILE)).unwrap();
         assert!(
             repo.load(&repo.pin(), false)
@@ -1442,8 +1489,8 @@ resources = { cpuPercent = 100, maxProcesses = 30 }
             skills = ["local"]
         "#,
         );
-        fs::create_dir(repo.root().join(".pika-pi/local")).unwrap();
-        std::os::unix::fs::symlink("../base.toml", repo.root().join(".pika-pi/local/SKILL.md"))
+        fs::create_dir(repo.root().join(".lapspan/local")).unwrap();
+        std::os::unix::fs::symlink("../base.toml", repo.root().join(".lapspan/local/SKILL.md"))
             .unwrap();
         assert!(
             repo.load(&repo.pin(), false)

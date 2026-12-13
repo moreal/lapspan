@@ -30,7 +30,7 @@ function respond(response, status, value) {
 
 export async function withEgressSocket(fetchWeb, signal, execute, privateDirectory) {
   signal.throwIfAborted();
-  const directory = privateDirectory ?? await mkdtemp(join(tmpdir(), "pika-egress-"));
+  const directory = privateDirectory ?? await mkdtemp(join(tmpdir(), "lapspan-egress-"));
   const lifetime = new AbortController();
   const pending = new Set();
   const sockets = new Set();

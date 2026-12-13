@@ -21,7 +21,7 @@ const renderOverview = () => <IssueDetailScreen title={catalogIssue.title}
 </IssueDetailScreen>;
 
 export const Overview = meta.story({ render: renderOverview });
-export const Error = meta.story({ render: () => <IssueDetailScreen title="PIK-142" error="The issue could not be loaded." retry={() => undefined}><span /></IssueDetailScreen> });
+export const Error = meta.story({ render: () => <IssueDetailScreen title="LAP-142" error="The issue could not be loaded." retry={() => undefined}><span /></IssueDetailScreen> });
 export const Edit = meta.story({
   render: () => {
     const [title, setTitle] = createSignal(catalogIssue.title);

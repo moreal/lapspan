@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { exchangeLimaForeground, foregroundLimaSshArgs } from "./foreground-lima.mjs";
 
 async function profile(t) {
-  const state = await realpath(await mkdtemp(join(tmpdir(), "pika lima ")));
+  const state = await realpath(await mkdtemp(join(tmpdir(), "lapspan lima ")));
   t.after(() => rm(state, { recursive: true, force: true }));
   const instance = join(state, "foreground");
   const config = join(state, "_config");
@@ -19,7 +19,7 @@ async function profile(t) {
   const yaml = "plain: true\n";
   await writeFile(identity, "fixture-key", { mode: 0o600 });
   await writeFile(join(instance, "lima.yaml"), yaml, { mode: 0o600 });
-  await writeFile(join(instance, "pika-foreground-profile.sha256"),
+  await writeFile(join(instance, "lapspan-foreground-profile.sha256"),
     createHash("sha256").update(yaml).digest("hex") + "\n", { mode: 0o600 });
   await writeFile(pins, "lima-foreground,[127.0.0.1]:45201 ssh-ed25519 Zml4dHVyZQ==\n", { mode: 0o600 });
   await writeFile(join(instance, "ssh.config"), `Host lima-foreground
@@ -34,7 +34,7 @@ async function profile(t) {
   LocalCommand printf unexpected
   ProxyCommand printf unexpected
 `, { mode: 0o600 });
-  return { instance, pins, env: { PIKA_FOREGROUND_LIMA_HOME: state } };
+  return { instance, pins, env: { LAPSPAN_FOREGROUND_LIMA_HOME: state } };
 }
 
 test("pins SSH to the validated loopback guest without interpreting generated SSH directives", async (t) => {
@@ -42,7 +42,7 @@ test("pins SSH to the validated loopback guest without interpreting generated SS
   const args = await foregroundLimaSshArgs(env);
   assert.deepEqual(args.slice(0, 7), ["-F", "/dev/null", "-S", "none", "-T", "-a", "-x"]);
   assert.deepEqual(args.slice(-6),
-    ["-p", "45201", "-l", "test-user", "127.0.0.1", "/usr/local/libexec/pika-pi-foreground-connect"]);
+    ["-p", "45201", "-l", "test-user", "127.0.0.1", "/usr/local/libexec/lapspan-foreground-connect"]);
   assert.ok(args.includes(`UserKnownHostsFile="${pins}"`));
   assert.ok(args.includes("IdentityAgent=none"));
   assert.ok(args.includes("ClearAllForwardings=yes"));

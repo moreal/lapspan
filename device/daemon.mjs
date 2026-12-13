@@ -21,23 +21,23 @@ class DeviceAuthenticationRejected extends Error {
 }
 
 function settings(env, enrollmentOnly) {
-  const url = new URL(env.PIKA_CENTRAL_URL ?? "");
+  const url = new URL(env.LAPSPAN_CENTRAL_URL ?? "");
   const loopback = ["127.0.0.1", "[::1]"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback && env.PIKA_DEVICE_ALLOW_LOOPBACK_HTTP === "1"))
+  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback && env.LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP === "1"))
       || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("PIKA_CENTRAL_URL must be an HTTPS origin");
+    throw new Error("LAPSPAN_CENTRAL_URL must be an HTTPS origin");
   }
-  const device = env.PIKA_DEVICE_ID ?? "";
-  const capacity = Number(env.PIKA_DEVICE_CAPACITY ?? 1);
+  const device = env.LAPSPAN_DEVICE_ID ?? "";
+  const capacity = Number(env.LAPSPAN_DEVICE_CAPACITY ?? 1);
   const state = env.STATE_DIRECTORY ?? "";
-  const profilesFile = env.PIKA_DEVICE_PROFILES_FILE ?? "";
+  const profilesFile = env.LAPSPAN_DEVICE_PROFILES_FILE ?? "";
   if (!identifier.test(device) || !Number.isInteger(capacity) || capacity < 1 || capacity > 256 || !isAbsolute(state)) {
     throw new Error("Device requires an ID, bounded capacity and an absolute state directory");
   }
   if (!enrollmentOnly && !isAbsolute(profilesFile)) {
     throw new Error("Device workers require an absolute profiles file");
   }
-  const enrollmentFile = env.PIKA_ENROLLMENT_TOKEN_FILE ??
+  const enrollmentFile = env.LAPSPAN_ENROLLMENT_TOKEN_FILE ??
     (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "enrollment-token"));
   return { url, device, capacity, state, profilesFile, enrollmentFile, enrollmentOnly };
 }
@@ -110,7 +110,7 @@ async function reportSetup(config, identity, report, signal) {
 
 async function checkAndReportModel(signal) {
   async function report(outcome, reason) {
-    if (!process.env.PIKA_CENTRAL_URL || signal.aborted) return;
+    if (!process.env.LAPSPAN_CENTRAL_URL || signal.aborted) return;
     try {
       const config = settings(process.env, true);
       const identity = await loadIdentity(config, false);
@@ -309,7 +309,7 @@ async function openProfileSandboxes(profiles, state, env, signal) {
 }
 
 async function notifyReady(env, signal) {
-  const program = env.PIKA_DEVICE_SYSTEMD_NOTIFY;
+  const program = env.LAPSPAN_DEVICE_SYSTEMD_NOTIFY;
   if (program === undefined) return;
   if (!isAbsolute(program) || !env.NOTIFY_SOCKET) throw new Error("Device systemd readiness requires an executable and notification socket");
   await new Promise((resolve, reject) => {
@@ -338,7 +338,7 @@ async function main() {
   const profiles = await loadProfiles(config.profilesFile);
   const broker = await loadModelBroker(config.state);
   if (!broker && [...profiles.values()].some((profile) => profile.modelBroker)) {
-    throw new Error("Metered Device profiles require PIKA_DEVICE_MODEL_CONFIG_FILE");
+    throw new Error("Metered Device profiles require LAPSPAN_DEVICE_MODEL_CONFIG_FILE");
   }
   const sandboxes = await openProfileSandboxes(profiles, config.state, process.env, shutdown.signal);
   let identity = await enrollIfNeeded(config, await loadIdentity(config), shutdown.signal);
@@ -379,7 +379,7 @@ if (import.meta.main) {
   try { await main(); }
   catch (error) {
     if (error.name !== "AbortError") {
-      console.error(`pika-pi-device: ${error.message}`);
+      console.error(`lapspan-device: ${error.message}`);
       process.exitCode = 1;
     }
   } finally {

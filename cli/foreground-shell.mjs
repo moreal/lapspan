@@ -27,9 +27,9 @@ async function packagedRuntime(executable, closure) {
 
 async function sandboxCommand(workspace, timeoutMs, env, resources, egress) {
   const bashArgs = ["--noprofile", "--norc"];
-  const bash = env.PIKA_FOREGROUND_BASH ?? "";
+  const bash = env.LAPSPAN_FOREGROUND_BASH ?? "";
   if (!bash.endsWith("/bin/bash")) throw new Error("Foreground Bash requires its Nix sandbox runtime");
-  const shellPaths = await packagedRuntime(bash, env.PIKA_FOREGROUND_SHELL_CLOSURE ?? "");
+  const shellPaths = await packagedRuntime(bash, env.LAPSPAN_FOREGROUND_SHELL_CLOSURE ?? "");
   const paths = egress ? [...new Set([...shellPaths, ...egress.paths])] : shellPaths;
   if (process.platform === "darwin") {
     const args = [launcher, "--shell", "--cleanup-fd", "3", "--owner-fd", "4", "--timeout-ms", String(timeoutMs)];
@@ -39,8 +39,8 @@ async function sandboxCommand(workspace, timeoutMs, env, resources, egress) {
     return [process.execPath, ...args, "--", bash, ...bashArgs];
   }
   if (process.platform !== "linux") throw new Error("No foreground shell sandbox is available on this host");
-  const bwrap = env.PIKA_BWRAP ?? "";
-  const binaries = (env.PIKA_FOREGROUND_SHELL_PATH ?? "").split(":");
+  const bwrap = env.LAPSPAN_BWRAP ?? "";
+  const binaries = (env.LAPSPAN_FOREGROUND_SHELL_PATH ?? "").split(":");
   const binPaths = new Set(shellPaths.map((path) => path + "/bin"));
   if (!isAbsolute(bwrap) || !binaries.every((path) => binPaths.has(path))) {
     throw new Error("Invalid foreground Bash runtime paths");
@@ -53,8 +53,8 @@ async function sandboxCommand(workspace, timeoutMs, env, resources, egress) {
     "--setenv", "PATH", binaries.join(":")];
   if (resources) args.push("--unshare-cgroup");
   for (const path of paths) args.push("--ro-bind", path, path);
-  if (workspace) args.push("--ro-bind", workspace, "/input/workspace", "--setenv", "PIKA_SANDBOX_WORKSPACE", "/input/workspace");
-  if (egress) args.push("--ro-bind", egress.socket, "/input/egress.sock", "--setenv", "PIKA_EGRESS_SOCKET", "/input/egress.sock");
+  if (workspace) args.push("--ro-bind", workspace, "/input/workspace", "--setenv", "LAPSPAN_SANDBOX_WORKSPACE", "/input/workspace");
+  if (egress) args.push("--ro-bind", egress.socket, "/input/egress.sock", "--setenv", "LAPSPAN_EGRESS_SOCKET", "/input/egress.sock");
   return [bwrap, ...args, "--", bash, ...bashArgs];
 }
 
@@ -66,9 +66,9 @@ async function egressRuntime(socket, env) {
       parent.uid !== endpoint.uid || (parent.mode & 0o077) !== 0) {
     throw new Error("Expected a private Bash egress socket");
   }
-  const curl = env.PIKA_FOREGROUND_CURL ?? "";
+  const curl = env.LAPSPAN_FOREGROUND_CURL ?? "";
   if (!curl.endsWith("/bin/curl")) throw new Error("Foreground Bash egress requires its Nix curl runtime");
-  return { socket, curl, paths: await packagedRuntime(curl, env.PIKA_FOREGROUND_EGRESS_CLOSURE ?? "") };
+  return { socket, curl, paths: await packagedRuntime(curl, env.LAPSPAN_FOREGROUND_EGRESS_CLOSURE ?? "") };
 }
 
 async function stageWorkspace(directory, project, signal) {
@@ -89,8 +89,8 @@ async function execute([executable, ...args], command, directory, timeoutMs, sig
   const child = spawn(executable, args, {
     cwd: dirname(executable),
     env: mac ? {
-      LANG: "C", TMPDIR: directory, PIKA_FOREGROUND_BASH: env.PIKA_FOREGROUND_BASH,
-      ...(egress && { PIKA_FOREGROUND_EGRESS_SOCKET: egress.socket, PIKA_FOREGROUND_CURL: egress.curl }),
+      LANG: "C", TMPDIR: directory, LAPSPAN_FOREGROUND_BASH: env.LAPSPAN_FOREGROUND_BASH,
+      ...(egress && { LAPSPAN_FOREGROUND_EGRESS_SOCKET: egress.socket, LAPSPAN_FOREGROUND_CURL: egress.curl }),
     } : { LANG: "C" },
     detached: true,
     stdio: ["pipe", "pipe", "pipe", ...(mac ? ["pipe", "pipe"] : [])],

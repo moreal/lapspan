@@ -15,7 +15,7 @@ const script = fileURLToPath(import.meta.url);
 const root = resolve(dirname(script), "..");
 const scopes = { correctness: "Verify behavior.", tests: "Verify coverage." };
 const partialPrompt = "Review with one unavailable worker.";
-const hatchetBridge = process.env.PIKA_TEST_HATCHET_BRIDGE;
+const hatchetBridge = process.env.LAPSPAN_TEST_HATCHET_BRIDGE;
 const execute = promisify(execFile);
 
 function writeResult(value) {
@@ -37,7 +37,7 @@ async function optionalFile(path) {
 
 async function review(input, identity = {}) {
   const { profile, prompt, traceId } = input;
-  const { PIKA_REVIEW_FIXTURE_LOG: log, PIKA_REVIEW_FIXTURE_STOPPED: stopped } = process.env;
+  const { LAPSPAN_REVIEW_FIXTURE_LOG: log, LAPSPAN_REVIEW_FIXTURE_STOPPED: stopped } = process.env;
   assert.ok(prompt.endsWith(scopes[profile]));
   await appendFile(log, JSON.stringify({ phase: "worker", profile, traceId, pid: process.pid, ...identity }) + "\n");
   if (profile === "tests") {
@@ -65,7 +65,7 @@ async function runFixture(mode, args) {
   const request = JSON.parse(await text(process.stdin));
   if (mode === "orchestrator") {
     await inspectPatch(args);
-    await appendFile(process.env.PIKA_REVIEW_FIXTURE_LOG, JSON.stringify({ phase: request.phase, traceId: request.traceId }) + "\n");
+    await appendFile(process.env.LAPSPAN_REVIEW_FIXTURE_LOG, JSON.stringify({ phase: request.phase, traceId: request.traceId }) + "\n");
     if (request.phase === "plan") {
       writeResult({
         span: { traceId: request.traceId, spanId: "1".repeat(16) },
@@ -141,19 +141,19 @@ function processExited(pid) {
 }
 
 async function verify() {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-review-recovery-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-review-recovery-"));
   const assets = join(temporary, "assets");
   const state = join(temporary, "state");
   const log = join(temporary, "fixture.jsonl");
   const stopped = join(temporary, "interrupted.pid");
   const profiles = join(temporary, "profiles.json");
-  const service = process.env.PIKA_SERVICE_BINARY ?? join(root, "service/target/debug/pika-pi-service");
+  const service = process.env.LAPSPAN_SERVICE_BINARY ?? join(root, "service/target/debug/lapspan-service");
   const address = await freeAddress();
   const origin = `http://${address}`;
-  const packageCli = process.env.PIKA_TEST_TASK_CLI;
+  const packageCli = process.env.LAPSPAN_TEST_TASK_CLI;
   const cli = (args) => execute(packageCli ?? process.execPath,
-    packageCli ? args : [join(root, "cli/pika-pi.mjs"), ...args], {
-      env: { ...process.env, PIKA_SERVICE_URL: origin }, timeout: 20_000,
+    packageCli ? args : [join(root, "cli/lapspan.mjs"), ...args], {
+      env: { ...process.env, LAPSPAN_SERVICE_URL: origin }, timeout: 20_000,
     });
   let server;
   let stderr = "";
@@ -164,8 +164,8 @@ async function verify() {
     spawnError = undefined;
     server = spawn(service, ["serve", address, state, assets, profiles], {
       env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("PIKA_CENTRAL_"))),
-        PIKA_PROJECT_ID: project, PIKA_REVIEW_FIXTURE_LOG: log, PIKA_REVIEW_FIXTURE_STOPPED: stopped,
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("LAPSPAN_CENTRAL_"))),
+        LAPSPAN_PROJECT_ID: project, LAPSPAN_REVIEW_FIXTURE_LOG: log, LAPSPAN_REVIEW_FIXTURE_STOPPED: stopped,
       },
       stdio: ["ignore", "ignore", "pipe"],
     });

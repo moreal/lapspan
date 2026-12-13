@@ -27,13 +27,13 @@ try {
 async function main() {
   const [flag, artifactPath, ...extra] = process.argv.slice(2);
   if (flag === "--device-review") {
-    const staged = process.env.PIKA_SANDBOX_INPUT;
+    const staged = process.env.LAPSPAN_SANDBOX_INPUT;
     if ((artifactPath !== undefined && artifactPath !== "--model-broker") || extra.length || !staged || !isAbsolute(staged)) {
       throw new Error("This Device invocation requires an absolute staged artifact");
     }
     code = "RUNTIME_ERROR";
     const artifact = await readFile(staged);
-    const sourceSnapshot = process.env.PIKA_SANDBOX_SOURCE_SNAPSHOT;
+    const sourceSnapshot = process.env.LAPSPAN_SANDBOX_SOURCE_SNAPSHOT;
     const pipe = artifactPath === "--model-broker" ? await openModelPipe() : undefined;
     try {
       if (role === "orchestrator" && JSON.parse(artifact)?.command === "implementation-group-plan") {

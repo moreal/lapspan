@@ -31,16 +31,17 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use super::model_settlements::SettlementJournal;
 
+mod call_trajectory;
 mod request_policy;
 
-const SETTINGS: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE";
-const EXECUTOR_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE";
-const UPSTREAM_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE";
-const SUBSCRIPTION_DIRECTORY: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY";
-const SUBSCRIPTION_HELPER: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER";
+const SETTINGS: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE";
+const EXECUTOR_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE";
+const UPSTREAM_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE";
+const SUBSCRIPTION_DIRECTORY: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY";
+const SUBSCRIPTION_HELPER: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER";
 const CODEX_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
-const ALLOW_LOCAL: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP";
-const CHILD_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER";
+const ALLOW_LOCAL: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP";
+const CHILD_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER";
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_EVENT: usize = 1024 * 1024;
 const MAX_STREAM: usize = 32 * 1024 * 1024;
@@ -196,7 +197,7 @@ impl GatewayConfig {
         let request = self
             .provider_request(
                 client,
-                json!({
+                &mut json!({
                     "model": self.model, "stream": true, "store": false,
                     "max_output_tokens": self.max_output_tokens.min(64),
                     "instructions": "Reply with OK.", "input": "Verify model access."
@@ -245,17 +246,17 @@ impl GatewayConfig {
     async fn provider_request(
         &self,
         client: &Client,
-        mut payload: Value,
+        payload: &mut Value,
     ) -> std::io::Result<reqwest::RequestBuilder> {
         if matches!(self.upstream_auth, UpstreamAuth::PiCodex { .. }) {
-            prepare_codex_request(&mut payload);
+            prepare_codex_request(payload);
         }
         self.upstream_auth
             .authenticate(
                 client
                     .post(self.upstream.clone())
                     .header(header::ACCEPT, "text/event-stream")
-                    .json(&payload),
+                    .json(payload),
             )
             .await
     }
@@ -292,7 +293,7 @@ impl GatewayConfig {
                     return Err("Implementation subscription directory must be absolute".into());
                 }
                 let canonical_directory = directory.canonicalize()?;
-                if let Some(checkout) = env::var_os("PIKA_PROJECT_ROOT") {
+                if let Some(checkout) = env::var_os("LAPSPAN_PROJECT_ROOT") {
                     let checkout = PathBuf::from(checkout).canonicalize()?;
                     if canonical_directory.starts_with(&checkout)
                         || checkout.starts_with(&canonical_directory)
@@ -440,7 +441,7 @@ impl GatewayConfig {
 
 pub(super) async fn check_model(project: &str) -> Outcome<()> {
     if !central_id(project) {
-        return Err("Set PIKA_PROJECT_ID to the Central project ID".into());
+        return Err("Set LAPSPAN_PROJECT_ID to the Central project ID".into());
     }
     let settings =
         env::var_os(SETTINGS).ok_or("Implementation model gateway settings are required")?;
@@ -620,6 +621,7 @@ impl Gateway {
             unavailable: AtomicBool::new(false),
             active: Arc::new(Semaphore::new(1)),
             stopped: stopped.clone(),
+            trajectory: Mutex::new(Vec::new()),
         });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -666,29 +668,29 @@ impl Gateway {
             .env(CHILD_TOKEN, &self.state.bearer)
             .args([
                 "-c",
-                "model_provider=\"pika-implementation-gateway\"",
+                "model_provider=\"lapspan-implementation-gateway\"",
                 "-c",
-                "model_providers.pika-implementation-gateway.name=\"Pika Implementation Gateway\"",
+                "model_providers.lapspan-implementation-gateway.name=\"Lapspan Implementation Gateway\"",
                 "-c",
                 &format!(
-                    "model_providers.pika-implementation-gateway.base_url={}",
+                    "model_providers.lapspan-implementation-gateway.base_url={}",
                     quoted(&self.base_url)
                 ),
                 "-c",
                 &format!(
-                    "model_providers.pika-implementation-gateway.env_key={}",
+                    "model_providers.lapspan-implementation-gateway.env_key={}",
                     quoted(CHILD_TOKEN)
                 ),
                 "-c",
-                "model_providers.pika-implementation-gateway.wire_api=\"responses\"",
+                "model_providers.lapspan-implementation-gateway.wire_api=\"responses\"",
                 "-c",
-                "model_providers.pika-implementation-gateway.requires_openai_auth=false",
+                "model_providers.lapspan-implementation-gateway.requires_openai_auth=false",
                 "-c",
-                "model_providers.pika-implementation-gateway.request_max_retries=0",
+                "model_providers.lapspan-implementation-gateway.request_max_retries=0",
                 "-c",
-                "model_providers.pika-implementation-gateway.stream_max_retries=0",
+                "model_providers.lapspan-implementation-gateway.stream_max_retries=0",
                 "-c",
-                "model_providers.pika-implementation-gateway.supports_websockets=false",
+                "model_providers.lapspan-implementation-gateway.supports_websockets=false",
                 "--model",
                 &self.state.config.model,
             ]);
@@ -696,6 +698,21 @@ impl Gateway {
 
     pub(super) fn hold(&self) -> Option<String> {
         self.state.hold()
+    }
+
+    pub(super) fn trajectory_events(&self) -> Vec<Value> {
+        self.state
+            .trajectory
+            .lock()
+            .expect("model trajectory lock")
+            .clone()
+    }
+
+    pub(super) fn finish(&mut self) {
+        let _ = self.stop.send(true);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     pub(super) fn project_pi_access(&self) -> Value {
@@ -707,10 +724,7 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.finish();
     }
 }
 
@@ -779,6 +793,7 @@ struct Session {
     unavailable: AtomicBool,
     active: Arc<Semaphore>,
     stopped: watch::Receiver<bool>,
+    trajectory: Mutex<Vec<Value>>,
 }
 
 impl Session {
@@ -1047,7 +1062,7 @@ fn prepare_codex_request(payload: &mut Value) {
 async fn relay(
     state: &Session,
     id: &str,
-    payload: Value,
+    mut payload: Value,
     estimate: Units,
     mut reply: oneshot::Sender<Response>,
 ) {
@@ -1080,7 +1095,11 @@ async fn relay(
         }
     }
     let subscription = matches!(&state.config.upstream_auth, UpstreamAuth::PiCodex { .. });
-    let request = match state.config.provider_request(&state.client, payload).await {
+    let request = match state
+        .config
+        .provider_request(&state.client, &mut payload)
+        .await
+    {
         Ok(request) => request,
         Err(_) => {
             state.settle(id, Some(Units::default()), None).await;
@@ -1088,6 +1107,8 @@ async fn relay(
             return;
         }
     };
+    let trajectory = call_trajectory::Call::new(state, id, &request, &payload);
+    drop(payload);
     let mut call = None;
     let upstream = tokio::select! {
         biased;
@@ -1106,6 +1127,7 @@ async fn relay(
     let Some(mut upstream) = upstream.and_then(Result::ok).filter(is_provider_stream) else {
         let known_unused = call.is_none().then(Units::default);
         let timing = call.and_then(|call| call.timing(Instant::now(), outcome, None));
+        trajectory.record(timing.as_ref(), None, None);
         state.settle(id, known_unused, timing).await;
         let _ = reply.send(failure(StatusCode::BAD_GATEWAY));
         return;
@@ -1120,11 +1142,13 @@ async fn relay(
         .is_err()
     {
         let timing = call.timing(Instant::now(), ModelOutcome::Cancelled, None);
+        trajectory.record(timing.as_ref(), None, None);
         state.settle(id, None, timing).await;
         return;
     }
     let mut parser = Events {
         normalized: subscription.then(Vec::new),
+        output_preview: trajectory.output_preview(),
         ..Default::default()
     };
     let mut sent = 0;
@@ -1158,6 +1182,11 @@ async fn relay(
         if !settled && let Some(terminal) = parser.terminal.take() {
             settled = true;
             let timing = call.timing(terminal.observed_at, terminal.outcome, parser.generation);
+            trajectory.record(
+                timing.as_ref(),
+                terminal.tokens,
+                parser.output_preview.take(),
+            );
             if !state.settle(id, terminal.usage, timing).await {
                 broken = true;
                 break;
@@ -1184,6 +1213,7 @@ async fn relay(
     drop(upstream);
     if !settled {
         let timing = call.timing(Instant::now(), outcome, parser.generation);
+        trajectory.record(timing.as_ref(), None, parser.output_preview);
         state.settle(id, None, timing).await;
     }
     if broken {
@@ -1201,11 +1231,13 @@ struct Events {
     completed: bool,
     generation: Option<Generation>,
     normalized: Option<Vec<u8>>,
+    output_preview: Option<call_trajectory::OutputPreview>,
 }
 
 struct Terminal {
     outcome: ModelOutcome,
     usage: Option<Units>,
+    tokens: Option<call_trajectory::Tokens>,
     observed_at: Instant,
 }
 
@@ -1236,6 +1268,11 @@ impl Events {
                     frames.extend_from_slice(b"\n\n");
                 }
                 let kind = value["type"].as_str();
+                if !self.completed
+                    && let Some(preview) = &mut self.output_preview
+                {
+                    preview.observe(kind, &value);
+                }
                 let outcome = match kind {
                     Some("response.completed") if value["response"]["status"] == "cancelled" => {
                         Some(ModelOutcome::Cancelled)
@@ -1252,6 +1289,7 @@ impl Events {
                     self.terminal = Some(Terminal {
                         outcome,
                         usage: usage(&value["response"]["usage"]),
+                        tokens: call_trajectory::Tokens::reported(&value["response"]["usage"]),
                         observed_at,
                     });
                 } else if !self.completed
@@ -1347,9 +1385,11 @@ mod tests {
     const INSTANCE: &str = "d713aa2b000028b70000000000000000";
     const SESSION: &str =
         "task-central-55ca0000000028b70000000000000000-tests-d713aa2b000028b70000000000000000";
-    const WORK: &str = "pika";
+    const WORK: &str = "lapspan";
     const DELTA: &str =
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"private text\"}\r\n\r\n";
+    const CREDENTIAL_DELTA: &str =
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture-oauth\"}\r\n\r\n";
     const TOOL_DELTA: &str = "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"private arguments\"}\r\n\r\n";
     const TERMINAL_HEAD: &str =
         "event: response.completed\r\ndata: {\"type\":\"response.completed\",\r\n";
@@ -1370,6 +1410,7 @@ mod tests {
         directory: Option<std::path::PathBuf>,
         calls: Mutex<Vec<Call>>,
         denied: AtomicBool,
+        echo_credential: AtomicBool,
         reservation_uncertain: AtomicBool,
         incomplete: AtomicBool,
         subscription: bool,
@@ -1428,6 +1469,7 @@ mod tests {
         state.push("upstream".into(), headers, body);
         let body = Body::from_stream(stream::unfold((0, state), |(edge, state)| async move {
             let line = match edge {
+                0 if state.echo_credential.load(Ordering::Relaxed) => CREDENTIAL_DELTA,
                 0 => DELTA,
                 1 => {
                     state.release.notified().await;
@@ -1464,7 +1506,7 @@ mod tests {
         subscription: bool,
     ) -> (Arc<Fixture>, Gateway, tokio::task::JoinHandle<()>) {
         let directory = env::temp_dir().join(format!(
-            "pika-model-gateway-{}",
+            "lapspan-model-gateway-{}",
             random_hex::<16>().unwrap()
         ));
         std::fs::create_dir(&directory).unwrap();
@@ -1610,6 +1652,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn excludes_an_exact_gateway_credential_from_both_previews() {
+        let (fixture, gateway, server) = gateway_fixture_with_subscription(true).await;
+        fixture.echo_credential.store(true, Ordering::Relaxed);
+        fixture.release.notify_one();
+        fixture.finish.notify_one();
+        local_request(&gateway)
+            .bearer_auth(&gateway.state.bearer)
+            .json(&json!({"model":"gpt-6.2-sol","stream":true,"input":"fixture-oauth"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let events = gateway.trajectory_events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].get("input").is_none());
+        assert!(events[0].get("output").is_none());
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_subscription_authorization_releases_the_reservation_at_zero_usage() {
         let (fixture, gateway, server) = gateway_fixture_with_subscription(true).await;
         let helper = fixture.directory.as_ref().unwrap().join("fixture-helper");
@@ -1736,6 +1802,30 @@ mod tests {
             let mut settled = fixture.calls().last().unwrap().clone();
             assert_eq!(settled.path, format!("{WORK}/{id}/settlement"));
             assert_eq!(settled.bearer, "Bearer central-secret");
+            let trajectory = gateway.trajectory_events();
+            let event = trajectory.last().unwrap();
+            assert_eq!(event["kind"], "generation");
+            assert_eq!(event["requestId"], id);
+            assert_eq!(event["model"], "gpt-6.2-sol");
+            assert_eq!(event["state"], "succeeded");
+            assert_eq!(
+                event["startedAtMs"],
+                settled.body["telemetry"]["startedAtMs"]
+            );
+            assert!(event["finishedAtMs"].as_u64() >= event["startedAtMs"].as_u64());
+            assert_eq!(event["contextTokens"], 37);
+            assert_eq!(event["contextWindow"], 100_000);
+            assert_eq!(event["inputTokens"], 28);
+            assert_eq!(event["outputTokens"], 17);
+            assert_eq!(event["cacheReadTokens"], 9);
+            assert!(event.get("cacheWriteTokens").is_none());
+            if super::super::trajectory::content_enabled() {
+                assert_eq!(event["input"], "private prompt");
+                assert_eq!(event["output"], "private text");
+            } else {
+                assert!(event.get("input").is_none());
+                assert!(event.get("output").is_none());
+            }
             take_timing(&mut settled.body, "succeeded", true, true);
             assert_eq!(
                 settled.body,
@@ -1746,6 +1836,7 @@ mod tests {
             );
         }
         assert_eq!(gateway.hold(), None);
+        assert_eq!(gateway.trajectory_events().len(), 2);
         drop(gateway);
         server.abort();
     }
@@ -1797,16 +1888,20 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn gateway_drop_stops_an_inflight_provider_and_settles_uncertain_usage() {
-        let (fixture, gateway, server) = gateway_fixture().await;
+    async fn gateway_finish_captures_an_inflight_cancellation_and_settles_uncertain_usage() {
+        let (fixture, mut gateway, server) = gateway_fixture().await;
         let mut response = stream_request(&gateway).send().await.unwrap();
         assert_eq!(response.chunk().await.unwrap().unwrap(), DELTA);
-        drop(gateway);
+        gateway.finish();
         let calls = fixture.calls();
         assert_eq!(calls.len(), 3);
         assert!(calls[2].path.ends_with("/settlement"));
         assert_eq!(calls[2].body["usage"], Value::Null);
         take_timing(&mut calls[2].body.clone(), "cancelled", true, false);
+        let events = gateway.trajectory_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["state"], "cancelled");
+        assert!(events[0].get("contextTokens").is_none());
         server.abort();
     }
 
@@ -1823,6 +1918,10 @@ mod tests {
         let mut settled = fixture.calls().pop().unwrap();
         assert_eq!(settled.body["usage"], Value::Null);
         take_timing(&mut settled.body, "failed", true, true);
+        let events = gateway.trajectory_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["state"], "failed");
+        assert!(events[0].get("contextTokens").is_none());
         drop(gateway);
         server.abort();
     }
@@ -1839,7 +1938,35 @@ mod tests {
         assert!(calls[1].path.ends_with("/settlement"));
         assert!(calls[1].body.get("telemetry").is_none());
         assert_eq!(calls[1].body["usage"], Value::Null);
+        assert!(gateway.trajectory_events().is_empty());
         drop(gateway);
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trajectory_retains_the_first_thirty_three_actual_provider_calls() {
+        let (fixture, gateway, server) = gateway_fixture().await;
+        for _ in 0..34 {
+            fixture.release.notify_one();
+            fixture.finish.notify_one();
+            stream_request(&gateway)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            drop(gateway.state.active.acquire().await.unwrap());
+        }
+        let events = gateway.trajectory_events();
+        let calls = fixture.calls();
+        assert_eq!(calls.len(), 34 * 3);
+        assert_eq!(events.len(), 33);
+        for (event, call) in events.iter().zip(calls.chunks_exact(3)) {
+            assert_eq!(event["requestId"], call[0].path.split('/').nth(1).unwrap());
+        }
         server.abort();
     }
 

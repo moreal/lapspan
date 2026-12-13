@@ -2,6 +2,7 @@ import { createResource, onCleanup, onMount, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { PatchCitation } from "./patch-files";
 import { Diff } from "./patterns/diff";
+import { ActionButton } from "./ui";
 
 export function ReviewPatchDialog(props: {
   id: string;
@@ -23,11 +24,11 @@ export function ReviewPatchDialog(props: {
   return <dialog class="review-patch-dialog" aria-labelledby="review-patch-title" ref={dialog} onClose={props.onClose}>
     <header class="issue-create-heading">
       <h4 id="review-patch-title">Submitted patch</h4>
-      <button type="button" onClick={() => dialog.close()}>Close</button>
+      <ActionButton type="button" onClick={() => dialog.close()}>Close</ActionButton>
     </header>
     <Show when={patch.loading}><p class="muted" role="status">Loading patch…</p></Show>
     <Show when={!patch.loading && patch()?.error}>{(message) =>
-      <p role="alert" class="error">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p role="alert" class="error">{message()} <ActionButton type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={patch()?.source}>{(source) =>
       <Diff source={source()} filename={`${props.id}.patch`} citation={props.citation} />

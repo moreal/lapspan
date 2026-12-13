@@ -31,14 +31,9 @@
   text-decoration: none;
 }
 
-.pattern-app-brand > span {
-  display: grid;
+.pattern-app-brand > .brand-mark {
   inline-size: var(--scale-size-7);
   block-size: var(--scale-size-7);
-  place-items: center;
-  border-radius: var(--component-control-radius);
-  background: var(--color-bg-brand-solid);
-  color: var(--color-fg-on-brand);
 }
 
 .pattern-app-navigation { display: grid; gap: var(--scale-space-4); }

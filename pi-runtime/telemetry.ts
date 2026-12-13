@@ -65,7 +65,7 @@ function exporter(signal: Signal, env = process.env) {
   }
 }
 
-function submissionTrace(name: "pika.review.submit" | "pika.implementation.submit", run: string, env: NodeJS.ProcessEnv) {
+function submissionTrace(name: "lapspan.review.submit" | "lapspan.implementation.submit", run: string, env: NodeJS.ProcessEnv) {
   const { span, finish } = startSpan();
   const send = env.OTEL_SDK_DISABLED?.toLowerCase() === "true" ? undefined : exporter("TRACES", env);
   return {
@@ -73,19 +73,19 @@ function submissionTrace(name: "pika.review.submit" | "pika.implementation.submi
     sampled: Boolean(send),
     async finish(outcome: Outcome) {
       if (!send) return;
-      const resource = { attributes: attributes({ "service.name": env.OTEL_SERVICE_NAME || "pika-pi" }) };
-      const submission = otlpSpan(name, finish(), outcome, { "pika.run.id": run }, 3);
+      const resource = { attributes: attributes({ "service.name": env.OTEL_SERVICE_NAME || "lapspan" }) };
+      const submission = otlpSpan(name, finish(), outcome, { "lapspan.run.id": run }, 3);
       await send({ resourceSpans: [{ resource, scopeSpans: [{ scope, spans: [submission] }] }] });
     },
   };
 }
 
 export function reviewSubmissionTrace(run: string, env = process.env) {
-  return submissionTrace("pika.review.submit", run, env);
+  return submissionTrace("lapspan.review.submit", run, env);
 }
 
 export function implementationSubmissionTrace(run: string, env = process.env) {
-  const { sampled, ...trace } = submissionTrace("pika.implementation.submit", run, env);
+  const { sampled, ...trace } = submissionTrace("lapspan.implementation.submit", run, env);
   return { ...trace, traceparent: sampled ? trace.traceparent : undefined };
 }
 
@@ -96,16 +96,16 @@ export function interactiveTrace(env = process.env) {
     parent: root.span,
     async finish(sessionId: string | undefined, outcome: Outcome) {
       if (!send) return;
-      const resource = { attributes: attributes({ "service.name": env.OTEL_SERVICE_NAME || "pika-pi" }) };
-      const tags: Tags = sessionId ? { "pika.session.id": sessionId } : {};
-      const span = otlpSpan("pika.cli.session", root.finish(), outcome, tags);
+      const resource = { attributes: attributes({ "service.name": env.OTEL_SERVICE_NAME || "lapspan" }) };
+      const tags: Tags = sessionId ? { "lapspan.session.id": sessionId } : {};
+      const span = otlpSpan("lapspan.cli.session", root.finish(), outcome, tags);
       await send({ resourceSpans: [{ resource, scopeSpans: [{ scope, spans: [span] }] }] });
     },
   };
 }
 
-const scope = { name: "pika-pi.runtime" };
-const deviceScope = { name: "pika-pi.device" };
+const scope = { name: "lapspan.runtime" };
+const deviceScope = { name: "lapspan.device" };
 const durationBoundsMs = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
 const durationBoundsSeconds = durationBoundsMs.map((bound) => bound / 1_000);
 const tokenBounds = [1, 4, 16, 64, 256, 1024, 4096, 16384, 65536, 262144, 1048576];
@@ -131,7 +131,7 @@ function modelTags({ provider, model, outcome }: Pick<ModelObservation, "provide
     "gen_ai.operation.name": "chat",
     "gen_ai.provider.name": provider,
     "gen_ai.request.model": model,
-    "pika.outcome": outcome,
+    "lapspan.outcome": outcome,
   };
 }
 
@@ -142,7 +142,7 @@ function totalInput(usage: NonNullable<ModelRequestRecord["usage"]>) {
 function modelSpan(request: ModelRequestRecord, traceTags: Tags) {
   const { span, model, outcome, usage, firstOutputMs, outputTokensPerSecond } = request;
   const encoded = otlpSpan(`chat ${model}`, span, outcome, {
-    ...traceTags, ...modelTags(request), "pika.model.request.id": request.requestId,
+    ...traceTags, ...modelTags(request), "lapspan.model.request.id": request.requestId,
   }, 3);
   const tokens = usage ? [
     { key: "gen_ai.usage.input_tokens", value: { intValue: String(totalInput(usage)) } },
@@ -151,8 +151,8 @@ function modelSpan(request: ModelRequestRecord, traceTags: Tags) {
     { key: "gen_ai.usage.cache_write.input_tokens", value: { intValue: String(usage.cacheWrite) } },
   ] : [];
   const timing = [
-    { key: "pika.model.time_to_first_output", value: firstOutputMs === undefined ? undefined : firstOutputMs / 1_000 },
-    { key: "pika.model.output_tokens_per_second", value: outputTokensPerSecond },
+    { key: "lapspan.model.time_to_first_output", value: firstOutputMs === undefined ? undefined : firstOutputMs / 1_000 },
+    { key: "lapspan.model.output_tokens_per_second", value: outputTokensPerSecond },
   ].flatMap(({ key, value }) => value === undefined ? [] : [{ key, value: { doubleValue: value } }]);
   return { ...encoded, attributes: [...encoded.attributes, ...tokens, ...timing] };
 }
@@ -198,11 +198,11 @@ function histogram(name: string, unit: string, bounds: number[]) {
 function modelHistograms() {
   const durations = histogram("gen_ai.client.operation.duration", "s", durationBoundsSeconds);
   const tokens = histogram("gen_ai.client.token.usage", "{token}", tokenBounds);
-  const firstOutputs = histogram("pika.model.time_to_first_output", "s", durationBoundsSeconds);
-  const outputRates = histogram("pika.model.output_tokens_per_second", "{token}/s", tokenRateBounds);
+  const firstOutputs = histogram("lapspan.model.time_to_first_output", "s", durationBoundsSeconds);
+  const outputRates = histogram("lapspan.model.output_tokens_per_second", "{token}/s", tokenRateBounds);
   return {
     record(request: ModelObservation, role?: Role) {
-      const tags = { ...modelTags(request), ...(role ? { "pika.agent.role": role } : {}) };
+      const tags = { ...modelTags(request), ...(role ? { "lapspan.agent.role": role } : {}) };
       durations.record({ tags, value: request.span.durationMs / 1_000 });
       if (request.usage) {
         tokens.record({ tags: { ...tags, "gen_ai.token.type": "input" }, value: totalInput(request.usage) });
@@ -223,8 +223,8 @@ export function deviceModelMetricExporter(env = process.env) {
   const send = exporter("METRICS", env);
   if (!send) return;
   const resource = { attributes: attributes({
-    "service.name": env.OTEL_SERVICE_NAME || "pika-pi-device",
-    "service.instance.id": env.PIKA_DEVICE_ID || randomBytes(16).toString("hex"),
+    "service.name": env.OTEL_SERVICE_NAME || "lapspan-device",
+    "service.instance.id": env.LAPSPAN_DEVICE_ID || randomBytes(16).toString("hex"),
   }) };
   const observations = modelHistograms();
   let pending = false;
@@ -255,24 +255,24 @@ export function sessionTelemetry({ sessionId, role, agent, parent }: {
   if (!sendTraces && !sendMetrics) return;
 
   const root = startSpan(parent?.traceId, parent?.spanId);
-  const traceTags = { "pika.session.id": sessionId, "pika.agent.name": agent ?? role, "pika.agent.role": role };
-  const resource = { attributes: attributes({ "service.name": process.env.OTEL_SERVICE_NAME || "pika-pi" }) };
+  const traceTags = { "lapspan.session.id": sessionId, "lapspan.agent.name": agent ?? role, "lapspan.agent.role": role };
+  const resource = { attributes: attributes({ "service.name": process.env.OTEL_SERVICE_NAME || "lapspan" }) };
   const toolSpans: ReturnType<typeof otlpSpan>[] = [];
 
   return {
     root: root.span,
     recordTool(span: Span, tool: string, ok: boolean) {
-      if (sendTraces) toolSpans.push(otlpSpan("pika.tool", span, ok ? "succeeded" : "failed", { ...traceTags, "pika.tool.name": tool }));
+      if (sendTraces) toolSpans.push(otlpSpan("lapspan.tool", span, ok ? "succeeded" : "failed", { ...traceTags, "lapspan.tool.name": tool }));
     },
     recordDelegation(span: Span, tool: "delegate" | "swarm", outcome: Outcome) {
-      if (sendTraces) toolSpans.push(otlpSpan("pika.delegate", span, outcome, { ...traceTags, "pika.tool.name": tool }));
+      if (sendTraces) toolSpans.push(otlpSpan("lapspan.delegate", span, outcome, { ...traceTags, "lapspan.tool.name": tool }));
     },
     async flush(agentSpan: Span, outcome: Outcome, requests: readonly ModelRequestRecord[] = []) {
       const turnSpan = root.finish();
       const sendTurnMetrics = async () => {
         if (!sendMetrics) return;
-        const agentDuration = histogram("pika.agent.duration", "ms", durationBoundsMs);
-        agentDuration.record({ tags: { "pika.agent.role": role, "pika.outcome": outcome }, value: agentSpan.durationMs });
+        const agentDuration = histogram("lapspan.agent.duration", "ms", durationBoundsMs);
+        agentDuration.record({ tags: { "lapspan.agent.role": role, "lapspan.outcome": outcome }, value: agentSpan.durationMs });
         const models = modelHistograms();
         for (const request of requests) models.record(request, role);
         const metrics = [agentDuration.encode(agentSpan, 1), ...models.encode(agentSpan, 1)];
@@ -280,8 +280,8 @@ export function sessionTelemetry({ sessionId, role, agent, parent }: {
       };
       await Promise.all([
         sendTraces?.({ resourceSpans: [{ resource, scopeSpans: [{ scope, spans: [
-          otlpSpan("pika.turn", turnSpan, outcome, traceTags),
-          otlpSpan("pika.agent", agentSpan, outcome, traceTags),
+          otlpSpan("lapspan.turn", turnSpan, outcome, traceTags),
+          otlpSpan("lapspan.agent", agentSpan, outcome, traceTags),
           ...toolSpans,
           ...requests.map((request) => modelSpan(request, traceTags)),
         ] }] }] }),

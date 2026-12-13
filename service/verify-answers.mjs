@@ -11,7 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const root = new URL("../", import.meta.url);
 const address = process.argv[2] ?? "127.0.0.1:8785";
 const base = `http://${address}`;
-const temporary = await mkdtemp(join(tmpdir(), "pika-answers-"));
+const temporary = await mkdtemp(join(tmpdir(), "lapspan-answers-"));
 const target = join(temporary, "target");
 const state = join(temporary, "state");
 const runner = join(temporary, "runner");
@@ -42,15 +42,15 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    default_permissions=pika_inspect) mode=read-only;;
-    default_permissions=pika_implement) mode=workspace-write;;
+    default_permissions=lapspan_inspect) mode=read-only;;
+    default_permissions=lapspan_implement) mode=workspace-write;;
     --output-last-message) output="$2"; shift;;
   esac
   shift
 done
 prompt=$(cat)
 if printf '%s' "$prompt" | grep -q 'Reject an invalid agent timeout'; then
-  printf 'launched\\n' > "$PIKA_TASK_FIXTURE_INVALID_TIMEOUT"
+  printf 'launched\\n' > "$LAPSPAN_TASK_FIXTURE_INVALID_TIMEOUT"
 fi
 case "$output" in
   */operator.json)
@@ -121,14 +121,14 @@ if [ -n "$color" ]; then
 fi
 if printf '%s' "$prompt" | grep -q 'Recover the review checkpoint'; then
   stage=$(basename "$PWD")
-  printf '%s\\n' "$stage" >> "$PIKA_TASK_FIXTURE_RECOVERY_LOG"
+  printf '%s\\n' "$stage" >> "$LAPSPAN_TASK_FIXTURE_RECOVERY_LOG"
   if [ "$stage" = implementation ]; then
     printf 'body { color: purple; }\\n' > theme.css
     printf '%s\\n' '{"status":"ready","summary":"Changed the foreground to purple.","question":"","reason":""}' > "$output"
-  elif [ "$stage" = tests ] && [ ! -e "$PIKA_TASK_FIXTURE_INTERRUPTED_REVIEW" ]; then
+  elif [ "$stage" = tests ] && [ ! -e "$LAPSPAN_TASK_FIXTURE_INTERRUPTED_REVIEW" ]; then
     trap '' TERM
     sleep 35 &
-    printf '%s %s\\n' "$$" "$!" > "$PIKA_TASK_FIXTURE_INTERRUPTED_REVIEW"
+    printf '%s %s\\n' "$$" "$!" > "$LAPSPAN_TASK_FIXTURE_INTERRUPTED_REVIEW"
     wait
     exit 1
   else
@@ -143,11 +143,11 @@ track_descendant() {
   printf '%s %s\\n' "$$" "$descendant" > "$1"
 }
 if printf '%s' "$prompt" | grep -q 'Cancel this task while working'; then
-  track_descendant "$PIKA_TASK_FIXTURE_WORKER_PID"
+  track_descendant "$LAPSPAN_TASK_FIXTURE_WORKER_PID"
   wait "$descendant"
 fi
 if printf '%s' "$prompt" | grep -Eq 'Exceed the agent (deadline|stdout limit)'; then
-  track_descendant "$PIKA_TASK_FIXTURE_RESOURCE_PIDS"
+  track_descendant "$LAPSPAN_TASK_FIXTURE_RESOURCE_PIDS"
   if printf '%s' "$prompt" | grep -q 'Exceed the agent stdout limit'; then
     head -c 16777217 /dev/zero
   fi
@@ -162,7 +162,7 @@ if printf '%s' "$prompt" | grep -q 'Exceed one reviewer deadline'; then
     printf 'body { color: purple; }\\n' > theme.css
     printf '%s\\n' '{"status":"ready","summary":"Updated the stylesheet.","question":"","reason":""}' > "$output"
   elif [ "$(basename "$PWD")" = tests ]; then
-    track_descendant "$PIKA_TASK_FIXTURE_RESOURCE_PIDS"
+    track_descendant "$LAPSPAN_TASK_FIXTURE_RESOURCE_PIDS"
     wait "$descendant"
   else
     printf '%s\\n' '{"approved":true,"reason":"The patch is correct."}' > "$output"
@@ -173,11 +173,11 @@ if printf '%s' "$prompt" | grep -q 'Hold stdout from another process group'; the
   if [ "$mode" = workspace-write ]; then
     printf 'body { color: purple; }\\n' > theme.css
     printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"Buffered worker output."}}'
-    "$PIKA_TASK_FIXTURE_NODE" -e '
+    "$LAPSPAN_TASK_FIXTURE_NODE" -e '
       const { spawn } = require("node:child_process");
       const { writeFileSync } = require("node:fs");
       const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
-      writeFileSync(process.env.PIKA_TASK_FIXTURE_DETACHED_PID, String(child.pid));
+      writeFileSync(process.env.LAPSPAN_TASK_FIXTURE_DETACHED_PID, String(child.pid));
       child.unref();
     '
     printf '%s\\n' '{"status":"ready","summary":"Updated the stylesheet.","question":"","reason":""}' > "$output"
@@ -210,11 +210,11 @@ git("commit", "-qm", "Create fixture baseline", "-m", "Assisted-by: Codex:gpt-6.
 const baseline = git("rev-parse", "HEAD");
 let server;
 let watcher;
-const packagedCli = process.env.PIKA_TEST_TASK_CLI;
+const packagedCli = process.env.LAPSPAN_TEST_TASK_CLI;
 const cliExecutable = packagedCli ?? process.execPath;
-const cliPrefix = packagedCli ? [] : [fileURLToPath(new URL("cli/pika-pi.mjs", root))];
-const cliEnv = { ...process.env, PIKA_SERVICE_URL: base };
-const service = fileURLToPath(new URL("service/target/debug/pika-pi-service", root));
+const cliPrefix = packagedCli ? [] : [fileURLToPath(new URL("cli/lapspan.mjs", root))];
+const cliEnv = { ...process.env, LAPSPAN_SERVICE_URL: base };
+const service = fileURLToPath(new URL("service/target/debug/lapspan-service", root));
 const assets = fileURLToPath(new URL("web/dist", root));
 function cli(args, input) {
   return execFileSync(cliExecutable, [...cliPrefix, "task", ...args], { encoding: "utf8", input, env: cliEnv });
@@ -229,18 +229,18 @@ async function waitFor(operation) {
 }
 
 function serviceEnv(project = "colors", checks = [], agentTimeout) {
-  const env = { ...process.env, PIKA_PROJECT_ROOT: target, PIKA_PROJECT_ID: project, PIKA_IMPLEMENTATION_MODEL: "gpt-6.2-sol",
-    PIKA_IMPLEMENTATION_CHECKS: JSON.stringify(checks),
-    PIKA_CODEX_EXECUTABLE: runner, PIKA_TASK_FIXTURE_WORKER_PID: startedWorker,
-    PIKA_TASK_FIXTURE_RECOVERY_LOG: recoveryLog, PIKA_TASK_FIXTURE_INTERRUPTED_REVIEW: interruptedReview,
-    PIKA_TASK_FIXTURE_RESOURCE_PIDS: resourceWorker, PIKA_TASK_FIXTURE_INVALID_TIMEOUT: invalidTimeoutMarker,
-    PIKA_TASK_FIXTURE_DETACHED_PID: detachedWorker, PIKA_TASK_FIXTURE_NODE: process.execPath };
-  env.PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = gatewayConfig;
-  env.PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = gatewayToken;
-  env.PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = gatewayToken;
-  env.PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
-  if (agentTimeout === undefined) delete env.PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS;
-  else env.PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = agentTimeout;
+  const env = { ...process.env, LAPSPAN_PROJECT_ROOT: target, LAPSPAN_PROJECT_ID: project, LAPSPAN_IMPLEMENTATION_MODEL: "gpt-6.2-sol",
+    LAPSPAN_IMPLEMENTATION_CHECKS: JSON.stringify(checks),
+    LAPSPAN_CODEX_EXECUTABLE: runner, LAPSPAN_TASK_FIXTURE_WORKER_PID: startedWorker,
+    LAPSPAN_TASK_FIXTURE_RECOVERY_LOG: recoveryLog, LAPSPAN_TASK_FIXTURE_INTERRUPTED_REVIEW: interruptedReview,
+    LAPSPAN_TASK_FIXTURE_RESOURCE_PIDS: resourceWorker, LAPSPAN_TASK_FIXTURE_INVALID_TIMEOUT: invalidTimeoutMarker,
+    LAPSPAN_TASK_FIXTURE_DETACHED_PID: detachedWorker, LAPSPAN_TASK_FIXTURE_NODE: process.execPath };
+  env.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = gatewayConfig;
+  env.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = gatewayToken;
+  env.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = gatewayToken;
+  env.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+  if (agentTimeout === undefined) delete env.LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS;
+  else env.LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS = agentTimeout;
   return env;
 }
 
@@ -278,7 +278,7 @@ async function request(path, status, body, headers = {}) {
 
 async function checkRuntime() {
   if (process.platform !== "linux") return { bash: "/bin/bash", sleep: "/bin/sleep", runtimePaths: [] };
-  const { PIKA_FOREGROUND_BASH: bash, PIKA_FOREGROUND_SHELL_CLOSURE: closure, PIKA_BWRAP: bubblewrap } = process.env;
+  const { LAPSPAN_FOREGROUND_BASH: bash, LAPSPAN_FOREGROUND_SHELL_CLOSURE: closure, LAPSPAN_BWRAP: bubblewrap } = process.env;
   if (!bash || !closure || !bubblewrap) return undefined;
   const runtimePaths = (await readFile(closure, "utf8")).trim().split("\n");
   for (const path of runtimePaths) {
@@ -299,7 +299,7 @@ function styleCheck(expectedColor, { bash, runtimePaths }, lineSuffix = "") {
       "[[ ! -e .git ]] || exit 2",
       'if { IFS= read -r secret < "$1"; } 2>/dev/null; then exit 3; fi',
       "IFS= read -r line < theme.css || exit 4",
-      '[[ -z "${PIKA_TASK_FIXTURE_RECOVERY_LOG-}${PIKA_CODEX_EXECUTABLE-}${PIKA_PROJECT_ROOT-}" ]] || exit 5',
+      '[[ -z "${LAPSPAN_TASK_FIXTURE_RECOVERY_LOG-}${LAPSPAN_CODEX_EXECUTABLE-}${LAPSPAN_PROJECT_ROOT-}" ]] || exit 5',
       '[[ $line == "$2" ]]',
     ].join("\n"), "styles", join(target, "theme.css"), `body { color: ${expectedColor}; }${lineSuffix}`],
     timeoutMs: 2_000, runtimePaths,
@@ -969,7 +969,7 @@ try {
   const timedOutWorkers = await waitForWorkerGroup(resourceWorker);
   const deadlineFailure = await waitForCheckTask(timedOut);
   assert.equal(deadlineFailure.state, "failed");
-  assert.match(deadlineFailure.error, /timed out after 1500 ms.+PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS/);
+  assert.match(deadlineFailure.error, /timed out after 1500 ms.+LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS/);
   assert.ok(timedOutWorkers.every(exited));
   assert.equal(deadlineFailure.implementationSpans.at(-1).state, "failed");
 
@@ -1000,7 +1000,7 @@ try {
   const badSetting = submitCheckTask("agent-invalid-timeout", "Reject an invalid agent timeout.");
   const configFailure = await waitForCheckTask(badSetting);
   assert.equal(configFailure.state, "failed");
-  assert.match(configFailure.error, /PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS must be an integer/);
+  assert.match(configFailure.error, /LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS must be an integer/);
   await assert.rejects(readFile(invalidTimeoutMarker), { code: "ENOENT" });
   assert.equal((await request(timedOut, 200)).error, deadlineFailure.error);
   assert.equal(git("rev-parse", "HEAD"), resourceBaseline);

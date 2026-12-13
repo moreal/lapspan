@@ -152,7 +152,7 @@ async function readRole(role: Role) {
 
 const sdkPackage = "@earendil-works/pi-coding-agent";
 const expectedPiVersion = "1.7.0";
-const fixtureProvider = "pika-fixture";
+const fixtureProvider = "lapspan-fixture";
 const fixtureModel = "skill-reader";
 const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
@@ -287,14 +287,14 @@ export async function runSession(request: RunRequest, options: SessionOptions = 
   }
 }
 
-const projectPrefix = "/pika-project/";
+const projectPrefix = "/lapspan-project/";
 
 function projectReadPath(path: string) {
-  if (!path.startsWith(projectPrefix)) throw new Error("Use a selected skill path or an exact /pika-project/ path");
+  if (!path.startsWith(projectPrefix)) throw new Error("Use a selected skill path or an exact /lapspan-project/ path");
   const relative = path.slice(projectPrefix.length);
   if (relative.includes("\\") || relative.includes("\0") ||
       relative.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    throw new Error("Expected an exact repository-relative file path after /pika-project/");
+    throw new Error("Expected an exact repository-relative file path after /lapspan-project/");
   }
   return relative;
 }
@@ -305,7 +305,7 @@ function foregroundReadTool(
   skillFiles: Map<string, string>,
 ) {
   const guidance = workspace === "read-only"
-    ? "Use the exact absolute path shown for a selected skill, or /pika-project/<repository-relative path> for a project file."
+    ? "Use the exact absolute path shown for a selected skill, or /lapspan-project/<repository-relative path> for a project file."
     : "Use the exact absolute path shown for a selected skill. Project file access is disabled.";
   function readPath(path: string) {
     const skill = skillFiles.get(path);
@@ -353,9 +353,9 @@ function foregroundBashTool(
 ) {
   const maxCommandBytes = 32 * 1024;
   const description = ["Run a Bash command in an isolated shell. It returns stdout, stderr, and the exit code."];
-  if (workspace === "read-only") description.push("The read-only project snapshot is at $PIKA_SANDBOX_WORKSPACE.");
+  if (workspace === "read-only") description.push("The read-only project snapshot is at $LAPSPAN_SANDBOX_WORKSPACE.");
   if (network === "allowlisted" && webOrigins.length > 0) {
-    description.push(`Fetch text from ${JSON.stringify(webOrigins)} using curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get --data-urlencode "url=$URL" http://pika/v1/fetch. The response is JSON.`);
+    description.push(`Fetch text from ${JSON.stringify(webOrigins)} using curl -fsS --unix-socket "$LAPSPAN_EGRESS_SOCKET" --get --data-urlencode "url=$URL" http://lapspan/v1/fetch. The response is JSON.`);
   }
   return sdk.defineTool({
     name: "bash",
@@ -498,7 +498,7 @@ async function runSessionTurn(
     ? Math.max(1_024, Math.min(32_768, pipe.model.contextWindow - pipe.model.maxTokens))
     : 8_192;
   const artifactPath = options.artifactPath ?? (review?.role === "reviewer" && !review.sourceOnly && review.patch === undefined
-    ? process.env.PIKA_SANDBOX_INPUT : undefined);
+    ? process.env.LAPSPAN_SANDBOX_INPUT : undefined);
   const turn = review
     ? createReviewTurn(review, Type, sdk.defineTool, { artifactPath, fixture, pageBytes, sourceSnapshot })
     : undefined;
@@ -514,7 +514,7 @@ async function runSessionTurn(
   const sandboxTools = foreground?.policy.tools ?? ["read"];
   const canRead = !groupPlan && (!foreground || sandboxTools.includes("read"));
   const scratch = options.artifactPath ? process.cwd() : tmpdir();
-  const cwd = await mkdtemp(join(scratch, "pika-pi-"));
+  const cwd = await mkdtemp(join(scratch, "lapspan-"));
   try {
     const skillPaths = [];
     let plannerInstructions: string | undefined;
@@ -554,7 +554,7 @@ async function runSessionTurn(
       skills: selected.map(({ name, path }, index) => {
         const skill = loaded.skills.find((entry) => entry.filePath === skillPaths[index]);
         if (!skill) throw new Error(`Could not load skill ${name} at ${path}`);
-        const filePath = pipe || foreground ? `/pika-review/skills/${name}/SKILL.md` : path;
+        const filePath = pipe || foreground ? `/lapspan-review/skills/${name}/SKILL.md` : path;
         skillFiles.set(filePath, path);
         return { ...skill, name, filePath };
       }),
@@ -704,10 +704,10 @@ async function runSessionTurn(
 
     let model = fixture ? modelRuntime.getModel(fixtureProvider, fixtureModel) : undefined;
     if (pipe) {
-      const provider = "pika-device-model";
+      const provider = "lapspan-device-model";
       const api = pipe.model.api === "openai-responses" ? "openai-responses" : "openai-completions";
       const shared = {
-        baseUrl: "https://pika-model-pipe.invalid/v1",
+        baseUrl: "https://lapspan-model-pipe.invalid/v1",
         apiKey: "model-pipe",
         models: [{ id: pipe.model.id, contextWindow: pipe.model.contextWindow, maxTokens: pipe.model.maxTokens,
           name: pipe.model.id, reasoning: false, input: ["text" as const], cost: zeroCost }],
@@ -715,7 +715,7 @@ async function runSessionTurn(
       const reviewContext = (context: import("@earendil-works/pi-ai").Context) => ({
         ...context, messages: context.messages.map((message) =>
           message.role === "system" && typeof message.sections?.cwd === "string"
-            ? { ...message, sections: { ...message.sections, cwd: "<cwd>\n/pika-review\n</cwd>" } }
+            ? { ...message, sections: { ...message.sections, cwd: "<cwd>\n/lapspan-review\n</cwd>" } }
             : message),
       });
       if (api === "openai-responses") {

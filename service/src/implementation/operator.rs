@@ -332,6 +332,16 @@ impl Planner<'_> {
                 return Err(error);
             }
         };
+        execution.trajectory.decision(
+            finished,
+            document["action"].as_str().unwrap_or("operator"),
+            document["summary"].as_str().unwrap_or_default(),
+            if matches!(decision, Decision::Ask { .. }) {
+                "Await an answer"
+            } else {
+                "Delegate implementation"
+            },
+        );
         let mut turn = json!({
             "id":turn_id,"taskId":task_id,"answerCount":answer_count(run),
             "startedAtMs":execution.started_at_ms,"finishedAtMs":finished,

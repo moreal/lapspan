@@ -17,11 +17,11 @@ function content(message: Message) {
 }
 
 test("foreground run and resume read only declared skills and committed project inputs", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-foreground-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-foreground-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const project = join(temporary, "project");
   const piDir = join(temporary, "provider");
-  const config = join(project, ".pika-pi");
+  const config = join(project, ".lapspan");
   const skill = join(config, "SKILL.md");
   const userConfig = join(temporary, "user.toml");
   const hostCredential = join(piDir, "control-secret");
@@ -67,13 +67,13 @@ test("foreground run and resume read only declared skills and committed project 
       const restricted = ["Resume with narrower permissions.", "Keep the session restricted."].includes(content(messages[lastUser]));
       const system = messages.filter(({ role }) => role === "system").map(content).join("\n");
       const alias = /<location>([^<]+)<\/location>/.exec(system)?.[1];
-      assert.ok(alias && alias.startsWith("/pika-"));
+      assert.ok(alias && alias.startsWith("/lapspan-"));
       assert.ok(!system.includes(skill), "the prompt exposed the host path of the selected skill");
       const tools = payload.tools.map(({ function: definition }: { function: { name: string } }) => definition.name);
       assert.deepEqual(tools, ["read"]);
       const requests = restricted
-        ? [alias, "/pika-project/src/feature.txt"]
-        : [alias, "/pika-project/src/feature.txt", "/pika-project/untracked.txt", "/pika-project/linked-secret", hostCredential];
+        ? [alias, "/lapspan-project/src/feature.txt"]
+        : [alias, "/lapspan-project/src/feature.txt", "/lapspan-project/untracked.txt", "/lapspan-project/linked-secret", hostCredential];
       const completed = messages.slice(lastUser + 1).filter(({ role }) => role === "tool");
       const results = completed.map(content).join("\n");
       assert.doesNotMatch(results, /DIRTY_FEATURE_MARKER|UNTRACKED_PRIVATE_MARKER|HOST_PRIVATE_MARKER/);
@@ -109,12 +109,12 @@ test("foreground run and resume read only declared skills and committed project 
   const brief = join(temporary, "brief.md");
   async function cli(args: string[], prompt: string) {
     await writeFile(brief, prompt);
-    const executable = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const executable = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = await promisify(execFile)(executable, [...args, brief], {
       cwd: project, timeout: 30_000,
       env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("PIKA_BUDGET_"))),
-        PI_CODING_AGENT_DIR: piDir, PIKA_SESSIONS_DIR: join(temporary, "sessions"), PIKA_USER_CONFIG_FILE: userConfig,
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("LAPSPAN_BUDGET_"))),
+        PI_CODING_AGENT_DIR: piDir, LAPSPAN_SESSIONS_DIR: join(temporary, "sessions"), LAPSPAN_USER_CONFIG_FILE: userConfig,
       },
     });
     assert.doesNotMatch(result.stdout, /HOST_PRIVATE_MARKER|UNTRACKED_PRIVATE_MARKER|DIRTY_FEATURE_MARKER|foreground-fixture-key/);

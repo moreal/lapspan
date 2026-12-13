@@ -22,12 +22,12 @@ esac
 [ -n "$instance" ] || usage
 
 directory=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-state=${PIKA_LIMA_HOME:-"${HOME}/.local/state/pika-pi/lima"}
-case "$state" in /*) ;; *) die 'PIKA_LIMA_HOME must be an absolute path.' ;; esac
+state=${LAPSPAN_LIMA_HOME:-"${HOME}/.local/state/lapspan/lima"}
+case "$state" in /*) ;; *) die 'LAPSPAN_LIMA_HOME must be an absolute path.' ;; esac
 export LIMA_HOME="$state"
 export SSH=/usr/bin/ssh
 instance_file=$state/$instance/lima.yaml
-profile_receipt=$state/$instance/pika-device-profile.sha256
+profile_receipt=$state/$instance/lapspan-device-profile.sha256
 newline='
 '
 
@@ -46,8 +46,8 @@ check_instance() {
 check_guest() {
   limactl shell --workdir / "$instance" -- cloud-init status --wait || [ "$?" -eq 2 ]
   limactl shell --workdir / "$instance" -- sh -ec '
-    test -x /usr/local/sbin/pika-pi-device-configure
-    systemctl --quiet is-enabled pika-pi-device.service
+    test -x /usr/local/sbin/lapspan-device-configure
+    systemctl --quiet is-enabled lapspan-device.service
   '
 }
 
@@ -105,10 +105,10 @@ install_runtime() {
     work=$(mktemp -d)
     trap '\''rm -rf "$work"'\'' EXIT HUP INT TERM
     tar -xzf - -C "$work"
-    mkdir -p "$HOME/.local/state/pika-pi-device"
-    link="$HOME/.local/state/pika-pi-device/$1-$(basename "$work")"
-    export NIX_REMOTE=daemon PIKA_LIMA_NIX_LINK="$link" PIKA_LIMA_NIX_INSTALLABLE="path:$work#$1"
-    build="nix --extra-experimental-features \"nix-command flakes\" build --no-write-lock-file --out-link \"\$PIKA_LIMA_NIX_LINK\" \"\$PIKA_LIMA_NIX_INSTALLABLE\""
+    mkdir -p "$HOME/.local/state/lapspan-device"
+    link="$HOME/.local/state/lapspan-device/$1-$(basename "$work")"
+    export NIX_REMOTE=daemon LAPSPAN_LIMA_NIX_LINK="$link" LAPSPAN_LIMA_NIX_INSTALLABLE="path:$work#$1"
+    build="nix --extra-experimental-features \"nix-command flakes\" build --no-write-lock-file --out-link \"\$LAPSPAN_LIMA_NIX_LINK\" \"\$LAPSPAN_LIMA_NIX_INSTALLABLE\""
     if getent group nix-users >/dev/null; then
       sg nix-users -c "$build"
     else
@@ -116,7 +116,7 @@ install_runtime() {
     fi
     readlink -f "$link"
   ' sh "$package" < "$archive")
-  case "$runtime" in /nix/store/*-pika-pi-lima-device-runtime*) ;; *) die 'The guest did not return a Device runtime store path.' ;; esac
+  case "$runtime" in /nix/store/*-lapspan-lima-device-runtime*) ;; *) die 'The guest did not return a Device runtime store path.' ;; esac
   {
     printf '%s\n' "$central" "$device" "$capacity" "$runtime"
     encode_secret "$enrollment"
@@ -126,7 +126,7 @@ install_runtime() {
     else
       printf '\n\n'
     fi
-  } | limactl shell --workdir / "$instance" -- sudo -n /usr/local/sbin/pika-pi-device-configure
+  } | limactl shell --workdir / "$instance" -- sudo -n /usr/local/sbin/lapspan-device-configure
 }
 
 case "$action" in

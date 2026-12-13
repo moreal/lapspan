@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use pika_pi_queue::{Job, Queue};
+use lapspan_queue::{Job, Queue};
 use sqlx::{PgConnection, PgPool, types::Json as DbJson};
 
 use crate::ApiError;

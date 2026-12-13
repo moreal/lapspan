@@ -12,13 +12,13 @@ import { work } from "./daemon.mjs";
 import { attemptTimeoutCapability, createSandbox, loadProfiles, profileCapabilities } from "./sandbox.mjs";
 
 const exec = promisify(execFile);
-const runtimePathsFile = process.env.PIKA_TEST_DEVICE_NODE_CLOSURE;
+const runtimePathsFile = process.env.LAPSPAN_TEST_DEVICE_NODE_CLOSURE;
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 const artifact = Buffer.from("review input\n");
 const input = { artifact: { content_base64: artifact.toString("base64"), sha256: sha256(artifact) } };
 
 async function sandbox(t, argv) {
-  const state = await mkdtemp(join(tmpdir(), "pika-device-boundary-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-device-boundary-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const files = process.platform === "linux" ? { runtimePathsFile } : {};
   if (process.platform === "darwin") {
@@ -47,18 +47,18 @@ async function listener(t, options) {
 test("Device sandboxes grant only declared inputs and an isolated scratch directory", {
   skip: !runtimePathsFile, timeout: 15_000,
 }, async (t) => {
-  const host = await mkdtemp(join(tmpdir(), "pika-device-host-"));
+  const host = await mkdtemp(join(tmpdir(), "lapspan-device-host-"));
   t.after(() => rm(host, { recursive: true, force: true }));
   const privateFile = join(host, "another-project");
   const privateToken = join(host, "credentials");
   const control = join(host, "s");
   await writeFile(privateFile, "unrelated project");
   await writeFile(privateToken, "fixture token");
-  const originalToken = process.env.PIKA_TEST_BOUNDARY_TOKEN;
-  process.env.PIKA_TEST_BOUNDARY_TOKEN = "fixture token";
+  const originalToken = process.env.LAPSPAN_TEST_BOUNDARY_TOKEN;
+  process.env.LAPSPAN_TEST_BOUNDARY_TOKEN = "fixture token";
   t.after(() => {
-    if (originalToken === undefined) delete process.env.PIKA_TEST_BOUNDARY_TOKEN;
-    else process.env.PIKA_TEST_BOUNDARY_TOKEN = originalToken;
+    if (originalToken === undefined) delete process.env.LAPSPAN_TEST_BOUNDARY_TOKEN;
+    else process.env.LAPSPAN_TEST_BOUNDARY_TOKEN = originalToken;
   });
   await listener(t, { path: control });
   const tcp = { port: (await listener(t, { host: "127.0.0.1", port: 0 })).port, host: "127.0.0.1" };
@@ -89,8 +89,8 @@ test("Device sandboxes grant only declared inputs and an isolated scratch direct
       } finally { socket.destroy(); }
     }
     (async () => {
-      const artifact = process.env.PIKA_SANDBOX_INPUT;
-      const snapshot = process.env.PIKA_SANDBOX_SOURCE_SNAPSHOT;
+      const artifact = process.env.LAPSPAN_SANDBOX_INPUT;
+      const snapshot = process.env.LAPSPAN_SANDBOX_SOURCE_SNAPSHOT;
       if (fs.readFileSync(artifact, "utf8") === "bad output") {
         console.log("invalid-json");
         return;
@@ -105,7 +105,7 @@ test("Device sandboxes grant only declared inputs and an isolated scratch direct
         sourceWritable: permitted(() => fs.writeFileSync(snapshot, "changed")),
         projectVisible: permitted(() => fs.readFileSync(project)),
         tokenVisible: permitted(() => fs.readFileSync(token)),
-        tokenEnvironmentVisible: process.env.PIKA_TEST_BOUNDARY_TOKEN !== undefined,
+        tokenEnvironmentVisible: process.env.LAPSPAN_TEST_BOUNDARY_TOKEN !== undefined,
         controlReachable: await connects({ path: control }),
         networkReachable: await connects({ host: "127.0.0.1", port: Number(port) }),
       }));
@@ -192,7 +192,7 @@ test("a dispatched timeout stops the sandbox and confirms cleanup before publish
     if (route === "claim") {
       assert.ok(body.profile_capabilities.tests.includes(attemptTimeoutCapability));
       return Response.json({ key, lease_for_ms: 30_000, job: {
-        id: key.job, project: "pika", profile: "tests",
+        id: key.job, project: "lapspan", profile: "tests",
         ...(timeout && { required_capabilities: [attemptTimeoutCapability] }),
         input: { ...input, sandboxTimeoutMs: timeout },
       } });

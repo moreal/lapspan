@@ -65,7 +65,7 @@ test("a private shell socket uses the same HTTPS origin, DNS and TLS policy as W
     tunnel.on("connect", () => tunnel.write("CONNECT example.org:443 HTTP/1.1\r\nHost: example.org\r\n\r\n"));
     assert.equal(await text(tunnel), "");
     const reused = createConnection(socket);
-    const get = `GET ${path} HTTP/1.1\r\nHost: pika\r\n\r\n`;
+    const get = `GET ${path} HTTP/1.1\r\nHost: lapspan\r\n\r\n`;
     reused.on("connect", () => reused.write(get + get));
     const replies = await text(reused);
     assert.equal(replies.match(/HTTP\/1\.1 200 OK/g)?.length, 1);
@@ -101,7 +101,7 @@ test("the shell socket is drained and in-flight upstream work is aborted before 
 });
 
 test("a caller-owned private directory holds only the active egress socket", async () => {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "pika-egress-test-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "lapspan-egress-test-")));
   const signal = new AbortController().signal;
   const fetchWeb = async () => ({ body: "private socket reply" });
   try {

@@ -12,12 +12,12 @@ import { attemptResourcesCapability, attemptTimeoutCapability, createSandbox, lo
 
 const runFile = promisify(execFile);
 const defaultExecutable = process.execPath;
-const candidate = process.env.PIKA_SANDBOX_PROBE ?? process.execPath;
+const candidate = process.env.LAPSPAN_SANDBOX_PROBE ?? process.execPath;
 const nixClosure = /^\/nix\/store\/[a-z0-9]{32}-[^/]+/.exec(candidate)?.[0];
 const declaredClosure = "/nix/store/0123456789abcdefghijklmnopqrstuv-test-runtime";
 
 async function temporary(context) {
-  const path = await mkdtemp(join(tmpdir(), "pika-device-resources-"));
+  const path = await mkdtemp(join(tmpdir(), "lapspan-device-resources-"));
   context.after(() => rm(path, { recursive: true, force: true }));
   return path;
 }
@@ -197,7 +197,7 @@ test("Device claims advertise per-profile capabilities and reject an assignment 
     const route = url.pathname.split("/").at(-1);
     calls.push({ route, body: JSON.parse(init.body) });
     if (route === "claim") return Response.json({ key, lease_for_ms: 30_000,
-      job: { id: key.job, project: "pika", profile: profileName, required_capabilities: required } });
+      job: { id: key.job, project: "lapspan", profile: profileName, required_capabilities: required } });
     shutdown.abort();
     return new Response(null, { status: 204 });
   });
@@ -256,7 +256,7 @@ test("a Device applies a negotiated timeout without widening or modifying the co
     const route = url.pathname.split("/").at(-1);
     calls.push([route, JSON.parse(init.body)]);
     if (route === "claim") return Response.json({ key, lease_for_ms: 30_000, job: {
-      id: key.job, project: "pika", profile: "tests", required_capabilities: required,
+      id: key.job, project: "lapspan", profile: "tests", required_capabilities: required,
       input: { sandboxTimeoutMs: timeout },
     } });
     shutdown.abort();
@@ -320,7 +320,7 @@ test("a Device negotiates and narrows each requested resource independently of i
     const route = url.pathname.split("/").at(-1);
     calls.push([route, JSON.parse(init.body)]);
     if (route === "claim") return Response.json({ key, lease_for_ms: 30_000,
-      job: { id: key.job, project: "pika", ...assignment } });
+      job: { id: key.job, project: "lapspan", ...assignment } });
     shutdown.abort();
     return new Response(null, { status: 204 });
   });
@@ -381,11 +381,11 @@ test("invalid bounded profiles stop the Device before it saves an identity or en
   await symlink(daemon, alias);
   const env = {
     ...process.env,
-    PIKA_CENTRAL_URL: "https://device-startup.invalid",
-    PIKA_DEVICE_ID: "device-resource-fixture",
-    PIKA_DEVICE_CAPACITY: "1",
+    LAPSPAN_CENTRAL_URL: "https://device-startup.invalid",
+    LAPSPAN_DEVICE_ID: "device-resource-fixture",
+    LAPSPAN_DEVICE_CAPACITY: "1",
     STATE_DIRECTORY: state,
-    PIKA_DEVICE_PROFILES_FILE: profiles,
+    LAPSPAN_DEVICE_PROFILES_FILE: profiles,
   };
   for (const executable of [daemon, alias]) {
     await assert.rejects(runFile(process.execPath, [executable], { env, timeout: 5_000 }), (error) => {
@@ -405,7 +405,7 @@ test("bounded attempts acknowledge canceled lease cleanup only after scoped term
   const probePaths = join(directory, "store-paths");
   const probe = declaredClosure + "/bin/true";
   await writeFile(probePaths, declaredClosure + "\n");
-  const env = { PIKA_BWRAP: "/bin/bwrap", PIKA_SANDBOX_PROBE: probe, PIKA_SANDBOX_PROBE_CLOSURE: probePaths };
+  const env = { LAPSPAN_BWRAP: "/bin/bwrap", LAPSPAN_SANDBOX_PROBE: probe, LAPSPAN_SANDBOX_PROBE_CLOSURE: probePaths };
   const profile = { argv: [probe], paths: [declaredClosure], timeoutMs: 5_000, resources: { maxProcesses: 8 } };
   const payload = Buffer.from("test");
   const input = { artifact: {
@@ -419,7 +419,7 @@ test("bounded attempts acknowledge canceled lease cleanup only after scoped term
     let acknowledged = 0;
     const isolation = {
       async run(argv, _execute, signal, confirmCleanup, override) {
-        assert.equal(argv[0], env.PIKA_BWRAP);
+        assert.equal(argv[0], env.LAPSPAN_BWRAP);
         assert.ok(argv.includes("--unshare-cgroup"));
         if (!confirmCleanup) {
           assert.equal(override, undefined);

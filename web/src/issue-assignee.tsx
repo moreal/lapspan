@@ -2,6 +2,7 @@ import { createSignal, createUniqueId, For, onCleanup, Show, type JSX } from "so
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueAssignment, IssueLocation } from "./central-api";
 import { createSearch } from "./workspace-search-data";
+import { ActionButton } from "./ui";
 
 export function IssueAssignee(props: {
   client: CentralClient;
@@ -86,28 +87,28 @@ export function AssigneePicker(props: {
   }
 
   return <>
-    <button type="button" ref={trigger} class="review-action" aria-haspopup="dialog" aria-expanded={open()}
-      aria-label={props.label} disabled={props.disabled} onClick={show}>{props.children}</button>
+    <ActionButton type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open()}
+      aria-label={props.label} disabled={props.disabled} onClick={show}>{props.children}</ActionButton>
     <span class="visually-hidden" role="status">{notice()}</span>
     <dialog ref={dialog} class="workspace-search-dialog" aria-labelledby={title}
       onCancel={(event) => { if (saving()) event.preventDefault(); }}
       onClose={() => { setOpen(false); trigger?.focus(); props.onClose?.(); }}>
       <div class="workspace-search-header">
         <h2 id={title}>{props.title}</h2>
-        <button type="button" disabled={saving()} onClick={() => dialog?.close()}>Close</button>
+        <ActionButton variant="tertiary" type="button" disabled={saving()} onClick={() => dialog?.close()}>Close</ActionButton>
       </div>
-      <label class="field">Search teammates
-        <input ref={input} type="search" class="input" value={term()} maxLength={200} disabled={saving()}
+      <label class="ui-field">Search teammates
+        <input ref={input} type="search" class="ui-input" value={term()} maxLength={200} disabled={saving()}
           onInput={(event) => setTerm(event.currentTarget.value)} />
       </label>
       <div class="workspace-search-options workspace-picker-options">
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <Show when={props.unassignLabel}>{(label) =>
-          <button type="button" disabled={saving()} onClick={() => void choose(null)}>{label()}</button>
+          <ActionButton type="button" disabled={saving()} onClick={() => void choose(null)}>{label()}</ActionButton>
         }</Show>
         <Show when={search.state().kind === "loading"}><p class="muted" role="status">Loading teammates…</p></Show>
         <Show when={search.error()}>{(message) => <div class="issue-list-actions">
-          <p class="error" role="alert">{message()}</p><button type="button" onClick={search.retry}>Retry</button>
+          <p class="error" role="alert">{message()}</p><ActionButton variant="tertiary" type="button" onClick={search.retry}>Retry</ActionButton>
         </div>}</Show>
         <Show when={search.found()}>{(members) =>
           <Show when={members().length} fallback={<p class="muted" role="status">No matching teammates.</p>}>

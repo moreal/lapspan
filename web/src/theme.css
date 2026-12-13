@@ -32,12 +32,16 @@
   --color-bg-critical-solid-pressed: light-dark(var(--scale-color-red-800), var(--scale-color-red-100));
   --color-bg-disabled: light-dark(var(--scale-color-neutral-100), var(--scale-color-neutral-800));
   --color-bg-overlay: light-dark(rgb(17 17 19 / 44%), rgb(0 0 0 / 70%));
+  --color-stroke-code: var(--scale-color-neutral-700);
+  --color-bg-code-header: var(--scale-color-neutral-900);
+  --color-fg-code-secondary: var(--scale-color-neutral-300);
+  --color-stroke-code-focus: var(--scale-color-neutral-400);
   --color-bg-code: light-dark(var(--scale-color-neutral-950), var(--scale-color-neutral-975));
   --color-fg-primary: light-dark(var(--scale-color-neutral-900), var(--scale-color-neutral-100));
   --color-fg-secondary: light-dark(var(--scale-color-neutral-600), var(--scale-color-neutral-400));
   --color-fg-tertiary: light-dark(var(--scale-color-neutral-600), var(--scale-color-neutral-400));
   --color-fg-disabled: light-dark(var(--scale-color-neutral-400), var(--scale-color-neutral-600));
-  --color-fg-brand: light-dark(var(--scale-color-accent-700), var(--scale-color-accent-300));
+  --color-fg-brand: light-dark(var(--scale-color-accent-700), var(--scale-color-accent-200));
   --color-fg-on-brand: light-dark(var(--scale-color-white), var(--scale-color-neutral-975));
   --color-fg-critical: light-dark(var(--scale-color-red-800), var(--scale-color-red-300));
   --color-fg-on-critical: light-dark(var(--scale-color-white), var(--scale-color-neutral-975));
@@ -84,66 +88,9 @@
   --type-meta-line-height: var(--scale-line-height-2);
   --type-meta-weight: var(--scale-font-weight-regular);
 
-  --canvas: var(--color-bg-canvas);
-  --surface: var(--color-bg-surface);
-  --surface-subtle: var(--color-bg-subtle);
-  --surface-hover: var(--color-bg-hover);
-  --text: var(--color-fg-primary);
-  --muted: var(--color-fg-secondary);
-  --line: var(--color-stroke-subtle);
-  --line-control: var(--color-stroke-control);
-  --accent: var(--color-fg-link);
-  --accent-hover: var(--color-bg-brand-solid-hover);
-  --accent-soft: var(--color-bg-brand-weak);
-  --accent-soft-hover: var(--color-bg-brand-weak-pressed);
-  --on-accent: var(--color-fg-on-brand);
-  --focus: var(--color-stroke-focus);
-  --sidebar: var(--color-nav-bg);
-  --sidebar-text: var(--color-nav-fg);
-  --sidebar-muted: var(--color-nav-muted);
-  --sidebar-hover: var(--color-nav-hover);
-  --waiting-bg: var(--color-status-waiting-bg);
-  --waiting-text: var(--color-status-waiting-fg);
-  --active-bg: var(--color-status-active-bg);
-  --active-text: var(--color-status-active-fg);
-  --success-bg: var(--color-status-success-bg);
-  --success-text: var(--color-status-success-fg);
-  --danger-bg: var(--color-status-danger-bg);
-  --on-danger: var(--color-status-danger-fg);
-  --error-text: var(--color-fg-critical);
-  --control-height-md: var(--scale-size-8);
-  --control-height-lg: var(--scale-size-9);
-  --control-radius: var(--scale-radius-1-5);
-  --surface-radius-base: var(--scale-radius-2);
-  --surface-radius-floating: var(--scale-radius-2-5);
   --surface-shadow-base: 0 1px 2px light-dark(rgb(17 17 19 / 5%), rgb(0 0 0 / 18%));
   --surface-shadow-floating: 0 8px 24px light-dark(rgb(17 17 19 / 10%), rgb(0 0 0 / 34%));
   --surface-shadow-modal: 0 20px 56px light-dark(rgb(17 17 19 / 16%), rgb(0 0 0 / 48%));
-  --control-size: var(--control-height-md);
-  --radius-control: var(--control-radius);
-  --radius-panel: var(--surface-radius-base);
-  --font-page-title: var(--type-screen-title-size);
-  --font-section-title: var(--type-section-title-size);
-  --font-body: var(--type-body-size);
-  --font-label: var(--type-label-size);
-  --font-meta: var(--type-meta-size);
-  --weight-medium: var(--scale-font-weight-medium);
-  --weight-semibold: var(--scale-font-weight-semibold);
-  --weight-bold: var(--scale-font-weight-bold);
-  --space-1: var(--scale-space-1);
-  --space-2: var(--scale-space-2);
-  --space-3: var(--scale-space-3);
-  --space-4: var(--scale-space-4);
-  --space-5: var(--scale-space-6);
-  --space-6: var(--scale-space-8);
-  --ease-out: var(--scale-ease-out);
   --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-}
-
-@media (pointer: coarse), (max-width: 47.99rem) {
-  :root {
-    --control-height-md: var(--scale-size-11);
-    --control-height-lg: var(--scale-size-12);
-  }
 }

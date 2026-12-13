@@ -10,7 +10,7 @@ import { buffer, text } from "node:stream/consumers";
 import { test } from "node:test";
 
 test("Central review CLI supports snapshot-only, diff-assisted, and explicit patch-only review", async (context) => {
-  const workspace = await mkdtemp(join(tmpdir(), "pika-review-cli-"));
+  const workspace = await mkdtemp(join(tmpdir(), "lapspan-review-cli-"));
   context.after(() => rm(workspace, { recursive: true, force: true }));
   const checkout = join(workspace, "repo");
   const source = join(checkout, "src");
@@ -59,12 +59,12 @@ test("Central review CLI supports snapshot-only, diff-assisted, and explicit pat
     GIT_DIR: join(checkout, ".git"),
     GIT_WORK_TREE: checkout,
     GIT_OBJECT_DIRECTORY: join(workspace, "missing-objects"),
-    PIKA_CENTRAL_URL: `http://127.0.0.1:${server.address().port}`,
-    PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_ADMIN_TOKEN_FILE: tokenFile,
+    LAPSPAN_CENTRAL_URL: `http://127.0.0.1:${server.address().port}`,
+    LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_ADMIN_TOKEN_FILE: tokenFile,
   });
   async function invoke(cwd, args) {
-    const child = spawn(process.execPath, [join(import.meta.dirname, "pika-pi.mjs"), ...args], {
+    const child = spawn(process.execPath, [join(import.meta.dirname, "lapspan.mjs"), ...args], {
       cwd, env, timeout: 8_000, stdio: ["ignore", "pipe", "pipe"],
     });
     const [stdout, stderr, [status]] = await Promise.all([text(child.stdout), text(child.stderr), once(child, "close")]);

@@ -32,19 +32,19 @@ pub(super) struct Central {
 impl Central {
     pub(super) fn configure() -> Outcome<Option<Self>> {
         let (origin, project, token_file) = match (
-            env::var("PIKA_CENTRAL_URL").ok(),
-            env::var("PIKA_CENTRAL_PROJECT").ok(),
-            env::var_os("PIKA_ADMIN_TOKEN_FILE"),
+            env::var("LAPSPAN_CENTRAL_URL").ok(),
+            env::var("LAPSPAN_CENTRAL_PROJECT").ok(),
+            env::var_os("LAPSPAN_ADMIN_TOKEN_FILE"),
         ) {
             (None, None, None) => return Ok(None),
             (Some(origin), Some(project), Some(token_file)) => (origin, project, token_file),
-            _ => return Err("Central reviews require PIKA_CENTRAL_URL, PIKA_CENTRAL_PROJECT and PIKA_ADMIN_TOKEN_FILE".into()),
+            _ => return Err("Central reviews require LAPSPAN_CENTRAL_URL, LAPSPAN_CENTRAL_PROJECT and LAPSPAN_ADMIN_TOKEN_FILE".into()),
         };
         let origin = Url::parse(&origin)?;
         let loopback = matches!(origin.host_str(), Some("127.0.0.1" | "[::1]"));
         let local_http = loopback
             && origin.scheme() == "http"
-            && env::var("PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP").as_deref() == Ok("1");
+            && env::var("LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP").as_deref() == Ok("1");
         if !(origin.scheme() == "https" || local_http)
             || origin.host().is_none()
             || !origin.username().is_empty()
@@ -66,7 +66,7 @@ impl Central {
             .build()?;
         let source = match remote_review::configured_executable() {
             Ok(Some(path)) => ReviewSource::Snapshot(path),
-            Ok(None) if env::var("PIKA_CENTRAL_WEB_ALLOW_PATCH_ONLY").as_deref() == Ok("1") => {
+            Ok(None) if env::var("LAPSPAN_CENTRAL_WEB_ALLOW_PATCH_ONLY").as_deref() == Ok("1") => {
                 ReviewSource::PatchOnly
             }
             Ok(None) => ReviewSource::Unavailable,

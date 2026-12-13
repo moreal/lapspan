@@ -9,7 +9,7 @@ use axum::{
     routing::{post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{LeaseKey, Queue};
+use lapspan_queue::{LeaseKey, Queue};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgExecutor};

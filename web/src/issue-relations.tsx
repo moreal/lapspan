@@ -4,6 +4,7 @@ import type { CentralClient, EditableIssueRelationKind, IssueLocation, IssueRela
 import { issueLink } from "./central-routes";
 import { issueStatuses } from "./issue-triage";
 import { createWorkspaceSearch } from "./workspace-search-data";
+import { ActionButton, Surface } from "./ui";
 
 export const issueRelationLabels = {
   blocked_by: "Blocked by",
@@ -102,11 +103,11 @@ export function IssueRelations(props: {
     }
   }
 
-  return <section class="card issue-detail" aria-labelledby="issue-relations-title">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="issue-relations-title">
     <h2 id="issue-relations-title">Issue relationships</h2>
     <Show when={links.loading && !links()}><p class="muted" role="status">Loading linked issues…</p></Show>
     <Show when={links()?.error}>{(message) =>
-      <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{message()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={links()?.data}>{(entries) =>
       <Show when={entries().length > 0} fallback={<p class="muted">No linked issues.</p>}>
@@ -123,11 +124,11 @@ export function IssueRelations(props: {
                   </a>
                   <span class="issue-status" data-status={link.status}>{issueStatuses[link.status]}</span>
                   <Show when={link.kind !== "has_duplicate" && link.kind}>{(action) =>
-                    <button class="review-action" type="button" disabled={busy()}
+                    <ActionButton type="button" disabled={busy()}
                       aria-label={action() === "duplicate_of" ? "Remove duplicate status" : `Unlink ${issueRelationLabels[relationship].toLowerCase()} ${link.title}`}
                       onClick={() => void change("DELETE", link, action(), link.title)}>
                       {action() === "duplicate_of" ? "Remove duplicate status" : "Unlink"}
-                    </button>
+                    </ActionButton>
                   }</Show>
                 </li>;
               }}</For>
@@ -139,15 +140,15 @@ export function IssueRelations(props: {
     <p class="error" role="alert" hidden={!error()}>{error()}</p>
     <p role="status" hidden={!notice()}>{notice()}</p>
     <Show when={canChooseOriginal()}>
-      <button ref={duplicateButton} class="review-action" type="button" disabled={busy()} onClick={chooseDuplicate}>
+      <ActionButton ref={duplicateButton} type="button" disabled={busy()} onClick={chooseDuplicate}>
         {props.duplicate ? "Change original" : "Mark as duplicate"}
-      </button>
+      </ActionButton>
     </Show>
     <details open={open()} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>Link issue</summary>
       <div class="issue-relation-picker">
-        <label class="field">Relationship
-          <select class="input" onChange={(event) => {
+        <label class="ui-field">Relationship
+          <select class="ui-input" onChange={(event) => {
             const choice = choices().find((entry) => entry === event.currentTarget.value);
             if (choice) setKind(choice);
           }}>
@@ -156,28 +157,28 @@ export function IssueRelations(props: {
             }</For>
           </select>
         </label>
-        <label class="field">Find an issue
-          <input ref={searchInput} class="input" type="search" maxlength={200} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
+        <label class="ui-field">Find an issue
+          <input ref={searchInput} class="ui-input" type="search" maxlength={200} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
         </label>
         <Show when={kind() === "duplicate_of" && !props.duplicate}>
           <p class="muted">Selecting an original closes this issue as a duplicate.</p>
         </Show>
         <Show when={search.state().kind === "loading"}><p role="status" class="muted">Searching…</p></Show>
         <Show when={search.error()}>{(message) =>
-          <p class="error" role="alert">{message()} <button type="button" onClick={search.retry}>Retry</button></p>
+          <p class="error" role="alert">{message()} <ActionButton variant="tertiary" type="button" onClick={search.retry}>Retry</ActionButton></p>
         }</Show>
         <Show when={search.found()}>{(page) =>
           <Show when={eligible().length > 0} fallback={<p class="muted" role="status">No available matches. Refine the search.</p>}>
             <ul class="issue-relations-list" aria-label="Matching issues">
               <For each={eligible()}>{(hit) =>
-                <li><button type="button" class="review-action" disabled={busy()}
+                <li><ActionButton variant="tertiary" type="button" disabled={busy()}
                   aria-label={kind() === "duplicate_of"
                     ? `${props.duplicate ? "Change original to" : "Mark as duplicate of"} ${hit.title}`
                     : `Link ${hit.title}`}
                   onClick={() => void change("PUT", { project: hit.projectId, issue: hit.id }, kind(), hit.title)}>
                   <strong>{hit.title}</strong>
                   <small>{hit.projectName} / {hit.id}</small>
-                </button></li>
+                </ActionButton></li>
               }</For>
             </ul>
             <Show when={page().hasMore}><p class="muted">Refine the search to see other issues.</p></Show>
@@ -185,5 +186,5 @@ export function IssueRelations(props: {
         }</Show>
       </div>
     </details>
-  </section>;
+  </Surface>;
 }

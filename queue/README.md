@@ -19,12 +19,12 @@ leases and expired or cancelled attempts awaiting cleanup. It returns
 
 An adapter for Hatchet or Temporal would need to map engine attempts to the
 application's Device authorization and artifact writes. Engine result handling
-does not authorize writes to pika-pi's database. Pi Durable separately handles
+does not authorize writes to the Lapspan database. Pi Durable separately handles
 agent execution checkpoints.
 
 ## Verify PostgreSQL
 
-Set `PIKA_QUEUE_TEST_DATABASE` to an empty disposable PostgreSQL database,
+Set `LAPSPAN_QUEUE_TEST_DATABASE` to an empty disposable PostgreSQL database,
 then run the integration tests.
 
 ```sh

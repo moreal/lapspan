@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, ModelRateCursor } from "./central-api";
+import { ActionButton } from "./ui";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const modelPattern = "[A-Za-z0-9_.:\\/@\\-]{1,256}";
@@ -16,15 +17,15 @@ export function ModelRateFields(props: { client: CentralClient; project: string;
         props.onRateSelected?.();
       }} />
     }</Show>
-    <label class="field">Provider ID<input class="input" name="provider" required pattern={identifierPattern}
+    <label class="ui-field">Provider ID<input class="ui-input" name="provider" required pattern={identifierPattern}
       readOnly={Boolean(props.provider)} value={props.provider ?? rate().provider}
       onInput={(event) => setRate({ ...rate(), provider: event.currentTarget.value })} /></label>
     <Show when={props.provider === "openai-codex"}>
-      <p class="field-description">On the runtime host, run <code>pika-pi-device-subscription models</code> for model IDs, context windows, and output limits. After signing in, run a model check to verify access for your account.</p>
+      <p class="ui-field-description">On the runtime host, run <code>lapspan-device-subscription models</code> for model IDs, context windows, and output limits. After signing in, run a model check to verify access for your account.</p>
     </Show>
-    <label class="field">Model ID<input class="input" name="model" required pattern={modelPattern}
+    <label class="ui-field">Model ID<input class="ui-input" name="model" required pattern={modelPattern}
       value={rate().model} onInput={(event) => setRate({ ...rate(), model: event.currentTarget.value })} /></label>
-    <label class="field">Rate version<input class="input" name="version" required pattern={identifierPattern}
+    <label class="ui-field">Rate version<input class="ui-input" name="version" required pattern={identifierPattern}
       value={rate().version} onInput={(event) => setRate({ ...rate(), version: event.currentTarget.value })} /></label>
   </>;
 }
@@ -41,7 +42,7 @@ function RegisteredRatePicker(props: { client: CentralClient; project: string; p
 
   return <details class="registered-rate-picker" onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}>
     <summary>Choose a registered rate</summary>
-    <label class="field">Search rates<input class="input" type="search" maxlength={200} value={search()}
+    <label class="ui-field">Search rates<input class="ui-input" type="search" maxlength={200} value={search()}
       placeholder={props.provider ? "Model or rate version" : "Provider, model, or rate version"} onInput={(event) => setSearch(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.key !== "Enter" || event.isComposing) return;
@@ -49,20 +50,20 @@ function RegisteredRatePicker(props: { client: CentralClient; project: string; p
         find();
       }} /></label>
     <div class="runtime-actions">
-      <button type="button" onClick={find}>Search rates</button>
-      <Show when={query().after}><button type="button" disabled={result.loading}
-        onClick={() => setQuery({ q: query().q })}>First page</button></Show>
+      <ActionButton variant="secondary" onClick={find}>Search rates</ActionButton>
+      <Show when={query().after}><ActionButton variant="tertiary" disabled={result.loading}
+        onClick={() => setQuery({ q: query().q })}>First page</ActionButton></Show>
       <Show when={!result.loading && result()?.page?.nextCursor}>{(after) =>
-        <button type="button" onClick={() => setQuery({ q: query().q, after: after() })}>Next rates</button>
+        <ActionButton variant="tertiary" onClick={() => setQuery({ q: query().q, after: after() })}>Next rates</ActionButton>
       }</Show>
     </div>
     <Show when={result.loading}><p role="status">Loading model rates…</p></Show>
     <Show when={!result.loading && result()?.error}>{(error) =>
-      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{error()} <ActionButton variant="tertiary" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={!result.loading && result()?.page}>{(page) =>
       <Show when={page().rates.length} fallback={<p class="muted">{query().q ? "No rates match this search." : "No model rates registered."}</p>}>
-        <label class="field">Registered rate version<select class="input" onChange={(event) => {
+        <label class="ui-field">Registered rate version<select class="ui-input" onChange={(event) => {
           const chosen = page().rates[Number(event.currentTarget.value) - 1];
           if (chosen) props.onSelect({ provider: chosen.provider, model: chosen.model, version: chosen.version });
           event.currentTarget.value = "";

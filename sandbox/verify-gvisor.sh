@@ -11,9 +11,9 @@ done
 busybox=$1
 runtime=$(command -v runsc)
 umask 077
-work=$(mktemp -d /tmp/pika-gvisor.XXXXXX)
+work=$(mktemp -d /tmp/lapspan-gvisor.XXXXXX)
 socket="$work/containerd.sock"
-namespace=pika-smoke
+namespace=lapspan-smoke
 network_mount="$work/runsc/$namespace/null-netns"
 daemon=
 

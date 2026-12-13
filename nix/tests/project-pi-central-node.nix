@@ -1,4 +1,4 @@
-{ pika }:
+{ lapspan }:
 { lib, pkgs, ... }:
 let
   project = "workspace-pi-fixture";
@@ -6,12 +6,12 @@ let
   executorToken = lib.concatStrings (lib.replicate 64 "c");
   adminToken = lib.concatStrings (lib.replicate 64 "1");
   operatorToken = lib.concatStrings (lib.replicate 64 "2");
-  executorTokenFile = "/run/pika-fixture-executor-token";
-  adminTokenFile = "/run/pika-fixture-admin-token";
-  operatorTokenFile = "/run/pika-fixture-operator-token";
-  databaseUrlFile = "/run/pika-fixture-database-url";
-  executorsFile = "/run/pika-fixture-executors.json";
-  executors = pkgs.writeText "pika-project-fixture-executors.json" (builtins.toJSON {
+  executorTokenFile = "/run/lapspan-fixture-executor-token";
+  adminTokenFile = "/run/lapspan-fixture-admin-token";
+  operatorTokenFile = "/run/lapspan-fixture-operator-token";
+  databaseUrlFile = "/run/lapspan-fixture-database-url";
+  executorsFile = "/run/lapspan-fixture-executors.json";
+  executors = pkgs.writeText "lapspan-project-fixture-executors.json" (builtins.toJSON {
     ${project} = {
       inherit executorId;
       token = executorToken;
@@ -27,19 +27,19 @@ let
   };
 in
 {
-  imports = [ pika.nixosModules.central pika.nixosModules.project-executor ];
+  imports = [ lapspan.nixosModules.central lapspan.nixosModules.project-executor ];
 
   services.postgresql = {
     enable = true;
-    ensureDatabases = [ "pika" ];
-    ensureUsers = [{ name = "pika"; ensureDBOwnership = true; }];
+    ensureDatabases = [ "lapspan" ];
+    ensureUsers = [{ name = "lapspan"; ensureDBOwnership = true; }];
     authentication = lib.mkForce ''
       local all all trust
-      host pika pika 127.0.0.1/32 trust
+      host lapspan lapspan 127.0.0.1/32 trust
     '';
   };
 
-  services.pika-pi.central = {
+  services.lapspan.central = {
     enable = true;
     listenAddress = "127.0.0.1";
     port = 8765;
@@ -47,7 +47,7 @@ in
     implementationExecutorsFile = executorsFile;
   };
 
-  services.pika-pi.project-executor = {
+  services.lapspan.project-executor = {
     enable = true;
     inherit project executorId;
     centralUrl = "http://127.0.0.1:8765";
@@ -56,21 +56,21 @@ in
     allowLoopbackHttp = true;
   };
 
-  systemd.services.pika-pi-central = {
+  systemd.services.lapspan-central = {
     after = [ "postgresql.service" ];
     requires = [ "postgresql.service" ];
     environment = telemetry;
   };
-  systemd.services.pika-pi-project-executor = {
+  systemd.services.lapspan-project-executor = {
     wantedBy = lib.mkForce [];
-    after = [ "pika-pi-central.service" "pika-pi-project-service.service" ];
+    after = [ "lapspan-central.service" "lapspan-project-service.service" ];
   };
-  systemd.services.pika-pi-project-service.environment = telemetry // {
-    OTEL_SERVICE_NAME = "pika-pi-project-service";
+  systemd.services.lapspan-project-service.environment = telemetry // {
+    OTEL_SERVICE_NAME = "lapspan-project-service";
   };
 
   systemd.tmpfiles.rules = [
-    "f ${databaseUrlFile} 0400 root root - postgresql://pika@127.0.0.1/pika?sslmode=disable"
+    "f ${databaseUrlFile} 0400 root root - postgresql://lapspan@127.0.0.1/lapspan?sslmode=disable"
     "f ${adminTokenFile} 0400 root root - ${adminToken}"
     "f ${operatorTokenFile} 0400 root root - ${operatorToken}"
     "f ${executorTokenFile} 0400 root root - ${executorToken}"

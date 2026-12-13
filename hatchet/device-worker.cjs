@@ -3,7 +3,7 @@ const { HatchetClient } = require('@hatchet-dev/typescript-sdk/v1');
 const { StepActionEventType } = require('@hatchet-dev/typescript-sdk/protoc/dispatcher');
 
 const [deviceId, workerId, heldJobId, slots] = process.argv.slice(2);
-const client = HatchetClient.init(JSON.parse(process.env.PIKA_HATCHET_CONFIG));
+const client = HatchetClient.init(JSON.parse(process.env.LAPSPAN_HATCHET_CONFIG));
 const dispatcher = client.dispatcher;
 const sendStepActionEvent = dispatcher.sendStepActionEvent.bind(dispatcher);
 

@@ -27,8 +27,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use pika_pi_domain::trace_viewer::TraceViewer;
-use pika_pi_queue::{
+use lapspan_domain::trace_viewer::TraceViewer;
+use lapspan_queue::{
     Claim, CleanupConfirmation, Completion, ExecutionResources, Job, Lease, LeaseKey, PgQueue,
     Queue, QueueError, valid_capability,
 };
@@ -911,7 +911,7 @@ async fn cancel<Q: Queue + Clone>(
         ));
     }
     if !central.queue.cancel(&job).await? {
-        use pika_pi_queue::JobState;
+        use lapspan_queue::JobState;
         let snapshot = central
             .queue
             .inspect(&job)

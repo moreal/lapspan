@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { committedProjectSnapshot, committedRevisionSnapshot } from "./review-snapshot.mjs";
 
 test("pins the complete committed Git tree and validates the checkout with Git overrides present", async (context) => {
-  const temporary = await mkdtemp(join(await realpath(tmpdir()), "pika-revision-snapshot-"));
+  const temporary = await mkdtemp(join(await realpath(tmpdir()), "lapspan-revision-snapshot-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const checkout = join(temporary, "checkout");
   const source = join(checkout, "src");

@@ -1,9 +1,9 @@
 {
-  "uid": "pika-pi-workflow-performance",
-  "title": "pika-pi workflow performance",
+  "uid": "lapspan-workflow-performance",
+  "title": "Lapspan workflow performance",
   "description": "Workflow stage duration and rate, Device lease retry share, and reported model tokens by runtime role.",
   "tags": [
-    "pika-pi"
+    "lapspan"
   ],
   "schemaVersion": 39,
   "version": 1,
@@ -71,9 +71,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\"}, pika_role)",
+        "definition": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\"}, lapspan_role)",
         "query": {
-          "query": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\"}, pika_role)",
+          "query": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\"}, lapspan_role)",
           "refId": "role"
         },
         "current": {
@@ -95,9 +95,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\"}, span_name)",
+        "definition": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\"}, span_name)",
         "query": {
-          "query": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\"}, span_name)",
+          "query": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\"}, span_name)",
           "refId": "stage"
         },
         "current": {
@@ -119,9 +119,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"${stage:regex}\"}, pika_outcome)",
+        "definition": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"${stage:regex}\"}, lapspan_outcome)",
         "query": {
-          "query": "label_values(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"${stage:regex}\"}, pika_outcome)",
+          "query": "label_values(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"${stage:regex}\"}, lapspan_outcome)",
           "refId": "outcome"
         },
         "current": {
@@ -179,9 +179,9 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (pika_workflow_kind, pika_role, span_name, le) (rate(pika_workflow_duration_bucket{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (lapspan_workflow_kind, lapspan_role, span_name, le) (rate(lapspan_workflow_duration_bucket{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
-          "legendFormat": "{{pika_workflow_kind}} / {{pika_role}} / {{span_name}}",
+          "legendFormat": "{{lapspan_workflow_kind}} / {{lapspan_role}} / {{span_name}}",
           "range": true,
           "instant": false
         }
@@ -228,9 +228,9 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (pika_workflow_kind, pika_role, span_name, le) (rate(pika_workflow_duration_bucket{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (lapspan_workflow_kind, lapspan_role, span_name, le) (rate(lapspan_workflow_duration_bucket{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
-          "legendFormat": "{{pika_workflow_kind}} / {{pika_role}} / {{span_name}}",
+          "legendFormat": "{{lapspan_workflow_kind}} / {{lapspan_role}} / {{span_name}}",
           "range": true,
           "instant": false
         }
@@ -277,9 +277,9 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (pika_workflow_kind, pika_role, span_name) (rate(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (lapspan_workflow_kind, lapspan_role, span_name) (rate(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"${stage:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "time_series",
-          "legendFormat": "{{pika_workflow_kind}} / {{pika_role}} / {{span_name}}",
+          "legendFormat": "{{lapspan_workflow_kind}} / {{lapspan_role}} / {{span_name}}",
           "range": true,
           "instant": false
         }
@@ -327,9 +327,9 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "(sum by (pika_workflow_kind, pika_role) (rate(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"pika[.]device[.]attempt|pika[.]agent\",pika_attempt_kind=\"retry\"}[$__rate_interval])) or (0 * sum by (pika_workflow_kind, pika_role) (rate(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"pika[.]device[.]attempt|pika[.]agent\",pika_attempt_kind=~\"initial|retry\"}[$__rate_interval])))) / (sum by (pika_workflow_kind, pika_role) (rate(pika_workflow_calls{pika_workflow_kind=~\"${workflow:regex}\",pika_role=~\"${role:regex}\",span_name=~\"pika[.]device[.]attempt|pika[.]agent\",pika_attempt_kind=~\"initial|retry\"}[$__rate_interval])) > 0)",
+          "expr": "(sum by (lapspan_workflow_kind, lapspan_role) (rate(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"lapspan[.]device[.]attempt|lapspan[.]agent\",lapspan_attempt_kind=\"retry\"}[$__rate_interval])) or (0 * sum by (lapspan_workflow_kind, lapspan_role) (rate(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"lapspan[.]device[.]attempt|lapspan[.]agent\",lapspan_attempt_kind=~\"initial|retry\"}[$__rate_interval])))) / (sum by (lapspan_workflow_kind, lapspan_role) (rate(lapspan_workflow_calls{lapspan_workflow_kind=~\"${workflow:regex}\",lapspan_role=~\"${role:regex}\",span_name=~\"lapspan[.]device[.]attempt|lapspan[.]agent\",lapspan_attempt_kind=~\"initial|retry\"}[$__rate_interval])) > 0)",
           "format": "time_series",
-          "legendFormat": "{{pika_workflow_kind}} / {{pika_role}}",
+          "legendFormat": "{{lapspan_workflow_kind}} / {{lapspan_role}}",
           "range": true,
           "instant": false
         }
@@ -376,9 +376,9 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (pika_agent_role, gen_ai_token_type) (rate(gen_ai_client_token_usage_sum{gen_ai_operation_name=\"chat\",pika_agent_role!=\"\",pika_telemetry_source=~\"device|cli|implementation\"}[$__rate_interval]))",
+          "expr": "sum by (lapspan_agent_role, gen_ai_token_type) (rate(gen_ai_client_token_usage_sum{gen_ai_operation_name=\"chat\",lapspan_agent_role!=\"\",lapspan_telemetry_source=~\"device|cli|implementation\"}[$__rate_interval]))",
           "format": "time_series",
-          "legendFormat": "{{pika_agent_role}} / {{gen_ai_token_type}}",
+          "legendFormat": "{{lapspan_agent_role}} / {{gen_ai_token_type}}",
           "range": true,
           "instant": false
         }
