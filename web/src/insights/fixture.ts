@@ -1,5 +1,6 @@
 import type { BudgetSummary, CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationToolSpan, WorkspaceTask } from "../central-api";
 import type { ReviewDetail } from "../issue-reviews";
+import type { ModelCall, TrajectoryEvent } from "../trajectory-events";
 
 export const demoProject = "pika-pi";
 export const demoNow = Date.UTC(2026, 11, 13, 16, 30);
@@ -104,26 +105,130 @@ function attempt(role: ImplementationAttempt["role"], sessionId: string, start: 
   return { role, sessionId, state: "succeeded", startedAtMs: ago(start), finishedAtMs: ago(end), toolSpans };
 }
 
+function event(kind: TrajectoryEvent["kind"], start: number, end: number,
+  evidence: Omit<TrajectoryEvent, "kind" | "startedAtMs" | "finishedAtMs" | "state">,
+  state: TrajectoryEvent["state"] = "succeeded",
+): TrajectoryEvent {
+  return { kind, startedAtMs: ago(start), finishedAtMs: ago(end), state, ...evidence };
+}
+
+function generation(call: (typeof activityCalls)[number], evidence: Pick<TrajectoryEvent, "input" | "output" | "contextTokens" | "contextWindow">): TrajectoryEvent {
+  const { requestId, model, startedAtMs, finishedAtMs, inputTokens, outputTokens, cacheReadTokens } = call;
+  return { kind: "generation", state: "succeeded", requestId, model, startedAtMs, finishedAtMs, inputTokens, outputTokens, cacheReadTokens, ...evidence };
+}
+
+const activityRun = task("implementation", "activity-timeline", activity, 76, "running", "delegated", "Show agent attempts and tool events in the issue timeline");
+const activitySessions = {
+  operator: `task-${activityRun.id}-operator`,
+  implementation: `task-${activityRun.id}-implementation`,
+  correctness: `task-${activityRun.id}-correctness`,
+  tests: `task-${activityRun.id}-tests`,
+};
+const activityCalls = [
+  {
+    requestId: "activity-plan-01", provider: "openai", model: "gpt-5.2-codex", sessionId: activitySessions.operator,
+    startedAtMs: ago(73.2), finishedAtMs: ago(71.2),
+    inputTokens: 9_200, outputTokens: 1_080, cacheReadTokens: 6_400, costNanoUsd: "32340000",
+  },
+  {
+    requestId: "activity-implement-01", provider: "openai", model: "gpt-5.2-codex", sessionId: activitySessions.implementation,
+    startedAtMs: ago(65.5), finishedAtMs: ago(63.1),
+    inputTokens: 21_960, outputTokens: 1_300, cacheReadTokens: 17_408, costNanoUsd: "59676400",
+  },
+  {
+    requestId: "activity-implement-02", provider: "openai", model: "gpt-5.2-codex", sessionId: activitySessions.implementation,
+    startedAtMs: ago(60.8), finishedAtMs: ago(58.3),
+    inputTokens: 27_648, outputTokens: 2_420, cacheReadTokens: 20_480, costNanoUsd: "85848000",
+  },
+  {
+    requestId: "activity-verify-01", provider: "openai", model: "gpt-5.2-codex", sessionId: activitySessions.tests,
+    startedAtMs: ago(15.6), finishedAtMs: ago(13.2),
+    inputTokens: 12_180, outputTokens: 940, cacheReadTokens: 9_216, costNanoUsd: "36087800",
+  },
+] satisfies ModelCall[];
+const [planCall, implementationCall, cursorFixCall, testCall] = activityCalls;
+
 const activityPatch = patch("7ad04ef1");
 const cursorPatch = patch("36b845ca");
 const dedupPatch = patch("b879e630");
 const implementations = [
-  implementation(task("implementation", "activity-timeline", activity, 76, "running", "delegated", "Show agent attempts and tool events in the issue timeline"), {
+  implementation(activityRun, {
     traceId: "35ad0fea1cde47c9a18d5faa63c91f2b",
     patchSha256: activityPatch,
     resultSummary: { patchSha256: activityPatch, markdown: "Placed tool events on the same time scale as their sessions. The timeline keeps the original attempt visible when a check retries." },
     implementationSpans: [
-      { ...attempt("operator", "session-activity-operator", 74, 69, [tool("read", 73.8, 73.3), tool("command", 71, 70.7)]),
-        preparationSpans: [{ name: "checkout", state: "succeeded", startedAtMs: ago(74), finishedAtMs: ago(73.9) }] },
-      attempt("implementation", "session-activity-implementation", 68, 22, [
-        tool("read", 66, 65.7), tool("command", 63, 62, "failed"), tool("edit", 58, 56.6),
-        tool("command", 48, 43), tool("edit", 39, 38.2), tool("command", 36, 34, "failed"),
-        tool("edit", 30, 29), tool("command", 27, 23),
-      ]),
-      attempt("tests", "session-activity-tests", 17, 7, [tool("read", 16, 15.8), tool("command", 13, 8)]),
+      {
+        ...attempt("operator", activitySessions.operator, 74, 69, [tool("read", 73.8, 73.3), tool("command", 71, 70.7)]),
+        preparationSpans: [{ name: "checkout", state: "succeeded", startedAtMs: ago(74), finishedAtMs: ago(73.9) }],
+        trajectoryEvents: [
+          generation(planCall, { output: "Build a shared time axis for sessions and preserve tool results when checks retry." }),
+          event("delegation", 70.2, 69.8, {
+            name: "implementation", parentSessionId: activitySessions.operator, childSessionId: activitySessions.implementation,
+            nextAction: "Implement the session timeline and verify that repeated cursors cannot hide earlier tool results.",
+          }),
+        ],
+      },
+      {
+        ...attempt("implementation", activitySessions.implementation, 68, 22, [
+          tool("read", 66, 65.7), tool("command", 63, 62, "failed"), tool("edit", 58, 56.6),
+          tool("command", 48, 43), tool("edit", 39, 38.2), tool("command", 36, 34, "failed"),
+          tool("edit", 30, 29), tool("command", 27, 23),
+        ]),
+        trajectoryEvents: [
+          event("context", 67.8, 67.8, { name: "context-window", contextTokens: 39_368, contextWindow: 400_000 }),
+          event("tool", 66, 65.7, { name: "read" }),
+          generation(implementationCall, {
+            input: "Show tool activity in execution order, including repeated pages and parallel reviews.",
+            output: "Run the timeline regression against a repeated cursor and overlapping attempts.",
+            contextTokens: 39_368, contextWindow: 400_000,
+          }),
+          event("tool", 63, 62, {
+            name: "command", input: "node --test trajectory.test.mjs", output: "FAIL: a repeated cursor returned the same tool result twice.",
+          }, "failed"),
+          event("recovery", 61.9, 61.7, {
+            name: "cursor-replay", reason: "The regression reproduced a duplicate tool result.",
+            nextAction: "Reuse the event identity when adding the next page, then rerun the repeated-cursor check.",
+          }),
+          event("decision", 61.6, 61.6, {
+            name: "event-identity", reason: "The cursor identifies a page. Session and event identity stay the same across page retries.",
+            nextAction: "Merge the next page by session and event identity.",
+          }),
+          generation(cursorFixCall, {
+            output: "Keep a single result for each event ID and preserve chronological order.",
+            contextTokens: 48_128, contextWindow: 400_000,
+          }),
+          event("tool", 58, 56.6, {
+            name: "edit", input: "web/src/insights/trajectory-model.ts",
+            diff: "- const steps = pages.flat();\n+ const steps = [...new Map(pages.flat().map(step => [step.id, step])).values()];",
+          }),
+          event("tool", 48, 43, { name: "command", output: "The repeated-cursor and overlapping-session checks passed." }),
+          event("compaction", 42.5, 40, {
+            name: "compact-context", beforeTokens: 82_940, afterTokens: 21_630,
+            output: "Retained the page merge, overlap checks and remaining keyboard verification.",
+          }),
+          event("tool", 39, 38.2, { name: "edit", output: "Added a regression check for keyboard focus after closing evidence." }),
+          event("tool", 36, 34, {
+            name: "command", output: "FAIL: closing the evidence pane moved focus to the body.",
+          }, "failed"),
+          event("recovery", 33.8, 33, {
+            name: "restore-focus", reason: "The keyboard check lost the event that opened the evidence pane.",
+            nextAction: "Restore focus to the opening event, then rerun the keyboard check.",
+          }),
+          event("tool", 30, 29, { name: "edit", input: "web/src/insights/trajectory.tsx", output: "Restored focus to the opening event." }),
+          event("tool", 27, 23, { name: "command", output: "All timeline and focus checks passed." }),
+        ],
+      },
+      {
+        ...attempt("tests", activitySessions.tests, 17, 7, [tool("read", 16, 15.8), tool("command", 13, 8)]),
+        slotId: "tests-1",
+        trajectoryEvents: [
+          generation(testCall, { output: "Verify the repeated-cursor, overlap and keyboard checks on the submitted patch." }),
+          event("tool", 13, 8, { name: "command", input: "node --test trajectory.test.mjs", output: "All timeline checks passed on patch 7ad04ef1." }),
+        ],
+      },
     ],
     activeSessions: [{
-      role: "correctness", sessionId: "session-activity-correctness", slotId: "correctness-1", retryOf: null,
+      role: "correctness", sessionId: activitySessions.correctness, slotId: "correctness-1", retryOf: null,
       state: "running", startedAtMs: ago(19), finishedAtMs: null,
     }],
     implementationReviewPlan: { name: "release-review", concurrency: 2, slots: [
@@ -131,7 +236,7 @@ const implementations = [
     ] },
     implementationReviews: [{
       focus: "tests", approved: true, patchSha256: activityPatch, reason: "The timeline regression checks pass for a repeated cursor and overlapping sessions.",
-      workflow: "release-review", slot: "tests-1", sessionId: "session-activity-tests",
+      workflow: "release-review", slot: "tests-1", sessionId: activitySessions.tests,
     }],
   }),
   implementation(task("implementation", "provider-probe", healthProbe, 131, "waiting", "waiting", "Verify provider access before claiming work"), {
@@ -257,7 +362,11 @@ const tasks = [...implementations, ...reviews].map(({ task }) => task).sort((a, 
 
 type RunUsage = { cost: number; requests: number; input: number; output: number; cacheRead: number; unknown?: number };
 const usage = new Map<string, RunUsage>([
-  ["implementation-activity-timeline", { cost: 1_780_000_000, requests: 34, input: 112_400, output: 24_300, cacheRead: 634_000 }],
+  [activityRun.id, activityCalls.reduce<RunUsage>((total, call) => ({
+    cost: total.cost + Number(call.costNanoUsd), requests: total.requests + 1,
+    input: total.input + call.inputTokens, output: total.output + call.outputTokens,
+    cacheRead: total.cacheRead + call.cacheReadTokens,
+  }), { cost: 0, requests: 0, input: 0, output: 0, cacheRead: 0 })],
   ["review-activity-pagination", { cost: 1_220_000_000, requests: 19, input: 73_600, output: 16_900, cacheRead: 384_000 }],
   ["implementation-provider-probe", { cost: 220_000_000, requests: 5, input: 24_700, output: 2_800, cacheRead: 72_000 }],
   ["implementation-session-replay-cursor", { cost: 1_360_000_000, requests: 26, input: 89_400, output: 18_010, cacheRead: 458_000 }],
@@ -315,6 +424,7 @@ export const demoClient = {
         estimatedCostNanoUsd: String(total?.cost ?? 0), reportedRequests: total?.requests ?? 0, unknownRequests: total?.unknown ?? 0,
         tokens: { input: String(total?.input ?? 0), output: String(total?.output ?? 0), cacheRead: String(total?.cacheRead ?? 0), cacheWrite: "0" },
       },
+      ...(run === activityRun.id ? { modelCalls: activityCalls } : {}),
     };
   },
   async implementation(id, scope) {

@@ -663,6 +663,57 @@ test("synchronizes persisted tasks with absent or differing local traces and omi
   ]);
 });
 
+test("projects chronological trajectory evidence within its independent count and byte limits", async () => {
+  const published = [];
+  let spans;
+  const baseEvent = { kind: "generation", state: "succeeded", startedAtMs: 10, finishedAtMs: 13 };
+  const later = { ...baseEvent, kind: "recovery", state: "cancelled", startedAtMs: 12 };
+  const tool = { name: "read", state: "succeeded", startedAtMs: 11, finishedAtMs: 14 };
+  const preview = "😀".repeat(512);
+  const evidence = {
+    ...baseEvent, name: "model:call", requestId: "provider/request-1", model: "provider/model:1",
+    input: preview, output: "bad\0preview", diff: "😀".repeat(513), reason: "\ud800", nextAction: { nested: true },
+    parentSessionId: span.sessionId, childSessionId: "outside-task", retryOf: `${localId}-wrong\n`,
+    inputTokens: 0, outputTokens: Number.MAX_SAFE_INTEGER, cacheReadTokens: -1, cacheWriteTokens: 0.5,
+    contextTokens: Number.MAX_SAFE_INTEGER + 1, contextWindow: "8", beforeTokens: 10, systemPrompt: "hidden",
+  };
+  const bridge = fixture(request => {
+    if (request.path === `${prefix}/poll`) return { tasks: [{ id, after: 1, localRequest }] };
+    if (request.path === privatePath) return detail("reviewed", "running", { traceId, implementationSpans: spans });
+    if (request.path === `${taskPath}/events?after=1`) {
+      return { phase: "reviewed", state: "running", events: [event(2, "reviewed", "running")] };
+    }
+    assert.equal(request.path, `${prefix}/${id}/sync`);
+    published.push(...request.body.observation.implementationSpans);
+    return 204;
+  });
+  const longEvent = { ...baseEvent, input: preview, output: preview, diff: preview, reason: preview, nextAction: preview };
+  for (spans of [
+    [{ ...span, trajectoryEvents: [later, null, evidence, { ...baseEvent, startedAtMs: 9 },
+      { ...baseEvent, finishedAtMs: 16 }, { ...baseEvent, kind: "system" }], toolSpans: [tool] }],
+    [{ ...span, trajectoryEvents: Array.from({ length: 33 }, (_, index) => ({ ...baseEvent, inputTokens: index })) }],
+    [{ ...span, trajectoryEvents: [longEvent, longEvent, longEvent], toolSpans: [tool] }],
+    [{ ...span, trajectoryTruncated: true, trajectoryEvents: { invalid: [baseEvent] } }],
+    [{ ...span, sessionId: "another-task", trajectoryTruncated: true, trajectoryEvents: [baseEvent] }],
+  ]) await bridge.run();
+
+  assert.deepEqual(bridge.errors, []);
+  assert.deepEqual(published[0], {
+    ...span, toolSpans: [tool], trajectoryEvents: [
+      {
+        ...baseEvent, name: evidence.name, requestId: evidence.requestId, model: evidence.model,
+        input: preview, parentSessionId: span.sessionId, inputTokens: 0,
+        outputTokens: Number.MAX_SAFE_INTEGER, beforeTokens: 10,
+      }, later,
+    ],
+  });
+  assert.deepEqual(published[1].trajectoryEvents.map(event => event.inputTokens), Array.from({ length: 32 }, (_, index) => index));
+  assert.equal(published[1].trajectoryTruncated, true);
+  assert.deepEqual(published[2], { ...span, trajectoryEvents: [longEvent, longEvent], trajectoryTruncated: true, toolSpans: [tool] });
+  assert.deepEqual(published[3], { ...span, trajectoryTruncated: true });
+  assert.deepEqual(published[4], { ...span, sessionId: "another-task" });
+});
+
 test("preserves dispatched input and reconciles a metadata-only reply after reconnecting", async () => {
   const content = "assigned evidence 한글\r\n";
   const artifact = inputArtifact("evidence.txt", content);

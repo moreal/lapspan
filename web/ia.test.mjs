@@ -100,3 +100,35 @@ test("project insights expose run timing and project costs without leaving the p
       ["feature_map", "project_costs"]);
   }
 });
+
+test("Agent runs exposes recorded event evidence through a run selection and session disclosure", () => {
+  for (const viewport of ["desktop", "mobile"]) {
+    for (const visit of ["first", "retained", "recent"]) {
+      const path = route("agent_runs", "trajectory_event", visit, viewport);
+      assert.deepEqual(path.map(edge => [edge.to, edge.kind, edge.when]), [
+        ["run_trajectory", "open", "any"],
+        ["session_timing", "expand", "any"],
+        ["trajectory_event", "open", "any"],
+      ]);
+    }
+  }
+});
+
+test("run and session links do not require selecting an event", () => {
+  const rows = analyze({ ...workspace, starts: ["run_trajectory"], targets: ["implementation_task", "execution_session"] });
+  for (const { target, path } of rows) {
+    const steps = target === "implementation_task"
+      ? [["implementation_task", "hop"]]
+      : [["session_timing", "expand"], ["execution_session", "hop"]];
+    assert.deepEqual(path.map(edge => [edge.to, edge.kind]), steps);
+  }
+});
+
+test("recorded related sessions use the existing execution session destination", () => {
+  const rows = analyze({ ...workspace, starts: ["trajectory_event"], targets: ["execution_session"] });
+  for (const { path } of rows) {
+    assert.ok(path);
+    assert.deepEqual(path.map(edge => [edge.to, edge.kind]), [["execution_session", "hop"]]);
+    assert.ok(path[0].condition);
+  }
+});

@@ -63,7 +63,8 @@
     "agent_runs": "에이전트 실행 목록",
     "project_costs": "프로젝트 비용",
     "run_trajectory": "구현 실행 경로와 비용",
-    "session_timing": "세션별 도구 시간"
+    "session_timing": "세션별 도구 시간",
+    "trajectory_event": "선택한 실행 이벤트의 기록과 근거"
   },
   "starts": [
     "workspace",
@@ -71,7 +72,8 @@
     "issue_overview",
     "issue_activity",
     "work_inbox",
-    "project_devices"
+    "project_devices",
+    "agent_runs"
   ],
   "targets": [
     "project_issues",
@@ -92,7 +94,8 @@
     "agent_runs",
     "project_costs",
     "run_trajectory",
-    "session_timing"
+    "session_timing",
+    "trajectory_event"
   ],
   "groups": {
     "@project": [
@@ -273,6 +276,8 @@
     {"from": ["feature_map", "agent_runs"], "to": "project_costs", "action": "Costs", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
     {"from": ["feature_map", "agent_runs"], "to": "run_trajectory", "action": "구현 실행 선택", "kind": "open", "when": "any", "source": "web/src/insights/project-insights.tsx:Explorer", "condition": "이슈에 연결된 구현 작업이 표시될 때"},
     {"from": ["run_trajectory"], "to": "session_timing", "action": "세션 펼치기", "kind": "expand", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": "세션 기록이 있을 때"},
+    {"from": ["session_timing"], "to": "trajectory_event", "action": "이벤트 선택", "kind": "open", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": "세션에 이벤트가 기록되어 있을 때 · 입력, 출력, 모델 비용, 도구 변경 사항, 결정, 복구, 컨텍스트 및 세션 관계는 기록된 경우에 표시"},
+    {"from": ["trajectory_event"], "to": "execution_session", "action": "관련 세션 열기", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory-inspector.tsx:TrajectoryInspector", "condition": "다른 세션을 가리키는 부모, 자식 또는 이전 시도 참조가 있을 때"},
     {"from": ["session_timing"], "to": "execution_session", "action": "Open session", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": ""},
     {"from": ["run_trajectory"], "to": "implementation_task", "action": "Open run", "kind": "hop", "when": "any", "source": "web/src/insights/run-detail.tsx:RunDetail", "condition": ""},
     {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""}

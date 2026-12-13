@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ResourceLoader, SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { openModelPipe } from "./model-pipe.mjs";
+import { count, createProjectTrajectory, projectToolPreview, projectToolResult, readPreviousWrite } from "./project-trajectory.ts";
 import { decodeReviewSession, encodeReviewSession, type ReviewSessionSnapshot } from "./review-session.ts";
 import { isRecord } from "./review.ts";
 import { loadPi } from "./runtime.ts";
@@ -32,11 +33,13 @@ type Field = { type: "boolean" } | { type: "string" } | { type: "enum"; choices:
 type ProjectSkill = { name: string; body: string };
 type ProjectProfile = { tools: ProjectTool[]; instructions: string[]; skills: ProjectSkill[] };
 type ProjectRequest = { role: Role; sessionId: string; revision: string; prompt: string; fields: [string, Field][];
-  profile?: ProjectProfile; webOrigins: string[] };
+  profile?: ProjectProfile; webOrigins: string[]; trajectoryContent: boolean };
 type WebEgress = { socketPath: string; origins: string[] };
 type ProjectResult = Record<string, string | boolean>;
 type ProjectMessage = { role: "assistant" | "tool"; text: string };
-type ToolTiming = { startedAtMs: number; monotonicStart: number };
+type FinishEvent = NonNullable<ReturnType<ReturnType<typeof createProjectTrajectory>["begin"]>>;
+type ToolTiming = { startedAtMs: number; monotonicStart: number; finish?: FinishEvent; canPreviewResult: boolean;
+  commandFingerprint?: string; finishRecovery?: FinishEvent };
 type ToolObservation = { name: ProjectTool; startedAtMs: number; durationMs: number; succeeded: boolean };
 type ProjectModelPipe = Pick<Awaited<ReturnType<typeof openModelPipe>>, "model" | "fetch" | "close"> & {
   projectSession?: { sessionId: string; checkpoint: ReviewSessionSnapshot | null };
@@ -104,7 +107,8 @@ function parseWebOrigins(value: unknown): string[] {
 
 function parseRequest(value: unknown): ProjectRequest {
   if (!isRecord(value) || value.version !== 1 ||
-      Object.keys(value).length !== 6 + Number(Object.hasOwn(value, "profile")) + Number(Object.hasOwn(value, "webOrigins"))) {
+      Object.keys(value).length !== 6 + Number(Object.hasOwn(value, "profile")) + Number(Object.hasOwn(value, "webOrigins")) +
+        Number(Object.hasOwn(value, "trajectoryContent"))) {
     throw new Error("Invalid Pi project turn request");
   }
   const { role, sessionId, revision, prompt, schema } = value;
@@ -124,7 +128,8 @@ function parseRequest(value: unknown): ProjectRequest {
   }
   const profile = Object.hasOwn(value, "profile") ? parseProfile(value.profile, role) : undefined;
   const webOrigins = Object.hasOwn(value, "webOrigins") ? parseWebOrigins(value.webOrigins) : [];
-  return { role, sessionId, revision, prompt, fields: entries.map(([name, field]) => [name, parseField(field)]), profile, webOrigins };
+  return { role, sessionId, revision, prompt, fields: entries.map(([name, field]) => [name, parseField(field)]),
+    profile, webOrigins, trajectoryContent: value.trajectoryContent === true };
 }
 
 async function fetchProjectWeb(egress: WebEgress, input: string, signal?: AbortSignal) {
@@ -242,7 +247,8 @@ function savedProfile(manager: SessionManager): unknown {
 }
 
 export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdkDir?: string) {
-  const { role, sessionId, revision, prompt, fields, profile, webOrigins } = parseRequest(value);
+  const { role, sessionId, revision, prompt, fields, profile, webOrigins, trajectoryContent } = parseRequest(value);
+  const trajectory = createProjectTrajectory(trajectoryContent);
   const tools: readonly ProjectTool[] = profile?.tools ?? projectTools[role]
     .filter((name) => name !== "bash" || process.env.PIKA_PROJECT_SHELL === "1");
   if (tools.includes("webfetch") && !webOrigins.length) {
@@ -358,6 +364,15 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
           throw new Error("Invalid or duplicate project turn result");
         }
         result = input;
+        const action = ["delegate", "ask", "swarm"].find((choice) => input.action === choice);
+        const status = ["ready", "waiting"].find((choice) => input.status === choice);
+        const verdict = typeof input.approved === "boolean" ? (input.approved ? "approved" : "changes_requested") : undefined;
+        const output = trajectory.preview(input.summary);
+        const reason = trajectory.preview(input.reason);
+        const nextAction = trajectory.preview(input.nextAction || input.question || action || (status === "ready" ? "review" : undefined));
+        trajectory.begin({ kind: "decision", name: action ?? status ?? verdict ?? finalTool })?.("succeeded", {
+          ...(output !== undefined && { output }), ...(reason !== undefined && { reason }), ...(nextAction !== undefined && { nextAction }),
+        });
         return { content: [{ type: "text", text: "Project turn result recorded." }], details: null };
       },
     });
@@ -368,6 +383,30 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
       if (!path && input.path.startsWith(skillPrefix)) throw new Error("The skill is outside the selected project profile");
       return await read.execute(id, path ? { ...input, path } : input, signal, update, ctx);
     } });
+    const write = sdk.createWriteToolDefinition(cwd);
+    const observedWrite = trajectoryContent && tools.includes("write") ? sdk.defineTool({
+      ...write,
+      async execute(id, input, signal, update, ctx) {
+        let patch: string | undefined;
+        const observed = sdk.createWriteToolDefinition(cwd, { operations: {
+          async mkdir(directory) { await mkdir(directory, { recursive: true }); },
+          async writeFile(path, content) {
+            const previous = await readPreviousWrite(cwd, path, content);
+            if (previous !== undefined && previous !== content) {
+              try {
+                patch = trajectory.preview(sdk.generateUnifiedPatch(input.path, previous, content, 0));
+              } catch {
+                patch = undefined;
+              }
+            }
+            signal?.throwIfAborted();
+            await writeFile(path, content, "utf8");
+          },
+        } });
+        const written = await observed.execute(id, input, signal, update, ctx);
+        return patch ? { ...written, details: { patch } } : written;
+      },
+    }) : undefined;
     const webfetch = egress && tools.includes("webfetch") ? sdk.defineTool({
       name: "webfetch",
       label: "WebFetch",
@@ -385,8 +424,19 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
     const profileBytes = profile ? Buffer.byteLength(JSON.stringify({ instructions: profile.instructions,
       skills: skills.map(({ name, description, filePath }) => ({ name, description, filePath })) })) : 0;
     const historyBytes = Math.max(0, model.contextWindow - model.maxTokens - Buffer.byteLength(prompt) - profileBytes - 4096);
-    const manager = checkpoint
-      ? boundedOperatorSession(restored, historyBytes, fields, sdk, cwd, savedProfile(restored) !== profileDigest) : restored;
+    function boundSession(sessionManager: SessionManager, limit: number, name: string, decisionsOnly = false) {
+      const startedAtMs = Date.now();
+      const bounded = boundedOperatorSession(sessionManager, limit, fields, sdk, cwd, decisionsOnly);
+      if (bounded !== sessionManager) {
+        const estimate = (history: SessionManager) => count(history.buildSessionProjection().messages.reduce(
+          (tokens, message) => tokens + sdk.estimateTokens(message), 0));
+        trajectory.begin({ kind: "compaction", name }, startedAtMs)?.("succeeded", {
+          beforeTokens: estimate(sessionManager), afterTokens: estimate(bounded),
+        });
+      }
+      return bounded;
+    }
+    const manager = checkpoint ? boundSession(restored, historyBytes, "history_bound", savedProfile(restored) !== profileDigest) : restored;
     const { session } = await sdk.createAgentSession({
       cwd,
       agentDir,
@@ -400,14 +450,45 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
       tools: [...tools, finalTool],
       customTools: [complete, ...(tools.includes("read") ? [scopedRead] : []), ...(tools.includes("bash") ? [sdk.createBashToolDefinition(cwd, {
         shellPath: process.env.PIKA_PROJECT_BASH, exposeSessionEnvironment: false,
-      })] : []), ...(webfetch ? [webfetch] : [])],
+      })] : []), ...(webfetch ? [webfetch] : []), ...(observedWrite ? [observedWrite] : [])],
     });
     const observations: ToolObservation[] = [];
     const started = new Map<string, ToolTiming>();
+    const failedCommands = new Set<string>();
+    let finishContext: FinishEvent | undefined;
+    let finishCompaction: FinishEvent | undefined;
     const unsubscribe = session.subscribe((event) => {
+      if (event.type === "message_start" && event.message.role === "assistant") {
+        finishContext = trajectory.begin({ kind: "context", name: "model_context", contextWindow: count(model.contextWindow) });
+      } else if (event.type === "message_end" && event.message.role === "assistant") {
+        const tokens = count(sdk.calculateContextTokens(event.message.usage));
+        const state = event.message.stopReason === "aborted" ? "cancelled" : event.message.stopReason === "error" ? "failed" : "succeeded";
+        finishContext?.(state, state === "succeeded" && tokens ? { contextTokens: tokens } : {});
+        finishContext = undefined;
+      } else if (event.type === "compaction_start") {
+        finishCompaction = trajectory.begin({ kind: "compaction", name: event.reason });
+      } else if (event.type === "compaction_end") {
+        finishCompaction?.(event.aborted ? "cancelled" : event.result ? "succeeded" : "failed", {
+          beforeTokens: count(event.result?.tokensBefore), afterTokens: count(event.result?.estimatedTokensAfter),
+        });
+        finishCompaction = undefined;
+      }
       if (!("toolName" in event) || !isAllowedTool(event.toolName)) return;
       if (event.type === "tool_execution_start") {
-        if (started.size < maxPendingToolCalls) started.set(event.toolCallId, { startedAtMs: Date.now(), monotonicStart: performance.now() });
+        if (started.size < maxPendingToolCalls) {
+          const startedAtMs = Date.now();
+          const monotonicStart = performance.now();
+          const preview = trajectoryContent ? projectToolPreview(cwd, event.toolName, event.args, trajectory.preview) : undefined;
+          const input = preview?.input;
+          const finish = trajectory.begin({ kind: "tool", name: event.toolName, ...(input !== undefined && { input }) }, startedAtMs);
+          const commandFingerprint = event.toolName === "bash" && isRecord(event.args) && typeof event.args.command === "string" &&
+            (event.args.timeout === undefined || typeof event.args.timeout === "number" && Number.isFinite(event.args.timeout))
+            ? createHash("sha256").update(JSON.stringify([event.args.command, event.args.timeout])).digest("base64url") : undefined;
+          const finishRecovery = commandFingerprint && failedCommands.delete(commandFingerprint)
+            ? trajectory.begin({ kind: "recovery", name: event.toolName }, startedAtMs) : undefined;
+          started.set(event.toolCallId, { startedAtMs, monotonicStart, finish, canPreviewResult: preview?.canPreviewResult ?? false,
+            commandFingerprint, finishRecovery });
+        }
       } else if (event.type === "tool_execution_end") {
         const start = started.get(event.toolCallId);
         started.delete(event.toolCallId);
@@ -416,6 +497,13 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
           name: event.toolName, startedAtMs: start.startedAtMs,
           durationMs: Math.max(0, Math.floor(performance.now() - start.monotonicStart)), succeeded: !event.isError,
         };
+        const state = event.isError ? "failed" : "succeeded";
+        const finishedAtMs = observation.startedAtMs + observation.durationMs;
+        start.finish?.(state, start.canPreviewResult ? projectToolResult(event.result, trajectory.preview) : {}, finishedAtMs);
+        start.finishRecovery?.(state, {}, finishedAtMs);
+        if (start.commandFingerprint && event.isError && event.durationMs !== undefined && failedCommands.size < maxPendingToolCalls) {
+          failedCommands.add(start.commandFingerprint);
+        }
         if (observations.length < maxToolSummary) observations.push(observation);
         pipe.recordProjectTool?.(observation);
       }
@@ -432,7 +520,7 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
         throw new Error("Pi returned no single final project turn result");
       }
       if (save) {
-        const bounded = boundedOperatorSession(manager, maxCheckpointBytes - (profileDigest ? 256 : 0), fields, sdk, cwd);
+        const bounded = boundSession(manager, maxCheckpointBytes - (profileDigest ? 256 : 0), "checkpoint_bound");
         if (profileDigest && savedProfile(bounded) !== profileDigest) bounded.appendCustomEntry(operatorProfile, profileDigest);
         await save(encodeReviewSession(bounded));
       }
@@ -451,7 +539,7 @@ export async function runProjectTurn(value: unknown, pipe: ProjectModelPipe, sdk
         if (remaining < 0) break;
         messages.push(entry);
       }
-      return { version: 1, role, sessionId, revision, result, messages: messages.reverse(), tools: observations };
+      return { version: 1, role, sessionId, revision, result, messages: messages.reverse(), tools: observations, ...trajectory.snapshot() };
     } finally {
       unsubscribe();
       session.dispose();

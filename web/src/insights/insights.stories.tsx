@@ -1,4 +1,4 @@
-import { expect, waitFor } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 import preview from "../../.storybook/preview";
 import { InsightsPreview } from "./preview";
 
@@ -18,8 +18,27 @@ export const FeatureMap = meta.story({
     row.focus();
     await userEvent.keyboard("{Enter}");
     await expect(row).toHaveAttribute("aria-expanded", "true");
-    await expect(canvas.getByRole("list", { name: "Preparation and tool spans" })).toBeVisible();
+    const events = canvas.getByRole("list", { name: "Execution events" });
+    await expect(events).toBeVisible();
+    const [generation] = within(events).getAllByRole("button", { name: /gpt-5\.2-codex.*generation/i });
+    generation.focus();
     await userEvent.keyboard("{Enter}");
+    const inspectorRegion = canvas.getByRole("region", { name: "Event inspector" });
+    const inspector = within(inspectorRegion);
+    await expect(inspector.getByText(/Show tool activity in execution order/)).toBeVisible();
+    await expect(inspector.getByText("Run the timeline regression against a repeated cursor and overlapping attempts.")).toBeVisible();
+    await expect(await inspector.findByText("$0.0596764")).toBeVisible();
+    await expect(inspectorRegion).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect(generation).toHaveFocus();
+    await expect(generation).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(within(events).getByRole("button", { name: /read.*tool/i }));
+    const emptyInspector = within(canvas.getByRole("region", { name: "Event inspector" }));
+    await expect(emptyInspector.getByText("No evidence recorded for this event.")).toBeVisible();
+    await userEvent.click(emptyInspector.getByRole("button", { name: "Close event inspector" }));
+    row.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(row).toHaveAttribute("aria-expanded", "false");
   },
 });
 
@@ -43,9 +62,15 @@ export const Costs = meta.story({ render: () => <InsightsPreview initial="costs"
 export const Mobile = meta.story({
   globals: { viewport: { value: "mobile320", isRotated: false }, theme: "dark", motion: "reduce" },
   render: () => <InsightsPreview />,
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas, canvasElement, userEvent }) => {
     await canvas.findByText("Execution trajectory");
     await expectVioletSelection(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: /Implementation.*failed step/i }));
+    const events = within(canvas.getByRole("list", { name: "Execution events" }));
+    const [edit] = events.getAllByRole("button", { name: /edit.*tool/i });
+    await userEvent.click(edit);
+    const inspector = within(canvas.getByRole("region", { name: "Event inspector" }));
+    await expect(inspector.getByText(/const steps = pages\.flat/)).toBeVisible();
     const root = canvasElement.ownerDocument.documentElement;
     await expect(root.scrollWidth).toBe(root.clientWidth);
   },

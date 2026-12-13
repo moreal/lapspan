@@ -416,6 +416,19 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
                    AND binding.last_poll_at > clock_timestamp()-interval '120 seconds'
                    AND pika_implementation_tasks.local_request ?| binding.unsupported_task_fields), '{}'::jsonb)
            END ELSE '{}'::jsonb END
+         || CASE WHEN jsonb_typeof(observation->'implementationSpans')='array' THEN
+           jsonb_build_object('implementationSpans',COALESCE((
+             SELECT jsonb_agg(span || COALESCE((
+               SELECT jsonb_strip_nulls(jsonb_build_object('slotId',event->'attempt'->'slotId',
+                 'retryOf',event->'attempt'->'retryOf'))
+               FROM pika_implementation_task_events
+               WHERE task_id=$1 AND event->>'kind'='implementation_attempt'
+                 AND event->'attempt'->>'sessionId'=span->>'sessionId'
+                 AND event->'attempt'->>'role'=span->>'role'
+               ORDER BY cursor DESC LIMIT 1
+             ),'{}'::jsonb) ORDER BY ordinal)
+             FROM jsonb_array_elements(observation->'implementationSpans') WITH ORDINALITY AS spans(span,ordinal)
+           ),'[]'::jsonb)) ELSE '{}'::jsonb END
          || jsonb_build_object('activeSessions',CASE WHEN state='running' THEN COALESCE((
           SELECT jsonb_agg(active.attempt ORDER BY active.cursor DESC)
           FROM (

@@ -10,6 +10,8 @@ use crate::{
     telemetry::{Span, TraceSender, span_id},
 };
 
+mod trajectory;
+
 const MAX_AGENT_SPANS: usize = 64;
 const WORKFLOW_TAG: (&str, &str) = ("pika.workflow.kind", "implementation");
 
@@ -165,6 +167,9 @@ pub(super) fn accepted_spans(task: &Value, observation: &Value) -> Option<Value>
             if !timings.is_empty() {
                 projected[field] = json!(timings);
             }
+        }
+        if session.len() > prefix.len() {
+            trajectory::attach(&mut projected, span, &prefix, start, end);
         }
         Some(projected)
     }).collect::<Vec<_>>();

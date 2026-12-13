@@ -1,9 +1,12 @@
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
 import type { ImplementationDetail } from "../central-api";
 import { implementationSessionLink } from "../central-routes";
 import { TraceReference } from "../trace-reference";
+import type { ModelCall } from "../trajectory-events";
 import { Status } from "../ui/status";
-import { buildTrajectory, positionSpan, type TrajectoryAttempt, type TrajectoryRange, type TrajectoryStep } from "./trajectory-model";
+import { duration, Timestamp } from "./trajectory-format";
+import { TrajectoryInspector } from "./trajectory-inspector";
+import { buildTrajectory, positionSpan, stepKinds, stepTitle, type TrajectoryAttempt, type TrajectoryRange, type TrajectoryStep } from "./trajectory-model";
 
 const roles: Record<TrajectoryAttempt["role"], string> = {
   operator: "Project operator",
@@ -20,30 +23,6 @@ const states = {
   failed: { phase: "failed", label: "Failed", empty: "The task failed without recorded session timing." },
   cancelled: { phase: "cancelled", label: "Cancelled", empty: "The task was cancelled without recorded session timing." },
 } satisfies Record<ImplementationDetail["state"], { phase: string; label: string; empty: string }>;
-
-const stepNames: Record<TrajectoryStep["name"], string> = {
-  checkout: "Prepare checkout",
-  apply_review_patch: "Apply patch for review",
-  read: "Read",
-  write: "Write",
-  edit: "Edit",
-  command: "Command",
-  webfetch: "WebFetch",
-};
-
-const seconds = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-
-function duration(ms: number) {
-  if (ms < 1_000) return `${ms} ms`;
-  if (ms < 60_000) return `${seconds.format(ms / 1_000)} s`;
-  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)}m ${Math.floor(ms / 1_000) % 60}s`;
-  return `${Math.floor(ms / 3_600_000)}h ${Math.floor(ms / 60_000) % 60}m`;
-}
-
-function Timestamp(props: { instant: number }) {
-  return <time datetime={new Date(props.instant).toISOString()}>{timestamps.format(props.instant)}</time>;
-}
 
 function spanStyle(range: TrajectoryRange, span: TrajectoryRange) {
   const { start, width } = positionSpan(range, span);
@@ -68,15 +47,23 @@ function TrajectorySession(props: {
   range: TrajectoryRange;
   sessionPath: (id: string) => string;
   onFollow: (event: MouseEvent, path: string) => void;
+  selectedKey?: string;
+  inspectorId: string;
+  onSelect: (key: string, trigger: HTMLButtonElement) => void;
+  onCollapse: () => void;
 }) {
   const panelId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
+  const steps = createMemo(() => new Map(props.attempt.steps.map((step) => [step.key, step])));
   const failed = createMemo(() => props.attempt.steps.filter(({ state }) => state === "failed"));
   const sessionPath = () => props.sessionPath(props.attempt.sessionId);
   const offset = (span: TrajectoryRange) => duration(span.startedAtMs - props.range.startedAtMs);
   return <li class="trajectory-session">
     <button class="trajectory-row trajectory-disclosure" type="button" aria-expanded={expanded()} aria-controls={panelId}
-      onClick={() => setExpanded((open) => !open)}>
+      onClick={() => {
+        if (expanded()) props.onCollapse();
+        setExpanded(!expanded());
+      }}>
       <span class="trajectory-description">
         <span class="trajectory-chevron" aria-hidden="true" />
         <span>
@@ -104,31 +91,40 @@ function TrajectorySession(props: {
             <Show when={props.attempt.state !== "running"}>
               <div><dt>Finished</dt><dd><Timestamp instant={props.attempt.finishedAtMs} /></dd></div>
             </Show>
-            <Show when={props.attempt.retryOf}>{(previous) => <div>
+            <Show when={props.attempt.retryOf && props.attempt.retryOf !== props.attempt.sessionId && props.attempt.retryOf}>{(previous) => <div>
               <dt>Retry of</dt><dd><a href={props.sessionPath(previous())}
+                aria-label={`Open previous session ${previous()}`}
                 onClick={(event) => props.onFollow(event, props.sessionPath(previous()))}><code>{previous()}</code></a></dd>
             </div>}</Show>
           </dl>
           <a href={sessionPath()} onClick={(event) => props.onFollow(event, sessionPath())}
-            aria-label={`Open ${roles[props.attempt.role].toLowerCase()} session ${props.attempt.sessionId}`}>Open session</a>
+            aria-label={`Open session ${props.attempt.sessionId} (${roles[props.attempt.role]})`}>Open session</a>
         </div>
+        <Show when={props.attempt.truncated}>
+          <p class="trajectory-no-steps">Additional events were omitted from this session.</p>
+        </Show>
         <Show when={props.attempt.steps.length} fallback={<p class="trajectory-no-steps">
           {props.attempt.state === "running" ? "Open the session to see live tool activity." : "No preparation or tool timing recorded."}
         </p>}>
-          <ol class="trajectory-step-list" aria-label="Preparation and tool spans" role="list">
-            <For each={props.attempt.steps}>{(step) => <li class="trajectory-row trajectory-step">
-              <span class="trajectory-description">
-                <span>{stepNames[step.name]}</span>
-                <span class="trajectory-step-state" data-state={step.state}>
-                  {step.kind === "preparation" ? "Preparation" : "Tool"} · {states[step.state].label}
+          <ol class="trajectory-step-list" aria-label={props.attempt.hasEvents ? "Execution events" : "Preparation and tool spans"} role="list">
+            <For each={[...steps().keys()]}>{(key) => <Show when={steps().get(key)}>{(step) => <li class="trajectory-step">
+              <button type="button" class="trajectory-row trajectory-event" data-event-kind={step().kind}
+                aria-pressed={props.selectedKey === key} aria-controls={props.selectedKey === key ? props.inspectorId : undefined}
+                onClick={(event) => props.onSelect(key, event.currentTarget)}>
+                <span class="trajectory-description">
+                  <strong>{stepTitle(step())}</strong>
+                  <span class="trajectory-step-state" data-state={step().state}>
+                    <Show when={stepTitle(step()) !== stepKinds[step().kind]}>{stepKinds[step().kind]} · </Show>
+                    {states[step().state].label}
+                  </span>
                 </span>
-              </span>
-              <span class="trajectory-duration" title={`${step.finishedAtMs - step.startedAtMs} ms`}>
-                {duration(step.finishedAtMs - step.startedAtMs)}
-              </span>
-              <span class="visually-hidden">Starts at {offset(step)} elapsed.</span>
-              <Track range={props.range} span={step} state={step.state} kind={step.kind} />
-            </li>}</For>
+                <span class="trajectory-duration" title={`${step().finishedAtMs - step().startedAtMs} ms`}>
+                  {duration(step().finishedAtMs - step().startedAtMs)}
+                </span>
+                <span class="visually-hidden">Starts at {offset(step())} elapsed.</span>
+                <Track range={props.range} span={step()} state={step().state} kind={step().kind} />
+              </button>
+            </li>}</Show>}</For>
           </ol>
         </Show>
       </Show>
@@ -139,10 +135,38 @@ function TrajectorySession(props: {
 export function Trajectory(props: {
   detail: ImplementationDetail;
   now: number;
+  modelCalls?: readonly ModelCall[];
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const titleId = createUniqueId();
-  const trajectory = createMemo(() => buildTrajectory(props.detail, props.now));
+  const inspectorId = createUniqueId();
+  const run = () => JSON.stringify([props.detail.project, props.detail.issueId, props.detail.id]);
+  const [selection, setSelection] = createSignal<{ run: string; sessionId: string; key: string; trigger: HTMLButtonElement }>();
+  const trajectory = createMemo(() => buildTrajectory(props.detail, props.now, props.modelCalls));
+  const selected = createMemo(() => {
+    const current = selection();
+    if (!current || current.run !== run()) return;
+    const attempt = trajectory()?.attempts.get(current.sessionId);
+    const step = attempt?.steps.find(({ key }) => key === current.key);
+    if (attempt && step) return { attempt, step, trigger: current.trigger };
+  });
+  createEffect(on(run, () => setSelection(undefined), { defer: true }));
+  let inspector: HTMLElement | undefined;
+  function select(sessionId: string, key: string, trigger: HTMLButtonElement) {
+    if (selected()?.trigger === trigger) {
+      setSelection(undefined);
+      return;
+    }
+    setSelection({ run: run(), sessionId, key, trigger });
+    queueMicrotask(() => {
+      if (selected()?.trigger === trigger) inspector?.focus();
+    });
+  }
+  function close() {
+    const trigger = selected()?.trigger;
+    setSelection(undefined);
+    trigger?.focus();
+  }
   const sessionPath = (id: string) => implementationSessionLink(props.detail.project, props.detail.issueId, props.detail.id, id);
   const elapsed = () => {
     const range = trajectory()?.range;
@@ -155,24 +179,36 @@ export function Trajectory(props: {
       <Status phase={states[props.detail.state].phase} label={states[props.detail.state].label} />
     </header>
     <Show when={trajectory()} fallback={<p class="trajectory-empty" role="status">{states[props.detail.state].empty}</p>}>
-      {(current) => <>
-        <div class="trajectory-row trajectory-axis" aria-hidden="true">
-          <span class="trajectory-description">Session</span>
-          <span class="trajectory-duration">Duration</span>
-          <div class="trajectory-track trajectory-ticks">
-            <span>0 ms</span>
-            <Show when={elapsed() >= 2}><span>{duration(Math.floor(elapsed() / 2))}</span></Show>
-            <Show when={elapsed() > 0}><span>{duration(elapsed())}</span></Show>
+      {(current) => <div class="trajectory-body" data-inspecting={Boolean(selected())}>
+        <div class="trajectory-timeline">
+          <div class="trajectory-row trajectory-axis" aria-hidden="true">
+            <span class="trajectory-description">Session</span>
+            <span class="trajectory-duration">Duration</span>
+            <div class="trajectory-track trajectory-ticks">
+              <span>0 ms</span>
+              <Show when={elapsed() >= 2}><span>{duration(Math.floor(elapsed() / 2))}</span></Show>
+              <Show when={elapsed() > 0}><span>{duration(elapsed())}</span></Show>
+            </div>
           </div>
-        </div>
-        <ol class="trajectory-session-list" aria-label="Execution sessions in start order" role="list">
-          <For each={[...current().attempts.keys()]}>{(id) =>
-            <Show when={current().attempts.get(id)}>{(attempt) =>
-              <TrajectorySession attempt={attempt()} range={current().range} sessionPath={sessionPath} onFollow={props.onFollow} />
-            }</Show>
+          <For each={[run()]}>{() =>
+            <ol class="trajectory-session-list" aria-label="Execution sessions in start order" role="list">
+              <For each={[...current().attempts.keys()]}>{(id) =>
+                <Show when={current().attempts.get(id)}>{(attempt) =>
+                  <TrajectorySession attempt={attempt()} range={current().range} sessionPath={sessionPath} onFollow={props.onFollow}
+                    selectedKey={selected()?.attempt.sessionId === id ? selected()?.step.key : undefined} inspectorId={inspectorId}
+                    onSelect={(key, trigger) => select(id, key, trigger)} onCollapse={() => {
+                      if (selected()?.attempt.sessionId === id) setSelection(undefined);
+                    }} />
+                }</Show>
+              }</For>
+            </ol>
           }</For>
-        </ol>
-      </>}
+        </div>
+        <Show when={selected()}>{(event) =>
+          <TrajectoryInspector id={inspectorId} step={event().step} attempt={event().attempt} sessionPath={sessionPath}
+            onFollow={props.onFollow} onClose={close} setElement={(element) => { inspector = element; }} />
+        }</Show>
+      </div>}
     </Show>
     <Show when={trajectory()?.range || props.detail.traceId}>
       <dl class="trajectory-footer">

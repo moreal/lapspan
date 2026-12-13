@@ -105,6 +105,7 @@ in
       default = 8765;
       description = "Fixed loopback HTTP port for the local task API.";
     };
+    captureTrajectoryContent = lib.mkEnableOption "bounded model and tool previews visible to project operators, which can include sensitive source data";
     traceViewerUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.nonEmptyStr;
       default = null;
@@ -261,6 +262,8 @@ in
         PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
         PIKA_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
         PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+      } // lib.optionalAttrs cfg.captureTrajectoryContent {
+        PIKA_TRAJECTORY_CONTENT = "1";
       } // lib.optionalAttrs (cfg.traceViewerUrl != null) {
         PIKA_TRACE_VIEWER_URL = lib.replaceStrings [ "%" ] [ "%%" ] cfg.traceViewerUrl;
       } // lib.optionalAttrs (cfg.codexHome != null) {

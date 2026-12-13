@@ -31,7 +31,7 @@ function call(sequence: number, name: string, args: object) {
   return { id: `fc_${sequence}`, call_id: `call_${sequence}`, type: "function_call", name, arguments: JSON.stringify(args) };
 }
 
-function modelPipe(responses: (body: string) => object[]) {
+function modelPipe(responses: (body: string) => object[], usage?: object) {
   let sequence = 0;
   return {
     model: { id: "fixture-model", contextWindow: 16_384, maxTokens: 1_024 },
@@ -44,7 +44,7 @@ function modelPipe(responses: (body: string) => object[]) {
         { type: "response.output_item.added", output_index, item },
         { type: "response.output_item.done", output_index, item },
       ]);
-      const finished = { type: "response.completed", response: { id: `resp_${++sequence}`, status: "completed", output } };
+      const finished = { type: "response.completed", response: { id: `resp_${++sequence}`, status: "completed", output, usage } };
       return new Response([...events, finished].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -126,12 +126,16 @@ test("Pi project turns scope tool selection and return only one typed decision",
     assert.equal(response.revision, request.revision);
     assert.equal(response.sessionId, request.sessionId);
     assert.doesNotMatch(JSON.stringify(response.messages), /private original contents/);
+    assert.doesNotMatch(JSON.stringify(response.trajectoryEvents), /fixture\.txt|private original contents|Updated the fixture/);
     if (role === "implementation") {
       assert.equal(observed.length, 17);
       assert.equal(observed.at(-1), "write");
       assert.equal(await readFile(fixture, "utf8"), "changed");
       assert.equal(response.tools.length, 16);
       assert.ok(response.tools.every(({ name, succeeded }) => name === "read" && succeeded));
+      assert.equal(response.trajectoryEvents?.length, 32);
+      assert.equal(response.trajectoryTruncated, true);
+      assert.ok(response.trajectoryEvents.some(({ kind, name, state }) => kind === "tool" && name === "read" && state === "succeeded"));
     }
   }
 
@@ -164,6 +168,88 @@ test("Pi project turns scope tool selection and return only one typed decision",
     });
     await assert.rejects(runProjectTurn(request, pipe), /Pi.*project turn/);
   }
+});
+
+test("opted-in Pi trajectory records actual tool evidence and explicit decisions with secret fields omitted", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "pika-project-trajectory-"));
+  const previousWorkspace = process.env.PIKA_PROJECT_WORKSPACE;
+  process.env.PIKA_PROJECT_WORKSPACE = workspace;
+  t.after(async () => {
+    if (previousWorkspace === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
+    else process.env.PIKA_PROJECT_WORKSPACE = previousWorkspace;
+    await rm(workspace, { recursive: true, force: true });
+  });
+  await writeFile(join(workspace, "example.txt"), "original row\n");
+  await writeFile(join(workspace, "long.txt"), "🙂".repeat(530));
+  await writeFile(join(workspace, "ordinary.txt"), "authorization: Bearer value-that-must-be-hidden\n");
+  await writeFile(join(workspace, ".env"), "unlabelled-credential-value\n");
+  const outputs = [
+    [call(1, "read", { path: "example.txt" })],
+    [call(2, "edit", { path: "example.txt", edits: [{ oldText: "original row", newText: "edited row" }] })],
+    [call(3, "write", { path: "example.txt", content: "written row\n" })],
+    [call(4, "read", { path: "long.txt" })],
+    [call(5, "read", { path: "ordinary.txt" })],
+    [call(6, "read", { path: ".env" })],
+    [call(7, "read", { path: "missing.txt" })],
+    [call(8, "complete_project_turn", result)],
+  ];
+  const pipe = modelPipe(() => outputs.shift() ?? [], { input_tokens: 25, output_tokens: 7,
+    input_tokens_details: { cached_tokens: 5 }, total_tokens: 32 });
+  const response = await runProjectTurn({ ...request, trajectoryContent: true }, pipe);
+  assert.equal(await readFile(join(workspace, "example.txt"), "utf8"), "written row\n");
+  const events = response.trajectoryEvents ?? [];
+  const [read, edit, written, longRead, authRead, envRead, failedRead] = events.filter(({ kind }) => kind === "tool");
+  assert.match(read.input ?? "", /example\.txt/);
+  assert.match(read.output ?? "", /original row/);
+  assert.match(edit.diff ?? "", /-original row\n\+edited row/);
+  assert.match(written.diff ?? "", /-edited row\n\+written row/);
+  assert.equal(Array.from(longRead.output ?? "").length, 512);
+  assert.equal(authRead.output, undefined);
+  assert.equal(envRead.input, undefined);
+  assert.equal(envRead.output, undefined);
+  assert.equal(failedRead.state, "failed");
+  assert.match(failedRead.input ?? "", /missing\.txt/);
+  assert.doesNotMatch(JSON.stringify(events), /value-that-must-be-hidden|unlabelled-credential-value|inside an isolated checkout/);
+  const modelContext = events.find(({ kind }) => kind === "context");
+  assert.equal(modelContext?.contextTokens, 32);
+  assert.equal(modelContext?.contextWindow, pipe.model.contextWindow);
+  const decision = events.find(({ kind }) => kind === "decision");
+  assert.equal(decision?.name, "ready");
+  assert.equal(decision?.output, result.summary);
+  assert.equal(decision?.nextAction, "review");
+  for (const [index, event] of events.entries()) {
+    assert.ok(event.startedAtMs <= event.finishedAtMs);
+    assert.ok(index === 0 || events[index - 1].startedAtMs <= event.startedAtMs);
+  }
+});
+
+test("Pi records an identical failed command's rerun without exposing its arguments", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "pika-project-recovery-"));
+  const previous = { workspace: process.env.PIKA_PROJECT_WORKSPACE, shell: process.env.PIKA_PROJECT_SHELL };
+  process.env.PIKA_PROJECT_WORKSPACE = workspace;
+  process.env.PIKA_PROJECT_SHELL = "1";
+  t.after(async () => {
+    if (previous.workspace === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
+    else process.env.PIKA_PROJECT_WORKSPACE = previous.workspace;
+    if (previous.shell === undefined) delete process.env.PIKA_PROJECT_SHELL;
+    else process.env.PIKA_PROJECT_SHELL = previous.shell;
+    await rm(workspace, { recursive: true, force: true });
+  });
+  const command = "if test -e .rerun; then printf recovered; else touch .rerun; exit 1; fi";
+  const outputs = [
+    [call(1, "bash", { command })],
+    [call(2, "bash", { command, timeout: 2 })],
+    [call(3, "bash", { command })],
+    [call(4, "bash", { command })],
+    [call(5, "complete_project_turn", result)],
+  ];
+  const response = await runProjectTurn(request, modelPipe(() => outputs.shift() ?? []));
+  const events = response.trajectoryEvents ?? [];
+  const tools = events.filter(({ kind }) => kind === "tool");
+  assert.deepEqual(tools.map(({ state }) => state), ["failed", "succeeded", "succeeded", "succeeded"]);
+  assert.deepEqual(tools.map(({ finishedAtMs }) => finishedAtMs), response.tools.map(({ startedAtMs, durationMs }) => startedAtMs + durationMs));
+  assert.deepEqual(events.filter(({ kind }) => kind === "recovery"), [{ ...tools[2], kind: "recovery" }]);
+  assert.doesNotMatch(JSON.stringify(events), /\.rerun|printf/);
 });
 
 test("a new operator worker restores a checkpoint and records only the current final result", async () => {
@@ -206,7 +292,10 @@ test("a bounded operator checkpoint retains the decision when an earlier turn is
   const save = async (value: ReviewSessionSnapshot) => { checkpoints.push(value); };
   let calls = 0;
   const opening = modelPipe(() => calls++ === 0 ? [call(1, "complete_project_turn", openingDecision)] : []);
-  await runProjectTurn(operator, operatorPipe(opening, null, save));
+  const opened = await runProjectTurn(operator, operatorPipe(opening, null, save));
+  const compaction = opened.trajectoryEvents?.find(({ kind }) => kind === "compaction");
+  assert.equal(compaction?.name, "checkpoint_bound");
+  assert.ok((compaction?.beforeTokens ?? 0) > (compaction?.afterTokens ?? 0));
   assert.equal(checkpoints.length, 1);
   assert.ok(Buffer.from(checkpoints[0].bodyBase64, "base64").length <= 512 * 1024);
 

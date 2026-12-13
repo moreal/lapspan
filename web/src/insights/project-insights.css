@@ -152,3 +152,22 @@
 .ins-session { overflow-wrap:anywhere; color:var(--color-fg-primary); background:var(--color-bg-raised); padding:var(--component-dialog-padding); border:1px solid var(--color-stroke-subtle); border-radius:var(--component-dialog-radius); }
 .ins-session p { margin-block:var(--scale-space-2); }
 .ins-session::backdrop { background:var(--color-bg-overlay); }
+
+.insights .ins-calls details {
+  border-top: var(--ins-line);
+  padding-inline-start: var(--scale-space-3);
+}
+.insights .ins-calls dl {
+  display: grid;
+  gap: var(--scale-space-1);
+  padding-block-end: var(--scale-space-3);
+  font-size: var(--type-label-size);
+}
+.insights .ins-calls dl div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--scale-space-2);
+}
+.insights .ins-calls dt { color: var(--color-fg-secondary); }
+.insights .ins-calls dd { margin: var(--scale-space-0); }

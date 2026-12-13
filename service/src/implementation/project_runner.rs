@@ -324,7 +324,7 @@ impl PiProject {
         let schema: Value = serde_json::from_slice(&fs::read(
             schema.ok_or("Missing project Pi result schema")?,
         )?)?;
-        let gateway = match meter {
+        let mut gateway = match meter {
             Some(meter) if meter.config.model() == self.config.model() => {
                 meter.start(&attempt.session_id)?
             }
@@ -336,6 +336,9 @@ impl PiProject {
         let mut request = json!({"gateway":gateway.project_pi_access(),"liveToolActivity":true,"request":{
             "version":1,"sessionId":attempt.session_id,"revision":self.revision,"role":role,"prompt":prompt,"schema":schema,
         }});
+        if super::trajectory::content_enabled() {
+            request["request"]["trajectoryContent"] = json!(true);
+        }
         if let Some(session) = &attempt.project_session {
             request["projectSession"] = json!({"sessionId":session.id,"checkpoint":session.prior});
         }
@@ -379,6 +382,10 @@ impl PiProject {
                 }
             }),
         );
+        gateway.finish();
+        for event in gateway.trajectory_events() {
+            attempt.trajectory.push(event);
+        }
         cancellation.check()?;
         if let Some(required) = gateway.hold() {
             return Err(super::BudgetHold(required.parse()?).into());
@@ -415,6 +422,7 @@ impl PiProject {
             (None, None) => {}
             _ => return Err("Invalid project Pi checkpoint receipt.".into()),
         }
+        attempt.trajectory.pi(&output);
         attempt.spans.replace_pi_tool_summary(&output["tools"]);
         let messages = output["messages"]
             .as_array()

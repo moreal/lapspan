@@ -12265,6 +12265,153 @@ async fn implementation_and_device_claims_share_capacity_across_replicas() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+async fn implementation_task_detail_projects_scoped_trajectory_events() {
+    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let project = "attempt-trajectory";
+    let app = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({project:{"executorId":"trajectory","token":GRANT}}).to_string(),
+        )
+        .unwrap()
+        .router();
+    call(
+        &app,
+        "PUT",
+        &format!("/v1/projects/{project}"),
+        ADMIN,
+        json!({"name":"Attempt trajectory"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let task = call(
+        &app,
+        "POST",
+        "/v1/tasks",
+        ADMIN,
+        json!({"project":project,"requestId":"attempt-trajectory","outcome":"Verify the retry."}),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let instance = "c".repeat(32);
+    let executor = format!("/v1/project-executor/{project}");
+    let assignment = call(
+        &app,
+        "POST",
+        &format!("{executor}/poll"),
+        GRANT,
+        json!({"executorId":"trajectory","localInstance":instance}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(assignment["tasks"][0]["id"], id);
+    let local_request = assignment["tasks"][0]["localRequest"]["requestId"]
+        .as_str()
+        .unwrap();
+    let previous = format!("task-{local_request}-tests-{}", "1".repeat(32));
+    let retry = format!("task-{local_request}-tests-{}", "2".repeat(32));
+    let foreign = format!("task-other-tests-{}", "1".repeat(32));
+    let prior_span = json!({
+        "sessionId":previous,"role":"tests","state":"failed","startedAtMs":1,"finishedAtMs":5
+    });
+    let generation = json!({
+        "kind":"generation","state":"succeeded","startedAtMs":7,"finishedAtMs":8,
+        "requestId":"request-42","model":"provider/model","inputTokens":0,"outputTokens":12
+    });
+    let recovery = json!({
+        "kind":"recovery","state":"succeeded","startedAtMs":9,"finishedAtMs":10,
+        "reason":"A retry used the corrected fixture.","retryOf":previous
+    });
+    let mut untrusted_generation = generation.clone();
+    untrusted_generation["systemPrompt"] = json!("Synthetic private instruction");
+    untrusted_generation["name"] = json!("invalid name");
+    untrusted_generation["input"] = json!("bad\0preview");
+    untrusted_generation["output"] = json!("한".repeat(513));
+    untrusted_generation["parentSessionId"] = json!(foreign);
+    untrusted_generation["cacheReadTokens"] = json!(-1);
+    untrusted_generation["cacheWriteTokens"] = json!(9_007_199_254_740_992_u64);
+    let mut outside_attempt = generation.clone();
+    outside_attempt["finishedAtMs"] = json!(13);
+    let mut untrusted_prior = prior_span.clone();
+    untrusted_prior["slotId"] = json!("invalid slot");
+    untrusted_prior["retryOf"] = json!(foreign);
+    untrusted_prior["trajectoryEvents"] = json!([outside_attempt]);
+    untrusted_prior["trajectoryTruncated"] = json!(false);
+    let retry_span = json!({
+        "sessionId":retry,"role":"tests","state":"succeeded","startedAtMs":6,"finishedAtMs":12,
+        "slotId":"regression-tests","retryOf":previous
+    });
+    let mut untrusted_retry = retry_span.clone();
+    untrusted_retry["slotId"] = json!("unverified-slot");
+    untrusted_retry["retryOf"] = json!(foreign);
+    untrusted_retry["trajectoryEvents"] = json!([recovery, outside_attempt, untrusted_generation]);
+    let attempt_event = |cursor, attempt: &Value| {
+        json!({"cursor":cursor,"phase":"delegated","state":"running",
+            "kind":"implementation_attempt","attempt":attempt})
+    };
+    let mut prior_started = prior_span.clone();
+    prior_started["state"] = json!("running");
+    prior_started["finishedAtMs"] = Value::Null;
+    let mut retry_started = retry_span.clone();
+    retry_started["state"] = json!("running");
+    retry_started["finishedAtMs"] = Value::Null;
+    let report = json!({
+        "executorId":"trajectory","localInstance":instance,"after":0,
+        "events":[attempt_event(1, &prior_started),attempt_event(2, &prior_span),
+            attempt_event(3, &retry_started),attempt_event(4, &retry_span)],
+        "observation":{
+            "phase":"delegated","state":"running","traceId":task["traceId"],
+            "implementationSpans":[untrusted_prior, untrusted_retry]
+        }
+    });
+    let sync = format!("{executor}/{id}/sync");
+    call(
+        &app,
+        "POST",
+        &sync,
+        OTHER,
+        report.clone(),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    call(&app, "POST", &sync, GRANT, report, StatusCode::NO_CONTENT).await;
+
+    let path = format!("/v1/tasks/{id}");
+    let session_path = format!("{path}/sessions/{retry}");
+    for endpoint in [&path, &session_path] {
+        call(
+            &app,
+            "GET",
+            endpoint,
+            GRANT,
+            Value::Null,
+            StatusCode::UNAUTHORIZED,
+        )
+        .await;
+    }
+    let session = call(
+        &app,
+        "GET",
+        &session_path,
+        ADMIN,
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(session["attempt"], retry_span);
+    let loaded = call(&app, "GET", &path, ADMIN, Value::Null, StatusCode::OK).await;
+    let mut projected_retry = retry_span;
+    projected_retry["trajectoryEvents"] = json!([generation, recovery]);
+    assert_eq!(
+        loaded["implementationSpans"],
+        json!([prior_span, projected_retry])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
 async fn implementation_attempt_events_are_scoped_and_survive_pagination_and_restart() {
     let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
     let assets = env::temp_dir().join(format!("pika-attempt-journal-web-{}", std::process::id()));

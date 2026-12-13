@@ -27,6 +27,7 @@ mod project_runner;
 mod project_sandbox;
 pub(crate) mod remote_review;
 mod swarm;
+mod trajectory;
 pub(crate) mod verification;
 mod verification_sandbox;
 
@@ -171,6 +172,7 @@ struct AgentAttempt<'a> {
     session_id: String,
     started_at_ms: u64,
     spans: attempt_spans::AttemptSpans,
+    trajectory: trajectory::Recorder,
     project_session: Option<ProjectSession>,
 }
 
@@ -197,6 +199,7 @@ impl<'a> AgentAttempt<'a> {
             session_id,
             started_at_ms,
             spans,
+            trajectory: trajectory::Recorder::default(),
             project_session: None,
         })
     }
@@ -234,7 +237,7 @@ impl<'a> AgentAttempt<'a> {
             .as_array_mut()
             .ok_or("invalid implementation spans")?;
         spans.drain(..spans.len().saturating_sub(MAX_IMPLEMENTATION_SPANS - 1));
-        spans.push(json!({
+        let mut span = json!({
             "role": self.role,
             "sessionId": self.session_id,
             "startedAtMs": self.started_at_ms,
@@ -242,7 +245,9 @@ impl<'a> AgentAttempt<'a> {
             "state": if succeeded { "succeeded" } else { "failed" },
             "toolSpans": self.spans.tools,
             "preparationSpans": self.spans.preparation,
-        }));
+        });
+        self.trajectory.attach(&mut span, spans);
+        spans.push(span);
         let id = string(run, "id")?;
         if succeeded && let Some(session) = &self.project_session {
             return database.finish_operator_attempt(
@@ -491,7 +496,7 @@ fn agent(
     if let Some(schema) = schema {
         process.arg("--output-schema").arg(schema);
     }
-    let gateway = meter
+    let mut gateway = meter
         .map(|meter| meter.start(&attempt.session_id))
         .transpose()?;
     if let Some(gateway) = &gateway {
@@ -512,9 +517,22 @@ fn agent(
             prompt.as_bytes(),
             AGENT_OUTPUT_LIMIT,
             timeout,
-            Some(&mut |line| attempt.observe_tool(|spans| spans.observe(line))),
+            Some(&mut |line| {
+                if let Some(tool) = attempt.spans.observe(line) {
+                    if let Ok(timing) = serde_json::to_value(&tool) {
+                        attempt.trajectory.codex_tool(line, &timing);
+                    }
+                    attempt.observe_tool(|_| Some(tool));
+                }
+            }),
         )
         .map_err(|error| agent_command_error(error, timeout));
+    if let Some(gateway) = &mut gateway {
+        gateway.finish();
+        for event in gateway.trajectory_events() {
+            attempt.trajectory.push(event);
+        }
+    }
     cancellation.check()?;
     if let Some(required) = gateway.as_ref().and_then(model_gateway::Gateway::hold) {
         return Err(BudgetHold(required.parse()?).into());
@@ -815,6 +833,12 @@ pub fn execute(
         run["implementationSessions"] = json!(sessions);
         if let Some(question) = waiting {
             run["phase"] = json!("waiting");
+            execution.trajectory.decision(
+                unix_ms()?,
+                "waiting",
+                question["reason"].as_str().unwrap_or_default(),
+                "Await an answer",
+            );
             run["question"] = question;
             execution.checkpoint(database, &mut run, unix_ms()?, true)?;
             return Ok(run);
@@ -829,6 +853,12 @@ pub fn execute(
                 return Err(error);
             }
         };
+        execution.trajectory.decision(
+            finished,
+            "ready",
+            &summary,
+            "Submit the candidate for review",
+        );
         run["patchSha256"] = json!(hash);
         run["resultDiff"] = json!(patch);
         run["resultTree"] = json!(tree);
@@ -1244,6 +1274,20 @@ Patch SHA-256: {hash}"),
     if reason.len() > 16_384 {
         return Err("Review evidence must be at most 16 KiB.".into());
     }
+    attempt.trajectory.decision(
+        unix_ms()?,
+        if approved {
+            "approved"
+        } else {
+            "changes_requested"
+        },
+        &reason,
+        if approved {
+            "Check remaining review requirements"
+        } else {
+            "Withhold application"
+        },
+    );
     let mut decision =
         json!({"focus":focus,"approved":approved,"reason":reason,"patchSha256":hash});
     let mut session = json!({"sessionId":attempt.session_id,"profile":focus,"messages":messages,"patchSha256":hash});

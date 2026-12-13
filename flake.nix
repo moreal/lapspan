@@ -157,6 +157,7 @@
               ./pi-runtime/review-session.ts
               ./pi-runtime/device-review.ts
               ./pi-runtime/group-plan.ts
+              ./pi-runtime/project-trajectory.ts
               ./pi-runtime/project-turn.ts
               ./pi-runtime/project-entry.mjs
               ./pi-runtime/source-snapshot.ts
@@ -185,7 +186,7 @@
               installPhase = ''
                 runHook preInstall
                 mkdir -p "$out"
-                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts project-turn.ts project-entry.mjs source-snapshot.ts roles.toml package.json "$out/"
+                cp -R node_modules skills config.ts delegation.ts sessions.ts runtime.ts telemetry.ts model-requests.ts model-budget.ts model-pipe.mjs central-client.mjs review.ts review-session.ts device-review.ts group-plan.ts project-trajectory.ts project-turn.ts project-entry.mjs source-snapshot.ts roles.toml package.json "$out/"
                 runHook postInstall
               '';
             };
