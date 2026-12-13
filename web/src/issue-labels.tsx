@@ -2,6 +2,7 @@ import { createMemo, createResource, createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, IssueLabel, IssueLocation } from "./central-api";
 import { compactValues } from "./display-values";
+import { ActionButton, Surface } from "./ui";
 
 export function IssueLabelBadges(props: { labels?: IssueLabel[] }) {
   const compact = createMemo(() => compactValues(props.labels, 3));
@@ -47,7 +48,7 @@ export function IssueLabelEditor(props: {
     }
   }
 
-  return <section class="card issue-detail" aria-labelledby="issue-labels-heading">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="issue-labels-heading">
     <h2 id="issue-labels-heading">Labels</h2>
     <Show when={props.attached?.length} fallback={<p class="muted">No labels on this issue.</p>}>
       <ul class="issue-labels" aria-label="Assigned labels">
@@ -65,7 +66,7 @@ export function IssueLabelEditor(props: {
       <div class="issue-label-editor">
         <Show when={catalog.loading}><p role="status" class="muted">Loading project labels…</p></Show>
         <Show when={catalog()?.error}>{(message) => <p role="alert" class="error">{message()}
-          <button type="button" onClick={() => void refetch()}>Retry</button></p>}</Show>
+          <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>}</Show>
         <Show when={available().length}>
           <form aria-label="Add existing label" class="issue-filters" onSubmit={(event) => {
             event.preventDefault();
@@ -76,12 +77,12 @@ export function IssueLabelEditor(props: {
               setLabelId("");
             });
           }}>
-            <label class="field">Project label<select class="input" required value={labelId()} disabled={busy()}
+            <label class="ui-field">Project label<select class="ui-input" required value={labelId()} disabled={busy()}
               onChange={(event) => setLabelId(event.currentTarget.value)}>
               <option value="">Choose a label</option>
               <For each={available()}>{(label) => <option value={label.id}>{label.name}</option>}</For>
             </select></label>
-            <div><button class="review-action" type="submit" disabled={busy() || !labelId()}>Add to issue</button></div>
+            <div><ActionButton variant="primary" type="submit" disabled={busy() || !labelId()}>Add to issue</ActionButton></div>
           </form>
         </Show>
         <form aria-label="Create label" class="issue-filters" onSubmit={(event) => {
@@ -96,11 +97,11 @@ export function IssueLabelEditor(props: {
             form.reset();
           });
         }}>
-          <label class="field">New label name<input class="input" name="name" required maxlength={48} disabled={busy()} /></label>
-          <div><button class="review-action" type="submit" disabled={busy()}>Create and add</button></div>
+          <label class="ui-field">New label name<input class="ui-input" name="name" required maxlength={48} disabled={busy()} /></label>
+          <div><ActionButton variant="primary" type="submit" disabled={busy()}>Create and add</ActionButton></div>
         </form>
       </div>
     </details>
     <Show when={error()}>{(message) => <p role="alert" class="error">{message()}</p>}</Show>
-  </section>;
+  </Surface>;
 }

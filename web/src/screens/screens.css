@@ -20,3 +20,13 @@
 .screen-runtime-inventory .pattern-collection-content { border: 1px solid var(--color-stroke-subtle); border-radius: var(--component-surface-radius); overflow: hidden; }
 .screen-runtime-inventory .data-table .wrap-path { min-inline-size: var(--component-identity-column-min-width); }
 .screen-runtime-inventory .data-table .runtime-actions > a { white-space: nowrap; }
+
+.issue-relations-list li > .ui-action:only-child {
+  display: grid;
+  justify-items: start;
+  text-align: start;
+}
+
+.issue-triage-control[data-status="in_progress"] { color: var(--color-status-active-fg); }
+.issue-triage-control[data-status="done"] { color: var(--color-status-success-fg); }
+.issue-triage-control[data-priority="urgent"] { color: var(--color-status-danger-fg); background: var(--color-status-danger-bg); }

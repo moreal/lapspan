@@ -7,6 +7,7 @@ import { entityLink, runLink, sections, sessionLink, type Section } from "./rout
 import { IssueRefinement, type Draft, type Requirements } from "./issue-refinement";
 import { IssueReviews } from "./issue-reviews";
 import type { TableColumn } from "./ui/table-model";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 export interface Issue {
   id: string; title: string; goal?: string; criteria?: string;
@@ -115,26 +116,26 @@ export function InventoryPanel(props: {
       <header class="page-heading inventory-heading">
         <h1 id="inventory-title" tabindex={-1}>{sections[props.section]}</h1>
         <Show when={props.section === "issues"}>
-          <a class="primary-link" href="/issues/new">New issue</a>
+          <ActionLink variant="primary" href="/issues/new">New issue</ActionLink>
         </Show>
         <Show when={props.section === "runs"}>
-          <a class="primary-link" href="/runs/new">Review patch</a>
+          <ActionLink variant="primary" href="/runs/new">Review patch</ActionLink>
         </Show>
         <Show when={props.section === "workers" || props.section === "devices"}>
           <p>Observed in saved worker results. Connection status is unavailable.</p>
         </Show>
       </header>
-      <section class="card inventory" aria-labelledby="inventory-title">
+      <Surface as="section" bordered padding="none" class="inventory" aria-labelledby="inventory-title">
       <div class="table-toolbar">
         <label class="table-search">
           <span class="visually-hidden">Search {sections[props.section].toLowerCase()}</span>
-          <input type="search" value={search()} onInput={(event) => setSearch(event.currentTarget.value)}
+          <input class="ui-input" type="search" value={search()} onInput={(event) => setSearch(event.currentTarget.value)}
             placeholder={`Search ${sections[props.section].toLowerCase()}…`} />
         </label>
         <Show when={props.section === "issues" && issueStatuses().length}>
           <label class="issue-status-filter">
             <span class="visually-hidden">Filter by status</span>
-            <select value={issueStatus()} onChange={(event) => setIssueStatus(event.currentTarget.value)}>
+            <select class="ui-input" value={issueStatus()} onChange={(event) => setIssueStatus(event.currentTarget.value)}>
               <option value="">All statuses</option>
               <For each={issueStatuses()}>{(status) => <option value={status}>
                 {status === "error" ? "Failed" : status.charAt(0).toUpperCase() + status.slice(1)}
@@ -171,7 +172,7 @@ export function InventoryPanel(props: {
                     <tr><th scope="row"><a href={entityLink("issues", { issue: issue.id })}>{issue.title}</a></th><td><StatusLabel phase={issue.phase} kind={issue.latestRunKind} commitSha={issue.latestRunCommitSha} /></td><td class="numeric"><a href={entityLink("runs", { issue: issue.id })}>{issue.runCount}</a></td>
                       <td class="inventory-actions">
                         <Show when={issue.latestRunId}>{(id) => <a href={runLink(id())}>Latest run</a>}</Show>
-                        <button type="button" onClick={() => props.followUp(issue)}>Run issue</button></td></tr>
+                        <ActionButton variant="tertiary" onClick={() => props.followUp(issue)}>Run issue</ActionButton></td></tr>
                   }</For>
                 </DataTable>
               </Show>
@@ -302,7 +303,7 @@ export function InventoryPanel(props: {
           </details>
         </section>}
       </Show>
-      </section>
+      </Surface>
     </div>
     }>
       <Show when={selectedIssue()} fallback={
@@ -317,27 +318,27 @@ export function InventoryPanel(props: {
           <h1 tabindex={-1}>{issue().title}</h1>
         </header>
         <div class="issue-layout">
-          <section class="card issue-detail" aria-labelledby="issue-description">
+          <Surface as="section" bordered class="issue-detail" aria-labelledby="issue-description">
             <h2 id="issue-description">Description</h2>
             <Show when={issue().goal}><p>{issue().goal}</p></Show>
             <Show when={issue().criteria}>
               <h3>Completion criteria</h3><p>{issue().criteria}</p>
             </Show>
             <IssueRefinement issue={issue()} onUpdate={props.updateIssue} />
-          </section>
-          <aside class="card issue-detail" aria-labelledby="issue-properties">
+          </Surface>
+          <Surface as="aside" bordered class="issue-detail" aria-labelledby="issue-properties">
             <h2 id="issue-properties">Properties</h2>
             <dl class="issue-properties">
               <div><dt>Status</dt><dd><StatusLabel phase={issue().phase} kind={issue().latestRunKind} commitSha={issue().latestRunCommitSha} /></dd></div>
               <div><dt>Review runs</dt><dd>{issue().runCount}</dd></div>
             </dl>
-            <button class="review-action" type="button" onClick={() => props.followUp(issue())}>Run issue</button>
+            <ActionButton variant="primary" onClick={() => props.followUp(issue())}>Run issue</ActionButton>
             <div class="entity-links">
               <Show when={issue().latestRunId}>{(id) => <a href={runLink(id())}>Latest run</a>}</Show>
               <a href={entityLink("runs", { issue: issue().id })}>Run history</a>
               <a href={entityLink("sessions", { issue: issue().id })}>Issue sessions</a>
             </div>
-          </aside>
+          </Surface>
         </div>
         <Show when={issue().id} keyed>{(id) => <IssueReviews issueId={id} />}</Show>
       </>}</Show>

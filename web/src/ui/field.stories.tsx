@@ -1,5 +1,6 @@
 import { expect } from "storybook/test";
 import preview from "../../.storybook/preview";
+import { ActionButton } from "./action";
 import { Field } from "./field";
 import { Input, TextArea } from "./input";
 
@@ -72,5 +73,24 @@ export const KeyboardAndLabel = meta.story({
     await expect(Math.round(input.getBoundingClientRect().height)).toBe(32);
     await expect(getComputedStyle(input).borderColor).toBe(focusBorder);
     await expect(getComputedStyle(input).boxShadow).not.toBe("none");
+  },
+});
+
+export const NativeControls = meta.story({
+  render: () => <div class="catalog-grid">
+    <label class="ui-field">Workflow
+      <select class="ui-input"><option>Review</option><option>Implement</option></select>
+    </label>
+    <label class="ui-field">Input files<input type="file" multiple /></label>
+    <label><input type="checkbox" /> Include model settings</label>
+    <div><ActionButton>Cancel</ActionButton></div>
+  </div>,
+  play: async ({ canvas }) => {
+    const upload = getComputedStyle(canvas.getByLabelText("Input files"), "::file-selector-button");
+    const action = getComputedStyle(canvas.getByRole("button", { name: "Cancel" }));
+    await expect(upload.backgroundColor).toBe(action.backgroundColor);
+    await expect(upload.borderRadius).toBe(action.borderRadius);
+    await expect(upload.minHeight).toBe(action.minHeight);
+    await expect(getComputedStyle(canvas.getByRole("combobox")).minHeight).toBe(action.minHeight);
   },
 });

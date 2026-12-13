@@ -2,6 +2,7 @@ import { createResource, createSignal, Show } from "solid-js";
 import { errorMessage } from "./api";
 import type { CentralClient, WorkspaceTask } from "./central-api";
 import { TaskAnswerForm } from "./task-answer-form";
+import { ActionButton } from "./ui";
 
 export function InboxTaskQuestion(props: {
   client: CentralClient;
@@ -60,10 +61,10 @@ export function InboxTaskQuestion(props: {
     <div class="inbox-task-question-body">
       <Show when={question.loading && !question.latest}><p role="status">Loading question…</p></Show>
       <Show when={question()?.error ?? error()}>{(message) =>
-        <p class="error" role="alert">{message()} <button type="button" onClick={() => {
+        <p class="error" role="alert">{message()} <ActionButton type="button" onClick={() => {
           setError("");
           void refetch();
-        }}>Reload question</button></p>
+        }}>Reload question</ActionButton></p>
       }</Show>
       <Show when={pending()?.id} keyed>{(id) => <>
         <strong class="central-copy">{pending()?.question}</strong>

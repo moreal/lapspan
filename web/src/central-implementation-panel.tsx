@@ -16,6 +16,7 @@ import { createExecutorPresence, ExecutorStatus } from "./project-executor-statu
 import { beginTaskRequest } from "./task-requests";
 import { downloadBlob } from "./text-download";
 import { TraceReference } from "./trace-reference";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 const labels: Record<ImplementationTask["state"], string> = {
   queued: "Queued", running: "Running", waiting: "Waiting",
@@ -273,7 +274,7 @@ export function IssueImplementationPanel(props: {
   }
 
   return <>
-  <section class="card issue-detail central-reviews" aria-labelledby="implementation-tasks-title" hidden={Boolean(props.sessionId)}>
+  <Surface as="section" bordered class="issue-detail central-reviews" aria-labelledby="implementation-tasks-title" hidden={Boolean(props.sessionId)}>
     <h2 id="implementation-tasks-title">Implementation tasks</h2>
     <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={inputError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -323,7 +324,7 @@ export function IssueImplementationPanel(props: {
         <div>
           <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} />
           <Show when={executor.presence()?.state !== "online"}>
-            <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect project executor</a>
+            <ActionLink href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect project executor</ActionLink>
           </Show>
         </div>
         <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this task draft for reload.</p></Show>
@@ -331,19 +332,19 @@ export function IssueImplementationPanel(props: {
           <div class="implementation-follow-up-context">
             <strong>Previous implementation</strong>
             <p>{source().outcome}</p>
-            <button class="review-action" type="button" onClick={() => {
+            <ActionButton type="button" onClick={() => {
               cancelCopy();
               setFollowUpSource(undefined);
               queueMicrotask(() => document.getElementById("start-implementation-follow-up")?.focus());
-            }}>Close follow-up</button>
+            }}>Close follow-up</ActionButton>
           </div>
         }</Show>
-        <label class="field">Desired outcome
-          <textarea ref={outcomeInput} name="outcome" class="input" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
+        <label class="ui-field">Desired outcome
+          <textarea ref={outcomeInput} name="outcome" class="ui-input" value={draft()?.outcome ?? (followUp() ? "" : props.issue.description)}
             onInput={(event) => updateDraft({ outcome: event.currentTarget.value })} disabled={busy()}
             placeholder={followUp() ? "Describe what should happen next" : undefined} required rows={3} maxlength={instructionLimit} />
         </label>
-        <label class="field">Import Markdown
+        <label class="ui-field">Import Markdown
           <input name="instructionFile" type="file" accept=".md,.markdown,text/markdown"
             aria-describedby="implementation-instruction-limit" disabled={busy() || readingInstructions()} onChange={(event) => {
               const file = event.currentTarget.files?.[0];
@@ -351,7 +352,7 @@ export function IssueImplementationPanel(props: {
               if (file) void importInstructions(file);
             }} />
         </label>
-        <p id="implementation-instruction-limit" class="field-description">Adds to any outcome you have edited. Instructions share a 16 KiB limit.</p>
+        <p id="implementation-instruction-limit" class="ui-field-description">Adds to any outcome you have edited. Instructions share a 16 KiB limit.</p>
         <Show when={instructionFeedback()}>{(feedback) => {
           const message = () => {
             const current = feedback();
@@ -366,17 +367,17 @@ export function IssueImplementationPanel(props: {
         }}</Show>
         <details open={Boolean(draft()?.constraints || draft()?.criteria)}>
           <summary>Task instructions</summary>
-          <p class="field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
-          <label class="field">Additional constraints
-            <textarea name="constraints" class="input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.constraints ?? ""}
+          <p class="ui-field-description">Optional. Central includes the issue description and acceptance criteria when you submit.</p>
+          <label class="ui-field">Additional constraints
+            <textarea name="constraints" class="ui-input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.constraints ?? ""}
               onInput={(event) => updateDraft({ constraints: event.currentTarget.value })} />
           </label>
-          <label class="field">Additional completion criteria
-            <textarea name="criteria" class="input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.criteria ?? ""}
+          <label class="ui-field">Additional completion criteria
+            <textarea name="criteria" class="ui-input" rows={3} maxlength={instructionLimit} disabled={busy()} value={draft()?.criteria ?? ""}
               onInput={(event) => updateDraft({ criteria: event.currentTarget.value })} />
           </label>
         </details>
-        <label class="field">
+        <label class="ui-field">
           Input files
           <input name="inputArtifacts" type="file" multiple aria-describedby="implementation-input-limits" disabled={busy()}
             onChange={(event) => {
@@ -385,33 +386,33 @@ export function IssueImplementationPanel(props: {
               event.currentTarget.value = "";
             }} />
         </label>
-        <p id="implementation-input-limits" class="field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
+        <p id="implementation-input-limits" class="ui-field-description">Optional. Up to eight UTF-8 text files, 64 KiB total.</p>
         <Show when={followUp()}>{(source) =>
           <Show when={source().inputArtifacts?.length && !draft()?.files?.length}>
-            <button class="review-action" type="button" disabled={busy() || Boolean(pendingInput())} onClick={() => reuseInputs(source())}>
+            <ActionButton type="button" disabled={busy() || Boolean(pendingInput())} onClick={() => reuseInputs(source())}>
               {copyingInputs() ? "Loading original files…" : "Reuse original files"}
-            </button>
+            </ActionButton>
           </Show>
         }</Show>
         <Show when={draft()?.files?.length}>
           <div class="task-draft-files">
             <ul aria-label="Selected input files"><For each={draft()?.files}>{(file) => <li>{file.name}</li>}</For></ul>
-            <button type="button" disabled={busy()} onClick={() => updateDraft({ files: [] })}>Remove files</button>
+            <ActionButton type="button" disabled={busy()} onClick={() => updateDraft({ files: [] })}>Remove files</ActionButton>
           </div>
         </Show>
         <Show when={draft()}>
           <div class="task-draft-actions">
             <p class="muted">Task draft in this tab.</p>
-            <button type="button" disabled={busy() || readingInstructions()} onClick={() => {
+            <ActionButton type="button" disabled={busy() || readingInstructions()} onClick={() => {
               if (followUp()) cancelCopy();
               props.drafts.set(draftKey(followUp()?.id), undefined);
               setInstructionFeedback(undefined);
-            }}>Discard draft</button>
+            }}>Discard draft</ActionButton>
           </div>
         </Show>
-        <button class="review-action" type="submit" disabled={busy() || executorMissing() || copyingInputs() || readingInstructions()}>
+        <ActionButton variant="primary" type="submit" disabled={busy() || executorMissing() || copyingInputs() || readingInstructions()}>
           {followUp() ? "Submit follow-up" : "Submit implementation"}
-        </button>
+        </ActionButton>
       </form>
       </Show>
     </details>
@@ -432,9 +433,9 @@ export function IssueImplementationPanel(props: {
     </ul>
     <Show when={history.olderError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={history.nextCursor()}>
-      <button type="button" disabled={history.loadingOlder()} onClick={() => void history.loadOlder()}>
+      <ActionButton type="button" disabled={history.loadingOlder()} onClick={() => void history.loadOlder()}>
         {history.loadingOlder() ? "Loading…" : "Load older tasks"}
-      </button>
+      </ActionButton>
     </Show>
     <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={detail.loading() && !detail.data()}><p role="status">Loading implementation task…</p></Show>
@@ -471,7 +472,7 @@ export function IssueImplementationPanel(props: {
         </div>
         <Show when={waitingToStart() && (executorDisconnected() || executorModelFailed() || executorUpgrade() ||
           current().queueBlock?.reason === "executor_model_check_failed")}>
-          <a href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</a>
+          <ActionLink href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</ActionLink>
         </Show>
         <Show when={current().activeSessions?.length ? current().activeSessions : undefined}>{(sessions) =>
           <ActiveImplementationSessions sessions={sessions()} link={(id) => sessionAnchor(current().id, id)} />
@@ -479,15 +480,15 @@ export function IssueImplementationPanel(props: {
         <Show when={(!active(current()) && !props.issue.duplicateOf) || current().retryOfTaskId}>
           <div class="runtime-actions">
             <Show when={current().canRetry && !props.issue.duplicateOf}>
-              <button class="review-action" type="button" disabled={busy()}
-                onClick={() => retryImplementation(current().id)}>Run implementation again</button>
+              <ActionButton type="button" disabled={busy()}
+                onClick={() => retryImplementation(current().id)}>Run implementation again</ActionButton>
             </Show>
             <Show when={!active(current()) && !props.issue.duplicateOf}>
-              <button id="start-implementation-follow-up" class="review-action" type="button" disabled={busy()}
-                onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</button>
+              <ActionButton id="start-implementation-follow-up" type="button" disabled={busy()}
+                onClick={() => startFollowUp(current())}>{props.drafts.get(draftKey(current().id)) ? "Resume follow-up" : "Start follow-up"}</ActionButton>
             </Show>
             <Show when={current().retryOfTaskId}>{(id) =>
-              <a href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Original implementation</a>
+              <ActionLink variant="tertiary" href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Original implementation</ActionLink>
             }</Show>
           </div>
         </Show>
@@ -571,8 +572,8 @@ export function IssueImplementationPanel(props: {
                 <li>
                   <div class="runtime-actions">
                     <strong class="wrap-path">{artifact.name}</strong>
-                    <button class="review-action" type="button" disabled={Boolean(pendingInput())} aria-label={`Download ${artifact.name}`}
-                      onClick={() => downloadInput(current().id, artifact)}>Download file</button>
+                    <ActionButton type="button" disabled={Boolean(pendingInput())} aria-label={`Download ${artifact.name}`}
+                      onClick={() => downloadInput(current().id, artifact)}>Download file</ActionButton>
                   </div>
                   <dl class="metadata">
                     <dt>Size</dt><dd>{artifact.bytes.toLocaleString()} bytes</dd>
@@ -585,17 +586,17 @@ export function IssueImplementationPanel(props: {
         </Show>
         <Show when={errorMessage(current().error, "")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <Show when={active(current()) && current().phase !== "reviewed" && !cancelling(current())}>
-          <button type="button" disabled={busy()} onClick={() => {
+          <ActionButton variant="danger" type="button" disabled={busy()} onClick={() => {
             const id = current().id;
             void apply(() => props.client.cancelImplementation(id));
-          }}>Cancel implementation</button>
+          }}>Cancel implementation</ActionButton>
         </Show>
       </section>
     }</Show>
-  </section>
-  <Show when={props.sessionId} keyed>{(session) => <section class="card issue-detail central-reviews" aria-labelledby="implementation-session">
+  </Surface>
+  <Show when={props.sessionId} keyed>{(session) => <Surface as="section" bordered class="issue-detail central-reviews" aria-labelledby="implementation-session">
     <Show when={props.taskId}>{(id) =>
-      <a href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Back to implementation task</a>
+      <ActionLink variant="tertiary" href={taskLink(id())} onClick={(event) => props.onFollow(event, taskLink(id()))}>Back to implementation task</ActionLink>
     }</Show>
     <h2 id="implementation-session" tabindex={-1} ref={(heading) => queueMicrotask(() => heading.focus())}>Execution session</h2>
     <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -604,6 +605,6 @@ export function IssueImplementationPanel(props: {
       <ImplementationSession client={props.client} task={task()} sessionId={session}
         link={(id) => sessionAnchor(task().id, id)} />
     }</Show>
-  </section>}</Show>
+  </Surface>}</Show>
   </>;
 }

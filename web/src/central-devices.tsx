@@ -11,7 +11,7 @@ import { createExecutorPresence, ExecutorStatus } from "./project-executor-statu
 import { ReviewWorkerSetup } from "./review-worker-setup";
 import { DeviceWorkerScreen } from "./screens/device-worker-screen";
 import { issueCollectionState } from "./screens/screen-model";
-import { ActionButton, ActionLink } from "./ui/action";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 type Follow = (event: MouseEvent, path: string) => void;
 const setupTitles: Record<RuntimeSetup, string> = {
@@ -33,7 +33,7 @@ export function RuntimeProjects(props: {
       <h1 tabindex={-1}>Devices and workers</h1>
       <p>Connect a project executor to implement issues. Register a Device to run review workers.</p>
     </header>
-    <section class="card issue-detail" aria-labelledby="runtime-projects">
+    <Surface as="section" bordered class="issue-detail" aria-labelledby="runtime-projects">
       <h2 id="runtime-projects">Projects</h2>
       <Show when={props.error}><p role="alert" class="error">{props.error}</p></Show>
       <ul class="runtime-projects">
@@ -52,7 +52,7 @@ export function RuntimeProjects(props: {
           <ActionButton variant="tertiary" onClick={props.onNext}>Next projects</ActionButton>
         </Show>
       </div>
-    </section>
+    </Surface>
   </>;
 }
 
@@ -61,9 +61,9 @@ function RuntimeSetupLinks(props: { project: string; onFollow: Follow }) {
   const executor = () => executorSetupLink(props.project);
   const workers = () => reviewWorkerSetupLink(props.project);
   return <>
-    <a class="review-action" href={executor()} onClick={(event) => props.onFollow(event, executor())}>{setupTitles.executor}</a>
-    <a href={register()} onClick={(event) => props.onFollow(event, register())}>{setupTitles.register}</a>
-    <a href={workers()} onClick={(event) => props.onFollow(event, workers())}>{setupTitles["review-workers"]}</a>
+    <ActionLink variant="primary" href={executor()} onClick={(event) => props.onFollow(event, executor())}>{setupTitles.executor}</ActionLink>
+    <ActionLink variant="secondary" href={register()} onClick={(event) => props.onFollow(event, register())}>{setupTitles.register}</ActionLink>
+    <ActionLink variant="secondary" href={workers()} onClick={(event) => props.onFollow(event, workers())}>{setupTitles["review-workers"]}</ActionLink>
   </>;
 }
 
@@ -131,8 +131,8 @@ export function DeviceInventory(props: {
   const deviceActions = (device: Device) => <>
     <Show when={!error() && device.status !== "revoked" && device.id !== props.setupDevice
       && device.profiles?.some((profile) => bundledReviewProfiles.has(profile))}>
-      <a href={reviewSetup(device.id)} aria-label={`Configure review workers on ${device.id}`}
-        onClick={(event) => props.onFollow(event, reviewSetup(device.id))}>Configure review workers</a>
+      <ActionLink variant="tertiary" href={reviewSetup(device.id)} aria-label={`Configure review workers on ${device.id}`}
+        onClick={(event) => props.onFollow(event, reviewSetup(device.id))}>Configure review workers</ActionLink>
     </Show>
     <Show when={!error() && device.status !== "revoked" && device.profiles}>{(profiles) =>
       <ActionButton variant="tertiary" aria-label={`Download NixOS module for ${device.id}`}
@@ -168,17 +168,17 @@ export function DeviceInventory(props: {
       </Show>
     </header>
     <Show when={props.setup === "register"}>
-      <section class="card issue-detail" aria-label="Device registration">
+      <Surface as="section" bordered class="issue-detail" aria-label="Device registration">
         <DeviceRegistration project={props.project}
           grantManager={props.canManageDeviceGrants ? props.client : undefined}
           device={(id) => devices().find((device) => device.id === id)}
           inventoryUnavailable={Boolean(error())}
           onRegistered={() => { void refresh(); }} onFollow={props.onFollow} />
-      </section>
+      </Surface>
     </Show>
     <Show when={props.setup === "review-workers"}>
       <Show when={props.setupDevice}>
-        <section class="card issue-detail" aria-labelledby="setup-device-heading">
+        <Surface as="section" bordered class="issue-detail" aria-labelledby="setup-device-heading">
           <h2 id="setup-device-heading">{props.setupDevice}</h2>
           <p role="status">{connectionStatus()}</p>
           <ActionButton variant="tertiary" busy={checking()} busyLabel="Checking connection…" onClick={checkConnection}>Check connection</ActionButton>
@@ -209,7 +209,7 @@ export function DeviceInventory(props: {
               <p><a href={newDevice()} onClick={(event) => props.onFollow(event, newDevice())}>Register a Device</a> to start workers.</p>
             </Show>
           </>}</Show>
-        </section>
+        </Surface>
       </Show>
       <Show when={props.setupDevice ?? true} keyed>{(target) =>
         <Show when={target === true || selectedIsUsable()}>
@@ -218,17 +218,17 @@ export function DeviceInventory(props: {
         </Show>
       }</Show>
     </Show>
-    <section class="card issue-detail" aria-labelledby="executor-heading">
+    <Surface as="section" bordered class="issue-detail" aria-labelledby="executor-heading">
       <h2 id="executor-heading">Project executor</h2>
       <p class="muted">Runs implementation tasks in the project’s Git checkout.</p>
       <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll showModelCheck />
-      <a href={implementationQueue()} onClick={(event) => props.onFollow(event, implementationQueue())}>View queued implementations</a>
+      <ActionLink variant="tertiary" href={implementationQueue()} onClick={(event) => props.onFollow(event, implementationQueue())}>View queued implementations</ActionLink>
       <Show when={props.setup === "executor"}>
         <ProjectExecutorSetup project={props.project} centralUrl={window.location.origin} client={props.client}
           presence={executor.presence()} canManageGrants={props.canManageDeviceGrants}
           onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
-    </section>
+    </Surface>
     <DeviceWorkerScreen devices={devices()} selectedDeviceId={props.setupDevice} state={runtimeState()}
       devicesHeadingRef={(element) => { devicesHeading = element; }}
       notices={<Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>}
@@ -237,9 +237,9 @@ export function DeviceInventory(props: {
       </Show>}
       workerActions={<div class="runtime-actions">
         <Show when={props.setup !== "review-workers" && loaded() && !devices().some((device) => device.workers.some((worker) => worker.status === "online"))}>
-          <a href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>Configure review workers</a>
+          <ActionLink variant="tertiary" href={reviewWorkerSetupLink(props.project)} onClick={(event) => props.onFollow(event, reviewWorkerSetupLink(props.project))}>Configure review workers</ActionLink>
         </Show>
-        <a href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</a>
+        <ActionLink variant="tertiary" href={reviewQueue()} onClick={(event) => props.onFollow(event, reviewQueue())}>View queued reviews</ActionLink>
       </div>}
       deviceActions={deviceActions} />
   </>;

@@ -1,4 +1,5 @@
 import { createSignal, Show } from "solid-js";
+import { ActionButton } from "./ui";
 
 type CopyState = { kind: "idle" } | { kind: "copied" } | { kind: "select"; url: string };
 
@@ -23,10 +24,10 @@ export function CopyLink(props: { path: string; label: string }) {
   }
 
   return <span class="copy-link">
-    <button type="button" onClick={copy}>{props.label}</button>
+    <ActionButton variant="secondary" type="button" onClick={copy}>{props.label}</ActionButton>
     <span class="muted" role="status">{state().kind === "copied" ? "Link copied" : ""}</span>
     <Show when={selection()}>{(url) =>
-      <input ref={field} class="input" readonly aria-label="Link to copy" value={url()} onFocus={(event) => event.currentTarget.select()} />
+      <input ref={field} class="ui-input" readonly aria-label="Link to copy" value={url()} onFocus={(event) => event.currentTarget.select()} />
     }</Show>
   </span>;
 }

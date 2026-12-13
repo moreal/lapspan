@@ -3,6 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import { errorMessage } from "./api";
 import { entityLink, sessionLink } from "./routes";
 import type { Requirements } from "./issue-refinement";
+import { ActionButton, Surface, TextArea } from "./ui";
 
 const fields = [
   ["goal", "Refined goal"],
@@ -63,11 +64,11 @@ export function NewIssue(props: { onCreated: (id: string) => void }) {
         <h1 tabindex={-1}>New issue</h1>
         <p>Describe the outcome you want. Refine the requirements here if you need a more detailed draft.</p>
       </header>
-      <section class="card review-form" aria-label="Issue creation">
+      <Surface as="section" bordered padding="none" class="review-form" aria-label="Issue creation">
         <form onSubmit={submit}>
-          <TextField class="field" name="request" required onChange={() => setPreview(undefined)}>
+          <TextField class="ui-field" name="request" required onChange={() => setPreview(undefined)}>
             <TextField.Label>What would you like done?</TextField.Label>
-            <TextField.TextArea class="input" rows={7} readOnly={!!busy()} />
+            <TextArea rows={7} readOnly={!!busy()} />
           </TextField>
           <Show when={preview()}>
             {(draft) => <section class="refinement-editor" aria-labelledby="new-issue-draft">
@@ -76,30 +77,30 @@ export function NewIssue(props: { onCreated: (id: string) => void }) {
               <p class="muted">Review and edit this Pi draft before saving it with the original request.</p>
               <a href={sessionLink(null, draft().sessionId)} target="_blank" rel="noopener">View refinement session (opens in a new tab)</a>
               <For each={fields}>{([field, label]) =>
-                <TextField class="field" value={draft().requirements[field]} disabled={!!busy()}
+                <TextField class="ui-field" value={draft().requirements[field]} disabled={!!busy()}
                   onChange={(text) => setPreview((previous) => previous && ({
                     ...previous, requirements: { ...previous.requirements, [field]: text },
                   }))}>
                   <TextField.Label>{label}</TextField.Label>
-                  <TextField.TextArea class="input" rows={3} />
+                  <TextArea rows={3} />
                 </TextField>
               }</For>
             </section>}
           </Show>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
           <div class="form-footer issue-create-actions">
-            <button class="secondary-submit" type="submit" value="preview" disabled={!!busy()}>
+            <ActionButton type="submit" value="preview" disabled={!!busy()}>
               {busy() === "preview" ? "Refining…" : preview() ? "Generate again" : "Refine requirements"}
-            </button>
+            </ActionButton>
             <Show when={preview()}>
-              <button class="secondary-submit" type="submit" value="original" disabled={!!busy()}>Create as written</button>
+              <ActionButton type="submit" value="original" disabled={!!busy()}>Create as written</ActionButton>
             </Show>
-            <button type="submit" value={preview() ? "refined" : "original"} disabled={!!busy()}>
+            <ActionButton variant="primary" type="submit" value={preview() ? "refined" : "original"} disabled={!!busy()}>
               {busy() === "save" ? "Creating…" : preview() ? "Create refined issue" : "Create issue"}
-            </button>
+            </ActionButton>
           </div>
         </form>
-      </section>
+      </Surface>
     </>
   );
 }

@@ -3,6 +3,7 @@ import { budgetLink, deviceSetupLink } from "./central-routes";
 import type { CentralClient } from "./central-api";
 import { ModelRateFields } from "./model-rate-fields";
 import { downloadText } from "./text-download";
+import { ActionButton, Surface } from "./ui";
 
 const codexEndpoint = "https://chatgpt.com/backend-api/codex/responses";
 
@@ -19,7 +20,7 @@ export function ReviewWorkerSetup(props: {
   const budget = () => budgetLink(props.project);
   const clearResult = () => { setError(""); setExported(false); };
 
-  return <section class="card issue-detail" aria-labelledby="review-model-heading">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="review-model-heading">
     <h2 id="review-model-heading">Review model configuration</h2>
     <p>Choose a Chat Completions or Responses model for the bundled review profiles{props.device && <> on <code>{props.device}</code></>}.</p>
     <Show when={!props.device}>
@@ -57,8 +58,8 @@ export function ReviewWorkerSetup(props: {
       downloadText("review-model.json", JSON.stringify(config, null, 2) + "\n", "application/json");
       setExported(true);
     }}>
-      <label class="field">Model authentication
-        <select class="input" onChange={(event) => {
+      <label class="ui-field">Model authentication
+        <select class="ui-input" onChange={(event) => {
           setSubscription(event.currentTarget.value === "subscription");
           clearResult();
         }}>
@@ -67,14 +68,14 @@ export function ReviewWorkerSetup(props: {
         </select>
       </label>
       <Show when={!subscription()} fallback={<p>Reviews submitted to <code>{props.project}</code> use the signed-in account’s subscription allowance.</p>}>
-        <label class="field">Model endpoint<input class="input" name="endpoint" type="url" required
+        <label class="ui-field">Model endpoint<input class="ui-input" name="endpoint" type="url" required
           placeholder="https://provider.example.org/v1/chat/completions" /></label>
       </Show>
       <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={clearResult} />
-      <label class="field">Context window<input class="input" name="contextWindow" type="number" required min={1} max={1_000_000_000} /></label>
-      <label class="field">Maximum output tokens<input class="input" name="maxTokens" type="number" required min={1} max={1_000_000_000} /></label>
+      <label class="ui-field">Context window<input class="ui-input" name="contextWindow" type="number" required min={1} max={1_000_000_000} /></label>
+      <label class="ui-field">Maximum output tokens<input class="ui-input" name="maxTokens" type="number" required min={1} max={1_000_000_000} /></label>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-      <div><button class="review-action" type="submit">Download review model JSON</button></div>
+      <div><ActionButton variant="primary" type="submit">Download review model JSON</ActionButton></div>
       <Show when={exported()}><p role="status">Review model configuration ready to install on the host.</p></Show>
     </form>
     <h3>Start the workers</h3>
@@ -95,5 +96,5 @@ export function ReviewWorkerSetup(props: {
         ? <>Set <code>PIKA_DEVICE_SUBSCRIPTION_DIR</code> to the private sign-in directory.</>
         : <>Set <code>PIKA_DEVICE_MODEL_TOKEN_FILE</code> to the token file.</>} Enable <code>modelBroker</code> in each model-backed profile.</p>
     </details>
-  </section>;
+  </Surface>;
 }

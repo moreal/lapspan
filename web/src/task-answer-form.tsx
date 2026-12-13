@@ -1,5 +1,6 @@
 import { createContext, createMemo, createSignal, createUniqueId, Show, useContext } from "solid-js";
 import type { AnswerSubmission, WorkspaceDrafts } from "./task-drafts";
+import { ActionButton } from "./ui";
 
 const TaskAnswerDrafts = createContext<WorkspaceDrafts["answer"]>();
 export const TaskAnswerDraftProvider = TaskAnswerDrafts.Provider;
@@ -53,7 +54,7 @@ export function TaskAnswerForm(props: {
 
   return <Show when={submission() !== "sent"} fallback={<p class="muted" role="status">Answer sent.</p>}>
     <form aria-label={props.label} onSubmit={submit}>
-      <label class="field">Your answer<textarea name="answer" class="input" required rows={3} maxlength={4096}
+      <label class="ui-field">Your answer<textarea name="answer" class="ui-input" required rows={3} maxlength={4096}
         readOnly={busy()} value={value()} aria-invalid={tooLong() || undefined} aria-describedby={tooLong() ? errorId : undefined}
         onInput={(event) => edit(event.currentTarget.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
@@ -62,8 +63,8 @@ export function TaskAnswerForm(props: {
           }
         }} /></label>
       <Show when={tooLong()}><p class="error" id={errorId} role="alert">The answer exceeds 4 KiB.</p></Show>
-      <button class="review-action" type="submit" disabled={busy() || !value().trim() || tooLong()}
-        aria-keyshortcuts="Control+Enter Meta+Enter">{submission() === "sending" ? "Sending…" : "Send answer"}</button>
+      <ActionButton variant="primary" type="submit" disabled={busy() || !value().trim() || tooLong()}
+        aria-keyshortcuts="Control+Enter Meta+Enter">{submission() === "sending" ? "Sending…" : "Send answer"}</ActionButton>
     </form>
   </Show>;
 }

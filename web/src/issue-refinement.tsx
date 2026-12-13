@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { TextField } from "@kobalte/core/text-field";
 import { errorMessage } from "./api";
 import type { Issue } from "./inventory";
+import { ActionButton, TextArea } from "./ui";
 
 export interface Requirements {
   goal: string;
@@ -88,21 +89,21 @@ export function IssueRefinement(props: { issue: Issue; onUpdate: (issue: Issue) 
           }</For>
         </details>
       </Show>
-      <button class="review-action" type="button" aria-expanded={open()} onClick={() => setOpen(!open())}>
+      <ActionButton type="button" aria-expanded={open()} onClick={() => setOpen(!open())}>
         {open() ? "Hide refinement" : "Refine issue"}
-      </button>
+      </ActionButton>
       <Show when={open()}>
         <div class="refinement-editor">
           <p class="muted">The refinement tool drafts from the issue and context you provide using a deterministic Pi model. It has no repository access.</p>
-          <TextField class="field" value={context()} onChange={setContext} disabled={busy()}>
+          <TextField class="ui-field" value={context()} onChange={setContext} disabled={busy()}>
             <TextField.Label>Context (optional)</TextField.Label>
-            <TextField.TextArea class="input" rows={3} placeholder="Relevant behavior, constraints, or examples" />
+            <TextArea rows={3} placeholder="Relevant behavior, constraints, or examples" />
           </TextField>
-          <div><button class="review-action" type="button" disabled={busy()} onClick={() => void update(false)}>Generate draft</button></div>
+          <div><ActionButton type="button" disabled={busy()} onClick={() => void update(false)}>Generate draft</ActionButton></div>
           <Show when={draft()}>{(current) =>
             <div class="refinement-editor">
-              <label class="field">Draft
-                <select class="input" value={String(current().id)} onChange={(event) => {
+              <label class="ui-field">Draft
+                <select class="ui-input" value={String(current().id)} onChange={(event) => {
                   setSelected(Number(event.currentTarget.value));
                   setChanges({});
                 }}>
@@ -113,13 +114,13 @@ export function IssueRefinement(props: { issue: Issue; onUpdate: (issue: Issue) 
                 <a href={sessionLink(null, id())}>View refinement session</a>
               }</Show>
               <For each={fields}>{([field, label]) =>
-                <TextField class="field" value={value(field)} disabled={busy()} onChange={(text) => setChanges((previous) => ({ ...previous, [field]: text }))}>
+                <TextField class="ui-field" value={value(field)} disabled={busy()} onChange={(text) => setChanges((previous) => ({ ...previous, [field]: text }))}>
                   <TextField.Label>{label}</TextField.Label>
-                  <TextField.TextArea class="input" rows={3} />
+                  <TextArea rows={3} />
                 </TextField>
               }</For>
-              <div><button class="review-action" type="button"
-                disabled={busy() || current().baseVersion !== version()} onClick={() => void update(true)}>Adopt requirements</button></div>
+              <div><ActionButton type="button"
+                disabled={busy() || current().baseVersion !== version()} onClick={() => void update(true)}>Adopt requirements</ActionButton></div>
             </div>
           }</Show>
           <Show when={error()}><p class="error" role="alert">{error()}</p></Show>

@@ -10,7 +10,7 @@ import { ReviewRun } from "./review-run";
 import { SessionDetail } from "./session-detail";
 import { beginTaskRequest } from "./task-requests";
 import { AppShell } from "./patterns/app-shell";
-import { ActionButton } from "./ui/action";
+import { ActionButton, ActionLink, Surface, TextArea } from "./ui";
 import "./styles.css";
 
 const taskPath = (id: string) => `/v1/tasks/${encodeURIComponent(id)}`;
@@ -282,23 +282,23 @@ function App() {
               ? "Describe what to implement. pika-pi will apply changes after independent review."
               : "Describe what to verify in the registered project’s Git changes."}</p>
           </div>
-          <section class="card review-form" aria-label="Review submission">
+          <Surface as="section" bordered padding="none" class="review-form" aria-label="Review submission">
             <form onSubmit={submit}>
               <Show when={issueId()}>
                 <div class="follow-up">
-                  <a href={entityLink("issues", { issue: issueId() })}>View issue</a>
+                  <ActionLink variant="secondary" href={entityLink("issues", { issue: issueId() })}>View issue</ActionLink>
                 </div>
               </Show>
-              <TextField class="field" value={prompt()} onChange={setDraftPrompt} required>
+              <TextField class="ui-field" value={prompt()} onChange={setDraftPrompt} required>
                 <TextField.Label>Task instructions</TextField.Label>
-                <TextField.TextArea class="input" rows={3} placeholder="Describe what changed and what reviewers should verify." />
+                <TextArea rows={3} placeholder="Describe what changed and what reviewers should verify." />
               </TextField>
               <Show when={formError()}><p class="error" role="alert">{formError()}</p></Show>
               <div class="form-footer">
                 <ActionButton type="submit" variant="primary" busy={submitting()} busyLabel="Submitting…">Start run</ActionButton>
               </div>
             </form>
-          </section>
+          </Surface>
         </Show>
       </Show>
     </AppShell>

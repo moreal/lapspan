@@ -6,6 +6,7 @@ import { implementationLink, taskGroupLink, taskGroupsLink } from "./central-rou
 import { createTaskDetail } from "./central-task-detail";
 import { DataTable, StatusLabel, textColumn } from "./data-table";
 import { beginTaskRequest } from "./task-requests";
+import { ActionButton, Surface } from "./ui";
 
 const labels: Record<TaskState, string> = {
   queued: "Queued", running: "Running", waiting: "Waiting", succeeded: "Succeeded",
@@ -48,7 +49,7 @@ export function TaskGroupList(props: {
 
   return <>
     <header class="page-heading"><h1 tabindex={-1}>Task groups</h1></header>
-    <section class="card issue-detail" aria-label="Cross-project work">
+    <Surface as="section" bordered class="issue-detail" aria-label="Cross-project work">
       <TaskGroupForm client={props.client} projects={props.projects} onOpen={props.onOpen} />
       <Show when={groups()?.error}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={groups.loading && !groups()}><p role="status">Loading task groups…</p></Show>
@@ -65,7 +66,7 @@ export function TaskGroupList(props: {
           }}</For>
         </ul>
       </Show>
-    </section>
+    </Surface>
   </>;
 }
 
@@ -91,29 +92,29 @@ function TargetFields(props: {
   const prerequisites = () => props.projectIds.filter((other) => other !== project());
   return <fieldset class="task-group-target" disabled={props.busy}>
     <legend>Target {props.position}</legend>
-    <label class="field">Project ID
-      <input class="input" name={`project-${id}`} list="task-group-projects" required pattern={idPattern}
+    <label class="ui-field">Project ID
+      <input class="ui-input" name={`project-${id}`} list="task-group-projects" required pattern={idPattern}
         onChange={(event) => setProject(event.currentTarget.value.trim())} />
     </label>
-    <label class="field">Issue ID
-      <input class="input" name={`issue-${id}`} list={issueList} required pattern={idPattern} />
+    <label class="ui-field">Issue ID
+      <input class="ui-input" name={`issue-${id}`} list={issueList} required pattern={idPattern} />
     </label>
     <datalist id={issueList}><For each={project() && !issues.loading ? issues() : undefined}>{(issue) =>
       <option value={issue.id} label={issue.title} />
     }</For></datalist>
     <details class="task-group-instructions">
       <summary>Target instructions</summary>
-      <label class="field">Target outcome
-        <textarea class="input" name={`outcome-${id}`} rows={3} maxlength={16_384} />
-        <small class="field-description">Leave blank to use the group outcome.</small>
+      <label class="ui-field">Target outcome
+        <textarea class="ui-input" name={`outcome-${id}`} rows={3} maxlength={16_384} />
+        <small class="ui-field-description">Leave blank to use the group outcome.</small>
       </label>
-      <label class="field">Constraints
-        <textarea class="input" name={`constraints-${id}`} rows={2} maxlength={16_384} />
-        <small class="field-description">Enter one per line.</small>
+      <label class="ui-field">Constraints
+        <textarea class="ui-input" name={`constraints-${id}`} rows={2} maxlength={16_384} />
+        <small class="ui-field-description">Enter one per line.</small>
       </label>
-      <label class="field">Acceptance criteria
-        <textarea class="input" name={`criteria-${id}`} rows={2} maxlength={16_384} />
-        <small class="field-description">Enter one per line.</small>
+      <label class="ui-field">Acceptance criteria
+        <textarea class="ui-input" name={`criteria-${id}`} rows={2} maxlength={16_384} />
+        <small class="ui-field-description">Enter one per line.</small>
       </label>
     </details>
     <Show when={project() && prerequisites().length > 0}>
@@ -126,7 +127,7 @@ function TargetFields(props: {
       </fieldset>
     </Show>
     <Show when={props.remove}>{(remove) =>
-      <button type="button" aria-label={`Remove target ${props.position}`} onClick={() => remove()()}>Remove</button>
+      <ActionButton variant="tertiary" type="button" aria-label={`Remove target ${props.position}`} onClick={() => remove()()}>Remove</ActionButton>
     }</Show>
   </fieldset>;
 }
@@ -186,26 +187,26 @@ function TaskGroupForm(props: { client: CentralClient; projects?: Project[]; onO
       event.preventDefault();
       void submit(new FormData(event.currentTarget));
     }}>
-      <label class="field">Desired outcome<textarea class="input" name="outcome" rows={4} required maxlength={16_384} disabled={busy()} /></label>
-      <p class="field-description">Choose two to eight projects, each with a linked issue.</p>
+      <label class="ui-field">Desired outcome<textarea class="ui-input" name="outcome" rows={4} required maxlength={16_384} disabled={busy()} /></label>
+      <p class="ui-field-description">Choose two to eight projects, each with a linked issue.</p>
       <datalist id="task-group-projects"><For each={props.projects}>{(project) =>
         <option value={project.id} label={project.name} />
       }</For></datalist>
       <For each={rows()}>{(row, index) => <TargetFields client={props.client} row={row} position={index() + 1}
         projectIds={projectIds()} busy={busy()}
         remove={rows().length > 2 && !busy() ? () => setRows((current) => current.filter((entry) => entry !== row)) : undefined} />}</For>
-      <label class="field">Planning
-        <select class="input" name="planningProject" disabled={busy()}>
+      <label class="ui-field">Planning
+        <select class="ui-input" name="planningProject" disabled={busy()}>
           <option value="">Use target instructions</option>
           <For each={projectIds()}>{(project) => <option value={project}>Let {project} plan the group</option>}</For>
         </select>
-        <small class="field-description">Choose a project to have its agent propose target outcomes and dependencies.</small>
+        <small class="ui-field-description">Choose a project to have its agent propose target outcomes and dependencies.</small>
       </label>
       <div class="task-group-actions">
         <Show when={rows().length < 8}>
-          <button type="button" disabled={busy()} onClick={() => setRows((current) => [...current, targetRow(nextRow++)])}>Add target</button>
+          <ActionButton variant="secondary" type="button" disabled={busy()} onClick={() => setRows((current) => [...current, targetRow(nextRow++)])}>Add target</ActionButton>
         </Show>
-        <button class="review-action" type="submit" disabled={busy()}>{busy() ? "Submitting…" : "Submit task group"}</button>
+        <ActionButton variant="primary" type="submit" disabled={busy()}>{busy() ? "Submitting…" : "Submit task group"}</ActionButton>
       </div>
       <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
     </form>
@@ -238,10 +239,10 @@ export function TaskGroupView(props: { client: CentralClient; id: string; onFoll
     </header>
     <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
     <Show when={detail.loading() && !detail.data()}><p role="status">Loading task group…</p></Show>
-    <Show when={detail.data()}>{(group) => <section class="card issue-detail" aria-label="Task group details">
+    <Show when={detail.data()}>{(group) => <Surface as="section" bordered class="issue-detail" aria-label="Task group details">
       <div class="task-group-status"><p role="status"><StatusLabel phase={group().phase} label={groupLabel(group())} /></p>
         <Show when={group().cancellable}>
-          <button type="button" disabled={busy() || detail.loading()} onClick={() => void cancel()}>{busy() ? "Cancelling…" : "Cancel task group"}</button>
+          <ActionButton variant="secondary" type="button" disabled={busy() || detail.loading()} onClick={() => void cancel()}>{busy() ? "Cancelling…" : "Cancel task group"}</ActionButton>
         </Show></div>
       <Show when={group().outcome.trim() !== heading(group().outcome)}><p class="central-copy">{group().outcome}</p></Show>
       <Show when={group().planning}>{(planning) => <div class="task-group-planning">
@@ -295,6 +296,6 @@ export function TaskGroupView(props: { client: CentralClient; id: string; onFoll
         }}</For>
       </DataTable>
       <ImplementationProgress initiallyOpen loadPage={(cursor) => props.client.taskGroupEvents(props.id, cursor)} subject={(event) => event.project} />
-    </section>}</Show>
+    </Surface>}</Show>
   </>;
 }

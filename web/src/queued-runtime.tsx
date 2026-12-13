@@ -3,6 +3,7 @@ import type { CentralClient, WorkspaceTaskQuery } from "./central-api";
 import { deviceSetupLink, executorSetupLink, reviewWorkerSetupLink } from "./central-routes";
 import { createProjectDevices } from "./project-devices-data";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
+import { ActionLink } from "./ui";
 
 interface RuntimeProps {
   client: CentralClient;
@@ -16,7 +17,7 @@ function QueuedExecutor(props: RuntimeProps) {
   return <section aria-label="Project executor status">
     <h2>Project executor</h2>
     <ExecutorStatus presence={executor.presence()} unavailable={executor.unavailable()} showLastPoll showModelCheck />
-    <a href={setup()} onClick={(event) => props.onFollow(event, setup())}>Connect project executor</a>
+    <ActionLink href={setup()} onClick={(event) => props.onFollow(event, setup())}>Connect project executor</ActionLink>
   </section>;
 }
 
@@ -39,9 +40,9 @@ function QueuedReviewWorkers(props: RuntimeProps) {
     <h2>Review workers</h2>
     <p role="status" class="muted">{summary()}{loaded() && error() && " Showing the last successful update."}</p>
     <div class="runtime-actions">
-      <a href={setup()} onClick={(event) => props.onFollow(event, setup())}>Configure review workers</a>
+      <ActionLink href={setup()} onClick={(event) => props.onFollow(event, setup())}>Configure review workers</ActionLink>
       <Show when={loaded() && !error() && !grants().length}>
-        <a href={register()} onClick={(event) => props.onFollow(event, register())}>Register Device</a>
+        <ActionLink href={register()} onClick={(event) => props.onFollow(event, register())}>Register Device</ActionLink>
       </Show>
     </div>
   </section>;

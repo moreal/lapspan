@@ -12,6 +12,7 @@ import { issueRelationLabels } from "./issue-relations";
 import { issuePriorities, issueStatuses } from "./issue-triage";
 import { labels as reviewPhases } from "./issue-reviews";
 import type { CommentMention, WorkspaceDrafts } from "./task-drafts";
+import { ActionButton, Surface, TextArea } from "./ui";
 
 type ActivityResult = {
   query: IssueActivityQuery;
@@ -107,22 +108,22 @@ function IssueComment(props: {
       <div class="comment-mentioned muted"><For each={props.comment.mentions}>{(name) => <bdi>@{name}</bdi>}</For></div>
     </Show>
     <Show when={props.comment.canEdit}>
-      <div><button ref={editButton} class="review-action" type="button" onClick={() => {
+      <div><ActionButton ref={editButton} type="button" onClick={() => {
         setEdit({ revision: props.comment.revision, body: props.comment.body });
         queueMicrotask(() => input?.focus());
-      }}>Edit comment</button></div>
+      }}>Edit comment</ActionButton></div>
     </Show>
   </>}>{(draft) =>
     <form aria-label="Edit comment" onSubmit={save}>
-      <TextField class="field" required disabled={saving()} value={draft().body}
+      <TextField class="ui-field" required disabled={saving()} value={draft().body}
         onChange={(body) => setEdit((current) => current && { ...current, body })}>
         <TextField.Label>Comment text</TextField.Label>
-        <TextField.TextArea ref={input} class="input" rows={3} maxlength={16_384} />
+        <TextArea ref={input} rows={3} maxlength={16_384} />
       </TextField>
       <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <div class="issue-list-actions">
-        <button class="review-action" type="submit" disabled={saving() || !draft().body.trim()}>Save comment</button>
-        <button type="button" onClick={close} disabled={saving()}>Cancel</button>
+        <ActionButton variant="primary" type="submit" disabled={saving() || !draft().body.trim()}>Save comment</ActionButton>
+        <ActionButton variant="tertiary" type="button" onClick={close} disabled={saving()}>Cancel</ActionButton>
       </div>
     </form>
   }</Show>;
@@ -244,7 +245,7 @@ export function IssueActivity(props: {
     queueMicrotask(() => heading?.focus());
   }
 
-  return <section class="card issue-detail issue-activity" aria-labelledby="discussion">
+  return <Surface as="section" bordered class="issue-detail issue-activity" aria-labelledby="discussion">
     <div class="issue-activity-heading">
       <h2 id="discussion" ref={heading} tabindex={-1}>Activity</h2>
       <div class="issue-view-tabs" role="group" aria-label="Filter activity">
@@ -255,11 +256,11 @@ export function IssueActivity(props: {
       </div>
     </div>
     <form aria-label="Post comment" onSubmit={postComment}>
-      <TextField class="field" required disabled={posting()} value={body()} onChange={(value) => {
+      <TextField class="ui-field" required disabled={posting()} value={body()} onChange={(value) => {
         if (value !== body()) updateDraft(value, mentions());
       }}>
         <TextField.Label>Comment</TextField.Label>
-        <TextField.TextArea class="input" rows={2} maxlength={16384} onKeyDown={(event) => {
+        <TextArea rows={2} maxlength={16384} onKeyDown={(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) => {
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
@@ -271,11 +272,11 @@ export function IssueActivity(props: {
           onChange={(members) => updateDraft(body(), members)} />
       </Show>
       <Show when={postError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-      <button class="review-action" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter"
-        disabled={posting() || !body().trim()}>{posting() ? "Posting…" : "Post comment"}</button>
+      <ActionButton variant="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter"
+        disabled={posting() || !body().trim()}>{posting() ? "Posting…" : "Post comment"}</ActionButton>
     </form>
     <Show when={current()?.error}>{(message) =>
-      <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+      <p class="error" role="alert">{message()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
     <Show when={!current() && activity.loading}><p class="muted" role="status">Loading activity…</p></Show>
     <Show when={current()?.page}>
@@ -313,10 +314,10 @@ export function IssueActivity(props: {
       </ol>
     </Show>
     <div class="issue-list-actions">
-      <Show when={query().before || query().at}><button type="button" onClick={() => changePage()}>Recent activity</button></Show>
+      <Show when={query().before || query().at}><ActionButton variant="tertiary" type="button" onClick={() => changePage()}>Recent activity</ActionButton></Show>
       <Show when={current()?.page?.nextCursor}>{(cursor) =>
-        <button type="button" disabled={activity.loading} onClick={() => changePage(cursor())}>Older activity</button>
+        <ActionButton variant="tertiary" type="button" disabled={activity.loading} onClick={() => changePage(cursor())}>Older activity</ActionButton>
       }</Show>
     </div>
-  </section>;
+  </Surface>;
 }

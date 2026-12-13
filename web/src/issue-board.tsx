@@ -8,6 +8,7 @@ import { IssueLabelBadges } from "./issue-labels";
 import { IssueDueDate } from "./issue-due-date";
 import { isIssueStatus, issuePriorities, issueStatuses, type IssueFilters, type IssueStatus } from "./issue-triage";
 import { refreshWhenVisible } from "./visible-refresh";
+import { ActionButton } from "./ui";
 
 const statuses = Object.keys(issueStatuses).filter(isIssueStatus);
 
@@ -130,7 +131,7 @@ function BoardColumn(props: {
     aria-labelledby={heading} aria-busy={page.loading && !visible()?.issues} onDragOver={props.onDragOver} onDragLeave={props.onDragLeave} onDrop={props.onDrop}>
     <h3 id={heading} tabindex={-1}><span class="issue-status" data-status={props.status}>{issueStatuses[props.status]}</span></h3>
     <Show when={visible()?.error}>{(error) =>
-      <div><p class="error" role="alert">{error()}</p><button type="button" onClick={() => void refetch()}>Retry</button></div>
+      <div><p class="error" role="alert">{error()}</p><ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></div>
     }</Show>
       <Show when={rows.issues.length} fallback={<Show when={!visible()?.error}>
         <p class="muted">{page.loading && !visible()?.issues ? "Loading issues…" : "No issues"}</p>
@@ -156,7 +157,7 @@ function BoardColumn(props: {
               <IssueDueDate issue={issue} />
               <Show when={issue.assigneeName}>{(name) => <bdi class="issue-board-assignee">{name()}</bdi>}</Show>
               <Show when={issue.duplicate_of_issue_id} fallback={
-                <select aria-label={`Change status for ${issue.title}`} class="input" value={issue.status} disabled={Boolean(props.saving)}
+                <select aria-label={`Change status for ${issue.title}`} class="ui-input" value={issue.status} disabled={Boolean(props.saving)}
                   onChange={(event) => {
                     const status = event.currentTarget.value;
                     event.currentTarget.value = issue.status;
@@ -172,9 +173,9 @@ function BoardColumn(props: {
         </ul>
       </Show>
       <div class="issue-list-actions">
-        <Show when={cursor()}><button type="button" onClick={() => setCursor("")}>First page</button></Show>
+        <Show when={cursor()}><ActionButton variant="tertiary" type="button" onClick={() => setCursor("")}>First page</ActionButton></Show>
         <Show when={rows.issues.length === 100 && rows.issues.at(-1)?.id}>{(next) =>
-          <button type="button" onClick={() => setCursor(next())}>Next issues</button>
+          <ActionButton variant="tertiary" type="button" onClick={() => setCursor(next())}>Next issues</ActionButton>
         }</Show>
       </div>
   </section>;

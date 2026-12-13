@@ -3,7 +3,7 @@ import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, SavedIssueView } from "./central-api";
 import { boardLink, projectLink } from "./central-routes";
 import { issueQuery, type IssueFilters } from "./issue-triage";
-import { ActionButton } from "./ui/action";
+import { ActionButton } from "./ui";
 
 export function SavedIssueViews(props: {
   client: CentralClient;
@@ -44,7 +44,7 @@ export function SavedIssueViews(props: {
     <div class="saved-view-content">
       <Show when={views.loading}><p class="muted" role="status">Loading saved views…</p></Show>
       <Show when={views()?.error}>{(message) => <p class="error" role="alert">{message()}
-        <button type="button" onClick={() => void refetch()}>Retry</button>
+        <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton>
       </p>}</Show>
       <Show when={views()?.views?.length}>
         <ul aria-label="Saved issue views">
@@ -72,8 +72,8 @@ export function SavedIssueViews(props: {
           return `Saved ${view.name}.`;
         });
       }}>
-        <label class="field">View name<input class="input" name="name" ref={nameInput} required maxlength={64} /></label>
-        <div><button class="review-action" type="submit" disabled={busy()}>Save current view</button></div>
+        <label class="ui-field">View name<input class="ui-input" name="name" ref={nameInput} required maxlength={64} /></label>
+        <div><ActionButton variant="primary" type="submit" disabled={busy()}>Save current view</ActionButton></div>
       </form>
       <Show when={error()}><p role="alert" class="error">{error()}</p></Show>
       <Show when={announcement()}><p class="muted" role="status">{announcement()}</p></Show>

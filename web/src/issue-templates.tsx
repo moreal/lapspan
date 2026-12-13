@@ -5,7 +5,7 @@ import { issueTemplatesLink, newIssueLink, projectLink } from "./central-routes"
 import { DataTable, textColumn } from "./data-table";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 import { Markdown } from "./markdown";
-import { ActionButton } from "./ui/action";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 type Follow = (event: MouseEvent, path: string) => void;
 export type TemplateApplyMode = "fill" | "replace";
@@ -38,12 +38,12 @@ function TemplatePaging(props: { catalog: ReturnType<typeof createTemplateCatalo
   return <Show when={props.catalog.hasPrevious() || props.catalog.hasNext()}>
     <div class="issue-list-actions">
       <Show when={props.catalog.hasPrevious()}>
-        <button class="review-action" type="button" disabled={props.disabled || props.catalog.loading()}
-          onClick={props.catalog.previous}>Previous templates</button>
+        <ActionButton type="button" disabled={props.disabled || props.catalog.loading()}
+          onClick={props.catalog.previous}>Previous templates</ActionButton>
       </Show>
       <Show when={props.catalog.hasNext()}>
-        <button class="review-action" type="button" disabled={props.disabled || props.catalog.loading()}
-          onClick={props.catalog.next}>Next templates</button>
+        <ActionButton type="button" disabled={props.disabled || props.catalog.loading()}
+          onClick={props.catalog.next}>Next templates</ActionButton>
       </Show>
     </div>
   </Show>;
@@ -73,8 +73,8 @@ export function IssueTemplatePicker(props: {
 
   return <div class="issue-template-picker">
     <Show when={catalog.templates().length}>
-      <label class="field">Issue template
-        <select class="input" value={choice()} disabled={catalog.loading() || props.disabled}
+      <label class="ui-field">Issue template
+        <select class="ui-input" value={choice()} disabled={catalog.loading() || props.disabled}
           onChange={(event) => { setChoice(event.currentTarget.value); setNotice(""); }}>
           <option value="" selected={!selection()}>Choose a template</option>
           <For each={catalog.templates()}>{(template) =>
@@ -92,23 +92,23 @@ export function IssueTemplatePicker(props: {
         </details>
         <div class="issue-list-actions">
           <Show when={props.hasDraft} fallback={
-            <button class="review-action" type="button" disabled={props.disabled || catalog.loading()}
-              onClick={() => apply("replace")}>Apply template</button>
+            <ActionButton type="button" disabled={props.disabled || catalog.loading()}
+              onClick={() => apply("replace")}>Apply template</ActionButton>
           }>
-            <button class="review-action" type="button" disabled={props.disabled || catalog.loading()}
-              onClick={() => apply("fill")}>Fill empty fields</button>
-            <button class="review-action" type="button" disabled={props.disabled || catalog.loading()}
-              onClick={() => apply("replace")}>Replace draft fields</button>
+            <ActionButton type="button" disabled={props.disabled || catalog.loading()}
+              onClick={() => apply("fill")}>Fill empty fields</ActionButton>
+            <ActionButton type="button" disabled={props.disabled || catalog.loading()}
+              onClick={() => apply("replace")}>Replace draft fields</ActionButton>
           </Show>
         </div>
       </>}</Show>
     </Show>
     <Show when={catalog.error()}>{(error) => <p class="error" role="alert">{error()}
-      {" "}<button type="button" onClick={() => void catalog.refetch()}>Retry</button>
+      {" "}<ActionButton variant="tertiary" type="button" onClick={() => void catalog.refetch()}>Retry</ActionButton>
     </p>}</Show>
     <TemplatePaging catalog={catalog} disabled={props.disabled} />
     <div class="issue-list-actions">
-      <a href={manage()} onClick={(event) => props.onFollow(event, manage())}>Manage templates</a>
+      <ActionLink variant="tertiary" href={manage()} onClick={(event) => props.onFollow(event, manage())}>Manage templates</ActionLink>
     </div>
     <Show when={notice()}>{(message) => <p class="muted" role="status">{message()}</p>}</Show>
   </div>;
@@ -169,12 +169,12 @@ export function ProjectIssueTemplates(props: { client: CentralClient; project: s
       <h1 tabindex={-1}>Issue templates</h1>
       <p>{props.projectName ?? props.project}</p>
       <div class="issue-list-actions">
-        <button ref={newButton} class="review-action" type="button" disabled={busy() || editor() !== undefined}
-          onClick={() => choose({ kind: "new", id: crypto.randomUUID() })}>New template</button>
-        <a href={compose()} onClick={(event) => props.onFollow(event, compose())}>New issue</a>
+        <ActionButton ref={newButton} type="button" disabled={busy() || editor() !== undefined}
+          onClick={() => choose({ kind: "new", id: crypto.randomUUID() })}>New template</ActionButton>
+        <ActionLink href={compose()} onClick={(event) => props.onFollow(event, compose())}>New issue</ActionLink>
       </div>
     </header>
-    <section class="card issue-detail" aria-label="Project issue templates" aria-busy={catalog.loading() || busy()}>
+    <Surface as="section" bordered class="issue-detail" aria-label="Project issue templates" aria-busy={catalog.loading() || busy()}>
       <Show when={notice()}>{(message) => <p class="muted" role="status">{message()}</p>}</Show>
       <Show when={!editor() && error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
       <Show when={catalog.error()} fallback={
@@ -190,22 +190,22 @@ export function ProjectIssueTemplates(props: { client: CentralClient; project: s
             <td>{issueStatuses[template.status]}</td>
             <td>{issuePriorities[template.priority]}</td>
             <td><div class="issue-list-actions">
-              <button class="review-action" type="button" disabled={busy() || Boolean(editor())}
-                aria-label={`Edit ${template.name}`} onClick={() => choose({ kind: "edit", template })}>Edit</button>
-              <button class="review-action" type="button" disabled={busy() || Boolean(editor())}
+              <ActionButton type="button" disabled={busy() || Boolean(editor())}
+                aria-label={`Edit ${template.name}`} onClick={() => choose({ kind: "edit", template })}>Edit</ActionButton>
+              <ActionButton type="button" disabled={busy() || Boolean(editor())}
                 aria-label={`${template.archived ? "Restore" : "Archive"} ${template.name}`}
                 onClick={() => void mutate(() => props.client.setIssueTemplateArchived(props.project, template, !template.archived),
                   (saved) => `${saved.archived ? "Archived" : "Restored"} ${saved.name}.`)}>
                 {template.archived ? "Restore" : "Archive"}
-              </button>
+              </ActionButton>
             </div></td>
           </tr>}</For>
         </DataTable>
       }>{(message) => <p class="error" role="alert">{message()}
-        {" "}<button type="button" onClick={() => void catalog.refetch()}>Retry</button>
+        {" "}<ActionButton variant="tertiary" type="button" onClick={() => void catalog.refetch()}>Retry</ActionButton>
       </p>}</Show>
       <TemplatePaging catalog={catalog} disabled={busy() || Boolean(editor())} />
-    </section>
+    </Surface>
     <Show when={editor()} keyed>{(edit) =>
       <IssueTemplateEditor template={edit.kind === "edit" ? edit.template : undefined} busy={busy()} error={error()}
         onCancel={() => choose(undefined)} onSave={(input) => {
@@ -228,7 +228,7 @@ function IssueTemplateEditor(props: {
   let name: HTMLInputElement | undefined;
   onMount(() => name?.focus());
   const title = props.template ? "Edit template" : "New template";
-  return <section class="card issue-detail" aria-labelledby="template-editor-title">
+  return <Surface as="section" bordered class="issue-detail" aria-labelledby="template-editor-title">
     <h2 id="template-editor-title">{title}</h2>
     <form aria-label={title} onSubmit={(event) => {
       event.preventDefault();
@@ -242,19 +242,19 @@ function IssueTemplateEditor(props: {
         criteria: field("criteria"), status, priority,
       });
     }}>
-      <label class="field">Template name<input class="input" name="name" ref={name} required maxlength={64}
+      <label class="ui-field">Template name<input class="ui-input" name="name" ref={name} required maxlength={64}
         value={props.template?.name ?? ""} readOnly={props.busy} /></label>
-      <label class="field">Issue title<input class="input" name="title" maxlength={512}
+      <label class="ui-field">Issue title<input class="ui-input" name="title" maxlength={512}
         value={props.template?.title ?? ""} readOnly={props.busy} /></label>
-      <label class="field">Description<textarea class="input" name="description" rows={5} maxlength={32768}
+      <label class="ui-field">Description<textarea class="ui-input" name="description" rows={5} maxlength={32768}
         value={props.template?.description ?? ""} readOnly={props.busy} /></label>
-      <label class="field">Completion criteria<textarea class="input" name="criteria" rows={3} maxlength={16384}
+      <label class="ui-field">Completion criteria<textarea class="ui-input" name="criteria" rows={3} maxlength={16384}
         value={props.template?.criteria ?? ""} readOnly={props.busy} /></label>
       <div class="issue-triage-fields">
-        <label class="field">Default status<select class="input" name="status" value={props.template?.status ?? "backlog"} disabled={props.busy}>
+        <label class="ui-field">Default status<select class="ui-input" name="status" value={props.template?.status ?? "backlog"} disabled={props.busy}>
           <For each={Object.entries(issueStatuses)}>{([id, label]) => <option value={id}>{label}</option>}</For>
         </select></label>
-        <label class="field">Default priority<select class="input" name="priority" value={props.template?.priority ?? "none"} disabled={props.busy}>
+        <label class="ui-field">Default priority<select class="ui-input" name="priority" value={props.template?.priority ?? "none"} disabled={props.busy}>
           <For each={Object.entries(issuePriorities)}>{([id, label]) => <option value={id}>{label}</option>}</For>
         </select></label>
       </div>
@@ -264,5 +264,5 @@ function IssueTemplateEditor(props: {
         <ActionButton variant="tertiary" disabled={props.busy} onClick={props.onCancel}>Cancel</ActionButton>
       </div>
     </form>
-  </section>;
+  </Surface>;
 }

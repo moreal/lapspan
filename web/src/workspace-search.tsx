@@ -4,6 +4,7 @@ import { implementationLink, issueActivityEventLink, issueLink, projectLink, rev
 import { issueStatuses } from "./issue-triage";
 import { matchingWorkspaceActions, workspaceActions } from "./workspace-actions";
 import { createWorkspaceSearch } from "./workspace-search-data";
+import { ActionButton } from "./ui";
 
 function destination(hit: WorkspaceSearchHit) {
   switch (hit.kind) {
@@ -135,10 +136,10 @@ export function WorkspaceSearch(props: {
       }}>
       <div class="workspace-search-header">
         <h2 id="workspace-search-title">Search workspace</h2>
-        <button type="button" onClick={() => dialog.close()}>Close</button>
+        <ActionButton variant="tertiary" type="button" onClick={() => dialog.close()}>Close</ActionButton>
       </div>
       <div role="search">
-        <input class="input" type="search" aria-label="Search workspace" placeholder={kind() === "comment" ? "Search comment text" :
+        <input class="ui-input" type="search" aria-label="Search workspace" placeholder={kind() === "comment" ? "Search comment text" :
           kind() === "task" ? "Search task requests, results or commits" : "Search issues, comments, projects or tasks"} maxlength={200}
           aria-describedby="workspace-search-hint" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck={false}
           enterkeyhint="search" ref={input} value={term()} onInput={(event) => setTerm(event.currentTarget.value)} />
@@ -161,7 +162,7 @@ export function WorkspaceSearch(props: {
       <div class="workspace-search-options">
         <Show when={state().kind === "loading"}><p class="muted" role="status">Searching…</p></Show>
         <Show when={error()}>{(message) => <div class="workspace-search-error">
-          <p role="alert" class="error">{message()}</p><button type="button" onClick={retry}>Retry</button>
+          <p role="alert" class="error">{message()}</p><ActionButton variant="secondary" type="button" onClick={retry}>Retry</ActionButton>
         </div>}</Show>
         <Show when={found()}>{(page) => <>
           <Show when={!matches().length || page().results.length}>

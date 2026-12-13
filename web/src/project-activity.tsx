@@ -5,6 +5,7 @@ import { workspaceActorLabel, type CentralClient, type ProjectActivityEvent, typ
 import { implementationLink, issueActivityEventLink, projectActivityLink, reviewLink } from "./central-routes";
 import { activityLabel } from "./issue-activity";
 import { refreshWhenVisible } from "./visible-refresh";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 const activityFilters = [
   { kind: undefined, label: "All activity", empty: "No project activity yet." },
@@ -54,7 +55,7 @@ export function ProjectActivity(props: {
 
   return <>
     <header class="page-heading"><h1 tabindex={-1}>{project()?.name ?? props.project}</h1></header>
-    <section class="card issue-detail" aria-labelledby="project-activity-title">
+    <Surface as="section" bordered class="issue-detail" aria-labelledby="project-activity-title">
       <h2 id="project-activity-title">Project activity</h2>
       {props.navigation}
       <nav class="issue-view-tabs" aria-label="Activity filter">
@@ -64,7 +65,7 @@ export function ProjectActivity(props: {
         }</For>
       </nav>
       <Show when={current()?.error}>{(message) =>
-        <p class="error" role="alert">{message()} <button type="button" onClick={() => void refetch()}>Retry</button></p>
+        <p class="error" role="alert">{message()} <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
       }</Show>
       <Show when={!current() && result.loading}><p class="muted" role="status">Loading activity…</p></Show>
       <Show when={current()?.page}>
@@ -98,13 +99,13 @@ export function ProjectActivity(props: {
       </Show>
       <div class="issue-list-actions">
         <Show when={query().before}>
-          <a href={path(query().kind)} onClick={(event) => props.onFollow(event, path(query().kind))}>Recent activity</a>
+          <ActionLink variant="tertiary" href={path(query().kind)} onClick={(event) => props.onFollow(event, path(query().kind))}>Recent activity</ActionLink>
         </Show>
         <Show when={current()?.page?.nextCursor}>{(cursor) => {
           const older = () => path(query().kind, cursor());
-          return <a href={older()} onClick={(event) => props.onFollow(event, older())}>Older activity</a>;
+          return <ActionLink variant="secondary" href={older()} onClick={(event) => props.onFollow(event, older())}>Older activity</ActionLink>;
         }}</Show>
       </div>
-    </section>
+    </Surface>
   </>;
 }

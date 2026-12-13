@@ -6,6 +6,7 @@ import { ModelRateFields } from "./model-rate-fields";
 import { downloadNixModule, nixString } from "./nixos-download";
 import { createRuntimeToken } from "./runtime-token";
 import { ProjectExecutorCredential, type ExecutorCredentialAction } from "./project-executor-credential";
+import { ActionButton } from "./ui";
 
 const identifierPattern = "(?!\\.{1,2}$)[A-Za-z0-9_.\\-]{1,128}";
 const validId = new RegExp(`^${identifierPattern}$`);
@@ -166,15 +167,15 @@ export function ProjectExecutorSetup(props: {
       });
       downloadNixModule(`pika-pi-executor-${props.project}.nix`, module);
     }}>
-      <label class="field">Executor ID
-        <input class="input" name="executorId" required pattern={identifierPattern} value={executorId()}
+      <label class="ui-field">Executor ID
+        <input class="ui-input" name="executorId" required pattern={identifierPattern} value={executorId()}
           readOnly={Boolean(lockedId())} onInput={(event) => setDraftId(event.currentTarget.value)} />
       </label>
-      <label class="field">Git checkout path
-        <input class="input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/pika-pi/workspace" />
+      <label class="ui-field">Git checkout path
+        <input class="ui-input" name="checkout" required pattern="/[^\u0000-\u001F\u007F]+" placeholder="/var/lib/pika-pi/workspace" />
       </label>
-      <label class="field">Checkout owner
-        <input class="input" name="user" required pattern="(?!root$)[^\s:]+" placeholder="pika-pi" />
+      <label class="ui-field">Checkout owner
+        <input class="ui-input" name="user" required pattern="(?!root$)[^\s:]+" placeholder="pika-pi" />
       </label>
       <label class="executor-model-option">
         <input type="checkbox" checked={includeModel()} onChange={(event) => {
@@ -184,8 +185,8 @@ export function ProjectExecutorSetup(props: {
         Include model settings in the module
       </label>
       <Show when={includeModel()}>
-        <label class="field">Model authentication
-          <select class="input" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
+        <label class="ui-field">Model authentication
+          <select class="ui-input" value={subscription() ? "subscription" : "api-key"} onChange={(event) => {
             setSubscription(event.currentTarget.value === "subscription");
             setFormError("");
           }}>
@@ -194,19 +195,19 @@ export function ProjectExecutorSetup(props: {
           </select>
         </label>
         <Show when={!subscription()} fallback={<p>Implementation work submitted to <code>{props.project}</code> uses the signed-in account’s subscription allowance.</p>}>
-          <label class="field">Responses API endpoint
-            <input class="input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
+          <label class="ui-field">Responses API endpoint
+            <input class="ui-input" name="upstreamUrl" type="url" required placeholder="https://provider.example.org/v1/responses" />
           </label>
         </Show>
         <ModelRateFields client={props.client} project={props.project} provider={subscription() ? "openai-codex" : undefined} onRateSelected={() => setFormError("")} />
-        <label class="field">Context window<input class="input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
-        <label class="field">Maximum output tokens<input class="input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
+        <label class="ui-field">Context window<input class="ui-input" name="contextWindow" type="number" min={16} max={1_000_000_000} required /></label>
+        <label class="ui-field">Maximum output tokens<input class="ui-input" name="maxOutputTokens" type="number" min={16} max={1_000_000_000} required /></label>
       </Show>
       <Show when={formError()}>{(error) => <p class="error" role="alert">{error()}</p>}</Show>
-      <div><button class="review-action" type="submit">Download executor NixOS module</button></div>
+      <div><ActionButton variant="primary" type="submit">Download executor NixOS module</ActionButton></div>
     </form>
     <Show when={grantResult()?.error}>{(error) =>
-      <p class="error" role="alert">{error()} <button type="button" onClick={() => void refreshGrant()}>Retry</button></p>
+      <p class="error" role="alert">{error()} <ActionButton variant="tertiary" onClick={() => void refreshGrant()}>Retry</ActionButton></p>
     }</Show>
     <ProjectExecutorCredential project={props.project} action={credentialAction()}
       visible={registrationOpen() || Boolean(pendingId() || grant())}
@@ -218,21 +219,21 @@ export function ProjectExecutorSetup(props: {
     <Show when={grant() === null && !pendingId()}>
       <details class="executor-setup">
         <summary>File-based executor configuration</summary>
-        <p class="field-description">Merge the project entry into Central’s <code>implementationExecutorsFile</code> and deploy Central before starting the checkout host.</p>
+        <p class="ui-field-description">Merge the project entry into Central’s <code>implementationExecutorsFile</code> and deploy Central before starting the checkout host.</p>
         <Show when={token()} fallback={
-          <button class="review-action" type="button" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
+          <ActionButton variant="secondary" disabled={!validId.test(executorId())} onClick={() => setToken(createRuntimeToken())}>
             Generate executor token
-          </button>
+          </ActionButton>
         }>
-          <label class="field">Host token
-            <input class="input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
+          <label class="ui-field">Host token
+            <input class="ui-input mono" readOnly value={token()} onFocus={(event) => event.currentTarget.select()} />
           </label>
           <Show when={validId.test(executorId())}>
-            <label class="field">Central executor configuration
-              <textarea class="input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
+            <label class="ui-field">Central executor configuration
+              <textarea class="ui-input mono" readOnly rows={6} value={centralGrant()} onFocus={(event) => event.currentTarget.select()} />
             </label>
           </Show>
-          <button class="review-action" type="button" onClick={() => setToken("")}>Clear generated token</button>
+          <ActionButton variant="tertiary" onClick={() => setToken("")}>Clear generated token</ActionButton>
         </Show>
       </details>
     </Show>

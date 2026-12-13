@@ -3,6 +3,7 @@ import { errorMessage } from "./api";
 import { formatNanoUsd } from "./budget";
 import type { BudgetSummary, CentralClient } from "./central-api";
 import { budgetLink } from "./central-routes";
+import { ActionButton, ActionLink, Surface } from "./ui";
 
 type View = { kind: "project" } | { kind: "review"; id: string; phase: string };
 type Measure = { label: string; value: string; negative?: boolean };
@@ -65,19 +66,19 @@ export function ModelBudget(props: {
   };
   let runField: HTMLInputElement | undefined;
 
-  return <section
-    classList={{ "card": projectView(), "issue-detail": projectView(), "central-budget": true }}
+  return <Surface as="section" bordered={projectView()} padding={projectView() ? "regular" : "none"}
+    class={projectView() ? "central-budget issue-detail" : "central-budget"}
     aria-label={projectView() ? "Project budget and usage" : "Review model usage"}
     aria-busy={report.loading}
   >
     <header class="budget-heading">
       <Show when={projectView()} fallback={<h3>Run usage</h3>}><h2>Model budget</h2></Show>
       <div class="runtime-actions">
-        <Show when={props.onManage}><a href={budgetLink(props.project)}
-          onClick={(event) => props.onManage?.(event, budgetLink(props.project))}>Manage model settings</a></Show>
-        <button class="budget-secondary" type="button" disabled={report.loading}
+        <Show when={props.onManage}><ActionLink variant="secondary" href={budgetLink(props.project)}
+          onClick={(event) => props.onManage?.(event, budgetLink(props.project))}>Manage model settings</ActionLink></Show>
+        <ActionButton variant="secondary" disabled={report.loading}
           aria-label={projectView() ? "Refresh budget and usage" : "Refresh review usage"}
-          onClick={() => void refetch()}>Refresh</button>
+          onClick={() => void refetch()}>Refresh</ActionButton>
       </div>
     </header>
     <Show when={report()?.error}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -88,17 +89,17 @@ export function ModelBudget(props: {
         event.preventDefault();
         setFilter(runField?.value.trim() ?? "");
       }}>
-        <label class="field">Run ID
-          <input ref={runField} name="usage-run" class="input" maxlength={128} spellcheck={false} />
+        <label class="ui-field">Run ID
+          <input ref={runField} name="usage-run" class="ui-input" maxlength={128} spellcheck={false} />
         </label>
-        <button type="submit">View run</button>
-        <Show when={filter()}><button class="budget-secondary" type="button" onClick={() => {
+        <ActionButton variant="primary" type="submit">View run</ActionButton>
+        <Show when={filter()}><ActionButton variant="tertiary" onClick={() => {
           if (runField) {
             runField.value = "";
             runField.focus();
           }
           setFilter("");
-        }}>Clear</button></Show>
+        }}>Clear</ActionButton></Show>
       </form>
     </Show>
     <Show when={current()}>{(data) => <>
@@ -106,5 +107,5 @@ export function ModelBudget(props: {
       <Show when={projectView() && data().run !== null}><p class="budget-run"><code>{data().run}</code></p></Show>
       <Measures entries={usageMeasures(data().usage)} />
     </>}</Show>
-  </section>;
+  </Surface>;
 }

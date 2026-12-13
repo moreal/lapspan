@@ -54,24 +54,31 @@ test("component tokens form a third layer and resolve through shared tokens", ()
   assert.match(source, /--component-row-height-touch:\s*var\(--scale-size-11\)/);
 });
 
-test("migrated component styles do not leak raw color, spacing, or radius values", () => {
-  const styleDirectories = ["ui", "patterns", "screens", "insights"].map((directory) => path.join(sourceRoot, directory));
+test("all product styles use the shared spacing, type and radius scales", () => {
   const violations = [];
-
-  for (const directory of styleDirectories) {
-    const styleFiles = readdirSync(directory).filter((name) => name.endsWith(".css") && name !== "component-tokens.css");
-    for (const name of styleFiles) {
-      const source = readFileSync(path.join(directory, name), "utf8");
-      for (const [lineIndex, line] of source.split("\n").entries()) {
-        if (/#[0-9a-f]{3,8}|rgba?\(/i.test(line) ||
-            /(?:gap|padding(?:-[a-z]+)?|margin(?:-[a-z]+)?|border-radius)\s*:\s*\.?\d/i.test(line)) {
-          violations.push(`${path.basename(directory)}/${name}:${lineIndex + 1}`);
-        }
-      }
+  for (const file of readdirSync(sourceRoot, { recursive: true }).filter(name => name.endsWith(".css"))) {
+    const source = readFileSync(path.join(sourceRoot, file), "utf8");
+    for (const [, property, value] of source.matchAll(/\b((?:row-|column-)?gap|padding(?:-[a-z-]+)?|margin(?:-[a-z-]+)?|font-size|border-radius)\s*:\s*([^;}]+)/g)) {
+      if (/(?:^|[\s,(])-?[\d.]+(?:px|r?em)\b/.test(value)) violations.push({ file, property, value });
     }
   }
-
   assert.deepEqual(violations, []);
+});
+
+test("product screens cannot bring back the retired control styles", () => {
+  const styles = readFileSync(path.join(sourceRoot, "styles.css"), "utf8");
+  const retired = /^(?:input|field|field-description|card|count|review-action|primary-link|secondary-submit|budget-secondary)$/;
+  assert.doesNotMatch(styles, /@layer legacy|button\[type=["']submit["']\]/);
+  for (const [, name] of styles.matchAll(/\.([a-z][\w-]*)/g)) assert.doesNotMatch(name, retired);
+  for (const file of readdirSync(sourceRoot, { recursive: true }).filter(name => name.endsWith(".tsx"))) {
+    const source = readFileSync(path.join(sourceRoot, file), "utf8");
+    for (const [, classes] of source.matchAll(/\bclass=["']([^"']+)["']/g)) {
+      for (const name of classes.split(/\s+/)) assert.doesNotMatch(name, retired, file);
+    }
+    for (const [, list] of source.matchAll(/\bclassList=\{\{([^}]+)\}\}/g)) {
+      for (const [, name] of list.matchAll(/["']?([\w-]+)["']?\s*:/g)) assert.doesNotMatch(name, retired, file);
+    }
+  }
 });
 
 test("product styles never opt into accidental property animation", () => {

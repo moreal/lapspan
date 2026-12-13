@@ -2,6 +2,7 @@ import { createEffect, createResource, createSignal, For, on, onCleanup, Show } 
 import { errorMessage } from "./api";
 import type { CentralClient, WorkspaceActor, WorkspaceNotification } from "./central-api";
 import { allNotificationsLink, implementationLink, issueActivityEventLink, issueLink, issueSectionLink, notificationsLink, reviewLink, taskQuestionLink } from "./central-routes";
+import { ActionButton, Surface } from "./ui";
 
 const states: Record<string, string> = {
   waiting: "Waiting",
@@ -137,20 +138,20 @@ export function WorkspaceNotifications(props: {
       <a href={allNotificationsLink} aria-current={unread() ? undefined : "page"}
         onClick={(event) => props.onFollow(event, allNotificationsLink)}>All notifications</a>
     </nav>
-    <section class="card issue-detail work-inbox" aria-label="Issue notifications">
+    <Surface as="section" bordered class="issue-detail work-inbox" aria-label="Issue notifications">
       <Show when={props.actor?.kind === "account"} fallback={
         <p class="muted">{props.profileLoading ? "Checking your account…" : "Sign in with Authentik to follow issues and receive notifications."}</p>
       }>
         <Show when={markError()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
         <span class="visually-hidden" role="status">{markNotice()}</span>
         <Show when={current()?.error}>{(message) => <p class="error" role="alert">{message()}
-          <button type="button" onClick={() => void refetch()}>Retry</button>
+          <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton>
         </p>}</Show>
         <Show when={!current() && result.loading}><p class="muted" role="status">Loading notifications…</p></Show>
         <Show when={current()?.page}>{(page) => <>
           <Show when={unread() && !after() && page().notifications[0]}>{(latest) =>
             <div class="issue-list-actions">
-              <button type="button" disabled={marking()} onClick={() => void markAll(latest().id)}>Mark all as read</button>
+              <ActionButton variant="secondary" type="button" disabled={marking()} onClick={() => void markAll(latest().id)}>Mark all as read</ActionButton>
             </div>
           }</Show>
           <ul class="work-inbox-list">
@@ -167,20 +168,20 @@ export function WorkspaceNotifications(props: {
                     <time datetime={notification.createdAt}>{new Date(notification.createdAt).toLocaleString()}</time>
                   </span>
                 </a>
-                <button class="review-action" type="button" disabled={marking()}
+                <ActionButton variant="secondary" type="button" disabled={marking()}
                   aria-label={`Mark notification for ${notification.issueTitle} as ${notification.read ? "unread" : "read"}`}
-                  onClick={() => void markOne(notification)}>{notification.read ? "Mark unread" : "Mark read"}</button>
+                  onClick={() => void markOne(notification)}>{notification.read ? "Mark unread" : "Mark read"}</ActionButton>
               </li>;
             }}</For>
           </ul>
           <div class="issue-list-actions">
-            <Show when={after()}><button type="button" onClick={() => changePage()}>First page</button></Show>
+            <Show when={after()}><ActionButton variant="tertiary" type="button" onClick={() => changePage()}>First page</ActionButton></Show>
             <Show when={page().nextCursor}>{(cursor) =>
-              <button type="button" onClick={() => changePage(cursor())}>Older notifications</button>
+              <ActionButton variant="secondary" type="button" onClick={() => changePage(cursor())}>Older notifications</ActionButton>
             }</Show>
           </div>
         </>}</Show>
       </Show>
-    </section>
+    </Surface>
   </>;
 }

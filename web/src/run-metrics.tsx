@@ -1,3 +1,4 @@
+import { Badge, Surface } from "./ui";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Run, SessionUsage } from "./api";
 
@@ -30,10 +31,10 @@ export function RunMetrics(props: { run: Run }) {
     usage().reduce((total, value) => total + value[key], 0);
 
   return (
-    <section class="card run-metrics" aria-labelledby="metrics-title">
+    <Surface as="section" bordered padding="none" class="run-metrics" aria-labelledby="metrics-title">
       <div class="card-header">
         <h2 id="metrics-title">Usage & duration</h2>
-        <Show when={usage().length > 0 && usage().every(({ source }) => source === "fixture")}><span class="count">Test model</span></Show>
+        <Show when={usage().length > 0 && usage().every(({ source }) => source === "fixture")}><Badge>Test model</Badge></Show>
       </div>
       <div class="metrics-content">
         <dl class="metric-summary">
@@ -58,6 +59,6 @@ export function RunMetrics(props: { run: Run }) {
         </details>
         <Show when={usage().length > 0 && usage().length < sessions().length}><p class="muted">Some sessions did not report usage.</p></Show>
       </div>
-    </section>
+    </Surface>
   );
 }
