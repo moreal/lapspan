@@ -10,6 +10,21 @@ async function expectVioletSelection(container: HTMLElement) {
   await expect(getComputedStyle(selected!).backgroundColor).toMatch(/^oklch\(.+ 275\)$/);
 }
 
+async function expectInspectorBesideEvent(event: HTMLElement, inspector: HTMLElement) {
+  await waitFor(() => {
+    const row = event.getBoundingClientRect();
+    const panel = inspector.getBoundingClientRect();
+    const viewport = event.ownerDocument.documentElement.clientHeight;
+    expect(row.top).toBeGreaterThanOrEqual(0);
+    expect(row.bottom).toBeLessThanOrEqual(viewport);
+    expect(panel.top).toBeGreaterThanOrEqual(0);
+    expect(panel.top).toBeLessThan(viewport);
+    if (panel.left < row.right) {
+      expect(Math.abs(panel.top - row.bottom)).toBeLessThan(2);
+    }
+  });
+}
+
 export const FeatureMap = meta.story({
   render: () => <InsightsPreview />,
   play: async ({ canvas, userEvent, canvasElement }) => {
@@ -29,6 +44,7 @@ export const FeatureMap = meta.story({
     await expect(inspector.getByText("Run the timeline regression against a repeated cursor and overlapping attempts.")).toBeVisible();
     await expect(await inspector.findByText("$0.0596764")).toBeVisible();
     await expect(inspectorRegion).toHaveFocus();
+    await expectInspectorBesideEvent(generation, inspectorRegion);
     await userEvent.keyboard("{Escape}");
     await expect(generation).toHaveFocus();
     await expect(generation).toHaveAttribute("aria-pressed", "false");
@@ -71,7 +87,11 @@ export const Mobile = meta.story({
     await userEvent.click(edit);
     const inspector = within(canvas.getByRole("region", { name: "Event inspector" }));
     await expect(inspector.getByText(/const steps = pages\.flat/)).toBeVisible();
+    await expectInspectorBesideEvent(edit, canvas.getByRole("region", { name: "Event inspector" }));
     const root = canvasElement.ownerDocument.documentElement;
     await expect(root.scrollWidth).toBe(root.clientWidth);
+    await userEvent.keyboard("{Escape}");
+    await expect(edit).toHaveFocus();
+    await expect(edit).toHaveAttribute("aria-pressed", "false");
   },
 });

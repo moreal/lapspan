@@ -304,8 +304,8 @@
 }
 
 @container agent-trajectory (min-width: 42rem) {
+  .agent-trajectory .trajectory-body { display: grid; grid-template-columns: minmax(0, 1fr); }
   .agent-trajectory .trajectory-body[data-inspecting="true"] {
-    display: grid;
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   }
   .agent-trajectory .trajectory-inspector {

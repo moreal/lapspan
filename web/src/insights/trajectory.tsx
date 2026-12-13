@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, on, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, type JSX } from "solid-js";
 import type { ImplementationDetail } from "../central-api";
 import { implementationSessionLink } from "../central-routes";
 import { TraceReference } from "../trace-reference";
@@ -49,6 +49,7 @@ function TrajectorySession(props: {
   onFollow: (event: MouseEvent, path: string) => void;
   selectedKey?: string;
   inspectorId: string;
+  inlineInspector?: () => JSX.Element;
   onSelect: (key: string, trigger: HTMLButtonElement) => void;
   onCollapse: () => void;
 }) {
@@ -124,6 +125,7 @@ function TrajectorySession(props: {
                 <span class="visually-hidden">Starts at {offset(step())} elapsed.</span>
                 <Track range={props.range} span={step()} state={step().state} kind={step().kind} />
               </button>
+              <Show when={props.selectedKey === key && props.inlineInspector}>{render => render()()}</Show>
             </li>}</Show>}</For>
           </ol>
         </Show>
@@ -151,7 +153,32 @@ export function Trajectory(props: {
     if (attempt && step) return { attempt, step, trigger: current.trigger };
   });
   createEffect(on(run, () => setSelection(undefined), { defer: true }));
+  const [split, setSplit] = createSignal(false);
   let inspector: HTMLElement | undefined;
+  function observeLayout(body: HTMLDivElement) {
+    let width: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = getComputedStyle(body).display === "grid";
+      if (next === split() && width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      const inspecting = inspector?.contains(body.ownerDocument.activeElement);
+      setSplit(next);
+      if (inspecting) revealSelection();
+    });
+    observer.observe(body);
+    onCleanup(() => observer.disconnect());
+  }
+  function revealSelection() {
+    const trigger = selected()?.trigger;
+    if (!trigger || !inspector) return;
+    if (!inspector.contains(inspector.ownerDocument.activeElement)) inspector.focus({ preventScroll: true });
+    const target = split() ? trigger : trigger.closest(".trajectory-step") ?? trigger;
+    const bounds = target.getBoundingClientRect();
+    const viewport = target.ownerDocument.documentElement.clientHeight;
+    if (bounds.top < 0 || bounds.bottom > viewport) {
+      target.scrollIntoView({ block: bounds.height > viewport ? "start" : "nearest" });
+    }
+  }
   function select(sessionId: string, key: string, trigger: HTMLButtonElement) {
     if (selected()?.trigger === trigger) {
       setSelection(undefined);
@@ -159,7 +186,7 @@ export function Trajectory(props: {
     }
     setSelection({ run: run(), sessionId, key, trigger });
     queueMicrotask(() => {
-      if (selected()?.trigger === trigger) inspector?.focus();
+      if (selected()?.trigger === trigger) revealSelection();
     });
   }
   function close() {
@@ -168,6 +195,10 @@ export function Trajectory(props: {
     trigger?.focus();
   }
   const sessionPath = (id: string) => implementationSessionLink(props.detail.project, props.detail.issueId, props.detail.id, id);
+  const renderInspector = () => <Show when={selected()}>{event =>
+    <TrajectoryInspector id={inspectorId} step={event().step} attempt={event().attempt} sessionPath={sessionPath}
+      onFollow={props.onFollow} onClose={close} setElement={element => { inspector = element; }} />
+  }</Show>;
   const elapsed = () => {
     const range = trajectory()?.range;
     return range ? range.finishedAtMs - range.startedAtMs : 0;
@@ -179,7 +210,7 @@ export function Trajectory(props: {
       <Status phase={states[props.detail.state].phase} label={states[props.detail.state].label} />
     </header>
     <Show when={trajectory()} fallback={<p class="trajectory-empty" role="status">{states[props.detail.state].empty}</p>}>
-      {(current) => <div class="trajectory-body" data-inspecting={Boolean(selected())}>
+      {(current) => <div ref={observeLayout} class="trajectory-body" data-inspecting={Boolean(selected())}>
         <div class="trajectory-timeline">
           <div class="trajectory-row trajectory-axis" aria-hidden="true">
             <span class="trajectory-description">Session</span>
@@ -195,6 +226,7 @@ export function Trajectory(props: {
               <For each={[...current().attempts.keys()]}>{(id) =>
                 <Show when={current().attempts.get(id)}>{(attempt) =>
                   <TrajectorySession attempt={attempt()} range={current().range} sessionPath={sessionPath} onFollow={props.onFollow}
+                    inlineInspector={split() ? undefined : renderInspector}
                     selectedKey={selected()?.attempt.sessionId === id ? selected()?.step.key : undefined} inspectorId={inspectorId}
                     onSelect={(key, trigger) => select(id, key, trigger)} onCollapse={() => {
                       if (selected()?.attempt.sessionId === id) setSelection(undefined);
@@ -204,10 +236,7 @@ export function Trajectory(props: {
             </ol>
           }</For>
         </div>
-        <Show when={selected()}>{(event) =>
-          <TrajectoryInspector id={inspectorId} step={event().step} attempt={event().attempt} sessionPath={sessionPath}
-            onFollow={props.onFollow} onClose={close} setElement={(element) => { inspector = element; }} />
-        }</Show>
+        <Show when={split()}>{renderInspector()}</Show>
       </div>}
     </Show>
     <Show when={trajectory()?.range || props.detail.traceId}>
