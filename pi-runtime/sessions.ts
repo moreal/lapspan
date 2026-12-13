@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, createReadStream, lstatSync, openSync } from "node:fs";
-import { mkdir, readFile, readdir, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -44,8 +44,23 @@ export function validateSessionId(id: string) {
 }
 
 function sessionHome() {
-  const home = process.env.PIKA_SESSIONS_DIR ?? join(homedir(), ".local", "state", "pika-pi", "sessions");
-  if (!isAbsolute(home)) throw new Error("PIKA_SESSIONS_DIR must be an absolute path");
+  const home = process.env.LAPSPAN_SESSIONS_DIR ?? join(homedir(), ".local", "state", "lapspan", "sessions");
+  if (!isAbsolute(home)) throw new Error("LAPSPAN_SESSIONS_DIR must be an absolute path");
+  return home;
+}
+
+async function existingSessionHome(id: string) {
+  const home = sessionHome();
+  if (process.env.LAPSPAN_SESSIONS_DIR !== undefined) return home;
+  const legacy = join(homedir(), ".local", "state", "pika-pi", "sessions");
+  for (const directory of [home, legacy]) {
+    try {
+      await lstat(join(directory, id));
+      return directory;
+    } catch (error) {
+      if (!isRecord(error) || error.code !== "ENOENT") throw error;
+    }
+  }
   return home;
 }
 
@@ -208,11 +223,11 @@ export async function startSession(profile: ResolvedAgent, prompt: string, model
 
 export async function resumeSession(id: string, prompt: string, fixtureOnly: boolean, execution: TurnOptions) {
   validateSessionId(id);
-  const home = sessionHome();
+  const home = await existingSessionHome(id);
   const directory = join(home, id);
   return withSessionLock(directory, async () => {
     const saved = parseProfile(JSON.parse(await readFile(join(directory, "profile.json"), "utf8")));
-    if (saved.delegation) throw new Error("Delegated sessions are read-only. Use pika-pi session show.");
+    if (saved.delegation) throw new Error("Delegated sessions are read-only. Use lapspan session show.");
     if (fixtureOnly && saved.modelSource !== "fixture") throw new Error("This session uses a configured model provider");
     const files = (await readdir(directory)).filter((file) => file.endsWith(`_${id}.jsonl`));
     if (files.length !== 1) throw new Error(`Session ${id} has no unique Pi conversation`);
@@ -236,7 +251,7 @@ export async function resumeSession(id: string, prompt: string, fixtureOnly: boo
 
 export async function inspectSession(id: string) {
   validateSessionId(id);
-  const directory = join(sessionHome(), id);
+  const directory = join(await existingSessionHome(id), id);
   const profile = parseProfile(JSON.parse(await readFile(join(directory, "profile.json"), "utf8")));
   const files = await readdir(directory);
   const state = files.includes("delegation.json") ? JSON.parse(await readFile(join(directory, "delegation.json"), "utf8")) : undefined;

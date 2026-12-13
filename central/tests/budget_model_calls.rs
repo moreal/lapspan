@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use pika_pi_central::Central;
+use lapspan_central::Central;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -27,10 +27,10 @@ async fn summary(app: &Router, path: &str, token: &str, status: StatusCode) -> V
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn run_budget_lists_bounded_priced_calls_without_private_metadata() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
-    let assets = env::temp_dir().join(format!("pika-budget-web-{}", std::process::id()));
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let assets = env::temp_dir().join(format!("lapspan-budget-web-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Budget</title>").unwrap();
     let app = Central::connect(&url, ADMIN, Duration::from_secs(30))

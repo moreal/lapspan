@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Json, response::IntoResponse};
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;

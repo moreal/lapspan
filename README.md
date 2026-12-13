@@ -1,17 +1,17 @@
-# Pika Pi
+# Lapspan
 
-Pika Pi runs agent workflows for software projects. Central manages projects,
+Lapspan runs agent workflows for software projects. Central manages projects,
 issues, discussions, and review jobs. Devices claim jobs from Central and run
 their assigned Pi profiles in a sandbox.
 
 ## Build from the repository root
 
 ```sh
-nix build .#central .#device .#pika-pi --no-link
+nix build .#central .#device .#lapspan --no-link
 ```
 
 The Central package includes the browser workspace. The Device package provides
-the worker daemon, and `pika-pi` provides the command-line interface.
+the worker daemon, and `lapspan` provides the command-line interface.
 
 ## Run and deploy
 

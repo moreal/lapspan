@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
+use lapspan_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -449,8 +449,8 @@ pub(crate) fn export_model_call<Q>(
             &trace,
             &parent,
             &[
-                ("pika.workflow.kind", "implementation-group"),
-                ("pika.stage", "plan"),
+                ("lapspan.workflow.kind", "implementation-group"),
+                ("lapspan.stage", "plan"),
             ],
         );
         let _ = sender.try_send(json!([span]));
@@ -485,9 +485,9 @@ fn emit_plan<Q>(
     }
     let root = span_id(trace, &format!("implementation-group-plan:{group}"), 0);
     let tags = [
-        ("pika.workflow.kind", "implementation-group"),
-        ("pika.stage", "plan"),
-        ("pika.run.id", group),
+        ("lapspan.workflow.kind", "implementation-group"),
+        ("lapspan.stage", "plan"),
+        ("lapspan.run.id", group),
     ];
     let mut spans = Vec::new();
     let start = snapshot.submitted_at_ms;
@@ -502,7 +502,7 @@ fn emit_plan<Q>(
                 trace,
                 id: &attempt_span(trace, &snapshot.job.id, attempt.key.generation),
                 parent: Some(&root),
-                name: "pika.device.attempt",
+                name: "lapspan.device.attempt",
                 start: attempt.started_at_ms as f64,
                 end: finished as f64,
                 outcome: match attempt.state {
@@ -522,7 +522,7 @@ fn emit_plan<Q>(
             trace,
             id: &root,
             parent: context.as_ref().map(|upstream| upstream.parent.as_str()),
-            name: "pika.implementation.group.plan",
+            name: "lapspan.implementation.group.plan",
             start: start as f64,
             end: end as f64,
             outcome: if outcome == "applied" {

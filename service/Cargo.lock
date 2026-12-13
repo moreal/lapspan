@@ -592,7 +592,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "pika-pi-domain"
+name = "lapspan-domain"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -601,7 +601,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pika-pi-service"
+name = "lapspan-service"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -609,7 +609,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "libc",
- "pika-pi-domain",
+ "lapspan-domain",
  "reqwest",
  "serde",
  "serde_json",

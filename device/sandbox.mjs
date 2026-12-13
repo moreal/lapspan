@@ -165,8 +165,8 @@ function linuxCommand(bwrap, profile, input, snapshot, resources) {
     "--setenv", "PATH", profile.paths.map((path) => path + "/bin").join(":")];
   if (resources) args.push("--unshare-cgroup");
   for (const path of profile.paths) args.push("--ro-bind", path, path);
-  if (input) args.push("--ro-bind", input.source, artifactPath, "--setenv", "PIKA_SANDBOX_INPUT", artifactPath);
-  if (snapshot) args.push("--ro-bind", snapshot.source, snapshotPath, "--setenv", "PIKA_SANDBOX_SOURCE_SNAPSHOT", snapshotPath);
+  if (input) args.push("--ro-bind", input.source, artifactPath, "--setenv", "LAPSPAN_SANDBOX_INPUT", artifactPath);
+  if (snapshot) args.push("--ro-bind", snapshot.source, snapshotPath, "--setenv", "LAPSPAN_SANDBOX_SOURCE_SNAPSHOT", snapshotPath);
   return [bwrap, ...args, "--", ...profile.argv];
 }
 
@@ -185,12 +185,12 @@ export async function createSandbox(state, env = process.env, signal = new Abort
   let command;
   let probe;
   if (process.platform === "linux") {
-    const bwrap = env.PIKA_BWRAP ?? "";
-    const executable = env.PIKA_SANDBOX_PROBE ?? "";
-    if (!isAbsolute(bwrap) || !isAbsolute(executable) || !env.PIKA_SANDBOX_PROBE_CLOSURE) {
+    const bwrap = env.LAPSPAN_BWRAP ?? "";
+    const executable = env.LAPSPAN_SANDBOX_PROBE ?? "";
+    if (!isAbsolute(bwrap) || !isAbsolute(executable) || !env.LAPSPAN_SANDBOX_PROBE_CLOSURE) {
       throw new Error("Linux requires bubblewrap and a Nix sandbox probe");
     }
-    const paths = await readStoreClosure(env.PIKA_SANDBOX_PROBE_CLOSURE);
+    const paths = await readStoreClosure(env.LAPSPAN_SANDBOX_PROBE_CLOSURE);
     command = (profile, input, snapshot) => linuxCommand(bwrap, profile, input, snapshot, resources);
     probe = { argv: [executable], paths, timeoutMs: 5_000 };
   } else if (process.platform === "darwin") {

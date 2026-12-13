@@ -22,8 +22,8 @@ pub(super) enum Access {
 impl Access {
     fn profile(self) -> &'static str {
         match self {
-            Self::Read => "pika_inspect",
-            Self::Write => "pika_implement",
+            Self::Read => "lapspan_inspect",
+            Self::Write => "lapspan_implement",
         }
     }
 
@@ -88,7 +88,7 @@ pub(super) fn configure(
             denied.insert(directory.canonicalize().unwrap_or(directory));
         }
     }
-    if let Some(project) = env::var_os("PIKA_PROJECT_ROOT").map(PathBuf::from) {
+    if let Some(project) = env::var_os("LAPSPAN_PROJECT_ROOT").map(PathBuf::from) {
         let project = project.canonicalize()?;
         if checkout.starts_with(&project) || scratch_parent.starts_with(&project) {
             return Err("Agent work directories must be outside the host checkout.".into());
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn denial_roots_cover_descendants_without_adding_nested_sandbox_mounts() {
         let paths = BTreeSet::from_iter(
-            ["/tmp", "/tmp/pika/auth", "/tmp/pika/state", "/tmp-other"].map(PathBuf::from),
+            ["/tmp", "/tmp/lapspan/auth", "/tmp/lapspan/state", "/tmp-other"].map(PathBuf::from),
         );
         assert_eq!(
             distinct_roots(&paths).collect::<Vec<_>>(),

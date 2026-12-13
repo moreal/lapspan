@@ -1,4 +1,4 @@
-# Working principles for pika-pi
+# Working principles for Lapspan
 
 Apply these defaults to work in this repository within the current request, role and permissions. Include the relevant principles and acceptance checks in delegated briefs. Reviewers verify evidence independently and stay read-only.
 

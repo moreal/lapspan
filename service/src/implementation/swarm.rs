@@ -35,7 +35,7 @@ pub(super) struct Workflows(BTreeMap<String, Plan>);
 
 impl Workflows {
     pub(super) fn configured() -> Outcome<Self> {
-        match env::var_os("PIKA_IMPLEMENTATION_SWARM_CONFIG_FILE") {
+        match env::var_os("LAPSPAN_IMPLEMENTATION_SWARM_CONFIG_FILE") {
             Some(path) => Self::parse(&fs::read_to_string(path)?),
             None => Ok(Self(BTreeMap::new())),
         }

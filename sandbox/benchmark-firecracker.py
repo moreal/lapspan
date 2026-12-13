@@ -42,9 +42,9 @@ if [ ! -c /dev/console ]; then
 fi
 exec </dev/null >/dev/console 2>&1
 /bin/busybox mount -t tmpfs -o nosuid,nodev,size=256m tmpfs /work
-printf 'PIKA_BENCH_READY\n'
+printf 'LAPSPAN_BENCH_READY\n'
 /bin/busybox sh /bin/benchmark-toolchain.sh {shlex.join(map(str, toolchain))}
-printf 'PIKA_BENCH_DONE node git sqlite rustc\n'
+printf 'LAPSPAN_BENCH_DONE node git sqlite rustc\n'
 exec /bin/busybox sleep 180
 """)
         init.chmod(0o755)
@@ -96,9 +96,9 @@ def launch(guest, config, executable):
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 line = line.rstrip(b"\r")
-                if line == b"PIKA_BENCH_READY":
+                if line == b"LAPSPAN_BENCH_READY":
                     first_marker = time.perf_counter()
-                if line == b"PIKA_BENCH_DONE node git sqlite rustc" and first_marker is not None:
+                if line == b"LAPSPAN_BENCH_DONE node git sqlite rustc" and first_marker is not None:
                     return round((first_marker - started) * 1000, 2)
             if time.perf_counter() >= deadline:
                 break
@@ -146,11 +146,11 @@ def main():
     parser.add_argument("--memory-mib", type=int, default=512)
     args = parser.parse_args()
     try:
-        rounds = int(os.environ.get("PIKA_BENCH_ROUNDS", "5"))
+        rounds = int(os.environ.get("LAPSPAN_BENCH_ROUNDS", "5"))
         if rounds < 1:
             raise ValueError
     except ValueError:
-        parser.error("PIKA_BENCH_ROUNDS must be a positive integer.")
+        parser.error("LAPSPAN_BENCH_ROUNDS must be a positive integer.")
     kvm = Path("/dev/kvm")
     if os.uname().sysname != "Linux" or not kvm.exists() or not stat.S_ISCHR(kvm.stat().st_mode) or not os.access(kvm, os.R_OK | os.W_OK):
         parser.error("A Linux host with read/write access to /dev/kvm is required.")
@@ -174,7 +174,7 @@ def main():
             "toolchain": [output(tool, "--version").splitlines()[0] for tool in args.toolchain], "network": "none",
         }), flush=True)
         with tempfile.TemporaryDirectory(
-            prefix="pika-firecracker-benchmark.", dir=os.environ.get("TMPDIR", "/var/tmp"),
+            prefix="lapspan-firecracker-benchmark.", dir=os.environ.get("TMPDIR", "/var/tmp"),
         ) as directory:
             disk = Path(directory) / "rootfs.ext4"
             build_root(disk, args.busybox, args.toolchain, closure)

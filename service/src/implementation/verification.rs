@@ -67,10 +67,10 @@ fn stream(bytes: Vec<u8>, truncated: bool) -> Value {
 
 impl Policy {
     pub(crate) fn configured() -> Outcome<Self> {
-        let configured = match env::var("PIKA_IMPLEMENTATION_CHECKS") {
+        let configured = match env::var("LAPSPAN_IMPLEMENTATION_CHECKS") {
             Ok(value) if value.len() <= 64 * 1024 => serde_json::from_str::<Vec<Value>>(&value)?,
             Err(env::VarError::NotPresent) => Vec::new(),
-            _ => return Err("Invalid PIKA_IMPLEMENTATION_CHECKS".into()),
+            _ => return Err("Invalid LAPSPAN_IMPLEMENTATION_CHECKS".into()),
         };
         if configured.len() > 16 {
             return Err("At most 16 required implementation checks may be configured".into());
@@ -130,8 +130,8 @@ impl Policy {
             });
         }
         let linux_runner = if cfg!(target_os = "linux") && !checks.is_empty() {
-            Some(PathBuf::from(env::var("PIKA_BWRAP").map_err(
-                |_| "Required implementation checks need PIKA_BWRAP on Linux",
+            Some(PathBuf::from(env::var("LAPSPAN_BWRAP").map_err(
+                |_| "Required implementation checks need LAPSPAN_BWRAP on Linux",
             )?))
         } else {
             None

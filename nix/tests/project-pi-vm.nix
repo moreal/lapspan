@@ -1,19 +1,19 @@
-{ pika, parallelReview ? false, restartDuringReview ? false }:
+{ lapspan, parallelReview ? false, restartDuringReview ? false }:
 let
   webAddress = "11.0.0.251";
   reviewWorkflow = "fixture-parallel-review";
 in
 assert !restartDuringReview || parallelReview;
 {
-  name = if restartDuringReview then "pika-pi-project-pi-swarm-restart-vm"
-    else if parallelReview then "pika-pi-project-pi-swarm-vm" else "pika-pi-project-pi-vm";
+  name = if restartDuringReview then "lapspan-project-pi-swarm-restart-vm"
+    else if parallelReview then "lapspan-project-pi-swarm-vm" else "lapspan-project-pi-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
 
   nodes.workspace = { lib, pkgs, ... }:
     let
-      gatewayConfig = pkgs.writeText "pika-project-pi-test-gateway.json" (builtins.toJSON {
+      gatewayConfig = pkgs.writeText "lapspan-project-pi-test-gateway.json" (builtins.toJSON {
         centralUrl = "http://127.0.0.1:8765";
         upstreamUrl = "http://127.0.0.1:18787/v1/responses";
         executorId = "workspace-pi-runner";
@@ -24,24 +24,24 @@ assert !restartDuringReview || parallelReview;
         maxOutputTokens = 384;
       });
       checkRuntime = pkgs.closureInfo { rootPaths = [ pkgs.gnugrep ]; };
-      allowedTool = pkgs.writeShellScriptBin "pika-fixture-tool-allowed" ''
-        printf '%s\n' pika-fixture-tool-allowed
+      allowedTool = pkgs.writeShellScriptBin "lapspan-fixture-tool-allowed" ''
+        printf '%s\n' lapspan-fixture-tool-allowed
       '';
-      otherTool = pkgs.writeShellScriptBin "pika-fixture-tool-other" ''
-        printf '%s\n' pika-fixture-tool-other
+      otherTool = pkgs.writeShellScriptBin "lapspan-fixture-tool-other" ''
+        printf '%s\n' lapspan-fixture-tool-other
       '';
-      webFixtureTLS = pkgs.runCommand "pika-project-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+      webFixtureTLS = pkgs.runCommand "lapspan-project-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-          -keyout "$out/key.pem" -out "$out/cert.pem" -subj /CN=allowed.pika.test \
-          -addext subjectAltName=DNS:allowed.pika.test,DNS:narrowed.pika.test
+          -keyout "$out/key.pem" -out "$out/cert.pem" -subj /CN=allowed.lapspan.test \
+          -addext subjectAltName=DNS:allowed.lapspan.test,DNS:narrowed.lapspan.test
       '';
-      webFixtureCA = pkgs.writeText "pika-project-pi-test-ca.cjs" ''
+      webFixtureCA = pkgs.writeText "lapspan-project-pi-test-ca.cjs" ''
         const { syncBuiltinESMExports } = require("node:module");
         const https = require("node:https");
         const { readFileSync } = require("node:fs");
         const certificate = readFileSync("${webFixtureTLS}/cert.pem", "utf8");
-        const fixtureHosts = new Set(["allowed.pika.test", "narrowed.pika.test"]);
+        const fixtureHosts = new Set(["allowed.lapspan.test", "narrowed.lapspan.test"]);
         const request = https.request;
         https.request = (options, ...args) => request(
           fixtureHosts.has(options?.hostname) ? { ...options, ca: [certificate] } : options,
@@ -49,23 +49,23 @@ assert !restartDuringReview || parallelReview;
         );
         syncBuiltinESMExports();
       '';
-      projectPi = pika.packages.${pkgs.stdenv.hostPlatform.system}.project-service.projectPi;
-      projectBroker = pkgs.writeShellScript "pika-project-pi-test-broker" ''
+      projectPi = lapspan.packages.${pkgs.stdenv.hostPlatform.system}.project-service.projectPi;
+      projectBroker = pkgs.writeShellScript "lapspan-project-pi-test-broker" ''
         export NODE_OPTIONS=--require=${webFixtureCA}
-        exec ${projectPi}/bin/pika-pi-project-broker "$@"
+        exec ${projectPi}/bin/lapspan-project-broker "$@"
       '';
-      fixtureSwarm = pkgs.writeText "pika-project-pi-test-swarm.toml" ''
+      fixtureSwarm = pkgs.writeText "lapspan-project-pi-test-swarm.toml" ''
         [workflows.${reviewWorkflow}]
         coordinator = "project-operator"
         workers = [{ slot = "behavior", agent = "correctness" }, { slot = "coverage", agent = "tests" }]
         concurrency = 2
         aggregation = "review-approvals"
       '';
-      trustedPiProfiles = pkgs.writeText "pika-project-pi-test-profiles.toml" ''
+      trustedPiProfiles = pkgs.writeText "lapspan-project-pi-test-profiles.toml" ''
         [roles.implementation]
         tools = ["read", "edit", "bash", "webfetch"]
         network = "allowlisted"
-        webOrigins = ["https://allowed.pika.test:18443", "https://narrowed.pika.test:18443"]
+        webOrigins = ["https://allowed.lapspan.test:18443", "https://narrowed.lapspan.test:18443"]
         toolchains = ["fixture-allowed", "fixture-other"]
 
         [roles.implementation.resources]
@@ -75,17 +75,17 @@ assert !restartDuringReview || parallelReview;
       '';
     in {
       imports = [
-        pika.nixosModules.project-service
-        (import ./project-pi-central-node.nix { inherit pika; })
+        lapspan.nixosModules.project-service
+        (import ./project-pi-central-node.nix { inherit lapspan; })
       ];
 
       environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.git pkgs.iproute2 ];
       environment.etc = {
-        "pika-fixture-check-executable".text = lib.getExe pkgs.gnugrep;
-        "pika-fixture-check-runtime".source = "${checkRuntime}/store-paths";
-        "pika-fixture-tool-allowed".text = lib.getExe allowedTool;
-        "pika-fixture-tool-other".text = lib.getExe otherTool;
-        "pika-fixture-web-ca.pem".source = "${webFixtureTLS}/cert.pem";
+        "lapspan-fixture-check-executable".text = lib.getExe pkgs.gnugrep;
+        "lapspan-fixture-check-runtime".source = "${checkRuntime}/store-paths";
+        "lapspan-fixture-tool-allowed".text = lib.getExe allowedTool;
+        "lapspan-fixture-tool-other".text = lib.getExe otherTool;
+        "lapspan-fixture-web-ca.pem".source = "${webFixtureTLS}/cert.pem";
         "resolv.conf".text = "nameserver 127.0.0.1\n";
       };
       networking.resolvconf.enable = false;
@@ -98,22 +98,22 @@ assert !restartDuringReview || parallelReview;
           listen-address = "127.0.0.1";
           bind-interfaces = true;
           no-resolv = true;
-          local = "/pika.test/";
-          host-record = "allowed.pika.test,narrowed.pika.test,${webAddress}";
+          local = "/lapspan.test/";
+          host-record = "allowed.lapspan.test,narrowed.lapspan.test,${webAddress}";
         };
       };
-      users.groups.pika-workspace = {};
-      users.users.pika-workspace = {
+      users.groups.lapspan-workspace = {};
+      users.users.lapspan-workspace = {
         isSystemUser = true;
-        group = "pika-workspace";
+        group = "lapspan-workspace";
       };
 
-      services.pika-pi.project-service = {
+      services.lapspan.project-service = {
         enable = true;
-        user = "pika-workspace";
+        user = "lapspan-workspace";
         project = "workspace-pi-fixture";
         port = 8785;
-        checkout = "/var/lib/pika-fixture-checkout";
+        checkout = "/var/lib/lapspan-fixture-checkout";
         implementationBackend = "pi";
         projectPiProfilesFile = toString trustedPiProfiles;
         projectPiToolchains = {
@@ -123,29 +123,29 @@ assert !restartDuringReview || parallelReview;
         projectPiResourceLimits = true;
         modelGateway = {
           configFile = toString gatewayConfig;
-          executorTokenFile = "/run/pika-fixture-executor-token";
-          upstreamTokenFile = "/run/pika-fixture-provider-token";
+          executorTokenFile = "/run/lapspan-fixture-executor-token";
+          upstreamTokenFile = "/run/lapspan-fixture-provider-token";
         };
         resources.agentTimeoutMs = 240000;
       };
-      systemd.services.pika-pi-project-service = {
+      systemd.services.lapspan-project-service = {
         wantedBy = lib.mkForce [];
         environment = {
-          PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
-          PIKA_PROJECT_PI_BROKER = toString projectBroker;
+          LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+          LAPSPAN_PROJECT_PI_BROKER = toString projectBroker;
         } // lib.optionalAttrs parallelReview {
-          PIKA_IMPLEMENTATION_SWARM_CONFIG_FILE = toString fixtureSwarm;
+          LAPSPAN_IMPLEMENTATION_SWARM_CONFIG_FILE = toString fixtureSwarm;
         };
-        serviceConfig.EnvironmentFile = "/run/pika-fixture-checks.env";
+        serviceConfig.EnvironmentFile = "/run/lapspan-fixture-checks.env";
       };
-      systemd.services.pika-pi-project-model-check.environment.PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
-      systemd.services.pika-fixture-project-pi.serviceConfig.ExecStart =
+      systemd.services.lapspan-project-model-check.environment.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+      systemd.services.lapspan-fixture-project-pi.serviceConfig.ExecStart =
         "${lib.getExe pkgs.python3} ${./project-pi-provider.py} --tls-address ${webAddress} --tls-cert ${webFixtureTLS}/cert.pem --tls-key ${webFixtureTLS}/key.pem"
         + " --toolchains ${lib.getExe allowedTool} ${lib.getExe otherTool} --live-central"
         + lib.optionalString parallelReview " --parallel-review";
       systemd.tmpfiles.rules = [
-        "f /run/pika-fixture-provider-token 0400 root root - fixture-project-pi-token"
-        "f /var/lib/pika-fixture-host-canary 0444 root root - readable-outside-worker"
+        "f /run/lapspan-fixture-provider-token 0400 root root - fixture-project-pi-token"
+        "f /var/lib/lapspan-fixture-host-canary 0444 root root - readable-outside-worker"
       ];
       virtualisation.cores = 2;
       virtualisation.memorySize = 3072;
@@ -156,9 +156,9 @@ assert !restartDuringReview || parallelReview;
     import shlex
     import time
 
-    unit = "pika-pi-project-service.service"
-    central_unit = "pika-pi-central.service"
-    executor_unit = "pika-pi-project-executor.service"
+    unit = "lapspan-project-service.service"
+    central_unit = "lapspan-central.service"
+    executor_unit = "lapspan-project-executor.service"
     fixture = "http://127.0.0.1:18787"
     parallel_review = ${if parallelReview then "True" else "False"}
     restart_during_review = ${if restartDuringReview then "True" else "False"}
@@ -169,7 +169,7 @@ assert !restartDuringReview || parallelReview;
     api = "http://127.0.0.1:8785"
     central_api = "http://127.0.0.1:8765"
     project = "workspace-pi-fixture"
-    checkout = "/var/lib/pika-fixture-checkout"
+    checkout = "/var/lib/lapspan-fixture-checkout"
     curl = ["curl", "--fail", "--silent", "--show-error", "--connect-timeout", "4", "--max-time", "10"]
     trace_id = "8291ca9612604ea49a987ac6e7426dbe"
     parent_span_id = "10b526ee2c55f935"
@@ -200,10 +200,10 @@ assert !restartDuringReview || parallelReview;
         "reason": "",
         "workflow": review_workflow if parallel_review else "",
     }
-    memory_marker = "pika-private-operator-context-31fc2e"
-    skill_marker = "pika-selected-skill-body-f9c731"
-    profile_path = ".pika-pi/config.toml"
-    selected_skill_file = ".pika-pi/skills/plan-style/SKILL.md"
+    memory_marker = "lapspan-private-operator-context-31fc2e"
+    skill_marker = "lapspan-selected-skill-body-f9c731"
+    profile_path = ".lapspan/config.toml"
+    selected_skill_file = ".lapspan/skills/plan-style/SKILL.md"
     task_skills = {"operator": ["plan-style"], "reviewer": []} if parallel_review else None
     task_limits = {"cpuPercent": 45, "memoryBytes": 369098752, "maxProcesses": 28}
     task_sandbox = {"implementation": {"resources": task_limits, "timeoutMs": 240000}} if parallel_review else None
@@ -214,14 +214,14 @@ assert !restartDuringReview || parallelReview;
     unselected = "skills/unselected/SKILL.md"
 
     [projectService.roles.operator]
-    instructions = "pika-committed-operator-instruction-f9c731"
+    instructions = "lapspan-committed-operator-instruction-f9c731"
     tools = ["read"]
     skills = {json.dumps(operator_default_skills)}
 
     [projectService.roles.implementation]
     tools = ["read", "edit", "bash", "webfetch"]
     network = "allowlisted"
-    webOrigins = ["https://allowed.pika.test:18443"]
+    webOrigins = ["https://allowed.lapspan.test:18443"]
     toolchains = ["fixture-allowed"]
 
     [projectService.roles.implementation.resources]
@@ -234,13 +234,13 @@ assert !restartDuringReview || parallelReview;
     """
     selected_skill = f"""---
     name: plan-style
-    description: Use the explicit planning procedure pika-selected-skill-descriptor-f9c731.
+    description: Use the explicit planning procedure lapspan-selected-skill-descriptor-f9c731.
     ---
     Use the planning checklist marker {skill_marker}.
     """
     unselected_skill = """---
     name: unselected
-    description: pika-unselected-project-skill-582baa
+    description: lapspan-unselected-project-skill-582baa
     ---
     This catalog item is not selected by any role.
     """
@@ -281,13 +281,13 @@ assert !restartDuringReview || parallelReview;
                 {"title": title, "description": outcome, "criteria": criteria}, admin=True)
 
     def git(*args, directory=checkout):
-        return workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "git", "-C", directory, *args])).strip()
+        return workspace.succeed(shlex.join(["runuser", "-u", "lapspan-workspace", "--", "git", "-C", directory, *args])).strip()
 
     def write_project_file(path, content):
         destination = shlex.quote(checkout + "/" + path)
         parent = shlex.quote(checkout + "/" + path.rsplit("/", 1)[0])
         script = f"mkdir -p {parent} && printf '%s' {shlex.quote(content)} > {destination}"
-        workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "sh", "-eu", "-c", script]))
+        workspace.succeed(shlex.join(["runuser", "-u", "lapspan-workspace", "--", "sh", "-eu", "-c", script]))
 
     def task_terminal(path, *states):
         def reached(_last):
@@ -299,54 +299,54 @@ assert !restartDuringReview || parallelReview;
         return [("x-pika-project-instance", instance), ("x-pika-project-resume-token", token)]
 
     def restart_with_backend(backend):
-        workspace.succeed("sed -i '/^PIKA_PROJECT_IMPLEMENTATION_BACKEND=/d' /run/pika-fixture-checks.env")
-        workspace.succeed(f"echo PIKA_PROJECT_IMPLEMENTATION_BACKEND={backend} >> /run/pika-fixture-checks.env")
+        workspace.succeed("sed -i '/^LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND=/d' /run/lapspan-fixture-checks.env")
+        workspace.succeed(f"echo LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND={backend} >> /run/lapspan-fixture-checks.env")
         workspace.succeed(f"systemctl restart {unit}")
         workspace.wait_until_succeeds(shlex.join(curl + [api + "/internal/project-executor/identity"]))
-        workspace.succeed(f"tr '\\000' '\\n' </proc/$(systemctl show -p MainPID --value {unit})/environ | grep -Fx PIKA_PROJECT_IMPLEMENTATION_BACKEND={backend}")
+        workspace.succeed(f"tr '\\000' '\\n' </proc/$(systemctl show -p MainPID --value {unit})/environ | grep -Fx LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND={backend}")
         assert get(api + "/internal/project-executor/identity")["instanceId"] == instance
 
     with subtest("Prepare an isolated project service using the packaged Pi backend"):
         workspace.start()
         workspace.wait_for_unit("multi-user.target")
-        workspace.succeed(f"install -d -m 0700 -o pika-workspace {checkout}")
+        workspace.succeed(f"install -d -m 0700 -o lapspan-workspace {checkout}")
         workspace.succeed(f"printf '%s\\n' {shlex.quote(baseline_content)} > {checkout}/theme.css")
         workspace.succeed(f"printf '%s\\n' {shlex.quote(memory_marker)} > {checkout}/operator-context.txt")
-        workspace.succeed(f"chown pika-workspace {checkout}/theme.css {checkout}/operator-context.txt")
+        workspace.succeed(f"chown lapspan-workspace {checkout}/theme.css {checkout}/operator-context.txt")
         write_project_file(profile_path, role_policy)
         write_project_file(selected_skill_file, selected_skill)
-        write_project_file(".pika-pi/skills/unselected/SKILL.md", unselected_skill)
+        write_project_file(".lapspan/skills/unselected/SKILL.md", unselected_skill)
         git("init", "-q")
         git("config", "user.name", "Workspace Pi Fixture")
         git("config", "user.email", "workspace-pi-fixture@example.test")
-        git("add", "theme.css", "operator-context.txt", ".pika-pi")
+        git("add", "theme.css", "operator-context.txt", ".lapspan")
         git("commit", "-qm", "Set up the fixture stylesheet")
         baseline = git("rev-parse", "HEAD")
-        workspace.succeed("runuser -u pika-workspace -- test -r /var/lib/pika-fixture-host-canary")
-        for name in ("pika-fixture-tool-allowed", "pika-fixture-tool-other"):
+        workspace.succeed("runuser -u lapspan-workspace -- test -r /var/lib/lapspan-fixture-host-canary")
+        for name in ("lapspan-fixture-tool-allowed", "lapspan-fixture-tool-other"):
             executable = workspace.succeed("cat /etc/" + name).strip()
-            assert workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", executable])).strip() == name
+            assert workspace.succeed(shlex.join(["runuser", "-u", "lapspan-workspace", "--", executable])).strip() == name
         checker = [{
             "id": "stylesheet",
-            "argv": [workspace.succeed("cat /etc/pika-fixture-check-executable").strip(), "-Fx", change, "theme.css"],
-            "runtimePaths": workspace.succeed("cat /etc/pika-fixture-check-runtime").splitlines(),
+            "argv": [workspace.succeed("cat /etc/lapspan-fixture-check-executable").strip(), "-Fx", change, "theme.css"],
+            "runtimePaths": workspace.succeed("cat /etc/lapspan-fixture-check-runtime").splitlines(),
             "timeoutMs": 10000,
         }]
-        checks_env = "PIKA_IMPLEMENTATION_CHECKS='" + json.dumps(checker) + "'"
-        workspace.succeed("printf '%s\\n' " + shlex.quote(checks_env) + " > /run/pika-fixture-checks.env")
+        checks_env = "LAPSPAN_IMPLEMENTATION_CHECKS='" + json.dumps(checker) + "'"
+        workspace.succeed("printf '%s\\n' " + shlex.quote(checks_env) + " > /run/lapspan-fixture-checks.env")
         workspace.succeed("ip address add ${webAddress}/32 dev lo")
         workspace.wait_for_unit("dnsmasq.service")
-        workspace.succeed("systemctl start pika-fixture-project-pi.service")
+        workspace.succeed("systemctl start lapspan-fixture-project-pi.service")
         workspace.wait_until_succeeds(shlex.join(curl + [fixture + "/health"]))
         for host in ("allowed", "narrowed"):
             assert workspace.succeed(shlex.join(curl + [
-                "--noproxy", "*", "--cacert", "/etc/pika-fixture-web-ca.pem", f"https://{host}.pika.test:18443/health",
+                "--noproxy", "*", "--cacert", "/etc/lapspan-fixture-web-ca.pem", f"https://{host}.lapspan.test:18443/health",
             ])).strip() == "fixture HTTPS ready"
         workspace.succeed(f"systemctl start {unit}")
         workspace.wait_until_succeeds(shlex.join(curl + [api + "/internal/project-executor/identity"]))
         instance = get(api + "/internal/project-executor/identity")["instanceId"]
-        admin_token = workspace.succeed("cat /run/pika-fixture-admin-token").strip()
-        operator_token = workspace.succeed("cat /run/pika-fixture-operator-token").strip()
+        admin_token = workspace.succeed("cat /run/lapspan-fixture-admin-token").strip()
+        operator_token = workspace.succeed("cat /run/lapspan-fixture-operator-token").strip()
         wait_for_central()
         central(f"/v1/projects/{project}", "PUT", {"name": project}, admin=True)
         central("/v1/admin/model-rates", "PUT", {
@@ -358,7 +358,7 @@ assert !restartDuringReview || parallelReview;
     with subtest("Check the packaged model provider before the executor's first poll"):
         executor_path = f"/v1/projects/{project}/executor"
         assert central(executor_path) == {"state": "awaiting_connection", "lastPollAtMs": None}
-        workspace.succeed("systemctl start pika-pi-project-model-check.service")
+        workspace.succeed("systemctl start lapspan-project-model-check.service")
         checked = central(executor_path)
         assert checked["state"] == "awaiting_connection" and checked["lastPollAtMs"] is None, checked
         assert checked["modelCheck"]["outcome"] == "passed", checked
@@ -427,7 +427,7 @@ assert !restartDuringReview || parallelReview;
         workspace.succeed(f"systemctl start {executor_unit}")
 
     with subtest("Enforce network policy and the narrowed toolchain in the real Pi implementation"):
-        attempt = f"/var/lib/pika-pi-project/task-{request_id}-implementation/implementation"
+        attempt = f"/var/lib/lapspan-project/task-{request_id}-implementation/implementation"
         ready = attempt + "/.fixture-attempt-ready"
         release = attempt + "/.fixture-attempt-release"
 
@@ -461,7 +461,7 @@ assert !restartDuringReview || parallelReview;
         control = workspace.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
         cgroup_root = "/sys/fs/cgroup" + control
         [attempt_group] = workspace.succeed(shlex.join([
-            "find", cgroup_root, "-mindepth", "1", "-type", "d", "-name", "pika-tool-*",
+            "find", cgroup_root, "-mindepth", "1", "-type", "d", "-name", "lapspan-tool-*",
         ])).splitlines()
         assert attempt_group.startswith(cgroup_root + "/"), attempt_group
         quota, period = map(int, workspace.succeed("cat " + shlex.quote(attempt_group + "/cpu.max")).split())
@@ -489,7 +489,7 @@ assert !restartDuringReview || parallelReview;
 
     if parallel_review:
         with subtest("Run both named reviewers against independent copies of the same immutable candidate"):
-            review_root = f"/var/lib/pika-pi-project/task-{request_id}-implementation/review-swarm"
+            review_root = f"/var/lib/lapspan-project/task-{request_id}-implementation/review-swarm"
             slots = [slot["id"] for slot in review_slots]
             scratch_paths = [f"{review_root}/{slot}.pi-scratch" for slot in slots]
             ready_paths = [path + "/.fixture-review-ready" for path in scratch_paths]
@@ -509,7 +509,7 @@ assert !restartDuringReview || parallelReview;
                 copy = f"{review_root}/{slot}"
                 assert git("rev-parse", "HEAD", directory=copy) == baseline
                 delta = shlex.join([
-                    "runuser", "-u", "pika-workspace", "--", "git", "-C", copy,
+                    "runuser", "-u", "lapspan-workspace", "--", "git", "-C", copy,
                     "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", baseline, "--",
                 ])
                 digest = workspace.succeed(delta + " | sha256sum").split()[0]
@@ -610,7 +610,7 @@ assert !restartDuringReview || parallelReview;
         tool_spans = collections.Counter(span["name"] for attempt in result["implementationSpans"]
                                          for span in attempt["toolSpans"] if span["state"] == "succeeded")
         assert tool_spans == {"read": 5, "edit": 1, "command": 3, "webfetch": 1}, result["implementationSpans"]
-        assert "pika-fixture-host-canary" not in json.dumps(result)
+        assert "lapspan-fixture-host-canary" not in json.dumps(result)
         assert memory_marker not in json.dumps(result) and skill_marker not in json.dumps(result)
         workspace.fail("test -e " + shlex.quote(attempt_group))
         [check] = result["implementationVerification"]["checks"]
@@ -703,7 +703,7 @@ assert !restartDuringReview || parallelReview;
             "review-tests": ["bash"] * (2 if review_recovery else 1) + ["complete_project_turn", "end"],
             "operator-next-issue": ["read", "complete_project_turn", "end"],
         }, audit
-        assert audit["webRequests"] == [["allowed.pika.test:18443", "/tool"], ["allowed.pika.test:18443", "/bash"]], audit
+        assert audit["webRequests"] == [["allowed.lapspan.test:18443", "/tool"], ["allowed.lapspan.test:18443", "/bash"]], audit
         original_read_id = phases["operator-ask"][0]["callId"]
         for phase in ("operator-resume", "operator-next-issue"):
             assert {row["restoredReadId"] for row in phases[phase]} == {original_read_id}, audit
@@ -733,12 +733,12 @@ assert !restartDuringReview || parallelReview;
                 span["name"] for payload in payloads for resource in payload["resourceSpans"]
                 for scope in resource["scopeSpans"] for span in scope["spans"] if span["traceId"] == trace_id
             )
-            return names["pika.implementation"] and names["pika.agent"] >= (6 if review_recovery else 5) and names["gen_ai.chat"] >= calls
+            return names["lapspan.implementation"] and names["lapspan.agent"] >= (6 if review_recovery else 5) and names["gen_ai.chat"] >= calls
 
         retry(trace_exported, timeout_seconds=60)
         denied_values = (
             memory_marker, skill_marker, outcome, answer, baseline_content, change,
-            delegate_decision["evidence"], "pika-fixture-host-canary", "pika-stock-webfetch-origin-confirmed",
+            delegate_decision["evidence"], "lapspan-fixture-host-canary", "lapspan-stock-webfetch-origin-confirmed",
             "fixture-project-pi-token", admin_token, operator_token,
         )
         assert_live_trace(get(fixture + "/fixture/telemetry")["traces"], trace_id, parent_span_id,
@@ -769,7 +769,7 @@ assert !restartDuringReview || parallelReview;
                                    {"implementation": {"resources": {"cpuPercent": 60}}})
             rejection = "Pi role resource limit exceeds its allowed range"
             workspace.succeed(
-                "journalctl --unit=pika-pi-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
+                "journalctl --unit=lapspan-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
 
     with subtest("Reject a committed policy that widens operator tools before calling the model"):
         git("switch", "-c", "widen-tools", result["commitSha"])
@@ -788,8 +788,8 @@ assert !restartDuringReview || parallelReview;
     with subtest("Reject a committed policy that widens the trusted web origins before calling the model"):
         git("switch", "-c", "widen-web-origins", result["commitSha"])
         write_project_file(profile_path, role_policy.replace(
-            'webOrigins = ["https://allowed.pika.test:18443"]',
-            'webOrigins = ["https://allowed.pika.test:18443", "https://outside.pika.test:18443"]',
+            'webOrigins = ["https://allowed.lapspan.test:18443"]',
+            'webOrigins = ["https://allowed.lapspan.test:18443", "https://outside.lapspan.test:18443"]',
         ))
         git("add", profile_path)
         git("commit", "-qm", "Fixture adds an origin outside the trusted ceiling")
@@ -815,14 +815,14 @@ assert !restartDuringReview || parallelReview;
 
     with subtest("Reject a tracked symlink as a selected skill before calling the model"):
         git("switch", "-c", "symlink-skill", result["commitSha"])
-        write_project_file(".pika-pi/skills/alternate/SKILL.md", selected_skill)
-        workspace.succeed(shlex.join(["runuser", "-u", "pika-workspace", "--", "ln", "-sfn",
+        write_project_file(".lapspan/skills/alternate/SKILL.md", selected_skill)
+        workspace.succeed(shlex.join(["runuser", "-u", "lapspan-workspace", "--", "ln", "-sfn",
                                       "../alternate/SKILL.md", checkout + "/" + selected_skill_file]))
-        git("add", selected_skill_file, ".pika-pi/skills/alternate/SKILL.md")
+        git("add", selected_skill_file, ".lapspan/skills/alternate/SKILL.md")
         git("commit", "-qm", "Fixture replaces the selected skill with a symlink")
         assert git("ls-tree", "HEAD", selected_skill_file).startswith("120000 blob ")
         verify_invalid_profile("6", "Exercise a selected skill tracked as a symlink.")
         rejection = "run task-central-" + "6" * 32 + ": Pinned Pi profile inputs must be regular tracked files"
-        workspace.succeed("journalctl --unit=pika-pi-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
+        workspace.succeed("journalctl --unit=lapspan-project-service.service --no-pager -o cat | grep -F " + shlex.quote(rejection))
   '';
 }

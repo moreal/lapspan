@@ -12,7 +12,7 @@ processors:
     metric_statements:
       - context: datapoint
         conditions:
-          - metric.aggregation_temporality == 1 and scope.name == "pika-pi.runtime"
+          - metric.aggregation_temporality == 1 and scope.name == "lapspan.runtime"
         statements:
           - set(start_time_unix_nano, 0)
           - set(time, Now())
@@ -28,46 +28,46 @@ processors:
     metric_statements:
       - context: datapoint
         conditions:
-          - metric.name == "gen_ai.client.operation.duration" or metric.name == "gen_ai.client.token.usage" or metric.name == "pika.model.time_to_first_output" or metric.name == "pika.model.output_tokens_per_second"
+          - metric.name == "gen_ai.client.operation.duration" or metric.name == "gen_ai.client.token.usage" or metric.name == "lapspan.model.time_to_first_output" or metric.name == "lapspan.model.output_tokens_per_second"
         statements:
-          - set(attributes["pika.telemetry.source"], "device") where scope.name == "pika-pi.device"
-          - set(attributes["pika.telemetry.source"], "cli") where scope.name == "pika-pi.runtime"
+          - set(attributes["lapspan.telemetry.source"], "device") where scope.name == "lapspan.device"
+          - set(attributes["lapspan.telemetry.source"], "cli") where scope.name == "lapspan.runtime"
   deltatocumulative:
     max_stale: 15m
   filter/workflow_spans:
     error_mode: propagate
     traces:
       span:
-        - instrumentation_scope.name != "pika-pi.central"
-        - attributes["pika.workflow.kind"] != "implementation" and attributes["pika.workflow.kind"] != "implementation-group" and attributes["pika.workflow.kind"] != "review" and attributes["pika.workflow.kind"] != "runtime"
+        - instrumentation_scope.name != "lapspan.central"
+        - attributes["lapspan.workflow.kind"] != "implementation" and attributes["lapspan.workflow.kind"] != "implementation-group" and attributes["lapspan.workflow.kind"] != "review" and attributes["lapspan.workflow.kind"] != "runtime"
         - >-
-          not IsMatch(name, "^(gen_ai[.]chat|pika[.](implementation([.](verify|apply|group([.]plan)?))?|review|runtime([.]recovery)?|queue[.]wait|budget[.]wait|operator[.]wait|device[.]attempt|sandbox[.](prepare|setup)|input[.](verify|transfer)|agent|tool|delegate|swarm|model[.]recovery|verification|synthesis))$")
+          not IsMatch(name, "^(gen_ai[.]chat|lapspan[.](implementation([.](verify|apply|group([.]plan)?))?|review|runtime([.]recovery)?|queue[.]wait|budget[.]wait|operator[.]wait|device[.]attempt|sandbox[.](prepare|setup)|input[.](verify|transfer)|agent|tool|delegate|swarm|model[.]recovery|verification|synthesis))$")
   transform/workflow_dimensions:
     error_mode: propagate
     trace_statements:
       - context: resource
         statements:
           - keep_keys(resource.attributes, [])
-          - set(resource.attributes["service.name"], "pika-pi.central")
+          - set(resource.attributes["service.name"], "lapspan.central")
       - context: span
         statements:
-          - set(span.name, "pika.sandbox.setup") where span.name == "pika.sandbox.prepare"
-          - set(span.name, "pika.verification") where span.name == "pika.implementation.verify"
-          - set(span.name, "pika.synthesis") where span.name == "pika.agent" and span.attributes["pika.stage"] == "synthesis"
-          - set(span.attributes["pika.role"], "scheduler")
+          - set(span.name, "lapspan.sandbox.setup") where span.name == "lapspan.sandbox.prepare"
+          - set(span.name, "lapspan.verification") where span.name == "lapspan.implementation.verify"
+          - set(span.name, "lapspan.synthesis") where span.name == "lapspan.agent" and span.attributes["lapspan.stage"] == "synthesis"
+          - set(span.attributes["lapspan.role"], "scheduler")
           - >-
-            set(span.attributes["pika.role"], span.attributes["pika.agent.role"])
-            where span.attributes["pika.agent.role"] == "orchestrator" or span.attributes["pika.agent.role"] == "operator" or span.attributes["pika.agent.role"] == "implementation" or span.attributes["pika.agent.role"] == "correctness" or span.attributes["pika.agent.role"] == "tests"
+            set(span.attributes["lapspan.role"], span.attributes["lapspan.agent.role"])
+            where span.attributes["lapspan.agent.role"] == "orchestrator" or span.attributes["lapspan.agent.role"] == "operator" or span.attributes["lapspan.agent.role"] == "implementation" or span.attributes["lapspan.agent.role"] == "correctness" or span.attributes["lapspan.agent.role"] == "tests"
           - >-
-            set(span.attributes["pika.role"], "orchestrator")
-            where span.attributes["pika.workflow.kind"] == "implementation-group" and span.attributes["pika.stage"] == "plan"
+            set(span.attributes["lapspan.role"], "orchestrator")
+            where span.attributes["lapspan.workflow.kind"] == "implementation-group" and span.attributes["lapspan.stage"] == "plan"
           - >-
-            set(span.attributes["pika.attempt.kind"], "none")
-            where span.attributes["pika.attempt.kind"] != "initial" and span.attributes["pika.attempt.kind"] != "retry" and span.attributes["pika.attempt.kind"] != "budget_resume"
+            set(span.attributes["lapspan.attempt.kind"], "none")
+            where span.attributes["lapspan.attempt.kind"] != "initial" and span.attributes["lapspan.attempt.kind"] != "retry" and span.attributes["lapspan.attempt.kind"] != "budget_resume"
           - >-
-            set(span.attributes["pika.outcome"], "unknown")
-            where not IsString(span.attributes["pika.outcome"]) or not IsMatch(span.attributes["pika.outcome"], "^(succeeded|completed|failed|cancelled|expired|interrupted|blocked|leased|partial|claimed|resumed|finished|replayed|restored)$")
-          - keep_keys(span.attributes, ["pika.workflow.kind", "pika.role", "pika.attempt.kind", "pika.outcome"])
+            set(span.attributes["lapspan.outcome"], "unknown")
+            where not IsString(span.attributes["lapspan.outcome"]) or not IsMatch(span.attributes["lapspan.outcome"], "^(succeeded|completed|failed|cancelled|expired|interrupted|blocked|leased|partial|claimed|resumed|finished|replayed|restored)$")
+          - keep_keys(span.attributes, ["lapspan.workflow.kind", "lapspan.role", "lapspan.attempt.kind", "lapspan.outcome"])
   transform/workflow_metric_resource:
     error_mode: propagate
     metric_statements:
@@ -76,29 +76,29 @@ processors:
     error_mode: propagate
     traces:
       span:
-        - instrumentation_scope.name != "pika-pi.central"
+        - instrumentation_scope.name != "lapspan.central"
         - name != "gen_ai.chat"
         - >-
-          not ((attributes["pika.workflow.kind"] == "implementation" and
-            (attributes["pika.agent.role"] == "operator" or attributes["pika.agent.role"] == "implementation" or
-             attributes["pika.agent.role"] == "correctness" or attributes["pika.agent.role"] == "tests")) or
-            (attributes["pika.workflow.kind"] == "implementation-group" and attributes["pika.stage"] == "plan"))
+          not ((attributes["lapspan.workflow.kind"] == "implementation" and
+            (attributes["lapspan.agent.role"] == "operator" or attributes["lapspan.agent.role"] == "implementation" or
+             attributes["lapspan.agent.role"] == "correctness" or attributes["lapspan.agent.role"] == "tests")) or
+            (attributes["lapspan.workflow.kind"] == "implementation-group" and attributes["lapspan.stage"] == "plan"))
   transform/implementation_model_resource:
     error_mode: propagate
     trace_statements:
       - context: resource
         statements:
           - keep_keys(resource.attributes, [])
-          - set(resource.attributes["service.name"], "pika-pi.central")
+          - set(resource.attributes["service.name"], "lapspan.central")
       - context: span
         statements:
-          - set(span.attributes["pika.telemetry.source"], "implementation")
-          - set(span.attributes["pika.telemetry.source"], "group-planning") where span.attributes["pika.workflow.kind"] == "implementation-group"
-          - set(span.attributes["pika.agent.role"], "orchestrator") where span.attributes["pika.workflow.kind"] == "implementation-group"
+          - set(span.attributes["lapspan.telemetry.source"], "implementation")
+          - set(span.attributes["lapspan.telemetry.source"], "group-planning") where span.attributes["lapspan.workflow.kind"] == "implementation-group"
+          - set(span.attributes["lapspan.agent.role"], "orchestrator") where span.attributes["lapspan.workflow.kind"] == "implementation-group"
 
 connectors:
   spanmetrics/workflow:
-    namespace: pika.workflow
+    namespace: lapspan.workflow
     metrics_flush_interval: 5s
     metrics_expiration: 0s
     aggregation_cardinality_limit: 1024
@@ -106,10 +106,10 @@ connectors:
     exemplars:
       enabled: false
     dimensions:
-      - name: pika.workflow.kind
-      - name: pika.role
-      - name: pika.attempt.kind
-      - name: pika.outcome
+      - name: lapspan.workflow.kind
+      - name: lapspan.role
+      - name: lapspan.attempt.kind
+      - name: lapspan.outcome
     histogram:
       unit: s
       explicit:
@@ -122,27 +122,27 @@ connectors:
           - &operation_dimension {key: gen_ai.operation.name}
           - &provider_dimension {key: gen_ai.provider.name}
           - &model_dimension {key: gen_ai.request.model}
-          - &role_dimension {key: pika.agent.role}
-          - &outcome_dimension {key: pika.outcome}
-          - &source_dimension {key: pika.telemetry.source}
+          - &role_dimension {key: lapspan.agent.role}
+          - &outcome_dimension {key: lapspan.outcome}
+          - &source_dimension {key: lapspan.telemetry.source}
         histogram:
           value: Seconds(end_time - start_time)
           buckets: &implementation_duration_buckets [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60]
-      - name: pika.model.time_to_first_output
+      - name: lapspan.model.time_to_first_output
         unit: s
         conditions:
-          - attributes["pika.model.time_to_first_output"] != nil
+          - attributes["lapspan.model.time_to_first_output"] != nil
         attributes: *implementation_model_dimensions
         histogram:
-          value: attributes["pika.model.time_to_first_output"]
+          value: attributes["lapspan.model.time_to_first_output"]
           buckets: *implementation_duration_buckets
-      - name: pika.model.output_tokens_per_second
+      - name: lapspan.model.output_tokens_per_second
         unit: "{token}/s"
         conditions:
-          - attributes["pika.model.output_tokens_per_second"] != nil
+          - attributes["lapspan.model.output_tokens_per_second"] != nil
         attributes: *implementation_model_dimensions
         histogram:
-          value: attributes["pika.model.output_tokens_per_second"]
+          value: attributes["lapspan.model.output_tokens_per_second"]
           buckets: [1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000, 2500]
       - name: gen_ai.client.token.usage
         unit: "{token}"

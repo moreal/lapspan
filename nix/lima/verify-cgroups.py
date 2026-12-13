@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-unit = "pika-pi-device.service"
+unit = "lapspan-device.service"
 controls = ("cpu.max", "memory.max", "memory.swap.max", "pids.max")
 
 
@@ -20,7 +20,7 @@ def watch(root):
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         active = 0
-        for group in root.glob("pika-tool-*"):
+        for group in root.glob("lapspan-tool-*"):
             try:
                 if "populated 1" in (group / "cgroup.events").read_text().splitlines():
                     active += 1
@@ -46,7 +46,7 @@ def main():
     root = pathlib.Path("/sys/fs/cgroup" + relative)
     if sys.argv[1] == "watch":
         watch(root)
-    elif any(root.glob("pika-tool-*")):
+    elif any(root.glob("lapspan-tool-*")):
         raise SystemExit("Attempt cgroups were not removed")
 
 

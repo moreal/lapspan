@@ -52,7 +52,7 @@ export const DarkStates = meta.story({
 export const LongContent = meta.story({
   render: () => <Field>
     <Field.Label>Implementation instructions</Field.Label>
-    <TextArea rows={5} value="Verify that extremely long paths such as /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-pika-pi-design-catalog/share/storybook-static never force the page itself beyond a 320px viewport." />
+    <TextArea rows={5} value="Verify that extremely long paths such as /nix/store/3p5jv2as54j0pjmxf0k9v4xj8r4xw6g8-lapspan-design-catalog/share/storybook-static never force the page itself beyond a 320px viewport." />
     <Field.Description>Long prose wraps; code and paths remain selectable.</Field.Description>
   </Field>,
 });

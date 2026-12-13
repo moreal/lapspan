@@ -312,7 +312,7 @@ test("the Device enables transcript writes only for reviewer assignments requiri
     const route = url.pathname.split("/").at(-1);
     requests.push([route, init.method, JSON.parse(init.body)]);
     if (route === "claim") return Response.json({ key, lease_for_ms: 30_000, job: {
-      id: key.job, project: "pika", profile: "correctness", required_capabilities: record ? ["review.transcript"] : [],
+      id: key.job, project: "lapspan", profile: "correctness", required_capabilities: record ? ["review.transcript"] : [],
     } });
     if (route === "complete") shutdown.abort();
     return new Response(null, { status: 204 });
@@ -355,7 +355,7 @@ test("Device attaches the private review session transport only to leases requir
     const route = url.pathname.split("/").at(-1);
     sent.push([route, init.method, JSON.parse(init.body)]);
     if (route === "claim") return Response.json({ key, lease_for_ms: 30_000, job: {
-      id: key.job, project: "pika", profile: "orchestrator", required_capabilities: required,
+      id: key.job, project: "lapspan", profile: "orchestrator", required_capabilities: required,
     } });
     if (route === "complete") shutdown.abort();
     return new Response(null, { status: 204 });
@@ -377,9 +377,9 @@ test("Device attaches the private review session transport only to leases requir
 });
 
 test("the isolated Device returns the lead result without the private checkpoint", {
-  skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.platform !== "darwin" || process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-review-session-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-review-session-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const sandbox = await createSandbox(directory);
   const previous = checkpoint();
@@ -407,9 +407,9 @@ test("the isolated Device returns the lead result without the private checkpoint
 });
 
 test("the isolated Device preserves a setup diagnostic without the private failure transcript", {
-  skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.platform !== "darwin" || process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-review-failure-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-review-failure-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const sandbox = await createSandbox(directory);
   const transcript = { version: 1, messages: [{ role: "user", text: "Review this revision." }] };

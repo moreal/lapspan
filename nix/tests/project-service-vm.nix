@@ -1,14 +1,14 @@
-{ pika }:
+{ lapspan }:
 {
-  name = "pika-pi-project-service-vm";
+  name = "lapspan-project-service-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
 
   nodes.workspace = { lib, pkgs, ... }:
     let
-      gatewayFixture = pkgs.writeText "pika-pi-test-model-gateway.py" (builtins.readFile ./project-model-gateway.py);
-      gatewayConfig = pkgs.writeText "pika-pi-test-model-gateway.json" (builtins.toJSON {
+      gatewayFixture = pkgs.writeText "lapspan-test-model-gateway.py" (builtins.readFile ./project-model-gateway.py);
+      gatewayConfig = pkgs.writeText "lapspan-test-model-gateway.json" (builtins.toJSON {
         centralUrl = "http://127.0.0.1:18786";
         upstreamUrl = "http://127.0.0.1:18786/v1/responses";
         executorId = "workspace-runner";
@@ -18,7 +18,7 @@
         contextWindow = 4096;
         maxOutputTokens = 64;
       });
-      fixture = pkgs.writeShellScript "pika-pi-test-codex" ''
+      fixture = pkgs.writeShellScript "lapspan-test-codex" ''
         set -eu
         if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
           echo 'codex-cli 0.172.0'
@@ -27,9 +27,9 @@
         gateway=
         while [ "$#" -gt 0 ]; do
           case "$1" in
-            default_permissions=pika_inspect) mode=read-only ;;
-            default_permissions=pika_implement) mode=workspace-write ;;
-            model_providers.pika-implementation-gateway.base_url=*)
+            default_permissions=lapspan_inspect) mode=read-only ;;
+            default_permissions=lapspan_implement) mode=workspace-write ;;
+            model_providers.lapspan-implementation-gateway.base_url=*)
               gateway=$(printf '%s' "$1" | ${pkgs.coreutils}/bin/cut -d '"' -f 2)
               ;;
             --output-last-message) output="$2"; shift ;;
@@ -41,9 +41,9 @@
           */operator.json)
             test "$mode" = read-only
             if [ -n "$gateway" ]; then
-              test -z "$(${pkgs.coreutils}/bin/printenv PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE || true)"
+              test -z "$(${pkgs.coreutils}/bin/printenv LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE || true)"
               ${lib.getExe pkgs.curl} --fail --silent --show-error --max-time 15 --output /dev/null \
-                -H "Authorization: Bearer $PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
+                -H "Authorization: Bearer $LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER" \
                 -H 'Content-Type: application/json' \
                 --data '{"model":"fixture-responses","stream":true,"input":"test request"}' "$gateway/responses"
               printf '%s\n' '{"action":"ask","summary":"The gateway responded.","scope":"","question":"Keep the stylesheet?","reason":"The operator completed the metered request.","workflow":""}' > "$output"
@@ -75,32 +75,32 @@
         esac
       '';
     in {
-      imports = [ pika.nixosModules.project-service ];
+      imports = [ lapspan.nixosModules.project-service ];
 
       environment.systemPackages = [ pkgs.curl pkgs.git ];
       environment.etc = {
-        "pika-fixture-close-terminal.py".source = ../../service/close-submitting-terminal.py;
-        "pika-fixture-cli".source = lib.getExe pika.packages.${pkgs.stdenv.hostPlatform.system}.pika-pi;
-        "pika-fixture-python".source = lib.getExe pkgs.python3;
+        "lapspan-fixture-close-terminal.py".source = ../../service/close-submitting-terminal.py;
+        "lapspan-fixture-cli".source = lib.getExe lapspan.packages.${pkgs.stdenv.hostPlatform.system}.lapspan;
+        "lapspan-fixture-python".source = lib.getExe pkgs.python3;
       };
-      users.groups.pika-workspace = {};
-      users.users.pika-workspace = {
+      users.groups.lapspan-workspace = {};
+      users.users.lapspan-workspace = {
         isSystemUser = true;
-        group = "pika-workspace";
+        group = "lapspan-workspace";
       };
 
-      services.pika-pi.project-service = {
+      services.lapspan.project-service = {
         enable = true;
-        user = "pika-workspace";
+        user = "lapspan-workspace";
         project = "workspace-fixture";
         port = 8785;
-        checkout = "/var/lib/pika-fixture-checkout";
-        codexHome = "/var/lib/pika-fixture-codex";
+        checkout = "/var/lib/lapspan-fixture-checkout";
+        codexHome = "/var/lib/lapspan-fixture-codex";
         codexExecutable = toString fixture;
         modelGateway = {
           configFile = toString gatewayConfig;
-          executorTokenFile = "/run/pika-fixture-executor-token";
-          upstreamTokenFile = "/run/pika-fixture-provider-token";
+          executorTokenFile = "/run/lapspan-fixture-executor-token";
+          upstreamTokenFile = "/run/lapspan-fixture-provider-token";
         };
         resources = {
           cpuPercent = 50;
@@ -109,15 +109,15 @@
           agentTimeoutMs = 120000;
         };
       };
-      systemd.services.pika-pi-project-service = {
+      systemd.services.lapspan-project-service = {
         wantedBy = lib.mkForce [];
-        environment.PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
+        environment.LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP = "1";
       };
-      systemd.services.pika-fixture-model-gateway.serviceConfig.ExecStart =
-        "${lib.getExe pkgs.python3} ${gatewayFixture} /run/pika-fixture-model-audit";
+      systemd.services.lapspan-fixture-model-gateway.serviceConfig.ExecStart =
+        "${lib.getExe pkgs.python3} ${gatewayFixture} /run/lapspan-fixture-model-audit";
       systemd.tmpfiles.rules = [
-        "f /run/pika-fixture-executor-token 0400 root root - fixture-executor-token"
-        "f /run/pika-fixture-provider-token 0400 root root - fixture-provider-token"
+        "f /run/lapspan-fixture-executor-token 0400 root root - fixture-executor-token"
+        "f /run/lapspan-fixture-provider-token 0400 root root - fixture-provider-token"
       ];
     };
 
@@ -125,21 +125,21 @@
     import json
     import shlex
 
-    unit = "pika-pi-project-service.service"
+    unit = "lapspan-project-service.service"
     api = "http://127.0.0.1:8785"
-    checkout = "/var/lib/pika-fixture-checkout"
-    codex = "/var/lib/pika-fixture-codex"
+    checkout = "/var/lib/lapspan-fixture-checkout"
+    codex = "/var/lib/lapspan-fixture-codex"
     curl = "curl --fail --silent --show-error --connect-timeout 4 --max-time 10 "
     service_pid = f"systemctl show -p MainPID --value {unit}"
-    cli = "/etc/pika-fixture-cli"
-    cli_env = "env PIKA_SERVICE_URL=" + shlex.quote(api)
-    project_git = f"runuser -u pika-workspace -- git -C {checkout} "
+    cli = "/etc/lapspan-fixture-cli"
+    cli_env = "env LAPSPAN_SERVICE_URL=" + shlex.quote(api)
+    project_git = f"runuser -u lapspan-workspace -- git -C {checkout} "
 
     with subtest("Start the project API with kernel-enforced limits"):
         workspace.start()
         workspace.wait_for_unit("multi-user.target")
-        workspace.succeed(f"install -d -m 0700 -o pika-workspace {checkout} {codex}")
-        workspace.succeed("runuser -u pika-workspace -- sh -eu -c " + shlex.quote(f"""
+        workspace.succeed(f"install -d -m 0700 -o lapspan-workspace {checkout} {codex}")
+        workspace.succeed("runuser -u lapspan-workspace -- sh -eu -c " + shlex.quote(f"""
             cd {checkout}
             git init -q
             git config user.name 'Fixture'
@@ -166,16 +166,16 @@
         main_pid = int(workspace.succeed(service_pid))
         assert main_pid > 0
         baseline = workspace.succeed(project_git + "rev-parse HEAD").strip()
-        markdown = "/tmp/pika-fixture-task.md"
+        markdown = "/tmp/lapspan-fixture-task.md"
         workspace.succeed(f"printf '%s\\n' 'Update the fixture stylesheet to navy.' > {markdown}")
         task_id = "task-cgroup-fixture"
         submit = [
-            "/etc/pika-fixture-python", "/etc/pika-fixture-close-terminal.py", cli, "workspace-fixture",
+            "/etc/lapspan-fixture-python", "/etc/lapspan-fixture-close-terminal.py", cli, "workspace-fixture",
             markdown, "cgroup-fixture", task_id, "--constraint=Keep the stylesheet filename.",
             "--criterion=The foreground is navy.",
         ]
         cursor = int(workspace.succeed(
-            cli_env + " PIKA_TEST_PTY_TIMEOUT=90 " + shlex.join(submit), timeout=105
+            cli_env + " LAPSPAN_TEST_PTY_TIMEOUT=90 " + shlex.join(submit), timeout=105
         ))
         assert cursor > 0, cursor
         task_url = api + "/v1/tasks/" + task_id
@@ -221,9 +221,9 @@
         assert json.loads(workspace.succeed(event_history))["events"] == events
 
     with subtest("Load private gateway credentials and meter a Central-assigned task"):
-        workspace.fail("runuser -u pika-workspace -- test -r /run/pika-fixture-executor-token")
-        workspace.fail("runuser -u pika-workspace -- test -r /run/pika-fixture-provider-token")
-        workspace.succeed("systemctl start pika-fixture-model-gateway.service")
+        workspace.fail("runuser -u lapspan-workspace -- test -r /run/lapspan-fixture-executor-token")
+        workspace.fail("runuser -u lapspan-workspace -- test -r /run/lapspan-fixture-provider-token")
+        workspace.succeed("systemctl start lapspan-fixture-model-gateway.service")
         workspace.wait_until_succeeds(curl + "http://127.0.0.1:18786/health")
         instance = json.loads(workspace.succeed(identity))["instanceId"]
         request_id = "central-" + "7" * 32
@@ -246,7 +246,7 @@
         result = json.loads(workspace.succeed(metered_status))
         assert result["state"] == "waiting", result
         assert result["question"]["question"] == "Keep the stylesheet?", result
-        audit = [json.loads(line) for line in workspace.succeed("cat /run/pika-fixture-model-audit").splitlines()]
+        audit = [json.loads(line) for line in workspace.succeed("cat /run/lapspan-fixture-model-audit").splitlines()]
         assert [row["event"] for row in audit] == ["reservation", "provider", "settlement"], audit
         reservation, provider, settlement = [row["body"] for row in audit]
         assert reservation["provider"] == "fixture" and reservation["version"] == "v1", reservation
@@ -262,7 +262,7 @@
         workspace.succeed(f"printf '[Service]\\nCPUQuota=100%%\\n' > {dropin}/90-unbounded.conf")
         workspace.succeed("systemctl daemon-reload")
         workspace.fail(f"systemctl start {unit}")
-        workspace.succeed(f"journalctl -u {unit} --no-pager | grep -F 'pika-pi project cgroup limits are unavailable'")
+        workspace.succeed(f"journalctl -u {unit} --no-pager | grep -F 'lapspan project cgroup limits are unavailable'")
         workspace.fail(curl + api + "/internal/project-executor/identity")
   '';
 }

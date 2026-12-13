@@ -1,4 +1,4 @@
-use pika_pi_domain::{Event, ResultId, Run, Task, TaskId, TaskState, WaitState};
+use lapspan_domain::{Event, ResultId, Run, Task, TaskId, TaskState, WaitState};
 
 #[test]
 fn reassignment_fences_the_old_attempt_and_commit_is_terminal() {

@@ -5,7 +5,7 @@ use axum::{
     response::IntoResponse,
     routing::{delete, get},
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json as DbJson;
 

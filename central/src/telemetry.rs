@@ -69,7 +69,7 @@ pub(crate) fn from_env() -> Option<TraceSender> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
-    let service = setting(&["OTEL_SERVICE_NAME"]).unwrap_or_else(|| "pika-pi-central".into());
+    let service = setting(&["OTEL_SERVICE_NAME"]).unwrap_or_else(|| "lapspan-central".into());
     Some(dispatch(client, url, service))
 }
 
@@ -83,7 +83,7 @@ fn dispatch(client: Client, url: Url, service: String) -> TraceSender {
     let (sender, mut receiver) = mpsc::channel::<Value>(64);
     tokio::spawn(async move {
         let resource = json!({"attributes":[attribute("service.name", &service)]});
-        let scope = json!({"name":"pika-pi.central"});
+        let scope = json!({"name":"lapspan.central"});
         while let Some(spans) = receiver.recv().await {
             let body = json!({"resourceSpans":[{"resource":resource,"scopeSpans":[{"scope":scope,"spans":spans}]}]});
             let _ = client.post(url.clone()).json(&body).send().await;
@@ -113,7 +113,7 @@ pub(crate) struct Span<'a> {
 
 impl Span<'_> {
     pub(crate) fn encode(self, tags: &[(&str, &str)]) -> Value {
-        let mut attributes = vec![attribute("pika.outcome", self.outcome)];
+        let mut attributes = vec![attribute("lapspan.outcome", self.outcome)];
         attributes.extend(tags.iter().map(|(key, value)| attribute(key, value)));
         let nanos = |millis: f64| ((millis * 1_000.0).round() as i128 * 1_000).to_string();
         let mut span = json!({

@@ -5,10 +5,10 @@ const { openCompletionDirectory, publicationFailure } = require('./review-comple
 
 const [deviceId, workerId, taskName] = process.argv.slice(2);
 const {
-  PIKA_HATCHET_CONFIG: config,
-  PIKA_HATCHET_REVIEW_COMMAND: command,
-  PIKA_HATCHET_REVIEW_COMPLETION_DIRECTORY: completionDirectory,
-  PIKA_HATCHET_REVIEW_JOB_ID: expectedJobId,
+  LAPSPAN_HATCHET_CONFIG: config,
+  LAPSPAN_HATCHET_REVIEW_COMMAND: command,
+  LAPSPAN_HATCHET_REVIEW_COMPLETION_DIRECTORY: completionDirectory,
+  LAPSPAN_HATCHET_REVIEW_JOB_ID: expectedJobId,
   HATCHET_CLIENT_TOKEN: ambientToken,
   ...runnerEnvironment
 } = process.env;

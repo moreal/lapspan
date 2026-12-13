@@ -67,20 +67,20 @@ function origin(value, label, loopbackOnly, allowHttp) {
 }
 
 export async function projectExecutorConfig(env) {
-  const project = env.PIKA_PROJECT_EXECUTOR_PROJECT;
-  const executorId = env.PIKA_PROJECT_EXECUTOR_ID;
+  const project = env.LAPSPAN_PROJECT_EXECUTOR_PROJECT;
+  const executorId = env.LAPSPAN_PROJECT_EXECUTOR_ID;
   if (typeof project !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(project) || project === "." || project === ".." ||
       typeof executorId !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(executorId) ||
       executorId === "." || executorId === "..") {
     throw new Error("Invalid project or project executor identifier.");
   }
-  const central = origin(env.PIKA_CENTRAL_URL, "Central", false,
-    env.PIKA_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP === "1");
-  const local = origin(env.PIKA_PROJECT_EXECUTOR_LOCAL_URL, "local service", true, false);
+  const central = origin(env.LAPSPAN_CENTRAL_URL, "Central", false,
+    env.LAPSPAN_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP === "1");
+  const local = origin(env.LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL, "local service", true, false);
   if (central === local) throw new Error("Central and the local service need distinct origins.");
   let token;
   try {
-    token = (await readFile(env.PIKA_PROJECT_EXECUTOR_TOKEN_FILE, "utf8")).trim();
+    token = (await readFile(env.LAPSPAN_PROJECT_EXECUTOR_TOKEN_FILE, "utf8")).trim();
   } catch {
     throw new Error("Could not read the project executor credential.");
   }

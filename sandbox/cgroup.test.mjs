@@ -5,8 +5,8 @@ import { setImmediate } from "node:timers/promises";
 import { createCgroups } from "./cgroup.mjs";
 
 const root = "/sys/fs/cgroup/scoped-tool-runs";
-const helper = "/nix/store/0123456789abcdefghijklmnopqrstuv-pika-cgroup-join/bin/pika-cgroup-join";
-const env = { PIKA_CGROUP_ROOT: root, PIKA_CGROUP_JOIN: helper };
+const helper = "/nix/store/0123456789abcdefghijklmnopqrstuv-lapspan-cgroup-join/bin/lapspan-cgroup-join";
+const env = { LAPSPAN_CGROUP_ROOT: root, LAPSPAN_CGROUP_JOIN: helper };
 
 function fixture({ controllers = "cpu memory pids", onKill, readbacks = {}, ...overrides } = {}) {
   const groups = new Map();
@@ -20,7 +20,7 @@ function fixture({ controllers = "cpu memory pids", onKill, readbacks = {}, ...o
     async statfs() { return { type: 0x63677270n }; },
     async access() {},
     async mkdtemp(prefix) {
-      assert.equal(prefix, root + "/pika-tool-");
+      assert.equal(prefix, root + "/lapspan-tool-");
       const group = prefix + ++sequence;
       groups.set(group, { limits: new Map(), populated: false, kills: 0 });
       return group;
@@ -108,7 +108,7 @@ test("fails closed on unsupported host, absent controllers, unsafe roots, and pr
   await assert.rejects(createCgroups({ memoryBytes: 4096 }, env, host), /memory is not delegated/);
   await assert.rejects(createCgroups({ cpuPercent: 25 }, env, { ...host, platform: "darwin" }), /require Linux/);
   for (const path of ["/sys/fs/cgroup", "/sys/fs/cgroup-other/tool", "/private/host-only"]) {
-    await assert.rejects(createCgroups({ cpuPercent: 25 }, { ...env, PIKA_CGROUP_ROOT: path }, host), /canonical delegated/);
+    await assert.rejects(createCgroups({ cpuPercent: 25 }, { ...env, LAPSPAN_CGROUP_ROOT: path }, host), /canonical delegated/);
   }
   const denied = Object.assign(new Error("EACCES /private/operator-only"), { code: "EACCES" });
   await assert.rejects(createCgroups({ cpuPercent: 25 }, env, {

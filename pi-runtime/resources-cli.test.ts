@@ -7,9 +7,9 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 async function fixture(context: TestContext) {
-  const directory = await mkdtemp(join(tmpdir(), "pika-resources-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-resources-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const config = join(directory, ".pika-pi");
+  const config = join(directory, ".lapspan");
   const sessions = join(directory, "sessions");
   const operator = join(directory, "operator.toml");
   const brief = join(directory, "brief.md");
@@ -18,15 +18,15 @@ async function fixture(context: TestContext) {
   await writeFile(join(config, "config.toml"), '[skills]\nmarker = "SKILL.md"\n[agents.reader]\nskills = ["marker"]\n');
   await writeFile(operator, "[sandbox]\ncpu_percent = 60\n");
   await writeFile(brief, "Read the selected skill.");
-  const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+  const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_")));
   async function run(root?: string, limaHome = join(directory, "missing-lima")) {
     const sandbox = '--sandbox={"cpu_percent":30,"memory_bytes":67108864,"max_processes":16}';
     const result = await promisify(execFile)(command, ["run", "--fixture", "reader", sandbox, brief], {
       cwd: directory, timeout: 20_000,
       env: {
-        ...environment, PIKA_USER_CONFIG_FILE: operator, PIKA_SESSIONS_DIR: sessions,
-        PIKA_CGROUP_ROOT: root, PIKA_FOREGROUND_LIMA_HOME: limaHome,
+        ...environment, LAPSPAN_USER_CONFIG_FILE: operator, LAPSPAN_SESSIONS_DIR: sessions,
+        LAPSPAN_CGROUP_ROOT: root, LAPSPAN_FOREGROUND_LIMA_HOME: limaHome,
       },
     });
     return JSON.parse(result.stdout);
@@ -36,7 +36,7 @@ async function fixture(context: TestContext) {
 
 test("a requested resource policy fails before conversation when its backend is unavailable", async (context) => {
   const { run, sessions } = await fixture(context);
-  await assert.rejects(run(), /cgroup|PIKA_CGROUP_ROOT|foreground Lima/i);
+  await assert.rejects(run(), /cgroup|LAPSPAN_CGROUP_ROOT|foreground Lima/i);
   const [id] = await readdir(sessions);
   assert.ok(id);
   const saved = await readdir(join(sessions, id));
@@ -45,10 +45,10 @@ test("a requested resource policy fails before conversation when its backend is 
 });
 
 test("a Lima cgroup applies a resource policy to the real macOS CLI read tool", {
-  skip: process.platform !== "darwin" || process.env.PIKA_TEST_LIMA_RESOURCES !== "1",
+  skip: process.platform !== "darwin" || process.env.LAPSPAN_TEST_LIMA_RESOURCES !== "1",
 }, async (context) => {
   const { run } = await fixture(context);
-  const limaHome = process.env.PIKA_FOREGROUND_LIMA_HOME;
+  const limaHome = process.env.LAPSPAN_FOREGROUND_LIMA_HOME;
   assert.ok(limaHome);
   const result = await run(undefined, limaHome);
   assert.equal(result.ok, true);
@@ -57,10 +57,10 @@ test("a Lima cgroup applies a resource policy to the real macOS CLI read tool", 
 });
 
 test("a delegated Linux cgroup applies a resource policy to the real CLI read tool", {
-  skip: process.platform !== "linux" || process.env.PIKA_TEST_LINUX_RESOURCES !== "1",
+  skip: process.platform !== "linux" || process.env.LAPSPAN_TEST_LINUX_RESOURCES !== "1",
 }, async (context) => {
   const { run } = await fixture(context);
-  const root = process.env.PIKA_CGROUP_ROOT;
+  const root = process.env.LAPSPAN_CGROUP_ROOT;
   assert.ok(root);
   const active = await readdir(root);
   const result = await run(root);

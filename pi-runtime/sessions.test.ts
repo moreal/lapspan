@@ -6,31 +6,31 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 test("a separate CLI process resumes the recorded Pi conversation, skill selection, and role", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-session-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-session-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
-  const config = join(temporary, ".pika-pi");
+  const config = join(temporary, ".lapspan");
   const file = join(config, "skill", "SKILL.md");
   await mkdir(join(config, "skill"), { recursive: true });
   const skill = (content: string) => writeFile(file, `---\nname: session-skill\ndescription: Test skill\n---\n${content}`);
   const profile = (role: string, skills: string) => writeFile(join(config, "config.toml"), `
 [skills]
 session-skill = "skill/SKILL.md"
-[agents.pika-session-test]
+[agents.lapspan-session-test]
 role = "${role}"
 skills = ${skills}
 `);
   await profile("reviewer", '["session-skill"]');
   await skill("First version.");
   function cli(args: string[], input: string) {
-    const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = spawnSync(command, args, {
       cwd: temporary, input, encoding: "utf8",
-      env: { ...process.env, PIKA_SESSIONS_DIR: join(temporary, "sessions") },
+      env: { ...process.env, LAPSPAN_SESSIONS_DIR: join(temporary, "sessions") },
     });
     assert.ifError(result.error);
     return result;
   }
-  const first = cli(["run", "--fixture", "pika-session-test", "-"], "First prompt.");
+  const first = cli(["run", "--fixture", "lapspan-session-test", "-"], "First prompt.");
   assert.equal(first.status, 0, first.stderr);
   const saved = JSON.parse(first.stdout);
   assert.equal(saved.role, "reviewer");
@@ -63,5 +63,69 @@ skills = ${skills}
   await writeFile(join(config, "config.toml"), "");
   const deleted = cli(["resume", "--fixture", saved.sessionId, "-"], "Third prompt.");
   assert.equal(deleted.status, 1);
-  assert.match(deleted.stderr, /Unknown agent pika-session-test/);
+  assert.match(deleted.stderr, /Unknown agent lapspan-session-test/);
+});
+
+test("the renamed CLI finds legacy settings and sessions while preferring Lapspan paths", async (context) => {
+  const home = await mkdtemp(join(tmpdir(), "lapspan-legacy-session-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const project = join(home, "project");
+  const legacyProjectConfig = join(project, ".pika-pi");
+  const projectConfig = join(project, ".lapspan");
+  const legacyUserConfig = join(home, ".config", "pika-pi");
+  const userConfig = join(home, ".config", "lapspan");
+  const legacySessions = join(home, ".local", "state", "pika-pi", "sessions");
+  const sessions = join(home, ".local", "state", "lapspan", "sessions");
+  for (const directory of [legacyProjectConfig, projectConfig, legacyUserConfig, userConfig]) {
+    await mkdir(directory, { recursive: true });
+  }
+  await writeFile(join(legacyUserConfig, "config.toml"), '[agents.reader]\ninstructions = "Legacy user settings"\n');
+  await writeFile(join(legacyProjectConfig, "config.toml"), '[agents.reader]\nrole = "reviewer"\n');
+
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, OTEL_SDK_DISABLED: "true" };
+  delete env["LAPSPAN_SESSIONS_DIR"];
+  delete env["LAPSPAN_USER_CONFIG_FILE"];
+  const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
+  function cli(args: string[], input?: string, sessionDir?: string) {
+    const result = spawnSync(command, args, {
+      cwd: project, input, encoding: "utf8",
+      env: sessionDir === undefined ? env : { ...env, LAPSPAN_SESSIONS_DIR: sessionDir },
+    });
+    assert.ifError(result.error);
+    return result;
+  }
+
+  const legacyConfig = cli(["config", "reader"]);
+  assert.equal(legacyConfig.status, 0, legacyConfig.stderr);
+  assert.equal(JSON.parse(legacyConfig.stdout).instructions, "Legacy user settings");
+  const original = cli(["run", "--fixture", "reader", "-"], "Before upgrade.", legacySessions);
+  assert.equal(original.status, 0, original.stderr);
+  const { sessionId } = JSON.parse(original.stdout);
+
+  await writeFile(join(userConfig, "config.toml"), '[agents.reader]\ninstructions = "Lapspan user settings"\n');
+  await writeFile(join(projectConfig, "config.toml"), '[agents.reader]\nrole = "orchestrator"\n');
+  const currentConfig = cli(["config", "reader"]);
+  assert.equal(currentConfig.status, 0, currentConfig.stderr);
+  assert.equal(JSON.parse(currentConfig.stdout).instructions, "Lapspan user settings");
+  assert.equal(JSON.parse(currentConfig.stdout).role, "orchestrator");
+
+  const resumed = cli(["resume", "--fixture", sessionId, "-"], "After upgrade.");
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(JSON.parse(resumed.stdout).role, "reviewer");
+  const legacy = cli(["session", "show", sessionId]);
+  assert.equal(legacy.status, 0, legacy.stderr);
+  assert.equal(JSON.parse(legacy.stdout).profile.instructions, "Legacy user settings");
+
+  const fresh = cli(["run", "--fixture", "reader", "-"], "New conversation.");
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const freshId = JSON.parse(fresh.stdout).sessionId;
+  assert.equal(JSON.parse(await readFile(join(sessions, freshId, "profile.json"), "utf8")).instructions, "Lapspan user settings");
+  assert.equal(cli(["session", "show", sessionId], undefined, sessions).status, 1);
+  assert.equal(cli(["session", "show", sessionId]).status, 0);
+  await mkdir(join(sessions, sessionId));
+  const profile = JSON.parse(await readFile(join(sessions, freshId, "profile.json"), "utf8"));
+  await writeFile(join(sessions, sessionId, "profile.json"), JSON.stringify(profile));
+  const preferred = cli(["session", "show", sessionId]);
+  assert.equal(preferred.status, 0, preferred.stderr);
+  assert.equal(JSON.parse(preferred.stdout).profile.instructions, "Lapspan user settings");
 });

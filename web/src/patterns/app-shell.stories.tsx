@@ -29,6 +29,7 @@ const renderShell = () => <AppShell navigation={catalogNavigation} primaryAction
 export const Desktop = meta.story({
   render: renderShell,
   play: async ({ canvas, userEvent }) => {
+    await expect(canvas.getByRole("link", { name: /^Lapspan$/ })).toBeVisible();
     await userEvent.tab();
     await expect(canvas.getByRole("link", { name: "Skip to content" })).toHaveFocus();
     await expect(canvas.getByRole("main")).toHaveAttribute("tabindex", "-1");
@@ -38,6 +39,9 @@ export const Desktop = meta.story({
 export const Mobile320 = meta.story({
   globals: { viewport: { value: "mobile320", isRotated: false } },
   render: renderShell,
+  play: async ({ canvas }) => {
+    await expect(canvas.getByRole("link", { name: /^Lapspan$/ })).toBeVisible();
+  },
 });
 
 export const Tablet768 = meta.story({

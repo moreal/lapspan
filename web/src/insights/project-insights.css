@@ -125,7 +125,7 @@
 .ins-preview { max-width:78rem; margin:auto; padding:var(--layout-gutter-desktop); }
 .ins-preview .ins-brand { display:flex; align-items:center; gap:var(--scale-space-2); padding-bottom:var(--scale-space-4); margin-bottom:var(--scale-space-5); border-bottom:1px solid var(--color-stroke-subtle); }
 .ins-preview .ins-brand .ui-action { margin-left:auto; }
-.ins-preview .ins-brand b { background:var(--color-bg-brand-solid); color:var(--color-fg-on-brand); border-radius:var(--component-control-radius); inline-size:var(--component-icon-button-size); block-size:var(--component-icon-button-size); display:grid; place-items:center; font-size:var(--type-section-title-size); font-weight:var(--type-section-title-weight); }
+.ins-preview .ins-brand .brand-mark { inline-size:var(--component-icon-button-size); block-size:var(--component-icon-button-size); }
 @media(hover:hover) and (pointer:fine){
   .insights .ins-choice[aria-pressed=false]:hover { background:var(--color-bg-hover); }
   .insights .ins-views a:not([aria-current]):hover { color:var(--color-fg-primary); }

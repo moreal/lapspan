@@ -10,7 +10,7 @@ const { startEmbeddedSidecar } = require('@hatchet-dev/typescript-sdk/v1/embedde
 const engineVersion = 'v0.120.24';
 
 async function withEmbeddedHatchet(run, timeoutMs = 120_000) {
-  const runDir = await mkdtemp(join(tmpdir(), 'pika-hatchet-'));
+  const runDir = await mkdtemp(join(tmpdir(), 'lapspan-hatchet-'));
   const workerProcesses = [];
   const deadline = new AbortController();
   const timeout = setTimeout(() => deadline.abort(new Error(`Hatchet run exceeded ${timeoutMs} ms`)), timeoutMs);
@@ -38,7 +38,7 @@ async function withEmbeddedHatchet(run, timeoutMs = 120_000) {
     function startWorker(script, workerId, args, environment = {}, shutdownSignal = 'SIGKILL') {
       const child = fork(join(__dirname, script), args, {
         stdio: ['ignore', process.stderr, process.stderr, 'ipc'],
-        env: { ...process.env, ...environment, PIKA_HATCHET_CONFIG: JSON.stringify(config) },
+        env: { ...process.env, ...environment, LAPSPAN_HATCHET_CONFIG: JSON.stringify(config) },
       });
       const messages = [];
       child.on('message', (message) => messages.push(message));

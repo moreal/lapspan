@@ -4,15 +4,20 @@ Run `nix build .#device` for the daemon. The [NixOS module](../nix/README.md)
 generates its Linux sandbox profiles and supplies the initial enrollment
 token through systemd. The daemon connects to Central over HTTPS, saves its
 credential under `STATE_DIRECTORY`, and requests work for each configured slot.
-Run `pika-pi-device --enroll-only` to save the Device credential and exit
+Run `lapspan-device --enroll-only` to save the Device credential and exit
 before starting any workers. This mode needs the Central origin, Device ID,
 state directory, and enrollment token. The regular daemon reuses that
 credential when started with the same state directory.
 
+An enrolled Device also keeps the Central origin and Device ID that it used
+during enrollment. During a Central hostname change, keep the previous HTTPS
+origin reachable for existing Devices so they can keep using their credentials
+and report saved cleanup receipts.
+
 Each profile supplies a fixed command and arguments. A Central job supplies
 the input artifact as JSON with `artifact.content_base64` and `artifact.sha256`.
 The daemon verifies the digest and accepts up to 1 MiB of decoded input. The
-runner reads the staged, read-only file at `PIKA_SANDBOX_INPUT`, works in its
+runner reads the staged, read-only file at `LAPSPAN_SANDBOX_INPUT`, works in its
 private scratch directory, and writes a single JSON object to stdout. The
 daemon accepts up to 256 KiB of stdout and sends the validated object as the
 attempt result. It interrupts the attempt when Central rejects renewal, its
@@ -24,11 +29,11 @@ the original lease generation. The daemon retries delivery in the
 background after a disconnect or restart. Central preserves the first
 confirmation time when delivery is repeated.
 
-For macOS, point `PIKA_DEVICE_PROFILES_FILE` at a JSON object keyed by
+For macOS, point `LAPSPAN_DEVICE_PROFILES_FILE` at a JSON object keyed by
 profile ID. Each entry has an `argv` array starting with an absolute command
 path, optional `runtimeDirs` and `runtimeFiles`, and optional `timeoutMs`.
-Set `PIKA_CENTRAL_URL`, `PIKA_DEVICE_ID`, and `STATE_DIRECTORY`. For first
-enrollment, set `PIKA_ENROLLMENT_TOKEN_FILE` to the file containing the grant
+Set `LAPSPAN_CENTRAL_URL`, `LAPSPAN_DEVICE_ID`, and `STATE_DIRECTORY`. For first
+enrollment, set `LAPSPAN_ENROLLMENT_TOKEN_FILE` to the file containing the grant
 token. The trusted runtime files and directories are opened in the macOS
 sandbox policy. Linux uses `runtimePathsFile` generated from the profile's
 Nix closure by the NixOS module.
@@ -38,7 +43,7 @@ Linux profiles may declare `resources` with `cpuPercent`, `memoryBytes` and
 claiming jobs. Each bounded attempt runs in its own cgroup. Cleanup is
 reported after the group and launcher stop and the private workspace is
 removed. The NixOS module configures systemd delegation. Standalone
-deployments must provide a delegated `PIKA_CGROUP_ROOT`.
+deployments must provide a delegated `LAPSPAN_CGROUP_ROOT`.
 [Device resource settings](../nix/README.md#device)
 
 On macOS, the [Lima VZ Device](../nix/README.md#macos-device-vm) provides both
@@ -68,16 +73,16 @@ advertise `review.grounded-synthesis`.
 
 Add names such as `toolchain.rust` to a profile's `capabilities` array to declare
 additional runtime tools. In NixOS the array is
-`services.pika-pi.device.profiles.<profile>.capabilities`. Use `toolchain.` names
+`services.lapspan.device.profiles.<profile>.capabilities`. Use `toolchain.` names
 for tools included in that profile's runtime closure. Each profile may advertise
 up to 32 distinct labels, including built-ins. [Central job and claim API](../central/README.md)
 
 Run `node --test device/lease.test.mjs` for lease handling. To exercise the
 real daemon, use `node device/verify.mjs <Central-origin> <admin-token-file>`
 against a temporary Central database. On Linux, supply the packaged daemon
-path in `PIKA_TEST_DEVICE`, a Nix Bash path in `PIKA_TEST_WORKER`, and Bash's
-closure list path in `PIKA_TEST_WORKER_CLOSURE`.
-Set `PIKA_TEST_DEVICE_RESOURCES=1` and run the verifier in a delegated Linux
+path in `LAPSPAN_TEST_DEVICE`, a Nix Bash path in `LAPSPAN_TEST_WORKER`, and Bash's
+closure list path in `LAPSPAN_TEST_WORKER_CLOSURE`.
+Set `LAPSPAN_TEST_DEVICE_RESOURCES=1` and run the verifier in a delegated Linux
 cgroup to check resource-limited claims and cancellation.
 
 Run `nix develop --command node --test device/sandbox-boundary.test.mjs` on a
@@ -89,7 +94,7 @@ It stops a running worker and checks that its permitted descendants are gone.
 ## Runtime checkpoints
 
 Set `"runtimeCheckpoint": true` on a standalone Device profile, or set
-`services.pika-pi.device.profiles.<profile>.runtimeCheckpoint = true`
+`services.lapspan.device.profiles.<profile>.runtimeCheckpoint = true`
 in NixOS. The profile advertises `runtime.checkpoint`, and a Central job
 must require that capability to use the framed runner. A checkpoint profile
 needs its own entry when the profile catalog also uses the model broker.
@@ -113,9 +118,9 @@ their retry policy. [Central checkpoint API](../central/README.md#device-runtime
 On macOS, run the handoff verifier with Node 24 or newer, the pinned Pi Durable
 dependencies, and a disposable Central configured with a short lease. Pass
 the same database URL file used to start that Central instance. If your Node
-binary relies on Homebrew library symlinks, set `PIKA_TEST_CHECKPOINT_NODE` to
+binary relies on Homebrew library symlinks, set `LAPSPAN_TEST_CHECKPOINT_NODE` to
 the path of a standalone Node binary for the Seatbelt worker. Set
-`PIKA_TEST_DEVICE` to exercise a packaged daemon.
+`LAPSPAN_TEST_DEVICE` to exercise a packaged daemon.
 
 ```sh
 node device/verify-runtime-checkpoint.mjs "$origin" "$admin_token_file" \
@@ -126,17 +131,17 @@ node device/verify-runtime-checkpoint.mjs "$origin" "$admin_token_file" \
 
 ## Pi review profiles
 
-On NixOS enable `services.pika-pi.device.piReviewProfiles = [ "orchestrator" "correctness" "tests" ];`
+On NixOS enable `services.lapspan.device.piReviewProfiles = [ "orchestrator" "correctness" "tests" ];`
 and grant the selected profiles to one or more Devices in Central. These profiles use the
 pinned Pi SDK and require a [metered provider](#metered-provider).
-Test Devices can set `services.pika-pi.device.allowFixtureReviews = true`
+Test Devices can set `services.lapspan.device.allowFixtureReviews = true`
 to allow deterministic responses without a provider. Each
 result includes the declared Git revision, verified input digest, Pi session ID,
 tool execution and evidence. The caller supplies the revision and corresponding
 patch.
 
 When the supplied revision resolves in the submitter's Git worktree,
-`pika-pi review submit` also uploads the committed tree as a source snapshot.
+`lapspan review submit` also uploads the committed tree as a source snapshot.
 Central stores it by SHA-256. Each assigned reviewer gets a separate read-only
 copy, and metered reviewers can list and read committed files with
 `read_source`. Uncommitted changes and untracked files stay in the worktree.
@@ -148,26 +153,26 @@ profile, set `"deviceTimings": true` to include those timings in attempt
 results. Central adds them to the review trace as children of the Device
 attempt.
 
-Set `PIKA_CENTRAL_URL` and `PIKA_ADMIN_TOKEN_FILE` when using the Central CLI.
+Set `LAPSPAN_CENTRAL_URL` and `LAPSPAN_ADMIN_TOKEN_FILE` when using the Central CLI.
 Submit a review once and use its stable ID to read the planner, reviewers,
 synthesis and findings. Use `device-review` for individual reviewer jobs.
 
 ```sh
-pika-pi review submit my-project "$revision" changes.patch 'Check the save behavior.' review-001
-pika-pi review status review-001
+lapspan review submit my-project "$revision" changes.patch 'Check the save behavior.' review-001
+lapspan review status review-001
 ```
 
 `device/verify-review.mjs` checks the packaged CLI and Device against a temporary
 Central database. Its arguments are the Central origin, admin token file and a
-JSON file mapping `pika-pi`, `device`, `orchestrator`, `correctness`, and
+JSON file mapping `lapspan`, `device`, `orchestrator`, `correctness`, and
 `tests` to their Nix output paths.
 
 To exercise the alternative from the [example catalog](../nix/review-swarms.example.toml),
-start the test Central with that file in `PIKA_REVIEW_SWARM_CONFIG_FILE`, then
+start the test Central with that file in `LAPSPAN_REVIEW_SWARM_CONFIG_FILE`, then
 pass the workflow name and the expected slot-to-profile assignments.
 
 ```sh
-PIKA_TEST_SWARM_CONCURRENCY=2 node device/verify-review.mjs "$origin" "$admin_token_file" packages.json \
+LAPSPAN_TEST_SWARM_CONCURRENCY=2 node device/verify-review.mjs "$origin" "$admin_token_file" packages.json \
   release-check behavior=correctness regression-coverage=tests second-look=correctness
 ```
 
@@ -176,31 +181,31 @@ profiles, distinct sessions, and deduplicated synthesis.
 
 ## Metered provider
 
-On NixOS, set `services.pika-pi.device.modelConfigFile` to a JSON file and
+On NixOS, set `services.lapspan.device.modelConfigFile` to a JSON file and
 `modelTokenFile` to a runtime secret file. The packaged Pi review profiles
 then use the Device's model broker. A standalone Device can set
-`PIKA_DEVICE_MODEL_CONFIG_FILE`, `PIKA_DEVICE_MODEL_TOKEN_FILE`, and
+`LAPSPAN_DEVICE_MODEL_CONFIG_FILE`, `LAPSPAN_DEVICE_MODEL_TOKEN_FILE`, and
 `"modelBroker": true` on the selected profile.
 
-Use `sudo systemctl start pika-pi-device-model-check.service` to check the
+Use `sudo systemctl start lapspan-device-model-check.service` to check the
 model connection before queuing a review. Read the result with
-`journalctl -u pika-pi-device-model-check.service`. For a standalone Device,
-run `pika-pi-device --check-model` with the same model configuration and
+`journalctl -u lapspan-device-model-check.service`. For a standalone Device,
+run `lapspan-device --check-model` with the same model configuration and
 token file. The check sends a short provider request, which may incur model
 charges. It uses no project context or budget reservation.
 
 ### Prepare a ChatGPT subscription sign-in
 
-The NixOS Device module installs `pika-pi-device-subscription`. For a
+The NixOS Device module installs `lapspan-device-subscription`. For a
 standalone Device, build the tool with `nix build .#device-subscription`.
 Run it as the Device service account so Pi stores credentials in a private
 directory on that host.
 
 ```sh
-subscription_tool="$(command -v pika-pi-device-subscription)"
-sudo -u pika-pi-device "$subscription_tool" login /var/lib/pika-pi-device/subscription
-sudo -u pika-pi-device "$subscription_tool" status /var/lib/pika-pi-device/subscription
-sudo -u pika-pi-device "$subscription_tool" probe /var/lib/pika-pi-device/subscription MODEL
+subscription_tool="$(command -v lapspan-device-subscription)"
+sudo -u lapspan-device "$subscription_tool" login /var/lib/lapspan-device/subscription
+sudo -u lapspan-device "$subscription_tool" status /var/lib/lapspan-device/subscription
+sudo -u lapspan-device "$subscription_tool" probe /var/lib/lapspan-device/subscription MODEL
 ```
 
 Complete the browser prompt from a private terminal. Replace `MODEL` with a
@@ -226,9 +231,9 @@ assigns it only work it can run.
 }
 ```
 
-Enable `services.pika-pi.device.modelSubscription` and leave
+Enable `services.lapspan.device.modelSubscription` and leave
 `modelTokenFile` unset. A standalone Device instead sets
-`PIKA_DEVICE_SUBSCRIPTION_DIR` to the private sign-in directory. Register the
+`LAPSPAN_DEVICE_SUBSCRIPTION_DIR` to the private sign-in directory. Register the
 model and version in the project's model settings so review calls can keep
 the same Central reservations and usage records. Provider limits still apply
 to the account's subscription. The project executor can use its own

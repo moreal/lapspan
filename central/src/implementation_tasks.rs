@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     routing::{post, put},
 };
-use pika_pi_domain::{
+use lapspan_domain::{
     artifacts::InputArtifacts,
     implementation_follow_up::{
         Clarification, FinalState, ImplementationFollowUp, MAX_ANSWER_BYTES, MAX_ANSWERS,
@@ -16,7 +16,7 @@ use pika_pi_domain::{
     project_sandbox::ProjectSandbox,
     project_skills::ProjectSkills,
 };
-use pika_pi_queue::{ExecutionResources, Queue};
+use lapspan_queue::{ExecutionResources, Queue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as DbJson};

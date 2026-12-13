@@ -12,7 +12,7 @@ if (!sdk?.startsWith("/")) {
   throw new Error("usage: node service/verify.mjs ABSOLUTE_PI_SDK");
 }
 
-const temporary = await mkdtemp(join(tmpdir(), "pika-integrated-"));
+const temporary = await mkdtemp(join(tmpdir(), "lapspan-integrated-"));
 try {
   const patchPath = join(temporary, "review.patch");
   const source = "domain/src/lib.rs";
@@ -33,13 +33,13 @@ try {
     "--sdk-dir", sdk,
   ];
   const pi = ["--", process.execPath, "--experimental-import-meta-resolve", join(runtime, "cli.ts"), "--sdk-dir", sdk];
-  const review = [...sandbox, "--artifact", patchPath, digest, ...pi, "--artifact", "@PIKA_SANDBOX_INPUT@"];
+  const review = [...sandbox, "--artifact", patchPath, digest, ...pi, "--artifact", "@LAPSPAN_SANDBOX_INPUT@"];
   const commands = {
-    PIKA_ORCHESTRATOR: JSON.stringify(review),
-    PIKA_WORKER: JSON.stringify(review),
-    PIKA_HATCHET: JSON.stringify([process.execPath, join(root, "hatchet/review-bridge.cjs")]),
+    LAPSPAN_ORCHESTRATOR: JSON.stringify(review),
+    LAPSPAN_WORKER: JSON.stringify(review),
+    LAPSPAN_HATCHET: JSON.stringify([process.execPath, join(root, "hatchet/review-bridge.cjs")]),
   };
-  const service = process.env.PIKA_SERVICE_BINARY ?? join(root, "service/target/debug/pika-pi-service");
+  const service = process.env.LAPSPAN_SERVICE_BINARY ?? join(root, "service/target/debug/lapspan-service");
   const database = join(temporary, "jobs.sqlite");
   const id = "fixture-review";
   function invoke(operation, args = [], overrides = {}) {

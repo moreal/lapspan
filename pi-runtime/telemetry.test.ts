@@ -8,12 +8,12 @@ import { text } from "node:stream/consumers";
 import { test } from "node:test";
 
 test("CLI traces two skill selections and resumes the saved project skill from a nested directory", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "pika-telemetry-"));
+  const root = await mkdtemp(join(tmpdir(), "lapspan-telemetry-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", root]);
   const project = join(root, "nested");
   const cwd = join(project, "src");
-  const config = join(project, ".pika-pi");
+  const config = join(project, ".lapspan");
   const userConfig = join(root, "user.toml");
   const projectConfig = join(config, "config.toml");
   const skill = join(config, "SKILL.md");
@@ -51,15 +51,15 @@ skills = ["${selected}"]
   const origin = `http://127.0.0.1:${address.port}`;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_")));
   async function cli(...args: string[]) {
-    const packaged = process.env.PIKA_TEST_CLI;
+    const packaged = process.env.LAPSPAN_TEST_CLI;
     const command = packaged ?? process.execPath;
-    const launcherArgs = packaged ? [] : ["--experimental-import-meta-resolve", join(import.meta.dirname, "../cli/pika-pi.mjs")];
+    const launcherArgs = packaged ? [] : ["--experimental-import-meta-resolve", join(import.meta.dirname, "../cli/lapspan.mjs")];
     const child = spawn(command, [...launcherArgs, ...args, "-"], {
       cwd,
       env: {
         ...env,
-        PIKA_SESSIONS_DIR: join(root, "sessions"),
-        PIKA_USER_CONFIG_FILE: userConfig,
+        LAPSPAN_SESSIONS_DIR: join(root, "sessions"),
+        LAPSPAN_USER_CONFIG_FILE: userConfig,
         OTEL_EXPORTER_OTLP_ENDPOINT: `${origin}/collector`,
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${origin}/metrics`,
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
@@ -109,19 +109,19 @@ skills = ["${selected}"]
   const traceIds = new Set<string>();
   for (const [index, { body }] of traces.entries()) {
     const [{ scopeSpans: [{ spans }] }] = JSON.parse(body).resourceSpans;
-    const root = spans.find(({ name }: { name: string }) => name === "pika.turn");
-    const agent = spans.find(({ name }: { name: string }) => name === "pika.agent");
+    const root = spans.find(({ name }: { name: string }) => name === "lapspan.turn");
+    const agent = spans.find(({ name }: { name: string }) => name === "lapspan.agent");
     assert.match(root.traceId, /^[0-9a-f]{32}$/);
     assert.equal(root.parentSpanId, undefined);
     assert.equal(agent.parentSpanId, root.spanId);
     assert.equal(agent.traceId, root.traceId);
-    assert.ok(root.attributes.some(({ key, value }) => key === "pika.session.id" && value.stringValue === sessions[index]));
+    assert.ok(root.attributes.some(({ key, value }) => key === "lapspan.session.id" && value.stringValue === sessions[index]));
     traceIds.add(root.traceId);
     if (index === sessions.length - 1) {
       assert.equal(root.status.code, 2);
       assert.equal(agent.status.code, 2);
     } else {
-      const tool = spans.find(({ name }: { name: string }) => name === "pika.tool");
+      const tool = spans.find(({ name }: { name: string }) => name === "lapspan.tool");
       assert.equal(tool.parentSpanId, agent.spanId);
       assert.equal(tool.traceId, root.traceId);
     }
@@ -134,7 +134,7 @@ skills = ["${selected}"]
   for (const { body } of metrics) {
     assert.ok(sessions.every((id) => !body.includes(id)));
     const [{ scopeMetrics: [{ metrics: data }] }] = JSON.parse(body).resourceMetrics;
-    assert.equal(data[0].name, "pika.agent.duration");
+    assert.equal(data[0].name, "lapspan.agent.duration");
     assert.equal(data[0].histogram.dataPoints[0].count, "1");
   }
   await closeCollector();

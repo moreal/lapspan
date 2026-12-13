@@ -96,7 +96,7 @@ function reviewer({ jobId, input, command, slot }) {
   const workerId = `review-worker-${slot}`;
   return {
     job: { jobId, input },
-    taskName: `pika-review-${slot}`,
+    taskName: `lapspan-review-${slot}`,
     identity: { jobId, deviceId, workerId },
     command,
   };
@@ -121,9 +121,9 @@ async function runReviews({ jobs, completion }) {
     async function ready({ identity: { deviceId, workerId, jobId }, taskName, command }) {
       signal.throwIfAborted();
       const worker = startWorker('review-worker.cjs', workerId, [deviceId, workerId, taskName], {
-        PIKA_HATCHET_REVIEW_COMMAND: JSON.stringify(command),
-        PIKA_HATCHET_REVIEW_COMPLETION_DIRECTORY: completion?.directory,
-        PIKA_HATCHET_REVIEW_JOB_ID: completion ? jobId : undefined,
+        LAPSPAN_HATCHET_REVIEW_COMMAND: JSON.stringify(command),
+        LAPSPAN_HATCHET_REVIEW_COMPLETION_DIRECTORY: completion?.directory,
+        LAPSPAN_HATCHET_REVIEW_JOB_ID: completion ? jobId : undefined,
       }, 'SIGTERM');
       assert.ok(worker.child.pid, `${workerId} failed to start`);
       await waitForMessage(worker, (message) => message.type === 'ready');

@@ -54,7 +54,7 @@ function modelPipe(responses: (body: string) => object[], usage?: object) {
 
 test("the bundled project operator skill is available through the scoped Read tool", async () => {
   const name = "operate-project";
-  const path = `/pika-project-skills/${name}/SKILL.md`;
+  const path = `/lapspan-project-skills/${name}/SKILL.md`;
   const body = await readFile(new URL("../service/src/implementation/skills/operate-project/SKILL.md", import.meta.url), "utf8");
   let step = 0;
   const pipe = modelPipe((raw) => {
@@ -82,17 +82,17 @@ test("the bundled project operator skill is available through the scoped Read to
 });
 
 test("Pi project turns scope tool selection and return only one typed decision", async (context) => {
-  const workspace = await mkdtemp(join(tmpdir(), "pika-project-turn-test-"));
+  const workspace = await mkdtemp(join(tmpdir(), "lapspan-project-turn-test-"));
   context.after(() => rm(workspace, { recursive: true, force: true }));
-  const previous = process.env.PIKA_PROJECT_WORKSPACE;
-  const previousShell = process.env.PIKA_PROJECT_SHELL;
-  process.env.PIKA_PROJECT_WORKSPACE = workspace;
-  process.env.PIKA_PROJECT_SHELL = "1";
+  const previous = process.env.LAPSPAN_PROJECT_WORKSPACE;
+  const previousShell = process.env.LAPSPAN_PROJECT_SHELL;
+  process.env.LAPSPAN_PROJECT_WORKSPACE = workspace;
+  process.env.LAPSPAN_PROJECT_SHELL = "1";
   context.after(() => {
-    if (previous === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
-    else process.env.PIKA_PROJECT_WORKSPACE = previous;
-    if (previousShell === undefined) delete process.env.PIKA_PROJECT_SHELL;
-    else process.env.PIKA_PROJECT_SHELL = previousShell;
+    if (previous === undefined) delete process.env.LAPSPAN_PROJECT_WORKSPACE;
+    else process.env.LAPSPAN_PROJECT_WORKSPACE = previous;
+    if (previousShell === undefined) delete process.env.LAPSPAN_PROJECT_SHELL;
+    else process.env.LAPSPAN_PROJECT_SHELL = previousShell;
   });
   const fixture = join(workspace, "fixture.txt");
   await writeFile(fixture, "private original contents");
@@ -139,7 +139,7 @@ test("Pi project turns scope tool selection and return only one typed decision",
     }
   }
 
-  process.env.PIKA_PROJECT_SHELL = "0";
+  process.env.LAPSPAN_PROJECT_SHELL = "0";
   try {
     let step = 0;
     const pipe = modelPipe((raw) => {
@@ -155,7 +155,7 @@ test("Pi project turns scope tool selection and return only one typed decision",
     const review = await runProjectTurn({ ...request, role: "reviewer" }, pipe);
     assert.deepEqual(review.tools.map(({ name }) => name), ["read"]);
   } finally {
-    process.env.PIKA_PROJECT_SHELL = "1";
+    process.env.LAPSPAN_PROJECT_SHELL = "1";
   }
 
   for (const output of [[], [call(1, "complete_project_turn", { ...result, status: "incorrect" })],
@@ -171,12 +171,12 @@ test("Pi project turns scope tool selection and return only one typed decision",
 });
 
 test("opted-in Pi trajectory records actual tool evidence and explicit decisions with secret fields omitted", async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "pika-project-trajectory-"));
-  const previousWorkspace = process.env.PIKA_PROJECT_WORKSPACE;
-  process.env.PIKA_PROJECT_WORKSPACE = workspace;
+  const workspace = await mkdtemp(join(tmpdir(), "lapspan-project-trajectory-"));
+  const previousWorkspace = process.env.LAPSPAN_PROJECT_WORKSPACE;
+  process.env.LAPSPAN_PROJECT_WORKSPACE = workspace;
   t.after(async () => {
-    if (previousWorkspace === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
-    else process.env.PIKA_PROJECT_WORKSPACE = previousWorkspace;
+    if (previousWorkspace === undefined) delete process.env.LAPSPAN_PROJECT_WORKSPACE;
+    else process.env.LAPSPAN_PROJECT_WORKSPACE = previousWorkspace;
     await rm(workspace, { recursive: true, force: true });
   });
   await writeFile(join(workspace, "example.txt"), "original row\n");
@@ -224,15 +224,15 @@ test("opted-in Pi trajectory records actual tool evidence and explicit decisions
 });
 
 test("Pi records an identical failed command's rerun without exposing its arguments", async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "pika-project-recovery-"));
-  const previous = { workspace: process.env.PIKA_PROJECT_WORKSPACE, shell: process.env.PIKA_PROJECT_SHELL };
-  process.env.PIKA_PROJECT_WORKSPACE = workspace;
-  process.env.PIKA_PROJECT_SHELL = "1";
+  const workspace = await mkdtemp(join(tmpdir(), "lapspan-project-recovery-"));
+  const previous = { workspace: process.env.LAPSPAN_PROJECT_WORKSPACE, shell: process.env.LAPSPAN_PROJECT_SHELL };
+  process.env.LAPSPAN_PROJECT_WORKSPACE = workspace;
+  process.env.LAPSPAN_PROJECT_SHELL = "1";
   t.after(async () => {
-    if (previous.workspace === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
-    else process.env.PIKA_PROJECT_WORKSPACE = previous.workspace;
-    if (previous.shell === undefined) delete process.env.PIKA_PROJECT_SHELL;
-    else process.env.PIKA_PROJECT_SHELL = previous.shell;
+    if (previous.workspace === undefined) delete process.env.LAPSPAN_PROJECT_WORKSPACE;
+    else process.env.LAPSPAN_PROJECT_WORKSPACE = previous.workspace;
+    if (previous.shell === undefined) delete process.env.LAPSPAN_PROJECT_SHELL;
+    else process.env.LAPSPAN_PROJECT_SHELL = previous.shell;
     await rm(workspace, { recursive: true, force: true });
   });
   const command = "if test -e .rerun; then printf recovered; else touch .rerun; exit 1; fi";
@@ -369,19 +369,19 @@ test("operator history retains legacy decisions without inventing evidence after
 });
 
 test("the Pi operator sees selected project skills and preserves their scope across recovery", async (context) => {
-  const workspace = await mkdtemp(join(tmpdir(), "pika-project-skill-test-"));
-  const previous = process.env.PIKA_PROJECT_WORKSPACE;
-  process.env.PIKA_PROJECT_WORKSPACE = workspace;
+  const workspace = await mkdtemp(join(tmpdir(), "lapspan-project-skill-test-"));
+  const previous = process.env.LAPSPAN_PROJECT_WORKSPACE;
+  process.env.LAPSPAN_PROJECT_WORKSPACE = workspace;
   context.after(async () => {
-    if (previous === undefined) delete process.env.PIKA_PROJECT_WORKSPACE;
-    else process.env.PIKA_PROJECT_WORKSPACE = previous;
+    if (previous === undefined) delete process.env.LAPSPAN_PROJECT_WORKSPACE;
+    else process.env.LAPSPAN_PROJECT_WORKSPACE = previous;
     await rm(workspace, { recursive: true, force: true });
   });
   const ambient = join(workspace, ".pi", "skills", "ambient-skill");
   await mkdir(ambient, { recursive: true });
   await writeFile(join(ambient, "SKILL.md"), "---\nname: ambient-skill\ndescription: Unselected workspace skill\n---\nAMBIENT-BODY");
   await writeFile(join(workspace, "fixture.txt"), "Fixture worktree contents");
-  const skillPath = "/pika-project-skills/selected_skill/SKILL.md";
+  const skillPath = "/lapspan-project-skills/selected_skill/SKILL.md";
   const instructions = ["Attach the selected test evidence to project decisions."];
   const profile = { tools: ["read"], instructions, skills: [{ name: "selected_skill",
     body: "---\nname: selected-fixture\ndescription: Selected project fixture skill\n---\nAPPROVED SKILL BODY" }] };
@@ -403,7 +403,7 @@ test("the Pi operator sees selected project skills and preserves their scope acr
         return [call(1, "read", { path: skillPath })];
       case 1:
         assert.match(raw, /APPROVED SKILL BODY/);
-        return [call(2, "read", { path: "/pika-project-skills/ambient-skill/SKILL.md" })];
+        return [call(2, "read", { path: "/lapspan-project-skills/ambient-skill/SKILL.md" })];
       case 2:
         assert.match(raw, /The skill is outside the selected project profile/);
         return [call(3, "read", { path: "fixture.txt" })];
@@ -440,11 +440,11 @@ test("the Pi operator sees selected project skills and preserves their scope acr
 });
 
 test("the Pi project turn rejects unsupported profile grants before calling the model", async (context) => {
-  const previousShell = process.env.PIKA_PROJECT_SHELL;
-  process.env.PIKA_PROJECT_SHELL = "0";
+  const previousShell = process.env.LAPSPAN_PROJECT_SHELL;
+  process.env.LAPSPAN_PROJECT_SHELL = "0";
   context.after(() => {
-    if (previousShell === undefined) delete process.env.PIKA_PROJECT_SHELL;
-    else process.env.PIKA_PROJECT_SHELL = previousShell;
+    if (previousShell === undefined) delete process.env.LAPSPAN_PROJECT_SHELL;
+    else process.env.LAPSPAN_PROJECT_SHELL = previousShell;
   });
   const invalid = [
     { tools: ["bash"], skills: [], instructions: [] },
@@ -470,10 +470,10 @@ const webOrigin = "https://docs.example";
 const webBody = "Untrusted fixture response text.";
 
 test("project WebFetch sends only allowed URLs through its Unix socket", async (context) => {
-  const previousSocket = process.env.PIKA_EGRESS_SOCKET;
+  const previousSocket = process.env.LAPSPAN_EGRESS_SOCKET;
   context.after(() => {
-    if (previousSocket === undefined) delete process.env.PIKA_EGRESS_SOCKET;
-    else process.env.PIKA_EGRESS_SOCKET = previousSocket;
+    if (previousSocket === undefined) delete process.env.LAPSPAN_EGRESS_SOCKET;
+    else process.env.LAPSPAN_EGRESS_SOCKET = previousSocket;
   });
   const calls: string[] = [];
   const allowed = webOrigin + "/guide?first=value+with+pluses&second=two";
@@ -483,7 +483,7 @@ test("project WebFetch sends only allowed URLs through its Unix socket", async (
     if (url === rejected) throw new Error("Host rejects this fetch");
     return { url, status: 200, contentType: "text/plain", body: webBody };
   }, AbortSignal.timeout(10_000), async (socket: string) => {
-    process.env.PIKA_EGRESS_SOCKET = socket;
+    process.env.LAPSPAN_EGRESS_SOCKET = socket;
     let step = 0;
     const pipe = modelPipe((raw) => {
       assert.deepEqual(JSON.parse(raw).tools.map(({ name }: { name: string }) => name).sort(), ["complete_project_turn", "webfetch"]);
@@ -520,7 +520,7 @@ test("project WebFetch sends only allowed URLs through its Unix socket", async (
     assert.deepEqual(withoutWeb.result, result);
   });
 
-  process.env.PIKA_EGRESS_SOCKET = "./not-a-bound-socket";
+  process.env.LAPSPAN_EGRESS_SOCKET = "./not-a-bound-socket";
   const unusedModel = modelPipe(() => { throw new Error("Model should not run without a valid egress policy"); });
   await assert.rejects(runProjectTurn({ ...request, profile: webProfile, webOrigins: [webOrigin] }, unusedModel), /bound HTTPS egress socket/);
   await assert.rejects(runProjectTurn({ ...request, profile: webProfile,
@@ -528,10 +528,10 @@ test("project WebFetch sends only allowed URLs through its Unix socket", async (
 });
 
 test("narrowed WebFetch origins keep operator decisions and remove previous fetched text from restored context", async (context) => {
-  const previousSocket = process.env.PIKA_EGRESS_SOCKET;
+  const previousSocket = process.env.LAPSPAN_EGRESS_SOCKET;
   context.after(() => {
-    if (previousSocket === undefined) delete process.env.PIKA_EGRESS_SOCKET;
-    else process.env.PIKA_EGRESS_SOCKET = previousSocket;
+    if (previousSocket === undefined) delete process.env.LAPSPAN_EGRESS_SOCKET;
+    else process.env.LAPSPAN_EGRESS_SOCKET = previousSocket;
   });
   const origin = "https://current.example";
   const operator = { ...request, role: "operator", profile: webProfile };
@@ -539,7 +539,7 @@ test("narrowed WebFetch origins keep operator decisions and remove previous fetc
   await withEgressSocket(async (url: string) => ({
     url, status: 200, contentType: "text/plain", body: webBody,
   }), AbortSignal.timeout(10_000), async (socket: string) => {
-    process.env.PIKA_EGRESS_SOCKET = socket;
+    process.env.LAPSPAN_EGRESS_SOCKET = socket;
     let step = 0;
     const opening = modelPipe(() => {
       switch (step++) {

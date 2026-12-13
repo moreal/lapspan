@@ -200,7 +200,7 @@ export function DeviceInventory(props: {
               </dl>
               <Show when={device().setup?.provider?.outcome === "failed"}>
                 <Show when={device().setup?.provider?.reason}
-                  fallback={<p class="muted">Run <code>journalctl -u pika-pi-device-model-check</code> on this Device to see the failure reason.</p>}>
+                  fallback={<p class="muted">Run <code>journalctl -u lapspan-device-model-check</code> on this Device to see the failure reason.</p>}>
                   {(reason) => <p class="muted">{modelCheckMessages[reason()]}</p>}
                 </Show>
               </Show>

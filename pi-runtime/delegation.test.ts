@@ -50,7 +50,7 @@ function brief(instructions: string) {
 }
 
 test("delegation authorizes the entire batch before opening child sessions", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-delegation-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-delegation-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "catalog.toml");
   const skillPath = join(cwd, "worker", "SKILL.md");

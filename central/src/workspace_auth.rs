@@ -463,7 +463,7 @@ mod tests {
                         assert_eq!(challenge, code[0]);
                         assert_eq!(form["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-                        let claims = json!({"iss":issuer, "aud":"pika", "sub":"alice",
+                        let claims = json!({"iss":issuer, "aud":"lapspan", "sub":"alice",
                             "iat":now, "exp":now+60, "nonce":code[1]});
                         let head = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#);
                         let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
@@ -478,11 +478,11 @@ mod tests {
                     let subject = if token == "Bearer wrong-subject" { "mallory" } else { "alice" };
                     let groups = match token {
                         "Bearer no-group" => vec!["Visitors"],
-                        "Bearer manager-without-operator" => vec!["Pika Pi Device Managers"],
-                        "Bearer allowed-manager" => vec!["Pika Pi Operators", "Pika Pi Device Managers"],
-                        "Bearer allowed-model-manager" => vec!["Pika Pi Operators", "Pika Pi Model Managers"],
-                        "Bearer model-manager-without-operator" => vec!["Pika Pi Model Managers"],
-                        _ => vec!["Pika Pi Operators"],
+                        "Bearer manager-without-operator" => vec!["Lapspan Device Managers"],
+                        "Bearer allowed-manager" => vec!["Lapspan Operators", "Lapspan Device Managers"],
+                        "Bearer allowed-model-manager" => vec!["Lapspan Operators", "Lapspan Model Managers"],
+                        "Bearer model-manager-without-operator" => vec!["Lapspan Model Managers"],
+                        _ => vec!["Lapspan Operators"],
                     };
                     let mut user = json!({"sub":subject,"groups":groups,"preferred_username":"alice"});
                     if token != "Bearer allowed-username" {
@@ -497,9 +497,9 @@ mod tests {
         });
         let mut auth = WorkspaceAuth::configure(
             &json!({
-                "issuer": "https://login.example", "origin": ORIGIN, "clientId": "pika",
-                "operatorGroup": "Pika Pi Operators", "deviceManagementGroup": "Pika Pi Device Managers",
-                "modelManagementGroup": "Pika Pi Model Managers"
+                "issuer": "https://login.example", "origin": ORIGIN, "clientId": "lapspan",
+                "operatorGroup": "Lapspan Operators", "deviceManagementGroup": "Lapspan Device Managers",
+                "modelManagementGroup": "Lapspan Model Managers"
             })
             .to_string(),
             SECRET,
@@ -601,7 +601,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+    #[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
     async fn workspace_activity_attributes_cookie_sessions_without_exposing_account_keys() {
         use axum::{
             body::Body,
@@ -610,17 +610,17 @@ mod tests {
         use http_body_util::BodyExt;
         use tower::ServiceExt;
 
-        let url = std::env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+        let url = std::env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
         let admin = "a".repeat(64);
         let auth = WorkspaceAuth::configure(
-            &json!({"issuer":"https://login.example","origin":ORIGIN,"clientId":"pika",
-                "operatorGroup":"Pika Pi Operators"})
+            &json!({"issuer":"https://login.example","origin":ORIGIN,"clientId":"lapspan",
+                "operatorGroup":"Lapspan Operators"})
             .to_string(),
             SECRET,
         )
         .unwrap();
         let assets =
-            std::env::temp_dir().join(format!("pika-identity-assets-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lapspan-identity-assets-{}", std::process::id()));
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::write(assets.join("central.html"), "<title>Workspace</title>").unwrap();
         let mut service = crate::Central::connect(&url, &admin, Duration::from_secs(30))

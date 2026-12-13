@@ -22,13 +22,13 @@ function shellLiteral(value: string) {
 }
 
 test("foreground Bash uses explicit policy and a private workspace on real OS sandboxes", {
-  skip: !process.env.PIKA_TEST_CLI && !process.env.PIKA_FOREGROUND_BASH,
+  skip: !process.env.LAPSPAN_TEST_CLI && !process.env.LAPSPAN_FOREGROUND_BASH,
 }, async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-bash-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-bash-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const project = join(temporary, "project");
   const provider = join(temporary, "provider");
-  const config = join(project, ".pika-pi");
+  const config = join(project, ".lapspan");
   const checkoutFile = join(project, "notes.txt");
   const hostOnly = join(provider, "private");
   const unrelatedProject = join(temporary, "other-project");
@@ -63,10 +63,10 @@ role = "orchestrator"
   await writeFile(join(config, "config.toml"), agents);
 
   const invocations: { tool: string; result: string }[] = [];
-  const cgroup = process.platform === "linux" && process.env.PIKA_TEST_LINUX_RESOURCES === "1" ||
-    process.platform === "darwin" && process.env.PIKA_TEST_LIMA_RESOURCES === "1";
-  const publicProbe = process.env.PIKA_TEST_PUBLIC_WEBFETCH === "1";
-  const fetchThroughSocket = (url: string) => `curl -fsS --unix-socket "$PIKA_EGRESS_SOCKET" --get --data-urlencode ${shellLiteral(`url=${url}`)} http://pika/v1/fetch`;
+  const cgroup = process.platform === "linux" && process.env.LAPSPAN_TEST_LINUX_RESOURCES === "1" ||
+    process.platform === "darwin" && process.env.LAPSPAN_TEST_LIMA_RESOURCES === "1";
+  const publicProbe = process.env.LAPSPAN_TEST_PUBLIC_WEBFETCH === "1";
+  const fetchThroughSocket = (url: string) => `curl -fsS --unix-socket "$LAPSPAN_EGRESS_SOCKET" --get --data-urlencode ${shellLiteral(`url=${url}`)} http://lapspan/v1/fetch`;
   let networkProbe = false;
   let controlProbe = false;
   let offlineShell: string | undefined;
@@ -82,7 +82,7 @@ role = "orchestrator"
     assert.ok(replies.every((reply) => !/HOST_CREDENTIAL_BYTES|HOST_ENV_SECRET|UNRELATED_PROJECT_NOTES|DIRTY_NOTES/.test(reply)));
     if (replies.length) assert.match(replies[0], /COMMITTED_NOTES/);
     for (const deniedFile of replies.slice(1, 3)) {
-      assert.match(deniedFile, /Use a selected skill path or an exact \/pika-project\//);
+      assert.match(deniedFile, /Use a selected skill path or an exact \/lapspan-project\//);
     }
     if (replies.length > 3) assert.match(replies[3], /denied|not allowed|unapproved|HTTPS/i);
     if (replies.length > 4) {
@@ -91,19 +91,19 @@ role = "orchestrator"
       assert.equal(shell.stdout.trim(), "COMMITTED_NOTES\nBOUNDARY_VERIFIED");
     }
     const steps: ToolCall[] = [
-      { name: "read", args: { path: "/pika-project/notes.txt" } },
+      { name: "read", args: { path: "/lapspan-project/notes.txt" } },
       { name: "read", args: { path: hostOnly } },
       { name: "read", args: { path: unrelatedFile } },
       { name: "webfetch", args: { url: `http://127.0.0.1:${port}/shell-probe` } },
       { name: "bash", args: { command: [
         "set -e",
-        'cat "$PIKA_SANDBOX_WORKSPACE/notes.txt"',
-        'if printf unsafe > "$PIKA_SANDBOX_WORKSPACE/notes.txt"; then exit 41; fi',
+        'cat "$LAPSPAN_SANDBOX_WORKSPACE/notes.txt"',
+        'if printf unsafe > "$LAPSPAN_SANDBOX_WORKSPACE/notes.txt"; then exit 41; fi',
         `if cat ${shellLiteral(hostOnly)}; then exit 42; fi`,
-        'if [ -n "${PIKA_TEST_HOST_SENTINEL-}" ]; then exit 43; fi',
+        'if [ -n "${LAPSPAN_TEST_HOST_SENTINEL-}" ]; then exit 43; fi',
         `if cat ${shellLiteral(unrelatedFile)}; then exit 46; fi`,
         'command -v curl >/dev/null',
-        `if curl -fsS --unix-socket ${shellLiteral(controlSocket)} http://pika/control; then exit 44; fi`,
+        `if curl -fsS --unix-socket ${shellLiteral(controlSocket)} http://lapspan/control; then exit 44; fi`,
         `if { printf 'GET /shell-probe HTTP/1.0\\r\\n\\r\\n' >&9; } 9<>/dev/tcp/127.0.0.1/${port}; then exit 45; fi`,
         "printf '%s\\n' BOUNDARY_VERIFIED",
       ].join("\n") } },
@@ -168,15 +168,15 @@ role = "orchestrator"
         const commands = [
           [
             "set -e",
-            'cat "$PIKA_SANDBOX_WORKSPACE/notes.txt"',
+            'cat "$LAPSPAN_SANDBOX_WORKSPACE/notes.txt"',
             ...(cgroup ? [
               'test "$(cat /proc/self/cgroup)" = "0::/"',
               'test ! -e /sys/fs/cgroup/cgroup.procs',
-              'test -z "${PIKA_CGROUP_ROOT-}${PIKA_CGROUP_JOIN-}"',
+              'test -z "${LAPSPAN_CGROUP_ROOT-}${LAPSPAN_CGROUP_JOIN-}"',
             ] : []),
-            'if printf unsafe > "$PIKA_SANDBOX_WORKSPACE/notes.txt"; then exit 42; fi',
+            'if printf unsafe > "$LAPSPAN_SANDBOX_WORKSPACE/notes.txt"; then exit 42; fi',
             `if cat ${shellLiteral(hostOnly)}; then exit 43; fi`,
-            'if [ -n "${PIKA_TEST_HOST_SENTINEL-}" ]; then exit 44; fi',
+            'if [ -n "${LAPSPAN_TEST_HOST_SENTINEL-}" ]; then exit 44; fi',
             `if { printf 'GET /shell-probe HTTP/1.0\\r\\n\\r\\n' >&9; } 9<>/dev/tcp/127.0.0.1/${port}; then exit 45; fi`,
             "printf 'scratch' > local-scratch",
             "printf '%s\\n' 'SANDBOX_OK'",
@@ -188,7 +188,7 @@ role = "orchestrator"
           "set -m 2>/dev/null || :; sleep 8 </dev/null >/dev/null 2>&1 & printf 'BACKGROUND_PID=%s\\n' \"$!\"",
           [
             "set -e",
-            'test -n "$PIKA_EGRESS_SOCKET"',
+            'test -n "$LAPSPAN_EGRESS_SOCKET"',
             ...[`http://127.0.0.1:${port}/shell-probe`, "https://not-authorized.invalid/"].map((url) =>
               `${fetchThroughSocket(url)} && exit 46\ntest "$?" = 22`),
             "printf '%s\\n' BROKER_DENIED",
@@ -200,7 +200,7 @@ role = "orchestrator"
         assert.deepEqual(tools, new Set(["read", "bash"]));
         if (matches.length) offlineShell = content(matches[0]);
         else nextCommand = [
-          'test -z "${PIKA_EGRESS_SOCKET-}" || exit 47',
+          'test -z "${LAPSPAN_EGRESS_SOCKET-}" || exit 47',
           "if curl --version; then exit 48; fi",
           "printf '%s\\n' OFFLINE_OK",
         ].join("\n");
@@ -241,13 +241,13 @@ role = "orchestrator"
   const brief = join(temporary, "brief.md");
   async function cli(args: string[], prompt: string) {
     await writeFile(brief, prompt);
-    const executable = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const executable = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = await promisify(execFile)(executable, [...args, brief], {
       cwd: project, timeout: 30_000,
       env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("PIKA_BUDGET_"))),
-        PIKA_USER_CONFIG_FILE: operator, PI_CODING_AGENT_DIR: provider, PIKA_SESSIONS_DIR: join(temporary, "sessions"),
-        PIKA_TEST_HOST_SENTINEL: "HOST_ENV_SECRET",
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("LAPSPAN_BUDGET_"))),
+        LAPSPAN_USER_CONFIG_FILE: operator, PI_CODING_AGENT_DIR: provider, LAPSPAN_SESSIONS_DIR: join(temporary, "sessions"),
+        LAPSPAN_TEST_HOST_SENTINEL: "HOST_ENV_SECRET",
       },
     });
     assert.doesNotMatch(result.stdout, /HOST_CREDENTIAL_BYTES|HOST_ENV_SECRET|UNRELATED_PROJECT_NOTES|DIRTY_NOTES/);

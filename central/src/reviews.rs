@@ -10,8 +10,8 @@ use axum::{
     response::IntoResponse,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
-use pika_pi_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
+use lapspan_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
+use lapspan_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2271,9 +2271,9 @@ mod transaction_tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires PIKA_CENTRAL_TEST_DATABASE"]
+    #[ignore = "requires LAPSPAN_CENTRAL_TEST_DATABASE"]
     async fn a_review_can_use_a_snapshot_in_the_same_transaction() {
-        let database = std::env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+        let database = std::env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
         let reviews = Reviews::connect(&database).await.unwrap();
         let mut tx = reviews.pool().begin().await.unwrap();
         let id: String = sqlx::query_scalar("SELECT gen_random_uuid()::text")

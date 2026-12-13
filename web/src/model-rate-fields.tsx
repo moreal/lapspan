@@ -21,7 +21,7 @@ export function ModelRateFields(props: { client: CentralClient; project: string;
       readOnly={Boolean(props.provider)} value={props.provider ?? rate().provider}
       onInput={(event) => setRate({ ...rate(), provider: event.currentTarget.value })} /></label>
     <Show when={props.provider === "openai-codex"}>
-      <p class="ui-field-description">On the runtime host, run <code>pika-pi-device-subscription models</code> for model IDs, context windows, and output limits. After signing in, run a model check to verify access for your account.</p>
+      <p class="ui-field-description">On the runtime host, run <code>lapspan-device-subscription models</code> for model IDs, context windows, and output limits. After signing in, run a model check to verify access for your account.</p>
     </Show>
     <label class="ui-field">Model ID<input class="ui-input" name="model" required pattern={modelPattern}
       value={rate().model} onInput={(event) => setRate({ ...rate(), model: event.currentTarget.value })} /></label>

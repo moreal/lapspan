@@ -79,7 +79,7 @@ test("Pi plans two reviews, runs workers on the patch, and finalizes their evide
 });
 
 test("worker CLI reviews the staged artifact", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-pi-artifact-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-artifact-"));
   try {
     const path = join(directory, "candidate.patch");
     await writeFile(path, [

@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { BrandMark, productName } from "../brand-mark";
 import { workspaceRoute, type InsightsView } from "../central-routes";
 import { TraceViewerProvider } from "../trace-reference";
 import { ActionButton, Text } from "../ui";
@@ -24,7 +25,7 @@ export function InsightsPreview(props: { initial?: InsightsView; showTheme?: boo
   return <TraceViewerProvider load={async () => undefined}>
     <main class="ins-preview">
       <Show when={props.showTheme}>
-        <header class="ins-brand"><b>π</b><strong>pika-pi</strong>
+        <header class="ins-brand"><BrandMark /><strong>{productName}</strong>
           <ActionButton variant="tertiary" onClick={() => {
             const root = document.documentElement;
             const dark = root.dataset.theme === "dark" ||

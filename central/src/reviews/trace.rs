@@ -1,4 +1,4 @@
-use pika_pi_queue::{AttemptState, JobSnapshot, LeaseKey, Queue, QueueError};
+use lapspan_queue::{AttemptState, JobSnapshot, LeaseKey, Queue, QueueError};
 use serde_json::{Value, json};
 
 use super::{
@@ -43,9 +43,9 @@ pub(super) fn model_call(
         &trace,
         &parent,
         &[
-            ("pika.workflow.kind", "review"),
-            ("pika.stage", stage),
-            ("pika.agent.role", role),
+            ("lapspan.workflow.kind", "review"),
+            ("lapspan.stage", stage),
+            ("lapspan.agent.role", role),
         ],
     ))
 }
@@ -76,14 +76,14 @@ pub(super) async fn review<Q: Queue>(
                 .upstream
                 .as_ref()
                 .map(|upstream| upstream.parent.as_str()),
-            name: "pika.review",
+            name: "lapspan.review",
             start: created as f64,
             end: finished as f64,
             outcome: phase,
         }
         .encode(&[
-            ("pika.run.id", &request.id),
-            ("pika.workflow.kind", "review"),
+            ("lapspan.run.id", &request.id),
+            ("lapspan.workflow.kind", "review"),
         ]),
     ];
 
@@ -140,9 +140,9 @@ fn record_stage(
     finished: i64,
 ) {
     let tags = [
-        ("pika.workflow.kind", "review"),
-        ("pika.stage", stage),
-        ("pika.agent.role", job.job.profile.as_str()),
+        ("lapspan.workflow.kind", "review"),
+        ("lapspan.stage", stage),
+        ("lapspan.agent.role", job.job.profile.as_str()),
     ];
     let queue_name = format!("{}.queue", job.job.id);
     let attempt_name = format!("{}.attempt", job.job.id);
@@ -153,7 +153,7 @@ fn record_stage(
                 trace,
                 id: &span_id(trace, &queue_name, 0),
                 parent: Some(parent),
-                name: "pika.queue.wait",
+                name: "lapspan.queue.wait",
                 start: queued as f64,
                 end: finished as f64,
                 outcome: "cancelled",
@@ -177,7 +177,7 @@ fn record_stage(
                 trace,
                 id: &span_id(trace, &queue_name, generation),
                 parent: Some(parent),
-                name: "pika.queue.wait",
+                name: "lapspan.queue.wait",
                 start: queued as f64,
                 end: attempt.started_at_ms as f64,
                 outcome: "claimed",
@@ -191,13 +191,13 @@ fn record_stage(
             None => "initial",
         };
         let mut attempt_tags = tags.to_vec();
-        attempt_tags.push(("pika.attempt.kind", attempt_kind));
+        attempt_tags.push(("lapspan.attempt.kind", attempt_kind));
         spans.push(
             Span {
                 trace,
                 id: &attempt_id,
                 parent: Some(parent),
-                name: "pika.device.attempt",
+                name: "lapspan.device.attempt",
                 start: attempt.started_at_ms as f64,
                 end: attempt_end as f64,
                 outcome: state,
@@ -226,7 +226,7 @@ fn record_stage(
                     trace,
                     id: &span_id(trace, &format!("{attempt_id}.budget"), 0),
                     parent: Some(parent),
-                    name: "pika.budget.wait",
+                    name: "lapspan.budget.wait",
                     start: attempt_end as f64,
                     end: hold_end as f64,
                     outcome: if attempt.resumed_at_ms.is_some() {
@@ -249,7 +249,7 @@ fn record_recovery(
     trace: &str,
     parent: &str,
     attempt_name: &str,
-    previous: &[pika_pi_queue::Attempt],
+    previous: &[lapspan_queue::Attempt],
     tags: &[(&str, &str)],
     recovery: &Value,
 ) {
@@ -279,7 +279,7 @@ fn record_recovery(
         trace,
         id: &span_id(trace, &format!("{parent}.recovery"), 0),
         parent: Some(parent),
-        name: "pika.model.recovery",
+        name: "lapspan.model.recovery",
         start,
         end,
         outcome: "replayed",
@@ -297,9 +297,9 @@ fn record_device(
     output: &Value,
 ) {
     for (phase, name) in [
-        ("verify", "pika.input.verify"),
-        ("prepare", "pika.sandbox.prepare"),
-        ("transfer", "pika.input.transfer"),
+        ("verify", "lapspan.input.verify"),
+        ("prepare", "lapspan.sandbox.prepare"),
+        ("transfer", "lapspan.input.transfer"),
     ] {
         let Some((start, end)) = timing(&output["deviceTimings"][phase]) else {
             continue;
@@ -349,14 +349,14 @@ fn record_pi(
                 _ => byte.is_ascii_hexdigit(),
             })
     }) {
-        agent_tags.push(("pika.session.id", session));
+        agent_tags.push(("lapspan.session.id", session));
     }
     spans.push(
         Span {
             trace,
             id,
             parent: Some(parent),
-            name: "pika.agent",
+            name: "lapspan.agent",
             start,
             end,
             outcome: "succeeded",
@@ -382,16 +382,16 @@ fn record_pi(
             continue;
         };
         let mut tool_tags = tags.to_vec();
-        tool_tags.push(("pika.tool.name", name));
+        tool_tags.push(("lapspan.tool.name", name));
         spans.push(
             Span {
                 trace,
                 id: tool_id,
                 parent: Some(id),
                 name: match name {
-                    "delegate" => "pika.delegate",
-                    "swarm" => "pika.swarm",
-                    _ => "pika.tool",
+                    "delegate" => "lapspan.delegate",
+                    "swarm" => "lapspan.swarm",
+                    _ => "lapspan.tool",
                 },
                 start,
                 end,
@@ -410,7 +410,7 @@ fn record_pi(
 mod tests {
     use super::*;
     use crate::budget::{ModelCallOutcome, ModelCallTiming, Units};
-    use pika_pi_queue::{Attempt, Job, JobState};
+    use lapspan_queue::{Attempt, Job, JobState};
 
     #[test]
     fn device_phase_boundaries_survive_json_parsing() {
@@ -508,10 +508,10 @@ mod tests {
             span_id(&upstream.trace, &format!("{}.attempt", key.job), 3)
         );
         assert_eq!(span["endTimeUnixNano"], "1030000000");
-        assert_eq!(attribute("pika.agent.role")["stringValue"], "tests");
+        assert_eq!(attribute("lapspan.agent.role")["stringValue"], "tests");
         assert_eq!(attribute("gen_ai.usage.input_tokens")["intValue"], "10");
         assert_eq!(
-            attribute("pika.model.time_to_first_output")["doubleValue"],
+            attribute("lapspan.model.time_to_first_output")["doubleValue"],
             0.015
         );
 
@@ -523,7 +523,7 @@ mod tests {
         assert!(
             !unknown
                 .to_string()
-                .contains("pika.model.time_to_first_output")
+                .contains("lapspan.model.time_to_first_output")
         );
     }
 
@@ -577,13 +577,13 @@ mod tests {
         );
         let kinds = spans
             .iter()
-            .filter(|span| span["name"] == "pika.device.attempt")
+            .filter(|span| span["name"] == "lapspan.device.attempt")
             .map(|span| {
                 span["attributes"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .find(|attribute| attribute["key"] == "pika.attempt.kind")
+                    .find(|attribute| attribute["key"] == "lapspan.attempt.kind")
                     .unwrap()["value"]["stringValue"]
                     .as_str()
                     .unwrap()

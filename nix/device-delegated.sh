@@ -6,7 +6,7 @@ fail() {
 }
 
 if [ "$#" -lt 2 ]; then
-  fail 'Usage: pika-pi-device-delegated <absolute daemon path> <cpu|memory|pids>...'
+  fail 'Usage: lapspan-device-delegated <absolute daemon path> <cpu|memory|pids>...'
 fi
 
 daemon=$1
@@ -37,6 +37,6 @@ case "$delegated/" in
   /|*//*|*/./*|*/../*) fail 'Device requires a delegated cgroup v2 daemon subgroup' ;;
 esac
 
-export PIKA_CGROUP_ROOT="/sys/fs/cgroup${delegated%/daemon}"
-printf '%s\n' "$controllers" > "$PIKA_CGROUP_ROOT/cgroup.subtree_control"
+export LAPSPAN_CGROUP_ROOT="/sys/fs/cgroup${delegated%/daemon}"
+printf '%s\n' "$controllers" > "$LAPSPAN_CGROUP_ROOT/cgroup.subtree_control"
 exec "$daemon"

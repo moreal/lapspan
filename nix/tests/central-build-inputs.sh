@@ -3,8 +3,8 @@ set -euo pipefail
 
 flake=$(cd "${1:-.}" && pwd -P)
 system=${2:-x86_64-linux}
-source_path=$(PIKA_TEST_CENTRAL_SOURCE="git+file://$flake" nix eval --impure --raw \
-  --expr '(builtins.getFlake (builtins.getEnv "PIKA_TEST_CENTRAL_SOURCE")).outPath')
+source_path=$(LAPSPAN_TEST_CENTRAL_SOURCE="git+file://$flake" nix eval --impure --raw \
+  --expr '(builtins.getFlake (builtins.getEnv "LAPSPAN_TEST_CENTRAL_SOURCE")).outPath')
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/source"

@@ -22,18 +22,18 @@ async function watch(context, remote, responses) {
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const directory = await mkdtemp(join(tmpdir(), "pika-task-watch-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-task-watch-"));
   context.after(() => rm(directory, { force: true, recursive: true }));
   const tokenFile = join(directory, "token");
   await writeFile(tokenFile, "a".repeat(64), { mode: 0o600 });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const args = [join(import.meta.dirname, "pika-pi.mjs"), "task", ...(remote ? ["--central"] : []), "watch", "task-example", "4"];
+  const args = [join(import.meta.dirname, "lapspan.mjs"), "task", ...(remote ? ["--central"] : []), "watch", "task-example", "4"];
   const result = run(process.execPath, args, { timeout: 12_000, env: {
     ...process.env,
-    PIKA_SERVICE_URL: origin,
-    PIKA_CENTRAL_URL: origin,
-    PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_ADMIN_TOKEN_FILE: tokenFile,
+    LAPSPAN_SERVICE_URL: origin,
+    LAPSPAN_CENTRAL_URL: origin,
+    LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_ADMIN_TOKEN_FILE: tokenFile,
   } });
   return { result, requests };
 }

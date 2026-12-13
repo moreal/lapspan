@@ -1,5 +1,5 @@
 {
-  description = "Pika Pi runtime environments and NixOS modules";
+  description = "Lapspan runtime environments and NixOS modules";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
@@ -9,15 +9,15 @@
       forSystems = nixpkgs.lib.genAttrs systems;
       linuxSandboxEnv = pkgs: pkgs.lib.optionalAttrs pkgs.stdenv.isLinux (
         let
-          cgroupJoin = pkgs.runCommandCC "pika-cgroup-join" { } ''
+          cgroupJoin = pkgs.runCommandCC "lapspan-cgroup-join" { } ''
             mkdir -p "$out/bin"
-            "$CC" -std=c17 -O2 -Wall -Wextra -Werror ${./sandbox/cgroup-join.c} -o "$out/bin/pika-cgroup-join"
+            "$CC" -std=c17 -O2 -Wall -Wextra -Werror ${./sandbox/cgroup-join.c} -o "$out/bin/lapspan-cgroup-join"
           '';
         in {
-          PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
-          PIKA_CGROUP_JOIN = "${cgroupJoin}/bin/pika-cgroup-join";
-          PIKA_SANDBOX_PROBE = "${pkgs.coreutils}/bin/true";
-          PIKA_SANDBOX_PROBE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.coreutils ]; }}/store-paths";
+          LAPSPAN_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+          LAPSPAN_CGROUP_JOIN = "${cgroupJoin}/bin/lapspan-cgroup-join";
+          LAPSPAN_SANDBOX_PROBE = "${pkgs.coreutils}/bin/true";
+          LAPSPAN_SANDBOX_PROBE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.coreutils ]; }}/store-paths";
         });
       sandboxWrapperFlags = pkgs: env: pkgs.lib.escapeShellArgs (pkgs.lib.flatten (pkgs.lib.mapAttrsToList
         (name: value: [ "--set" name value ]) env));
@@ -37,13 +37,13 @@
             with pkgs; [ coreutils diffutils findutils gnugrep gnused ]
           );
         in {
-          PIKA_FOREGROUND_BASH = "${bash}/bin/bash";
-          PIKA_FOREGROUND_CURL = pkgs.lib.getExe pkgs.curl;
-          PIKA_FOREGROUND_SHELL_CLOSURE = "${pkgs.closureInfo { rootPaths = shellPackages; }}/store-paths";
-          PIKA_FOREGROUND_EGRESS_CLOSURE = "${pkgs.closureInfo { rootPaths = [ (pkgs.lib.getBin pkgs.curl) ]; }}/store-paths";
+          LAPSPAN_FOREGROUND_BASH = "${bash}/bin/bash";
+          LAPSPAN_FOREGROUND_CURL = pkgs.lib.getExe pkgs.curl;
+          LAPSPAN_FOREGROUND_SHELL_CLOSURE = "${pkgs.closureInfo { rootPaths = shellPackages; }}/store-paths";
+          LAPSPAN_FOREGROUND_EGRESS_CLOSURE = "${pkgs.closureInfo { rootPaths = [ (pkgs.lib.getBin pkgs.curl) ]; }}/store-paths";
         } // linuxSandboxEnv pkgs // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
-          PIKA_FOREGROUND_CAT = "${pkgs.coreutils}/bin/cat";
-          PIKA_FOREGROUND_SHELL_PATH = pkgs.lib.makeBinPath shellPackages;
+          LAPSPAN_FOREGROUND_CAT = "${pkgs.coreutils}/bin/cat";
+          LAPSPAN_FOREGROUND_SHELL_PATH = pkgs.lib.makeBinPath shellPackages;
         };
       definitions = {
         orchestrator = ./nix/profiles/orchestrator.nix;
@@ -54,29 +54,29 @@
       nixosModules = {
         central = { lib, pkgs, ... }: {
           imports = [ ./nix/modules/central.nix ];
-          services.pika-pi.central.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.central;
+          services.lapspan.central.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.central;
         };
         project-executor = { lib, pkgs, ... }: {
           imports = [ ./nix/modules/project-executor.nix ];
-          services.pika-pi.project-executor.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.project-executor;
+          services.lapspan.project-executor.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.project-executor;
         };
         project-service = { config, lib, pkgs, ... }: let
           packages = self.packages.${pkgs.stdenv.hostPlatform.system};
         in {
           imports = [ ./nix/modules/project-service.nix ];
-          environment.systemPackages = lib.mkIf config.services.pika-pi.project-service.enable [ packages.device-subscription ];
-          services.pika-pi.project-service = {
+          environment.systemPackages = lib.mkIf config.services.lapspan.project-service.enable [ packages.device-subscription ];
+          services.lapspan.project-service = {
             package = lib.mkDefault packages.project-service;
             webPackage = lib.mkDefault packages.web;
-            snapshotExecutable = lib.mkDefault "${packages.pika-pi}/bin/pika-pi-review-snapshot";
+            snapshotExecutable = lib.mkDefault "${packages.lapspan}/bin/lapspan-review-snapshot";
           };
         };
         device = { config, lib, pkgs, ... }: let
           packages = self.packages.${pkgs.stdenv.hostPlatform.system};
-          cfg = config.services.pika-pi.device;
+          cfg = config.services.lapspan.device;
         in {
           imports = [ ./nix/modules/device.nix ];
-          options.services.pika-pi.device = {
+          options.services.lapspan.device = {
             piReviewProfiles = lib.mkOption {
               type = lib.types.listOf (lib.types.enum [ "orchestrator" "correctness" "tests" ]);
               default = [];
@@ -88,9 +88,9 @@
             environment.systemPackages = lib.mkIf cfg.enable [ packages.device-subscription ];
             assertions = lib.optional cfg.enable {
               assertion = cfg.enrollmentOnly || cfg.allowFixtureReviews || lib.all (profile: cfg.profiles.${profile}.modelBroker) cfg.piReviewProfiles;
-              message = "Packaged Pi review profiles require the model broker. Configure services.pika-pi.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
+              message = "Packaged Pi review profiles require the model broker. Configure services.lapspan.device.modelConfigFile and modelTokenFile, or set allowFixtureReviews for a test Device.";
             };
-            services.pika-pi.device = {
+            services.lapspan.device = {
               package = lib.mkDefault packages.device;
               profiles = lib.genAttrs cfg.piReviewProfiles (profile: {
                 argv = [ (lib.getExe packages.${profile}) "--device-review" ];
@@ -112,19 +112,19 @@
       checks = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (system:
         let pkgs = import nixpkgs { inherit system; };
         in {
-          device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { pika = self; });
+          device-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix { lapspan = self; });
           device-cancel-vm = pkgs.testers.runNixOSTest (import ./nix/tests/device-vm.nix {
-            pika = self;
+            lapspan = self;
             cancellationOnly = true;
           });
-          project-service-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-service-vm.nix { pika = self; });
-          project-pi-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix { pika = self; });
+          project-service-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-service-vm.nix { lapspan = self; });
+          project-pi-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix { lapspan = self; });
           project-pi-parallel-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix {
-            pika = self;
+            lapspan = self;
             parallelReview = true;
           });
           project-pi-parallel-restart-vm = pkgs.testers.runNixOSTest (import ./nix/tests/project-pi-vm.nix {
-            pika = self;
+            lapspan = self;
             parallelReview = true;
             restartDuringReview = true;
           });
@@ -135,7 +135,7 @@
         in {
           default = pkgs.mkShell ({
             packages = with pkgs; [ nodejs_24 yarn-berry_4 cargo rustc rustfmt clippy git sqlite ];
-            PIKA_TEST_DEVICE_NODE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.nodejs_24 ]; }}/store-paths";
+            LAPSPAN_TEST_DEVICE_NODE_CLOSURE = "${pkgs.closureInfo { rootPaths = [ pkgs.nodejs_24 ]; }}/store-paths";
           } // foregroundSandboxEnv pkgs);
         });
       packages = forSystems (system:
@@ -172,12 +172,12 @@
           yarn = pkgs.yarn-berry_4-fetcher;
           yarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./pi-runtime/yarn.lock;
-            hash = "sha256-RHjMmweaL33UU0Y0xHlN3NXwzus8MujkSlp9NDxulRE=";
+            hash = "sha256-sGts9YKUAUjMqEw9Vtf7xmGFVEJXQ8lDVWxxM958llM=";
           };
           runtimeFor = { nodejs, piSdkVersion }:
             assert package.dependencies."@earendil-works/pi-coding-agent" == piSdkVersion;
             pkgs.stdenvNoCC.mkDerivation {
-              pname = "pika-pi-runtime";
+              pname = "lapspan-runtime";
               version = "1";
               inherit src yarnOfflineCache;
               nativeBuildInputs = [ nodejs yarn.yarnBerryConfigHook ];
@@ -198,7 +198,7 @@
               node = settings.runtime.nodejs;
               inherit (settings) role description;
               executable = "${node}/bin/node";
-              manifest = pkgs.writeText "pika-pi-${profile}.json" (builtins.toJSON {
+              manifest = pkgs.writeText "lapspan-${profile}.json" (builtins.toJSON {
                 version = 1;
                 inherit profile role executable description;
                 definitionPath = "nix/profiles/${profile}.nix";
@@ -212,46 +212,46 @@
                 sessionTools = roleSettings.${role}.tools;
                 reviewTools = roleSettings.${role}.review_tools;
                 tools = roleSettings.${role}.tools ++ roleSettings.${role}.review_tools;
-                args = [ "--experimental-import-meta-resolve" "bin/pika-pi-runtime" ];
+                args = [ "--experimental-import-meta-resolve" "bin/lapspan-runtime" ];
                 runtime = "${runtime}";
               });
-            in pkgs.runCommand "pika-pi-${profile}" {
-              meta.mainProgram = "pika-pi-runtime";
+            in pkgs.runCommand "lapspan-${profile}" {
+              meta.mainProgram = "lapspan-runtime";
             } ''
-              mkdir -p "$out/bin" "$out/share/pika-pi"
-              substitute ${./nix/role-entry.mjs} "$out/bin/pika-pi-runtime" \
+              mkdir -p "$out/bin" "$out/share/lapspan"
+              substitute ${./nix/role-entry.mjs} "$out/bin/lapspan-runtime" \
                 --replace-fail '@executable@' '${executable}' \
                 --replace-fail '@profile@' '${profile}' \
                 --replace-fail '@role@' '${role}' \
                 --replace-fail '@runtime@' '${runtime}'
-              chmod +x "$out/bin/pika-pi-runtime"
-              substitute ${manifest} "$out/share/pika-pi/runtime.json" \
-                --replace-fail '"bin/pika-pi-runtime"' "\"$out/bin/pika-pi-runtime\""
+              chmod +x "$out/bin/lapspan-runtime"
+              substitute ${manifest} "$out/share/lapspan/runtime.json" \
+                --replace-fail '"bin/lapspan-runtime"' "\"$out/bin/lapspan-runtime\""
             '';
           cliSettings = import definitions.orchestrator { inherit pkgs; };
           cliRuntime = runtimeFor cliSettings.runtime;
-          device-subscription = pkgs.runCommand "pika-pi-device-subscription" {
+          device-subscription = pkgs.runCommand "lapspan-device-subscription" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            meta.mainProgram = "pika-pi-device-subscription";
+            meta.mainProgram = "lapspan-device-subscription";
           } ''
             mkdir -p "$out/bin" "$out/lib" "$out/libexec"
             cp ${./pi-runtime/device-subscription.mjs} "$out/lib/device-subscription.mjs"
             cp ${./pi-runtime/device-codex-credential.mjs} "$out/lib/device-codex-credential.mjs"
             ln -s ${cliRuntime}/node_modules "$out/lib/node_modules"
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-device-subscription" \
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan-device-subscription" \
               --add-flags "$out/lib/device-subscription.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/libexec/pika-pi-device-codex-credential" \
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/libexec/lapspan-device-codex-credential" \
               --add-flags "$out/lib/device-codex-credential.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
           '';
           webYarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./web/yarn.lock;
             missingHashes = ./web/missing-hashes.json;
-            hash = "sha256-VSYWs6ZwVkXzZsz6UL+BZ1EbS3G7eHl5S7wcq7npS0k=";
+            hash = "sha256-3drT2R8bZGYvQsvaGa/toHT5NCCMrSs0HSBpVnE6Xes=";
           };
           webAssets = pkgs.stdenvNoCC.mkDerivation {
-            pname = "pika-pi-web";
+            pname = "lapspan-web";
             version = "1";
             src = pkgs.lib.fileset.toSource {
               root = ./web;
@@ -276,7 +276,7 @@
             '';
           };
           designCatalog = pkgs.stdenvNoCC.mkDerivation {
-            pname = "pika-pi-design-catalog";
+            pname = "lapspan-design-catalog";
             version = "1";
             src = pkgs.lib.fileset.toSource {
               root = ./web;
@@ -301,7 +301,7 @@
             '';
           };
           centralBinary = pkgs.rustPlatform.buildRustPackage {
-            pname = "pika-pi-central";
+            pname = "lapspan-central";
             version = "0.1.0";
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -321,7 +321,7 @@
             cargoRoot = "central";
             buildAndTestSubdir = "central";
             cargoLock.lockFile = ./central/Cargo.lock;
-            meta.mainProgram = "pika-pi-central";
+            meta.mainProgram = "lapspan-central";
           };
           central = pkgs.runCommand "${centralBinary.name}-with-web" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
@@ -329,26 +329,26 @@
             inherit (centralBinary) meta;
           } ''
             mkdir -p "$out/bin"
-            makeWrapper ${pkgs.lib.getExe centralBinary} "$out/bin/pika-pi-central" \
-              --set-default PIKA_CENTRAL_WEB_ROOT ${webAssets}
+            makeWrapper ${pkgs.lib.getExe centralBinary} "$out/bin/lapspan-central" \
+              --set-default LAPSPAN_CENTRAL_WEB_ROOT ${webAssets}
           '';
-          projectPi = pkgs.runCommand "pika-pi-project-runtime" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/pi-runtime" "$out/lib/pika-pi/sandbox" "$out/lib/pika-pi/cli"
-            cp ${./pi-runtime/project-broker.mjs} "$out/lib/pika-pi/pi-runtime/project-broker.mjs"
-            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
-            cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
-            cp ${./cli/foreground-egress.mjs} "$out/lib/pika-pi/cli/foreground-egress.mjs"
-            cp ${./cli/foreground-webfetch.mjs} "$out/lib/pika-pi/cli/foreground-webfetch.mjs"
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-project-turn" \
+          projectPi = pkgs.runCommand "lapspan-project-runtime" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+            mkdir -p "$out/bin" "$out/lib/lapspan/pi-runtime" "$out/lib/lapspan/sandbox" "$out/lib/lapspan/cli"
+            cp ${./pi-runtime/project-broker.mjs} "$out/lib/lapspan/pi-runtime/project-broker.mjs"
+            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/lapspan/pi-runtime/model-pipe.mjs"
+            cp ${./sandbox/cgroup.mjs} "$out/lib/lapspan/sandbox/cgroup.mjs"
+            cp ${./cli/foreground-egress.mjs} "$out/lib/lapspan/cli/foreground-egress.mjs"
+            cp ${./cli/foreground-webfetch.mjs} "$out/lib/lapspan/cli/foreground-webfetch.mjs"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan-project-turn" \
               --add-flags "--experimental-import-meta-resolve ${cliRuntime}/project-entry.mjs" \
-              --set PIKA_PROJECT_BASH ${pkgs.bash}/bin/bash
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-project-broker" \
-              --add-flags "$out/lib/pika-pi/pi-runtime/project-broker.mjs"
+              --set LAPSPAN_PROJECT_BASH ${pkgs.bash}/bin/bash
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan-project-broker" \
+              --add-flags "$out/lib/lapspan/pi-runtime/project-broker.mjs"
           '';
           projectPiClosure = pkgs.closureInfo { rootPaths = [ projectPi pkgs.bash pkgs.git pkgs.coreutils ]; };
           projectPiEgressClosure = pkgs.closureInfo { rootPaths = [ pkgs.curl ]; };
           projectService = pkgs.rustPlatform.buildRustPackage {
-            pname = "pika-pi-service";
+            pname = "lapspan-service";
             version = "0.1.0";
             passthru.projectPi = projectPi;
             src = pkgs.lib.fileset.toSource {
@@ -367,49 +367,49 @@
             nativeBuildInputs = [ pkgs.makeWrapper ];
             nativeCheckInputs = [ pkgs.git pkgs.sqlite ];
             postInstall = ''
-              wrapProgram "$out/bin/pika-pi-service" \
-                --set-default PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER ${device-subscription}/libexec/pika-pi-device-codex-credential \
-                --set-default PIKA_PROJECT_PI_RUNTIME ${projectPi}/bin/pika-pi-project-turn \
-                --set-default PIKA_PROJECT_PI_BROKER ${projectPi}/bin/pika-pi-project-broker \
-                --set-default PIKA_PROJECT_PI_RUNTIME_CLOSURE ${projectPiClosure}/store-paths \
-                ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_PROJECT_PI_EGRESS_CLOSURE ${projectPiEgressClosure}/store-paths --set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap --set-default PIKA_CGROUP_JOIN ${(linuxSandboxEnv pkgs).PIKA_CGROUP_JOIN}"} \
+              wrapProgram "$out/bin/lapspan-service" \
+                --set-default LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER ${device-subscription}/libexec/lapspan-device-codex-credential \
+                --set-default LAPSPAN_PROJECT_PI_RUNTIME ${projectPi}/bin/lapspan-project-turn \
+                --set-default LAPSPAN_PROJECT_PI_BROKER ${projectPi}/bin/lapspan-project-broker \
+                --set-default LAPSPAN_PROJECT_PI_RUNTIME_CLOSURE ${projectPiClosure}/store-paths \
+                ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default LAPSPAN_PROJECT_PI_EGRESS_CLOSURE ${projectPiEgressClosure}/store-paths --set-default LAPSPAN_BWRAP ${pkgs.bubblewrap}/bin/bwrap --set-default LAPSPAN_CGROUP_JOIN ${(linuxSandboxEnv pkgs).LAPSPAN_CGROUP_JOIN}"} \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.sqlite ]}
             '' + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
-              install -Dm644 ${./nix/examples/macos/pika-pi-project-service.plist} \
-                "$out/share/pika-pi/pika-pi-project-service.plist"
+              install -Dm644 ${./nix/examples/macos/lapspan-project-service.plist} \
+                "$out/share/lapspan/lapspan-project-service.plist"
             '';
-            meta.mainProgram = "pika-pi-service";
+            meta.mainProgram = "lapspan-service";
           };
-          deviceDelegated = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ./nix/device-delegated.sh);
-          device = pkgs.runCommand "pika-pi-device" {
+          deviceDelegated = pkgs.writeShellScript "lapspan-device-delegated" (builtins.readFile ./nix/device-delegated.sh);
+          device = pkgs.runCommand "lapspan-device" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            meta.mainProgram = "pika-pi-device";
+            meta.mainProgram = "lapspan-device";
           } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/device" "$out/lib/pika-pi/sandbox" "$out/lib/pika-pi/pi-runtime"
-            ln -s ${deviceDelegated} "$out/bin/pika-pi-device-delegated"
-            cp ${./device/daemon.mjs} "$out/lib/pika-pi/device/daemon.mjs"
-            cp ${./device/cleanup-outbox.mjs} "$out/lib/pika-pi/device/cleanup-outbox.mjs"
-            cp ${./device/model-broker.mjs} "$out/lib/pika-pi/device/model-broker.mjs"
-            cp ${./device/runtime-checkpoints.mjs} "$out/lib/pika-pi/device/runtime-checkpoints.mjs"
-            cp ${./device/lease.mjs} "$out/lib/pika-pi/device/lease.mjs"
-            cp ${./device/sandbox.mjs} "$out/lib/pika-pi/device/sandbox.mjs"
-            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
-            cp ${./pi-runtime/telemetry.ts} "$out/lib/pika-pi/pi-runtime/telemetry.ts"
-            cp ${./pi-runtime/device-subscription.mjs} "$out/lib/pika-pi/pi-runtime/device-subscription.mjs"
-            ln -s ${cliRuntime}/node_modules "$out/lib/pika-pi/pi-runtime/node_modules"
-            cp ${./sandbox/cgroup.mjs} "$out/lib/pika-pi/sandbox/cgroup.mjs"
-            cp ${./sandbox/launch.mjs} "$out/lib/pika-pi/sandbox/launch.mjs"
-            cp ${./sandbox/inputs.mjs} "$out/lib/pika-pi/sandbox/inputs.mjs"
-            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-device" \
-              --add-flags "$out/lib/pika-pi/device/daemon.mjs" \
+            mkdir -p "$out/bin" "$out/lib/lapspan/device" "$out/lib/lapspan/sandbox" "$out/lib/lapspan/pi-runtime"
+            ln -s ${deviceDelegated} "$out/bin/lapspan-device-delegated"
+            cp ${./device/daemon.mjs} "$out/lib/lapspan/device/daemon.mjs"
+            cp ${./device/cleanup-outbox.mjs} "$out/lib/lapspan/device/cleanup-outbox.mjs"
+            cp ${./device/model-broker.mjs} "$out/lib/lapspan/device/model-broker.mjs"
+            cp ${./device/runtime-checkpoints.mjs} "$out/lib/lapspan/device/runtime-checkpoints.mjs"
+            cp ${./device/lease.mjs} "$out/lib/lapspan/device/lease.mjs"
+            cp ${./device/sandbox.mjs} "$out/lib/lapspan/device/sandbox.mjs"
+            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/lapspan/pi-runtime/model-pipe.mjs"
+            cp ${./pi-runtime/telemetry.ts} "$out/lib/lapspan/pi-runtime/telemetry.ts"
+            cp ${./pi-runtime/device-subscription.mjs} "$out/lib/lapspan/pi-runtime/device-subscription.mjs"
+            ln -s ${cliRuntime}/node_modules "$out/lib/lapspan/pi-runtime/node_modules"
+            cp ${./sandbox/cgroup.mjs} "$out/lib/lapspan/sandbox/cgroup.mjs"
+            cp ${./sandbox/launch.mjs} "$out/lib/lapspan/sandbox/launch.mjs"
+            cp ${./sandbox/inputs.mjs} "$out/lib/lapspan/sandbox/inputs.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/lapspan-device" \
+              --add-flags "$out/lib/lapspan/device/daemon.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
-              ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap"} \
-              ${sandboxWrapperFlags pkgs (removeAttrs (linuxSandboxEnv pkgs) [ "PIKA_BWRAP" ])}
+              ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--set-default LAPSPAN_BWRAP ${pkgs.bubblewrap}/bin/bwrap"} \
+              ${sandboxWrapperFlags pkgs (removeAttrs (linuxSandboxEnv pkgs) [ "LAPSPAN_BWRAP" ])}
           '';
           limaDeviceRuntime = modelBroker:
             let
               roles = builtins.mapAttrs rolePackage definitions;
-              profiles = pkgs.writeText "pika-pi-lima-profiles.json" (builtins.toJSON
+              profiles = pkgs.writeText "lapspan-lima-profiles.json" (builtins.toJSON
                 (builtins.mapAttrs (_: role: {
                   argv = [ (pkgs.lib.getExe role) "--device-review" ];
                   inherit modelBroker;
@@ -422,25 +422,25 @@
                     maxProcesses = 64;
                   };
                 }) roles));
-              name = "pika-pi-lima-device-runtime" + pkgs.lib.optionalString modelBroker "-metered";
-            in pkgs.runCommand name { meta.mainProgram = "pika-pi-device"; } ''
-              mkdir -p "$out/bin" "$out/share/pika-pi"
-              ln -s ${device}/bin/pika-pi-device "$out/bin/pika-pi-device"
-              ln -s ${device}/bin/pika-pi-device-delegated "$out/bin/pika-pi-device-delegated"
-              ln -s ${profiles} "$out/share/pika-pi/profiles.json"
+              name = "lapspan-lima-device-runtime" + pkgs.lib.optionalString modelBroker "-metered";
+            in pkgs.runCommand name { meta.mainProgram = "lapspan-device"; } ''
+              mkdir -p "$out/bin" "$out/share/lapspan"
+              ln -s ${device}/bin/lapspan-device "$out/bin/lapspan-device"
+              ln -s ${device}/bin/lapspan-device-delegated "$out/bin/lapspan-device-delegated"
+              ln -s ${profiles} "$out/share/lapspan/profiles.json"
             '';
-          project-executor = pkgs.runCommand "pika-pi-project-executor" {
+          project-executor = pkgs.runCommand "lapspan-project-executor" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            meta.mainProgram = "pika-pi-project-executor";
+            meta.mainProgram = "lapspan-project-executor";
           } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/device"
-            cp ${./device/project-executor.mjs} "$out/lib/pika-pi/device/project-executor.mjs"
-            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-project-executor" \
-              --add-flags "$out/lib/pika-pi/device/project-executor.mjs" \
+            mkdir -p "$out/bin" "$out/lib/lapspan/device"
+            cp ${./device/project-executor.mjs} "$out/lib/lapspan/device/project-executor.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/lapspan-project-executor" \
+              --add-flags "$out/lib/lapspan/device/project-executor.mjs" \
               --set-default NODE_EXTRA_CA_CERTS ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
           '';
           installForegroundFiles = pkgs.lib.concatMapStringsSep "\n" (file: ''
-            cp ${file} "$out/lib/pika-pi/${baseNameOf (dirOf file)}/${baseNameOf file}"
+            cp ${file} "$out/lib/lapspan/${baseNameOf (dirOf file)}/${baseNameOf file}"
           '') [
             ./cli/foreground-egress.mjs
             ./cli/foreground-shell.mjs
@@ -452,44 +452,44 @@
             ./sandbox/inputs.mjs
             ./sandbox/launch.mjs
           ];
-          limaForegroundRuntime = pkgs.runCommand "pika-pi-lima-foreground-runtime" {
+          limaForegroundRuntime = pkgs.runCommand "lapspan-lima-foreground-runtime" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            meta.mainProgram = "pika-pi-foreground-lima-guest";
+            meta.mainProgram = "lapspan-foreground-lima-guest";
           } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/"{cli,device,sandbox,pi-runtime}
-            ln -s ${deviceDelegated} "$out/bin/pika-pi-device-delegated"
+            mkdir -p "$out/bin" "$out/lib/lapspan/"{cli,device,sandbox,pi-runtime}
+            ln -s ${deviceDelegated} "$out/bin/lapspan-device-delegated"
             ${installForegroundFiles}
-            cp ${./cli/foreground-lima-guest.mjs} "$out/lib/pika-pi/cli/foreground-lima-guest.mjs"
-            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/pika-pi/pi-runtime/model-pipe.mjs"
-            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/pika-pi-foreground-lima-guest" \
-              --add-flags "$out/lib/pika-pi/cli/foreground-lima-guest.mjs" \
-              --set-default PIKA_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
-              ${sandboxWrapperFlags pkgs (removeAttrs (foregroundSandboxEnv pkgs) [ "PIKA_BWRAP" ])}
+            cp ${./cli/foreground-lima-guest.mjs} "$out/lib/lapspan/cli/foreground-lima-guest.mjs"
+            cp ${./pi-runtime/model-pipe.mjs} "$out/lib/lapspan/pi-runtime/model-pipe.mjs"
+            makeWrapper ${pkgs.nodejs_24}/bin/node "$out/bin/lapspan-foreground-lima-guest" \
+              --add-flags "$out/lib/lapspan/cli/foreground-lima-guest.mjs" \
+              --set-default LAPSPAN_BWRAP ${pkgs.bubblewrap}/bin/bwrap \
+              ${sandboxWrapperFlags pkgs (removeAttrs (foregroundSandboxEnv pkgs) [ "LAPSPAN_BWRAP" ])}
           '';
-          cli = pkgs.runCommand "pika-pi-cli" {
+          cli = pkgs.runCommand "lapspan-cli" {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            meta.mainProgram = "pika-pi";
+            meta.mainProgram = "lapspan";
           } ''
-            mkdir -p "$out/bin" "$out/lib/pika-pi/cli" "$out/lib/pika-pi/device" "$out/lib/pika-pi/sandbox"
-            cp ${./cli/pika-pi.mjs} "$out/lib/pika-pi/cli/pika-pi.mjs"
-            cp ${./cli/central-review.mjs} "$out/lib/pika-pi/cli/central-review.mjs"
-            cp ${./cli/review-snapshot.mjs} "$out/lib/pika-pi/cli/review-snapshot.mjs"
-            cp ${./cli/project-review-snapshot.mjs} "$out/lib/pika-pi/cli/project-review-snapshot.mjs"
-            cp ${./cli/foreground.mjs} "$out/lib/pika-pi/cli/foreground.mjs"
-            cp ${./cli/foreground-lima.mjs} "$out/lib/pika-pi/cli/foreground-lima.mjs"
+            mkdir -p "$out/bin" "$out/lib/lapspan/cli" "$out/lib/lapspan/device" "$out/lib/lapspan/sandbox"
+            cp ${./cli/lapspan.mjs} "$out/lib/lapspan/cli/lapspan.mjs"
+            cp ${./cli/central-review.mjs} "$out/lib/lapspan/cli/central-review.mjs"
+            cp ${./cli/review-snapshot.mjs} "$out/lib/lapspan/cli/review-snapshot.mjs"
+            cp ${./cli/project-review-snapshot.mjs} "$out/lib/lapspan/cli/project-review-snapshot.mjs"
+            cp ${./cli/foreground.mjs} "$out/lib/lapspan/cli/foreground.mjs"
+            cp ${./cli/foreground-lima.mjs} "$out/lib/lapspan/cli/foreground-lima.mjs"
             ${installForegroundFiles}
-            ln -s ${cliRuntime} "$out/lib/pika-pi/pi-runtime"
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi" \
-              --add-flags "--experimental-import-meta-resolve $out/lib/pika-pi/cli/pika-pi.mjs" \
+            ln -s ${cliRuntime} "$out/lib/lapspan/pi-runtime"
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan" \
+              --add-flags "--experimental-import-meta-resolve $out/lib/lapspan/cli/lapspan.mjs" \
               --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]} \
               ${sandboxWrapperFlags pkgs (foregroundSandboxEnv pkgs)}
-            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/pika-pi-review-snapshot" \
-              --add-flags "$out/lib/pika-pi/cli/project-review-snapshot.mjs" \
+            makeWrapper ${cliSettings.runtime.nodejs}/bin/node "$out/bin/lapspan-review-snapshot" \
+              --add-flags "$out/lib/lapspan/cli/project-review-snapshot.mjs" \
               --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
           '';
         in {
           default = rolePackage "orchestrator" definitions.orchestrator;
-          pika-pi = cli;
+          lapspan = cli;
           inherit central device device-subscription project-executor;
           project-service = projectService;
           web = webAssets;

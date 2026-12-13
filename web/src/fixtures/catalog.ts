@@ -7,7 +7,7 @@ const currentPatch = "53bd21a453bd21a453bd21a453bd21a453bd21a453bd21a453bd21a453
 
 export const catalogIssue = {
   id: "issue-catalog-142",
-  issue_key: "PIK-142",
+  issue_key: "LAP-142",
   title: "Preserve repair-loop evidence across candidates and keep the implementation conversation readable on narrow screens",
   description: "Reviewers need to understand why a candidate was rejected, what changed during repair, and which evidence belongs to the current patch.",
   criteria: "Show each candidate chronologically. Keep tool output and long hashes selectable. Preserve keyboard navigation at 320 px.",
@@ -56,7 +56,7 @@ export const catalogDevice: Device = {
 export const catalogImplementation = {
   kind: "implementation",
   id: "implementation-catalog-142",
-  project: "pika-pi",
+  project: "lapspan",
   issueId: catalogIssue.id,
   phase: "reviewed",
   state: "running",

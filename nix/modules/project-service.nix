@@ -1,8 +1,7 @@
 { config, lib, pkgs, utils, ... }:
 let
-  cfg = config.services.pika-pi.project-service;
-  stateDirectory = "pika-pi-project";
-  statePath = "/var/lib/${stateDirectory}";
+  cfg = config.services.lapspan.project-service;
+  statePath = "/var/lib/${cfg.stateDirectory}";
   separate = left: right: left != right
     && !(lib.hasPrefix "${left}/" right)
     && !(lib.hasPrefix "${right}/" left);
@@ -11,32 +10,32 @@ let
     && separate value "/nix/store"
     && separate value statePath;
   validToolchainName = name: builtins.match "[a-z0-9][a-z0-9_-]{0,63}" name != null;
-  projectPiToolchainsFile = pkgs.writeText "pika-pi-project-toolchains.json"
+  projectPiToolchainsFile = pkgs.writeText "lapspan-project-toolchains.json"
     (builtins.toJSON (lib.mapAttrs
       (_: packages: "${pkgs.closureInfo { rootPaths = packages; }}/store-paths")
       cfg.projectPiToolchains));
   writablePath = value: lib.replaceStrings [ "%" ] [ "%%" ] (builtins.toJSON value);
   modelEnvironment = lib.optionalAttrs (cfg.modelGateway != null) {
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE = cfg.modelGateway.configFile;
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE = "%d/model-executor-token";
   } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.subscriptionDirectory != null) {
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY = cfg.modelGateway.subscriptionDirectory;
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY = cfg.modelGateway.subscriptionDirectory;
   } // lib.optionalAttrs (cfg.modelGateway != null && cfg.modelGateway.upstreamTokenFile != null) {
-    PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
+    LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE = "%d/model-upstream-token";
   };
   modelCredentials = [ "model-executor-token:${cfg.modelGateway.executorTokenFile}" ]
     ++ lib.optional (cfg.modelGateway.upstreamTokenFile != null) "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}";
   serviceArgs = [
-    "${cfg.package}/bin/pika-pi-service"
+    "${cfg.package}/bin/lapspan-service"
     "serve" "127.0.0.1:${toString cfg.port}"
     statePath cfg.webPackage cfg.profilesFile
   ];
   currentCgroup = ''
     group=$(${lib.getExe pkgs.gnused} -n 's/^0:://p' /proc/self/cgroup)
     case "$group/" in
-      /|*//*|*/./*|*/../*) echo 'Invalid pika-pi project cgroup' >&2; exit 1 ;;
+      /|*//*|*/./*|*/../*) echo 'Invalid lapspan project cgroup' >&2; exit 1 ;;
       /*) ;;
-      *) echo 'Missing pika-pi project cgroup' >&2; exit 1 ;;
+      *) echo 'Missing lapspan project cgroup' >&2; exit 1 ;;
     esac
   '';
   checkServiceLimits = ''
@@ -48,19 +47,19 @@ let
        ! (( quota > 0 && period > 0 && quota * 100 <= period * ${toString cfg.resources.cpuPercent}
             && memory > 0 && memory <= ${toString cfg.resources.memoryBytes}
             && tasks > 0 && tasks <= ${toString cfg.resources.maxTasks} )); then
-      echo 'pika-pi project cgroup limits are unavailable' >&2
+      echo 'lapspan project cgroup limits are unavailable' >&2
       exit 1
     fi
   '';
-  startDelegated = pkgs.writeShellScript "pika-pi-project-service-delegated" ''
+  startDelegated = pkgs.writeShellScript "lapspan-project-service-delegated" ''
     set -euo pipefail
     ${currentCgroup}
     case "$group" in
       /*/daemon) root=/sys/fs/cgroup''${group%/daemon} ;;
-      *) echo 'pika-pi project service requires its delegated daemon subgroup' >&2; exit 1 ;;
+      *) echo 'lapspan project service requires its delegated daemon subgroup' >&2; exit 1 ;;
     esac
     ${checkServiceLimits}
-    for attempt in "$root"/pika-tool-*; do
+    for attempt in "$root"/lapspan-tool-*; do
       [[ -d "$attempt" ]] || continue
       printf '1\n' > "$attempt/cgroup.kill"
       for retry in {1..100}; do
@@ -68,21 +67,21 @@ let
         ${pkgs.coreutils}/bin/sleep 0.02
       done
       if [[ -e "$attempt" ]]; then
-        echo 'Could not remove an abandoned pika-pi project sandbox cgroup' >&2
+        echo 'Could not remove an abandoned lapspan project sandbox cgroup' >&2
         exit 1
       fi
     done
     printf '+cpu +memory +pids\n' > "$root/cgroup.subtree_control"
-    export PIKA_CGROUP_ROOT="$root"
+    export LAPSPAN_CGROUP_ROOT="$root"
     exec ${lib.escapeShellArgs serviceArgs}
   '';
 in
 {
-  options.services.pika-pi.project-service = {
-    enable = lib.mkEnableOption "the pika-pi local project service";
+  options.services.lapspan.project-service = {
+    enable = lib.mkEnableOption "the lapspan local project service";
     package = lib.mkOption {
       type = lib.types.package;
-      description = "Package containing bin/pika-pi-service.";
+      description = "Package containing bin/lapspan-service.";
     };
     webPackage = lib.mkOption {
       type = lib.types.package;
@@ -104,6 +103,11 @@ in
       type = lib.types.ints.between 1 65535;
       default = 8765;
       description = "Fixed loopback HTTP port for the local task API.";
+    };
+    stateDirectory = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9_-][A-Za-z0-9._-]*";
+      default = "lapspan-project";
+      description = "Name of the systemd state directory under /var/lib containing project task state.";
     };
     captureTrajectoryContent = lib.mkEnableOption "bounded model and tool previews visible to project operators, which can include sensitive source data";
     traceViewerUrl = lib.mkOption {
@@ -133,7 +137,7 @@ in
     };
     profilesFile = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      default = "${pkgs.writeText "pika-pi-project-profiles.json" "{}"}";
+      default = "${pkgs.writeText "lapspan-project-profiles.json" "{}"}";
       description = "JSON profiles for the local patch review interface.";
     };
     projectPiProfilesFile = lib.mkOption {
@@ -208,18 +212,18 @@ in
     assertions = [
       {
         assertion = cfg.user != "root" && (config.users.users.${cfg.user}.uid or null) != 0;
-        message = "services.pika-pi.project-service.user must be an unprivileged user.";
+        message = "services.lapspan.project-service.user must be an unprivileged user.";
       }
       {
         assertion = runtimePath cfg.checkout && (cfg.codexHome == null ||
           (runtimePath cfg.codexHome && separate cfg.checkout cfg.codexHome));
-        message = "The pika-pi project checkout and Codex home must be separate absolute runtime directories.";
+        message = "The lapspan project checkout and Codex home must be separate absolute runtime directories.";
       }
       {
         assertion = lib.all (lib.hasPrefix "/") ([ cfg.snapshotExecutable cfg.profilesFile ]
           ++ lib.optional (cfg.codexExecutable != null) cfg.codexExecutable
           ++ lib.optional (cfg.projectPiProfilesFile != null) cfg.projectPiProfilesFile);
-        message = "The pika-pi executables and profile configuration must use absolute paths.";
+        message = "The lapspan executables and profile configuration must use absolute paths.";
       }
       {
         assertion = cfg.implementationBackend != "codex" || (cfg.codexExecutable != null && cfg.codexHome != null);
@@ -247,33 +251,33 @@ in
       }
     ];
 
-    systemd.services.pika-pi-project-service = {
-      description = "pika-pi local project service";
+    systemd.services.lapspan-project-service = {
+      description = "lapspan local project service";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
       path = [ pkgs.bubblewrap ];
 
       environment = {
-        PIKA_PROJECT_ID = cfg.project;
-        PIKA_PROJECT_ROOT = cfg.checkout;
-        PIKA_PROJECT_IMPLEMENTATION_BACKEND = cfg.implementationBackend;
-        PIKA_IMPLEMENTATION_MODEL = "gpt-6.2-sol";
-        PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
-        PIKA_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
-        PIKA_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        LAPSPAN_PROJECT_ID = cfg.project;
+        LAPSPAN_PROJECT_ROOT = cfg.checkout;
+        LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND = cfg.implementationBackend;
+        LAPSPAN_IMPLEMENTATION_MODEL = "gpt-6.2-sol";
+        LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS = toString cfg.resources.agentTimeoutMs;
+        LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE = cfg.snapshotExecutable;
+        LAPSPAN_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
       } // lib.optionalAttrs cfg.captureTrajectoryContent {
-        PIKA_TRAJECTORY_CONTENT = "1";
+        LAPSPAN_TRAJECTORY_CONTENT = "1";
       } // lib.optionalAttrs (cfg.traceViewerUrl != null) {
-        PIKA_TRACE_VIEWER_URL = lib.replaceStrings [ "%" ] [ "%%" ] cfg.traceViewerUrl;
+        LAPSPAN_TRACE_VIEWER_URL = lib.replaceStrings [ "%" ] [ "%%" ] cfg.traceViewerUrl;
       } // lib.optionalAttrs (cfg.codexHome != null) {
         CODEX_HOME = cfg.codexHome;
       } // lib.optionalAttrs (cfg.codexExecutable != null) {
-        PIKA_CODEX_EXECUTABLE = cfg.codexExecutable;
+        LAPSPAN_CODEX_EXECUTABLE = cfg.codexExecutable;
       } // lib.optionalAttrs (cfg.projectPiProfilesFile != null) {
-        PIKA_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
+        LAPSPAN_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
       } // lib.optionalAttrs (cfg.projectPiToolchains != {}) {
-        PIKA_PROJECT_PI_TOOLCHAINS_FILE = toString projectPiToolchainsFile;
+        LAPSPAN_PROJECT_PI_TOOLCHAINS_FILE = toString projectPiToolchainsFile;
       } // modelEnvironment;
 
       preStart = lib.optionalString (!cfg.projectPiResourceLimits) ''
@@ -285,7 +289,7 @@ in
       serviceConfig = {
         ExecStart = utils.escapeSystemdExecArgs (if cfg.projectPiResourceLimits then [ startDelegated ] else serviceArgs);
         User = cfg.user;
-        StateDirectory = stateDirectory;
+        StateDirectory = cfg.stateDirectory;
         StateDirectoryMode = "0700";
         CPUQuota = "${toString cfg.resources.cpuPercent}%";
         MemoryMax = cfg.resources.memoryBytes;
@@ -313,12 +317,12 @@ in
       };
     };
 
-    systemd.services.pika-pi-project-model-check = lib.mkIf (cfg.modelGateway != null) {
-      description = "Check the pika-pi implementation model provider";
-      environment = { PIKA_PROJECT_ID = cfg.project; PIKA_PROJECT_ROOT = cfg.checkout; } // modelEnvironment;
+    systemd.services.lapspan-project-model-check = lib.mkIf (cfg.modelGateway != null) {
+      description = "Check the lapspan implementation model provider";
+      environment = { LAPSPAN_PROJECT_ID = cfg.project; LAPSPAN_PROJECT_ROOT = cfg.checkout; } // modelEnvironment;
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${cfg.package}/bin/pika-pi-service check-model";
+        ExecStart = "${cfg.package}/bin/lapspan-service check-model";
         User = cfg.user;
         LoadCredential = modelCredentials;
         NoNewPrivileges = true;

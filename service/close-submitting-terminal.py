@@ -19,7 +19,7 @@ def wait_for_exit(pid, deadline):
 def running_cursor(terminal, task_id):
     buffer = b""
     submitted = False
-    deadline = time.monotonic() + int(os.environ.get("PIKA_TEST_PTY_TIMEOUT", "25"))
+    deadline = time.monotonic() + int(os.environ.get("LAPSPAN_TEST_PTY_TIMEOUT", "25"))
     while time.monotonic() < deadline:
         if not select.select([terminal], [], [], 0.2)[0]:
             continue

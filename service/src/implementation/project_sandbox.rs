@@ -177,14 +177,14 @@ fn darwin(
         "LANG=C".into(),
         "GIT_CONFIG_NOSYSTEM=1".into(),
         "GIT_CONFIG_GLOBAL=/dev/null".into(),
-        "PIKA_PROJECT_SHELL=0".into(),
+        "LAPSPAN_PROJECT_SHELL=0".into(),
         assignment("PATH", &path),
         assignment("HOME", scratch.as_os_str()),
         assignment("TMPDIR", scratch.as_os_str()),
-        assignment("PIKA_PROJECT_WORKSPACE", workspace.as_os_str()),
+        assignment("LAPSPAN_PROJECT_WORKSPACE", workspace.as_os_str()),
     ];
     if let Some(socket) = egress {
-        argv.push(assignment("PIKA_EGRESS_SOCKET", socket.as_os_str()));
+        argv.push(assignment("LAPSPAN_EGRESS_SOCKET", socket.as_os_str()));
     }
     argv.extend([
         "/usr/bin/sandbox-exec".into(),
@@ -237,10 +237,10 @@ fn linux(sandbox: Sandbox<'_>, runner: PathBuf, path: OsString) -> Vec<OsString>
             "GIT_CONFIG_GLOBAL",
             "/dev/null",
             "--setenv",
-            "PIKA_PROJECT_WORKSPACE",
+            "LAPSPAN_PROJECT_WORKSPACE",
             "/work",
             "--setenv",
-            "PIKA_PROJECT_SHELL",
+            "LAPSPAN_PROJECT_SHELL",
             "1",
             "--setenv",
             "PATH",
@@ -276,13 +276,13 @@ fn linux(sandbox: Sandbox<'_>, runner: PathBuf, path: OsString) -> Vec<OsString>
         ]);
     }
     if let Some(socket) = egress {
-        let endpoint = "/input/pika-egress.sock";
+        let endpoint = "/input/lapspan-egress.sock";
         argv.extend([
             "--ro-bind".into(),
             socket.into(),
             endpoint.into(),
             "--setenv".into(),
-            "PIKA_EGRESS_SOCKET".into(),
+            "LAPSPAN_EGRESS_SOCKET".into(),
             endpoint.into(),
         ]);
     }

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { pollProjectExecutor, projectExecutorConfig } from "./project-executor.mjs";
 
 const config = {
-  project: "pika",
+  project: "lapspan",
   executorId: "fixture-executor",
   central: "https://central.example",
   local: "http://127.0.0.1:3000",
@@ -1321,16 +1321,16 @@ test("does not poll Central when the local project identity differs", async () =
 });
 
 test("validates configured trust origins before loading the executor credential", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-project-executor-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-project-executor-"));
   try {
     const tokenFile = join(directory, "token");
     await writeFile(tokenFile, `${config.token}\n`);
     const env = {
-      PIKA_CENTRAL_URL: config.central,
-      PIKA_PROJECT_EXECUTOR_PROJECT: config.project,
-      PIKA_PROJECT_EXECUTOR_ID: config.executorId,
-      PIKA_PROJECT_EXECUTOR_TOKEN_FILE: tokenFile,
-      PIKA_PROJECT_EXECUTOR_LOCAL_URL: config.local,
+      LAPSPAN_CENTRAL_URL: config.central,
+      LAPSPAN_PROJECT_EXECUTOR_PROJECT: config.project,
+      LAPSPAN_PROJECT_EXECUTOR_ID: config.executorId,
+      LAPSPAN_PROJECT_EXECUTOR_TOKEN_FILE: tokenFile,
+      LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL: config.local,
     };
     assert.deepEqual(await projectExecutorConfig(env), config);
     await writeFile(tokenFile, `pxe_${config.token}\n`);
@@ -1338,12 +1338,12 @@ test("validates configured trust origins before loading the executor credential"
     await writeFile(tokenFile, `device_${config.token}\n`);
     await assert.rejects(projectExecutorConfig(env), /Invalid project executor credential/);
     await writeFile(tokenFile, `${config.token}\n`);
-    await assert.rejects(projectExecutorConfig({ ...env, PIKA_CENTRAL_URL: "http://127.0.0.1:3001" }), /Central origin/);
-    await assert.rejects(projectExecutorConfig({ ...env, PIKA_PROJECT_EXECUTOR_LOCAL_URL: "http://localhost:3000" }), /local service origin/);
-    await assert.rejects(projectExecutorConfig({ ...env, PIKA_PROJECT_EXECUTOR_LOCAL_URL: "http://127.1:3000" }), /local service origin/);
-    await assert.rejects(projectExecutorConfig({ ...env, PIKA_PROJECT_EXECUTOR_LOCAL_URL: "http://127.0.0.1:3000/path" }), /local service origin/);
+    await assert.rejects(projectExecutorConfig({ ...env, LAPSPAN_CENTRAL_URL: "http://127.0.0.1:3001" }), /Central origin/);
+    await assert.rejects(projectExecutorConfig({ ...env, LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL: "http://localhost:3000" }), /local service origin/);
+    await assert.rejects(projectExecutorConfig({ ...env, LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL: "http://127.1:3000" }), /local service origin/);
+    await assert.rejects(projectExecutorConfig({ ...env, LAPSPAN_PROJECT_EXECUTOR_LOCAL_URL: "http://127.0.0.1:3000/path" }), /local service origin/);
     const loopback = await projectExecutorConfig({
-      ...env, PIKA_CENTRAL_URL: "http://127.0.0.1:3001", PIKA_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP: "1",
+      ...env, LAPSPAN_CENTRAL_URL: "http://127.0.0.1:3001", LAPSPAN_PROJECT_EXECUTOR_ALLOW_LOOPBACK_HTTP: "1",
     });
     assert.equal(loopback.central, "http://127.0.0.1:3001");
   } finally {

@@ -8,7 +8,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
-use pika_pi_central::Central;
+use lapspan_central::Central;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
@@ -96,9 +96,9 @@ fn completion(assignment: &Value, mut output: Value) -> Value {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn accepted_review_conversation_is_private_and_bound_to_its_published_attempt() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap()
@@ -291,7 +291,7 @@ recordWorkerTranscripts = true
     let restarted = Central::connect(&url, ADMIN, Duration::from_secs(30))
         .await
         .unwrap();
-    let assets = env::temp_dir().join(format!("pika-transcript-workspace-{}", std::process::id()));
+    let assets = env::temp_dir().join(format!("lapspan-transcript-workspace-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("central.html"), "<title>Workspace</title>").unwrap();
     let app = restarted
@@ -357,7 +357,7 @@ recordWorkerTranscripts = true
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn failed_reviewer_conversation_requires_matching_terminal_attempt_and_issue_scope() {
     const DEVICE_URL: &str = "/v1/devices/failed-review-device";
     const REVIEW_URL: &str = "/v1/reviews/failed-review";
@@ -365,9 +365,9 @@ async fn failed_reviewer_conversation_requires_matching_terminal_attempt_and_iss
     const GRANT: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     const DEVICE: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     const OTHER_SESSION: &str = "10000000-0000-4000-8000-000000000002";
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let assets = env::temp_dir().join(format!(
-        "pika-failed-review-workspace-{}",
+        "lapspan-failed-review-workspace-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&assets).unwrap();

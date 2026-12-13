@@ -11,7 +11,7 @@ import { test } from "node:test";
 const groupPath = "/v1/task-groups/group-example";
 
 async function taskGroup(context, routes = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "pika-task-group-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-task-group-"));
   context.after(() => rm(directory, { force: true, recursive: true }));
   const tokenFile = join(directory, "token");
   const token = "a".repeat(64);
@@ -39,15 +39,15 @@ async function taskGroup(context, routes = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_")));
 
   async function run(args, input = "", remote = true) {
-    const child = spawn(process.execPath, [join(import.meta.dirname, "pika-pi.mjs"), "task",
+    const child = spawn(process.execPath, [join(import.meta.dirname, "lapspan.mjs"), "task",
       ...(remote ? ["--central"] : []), "group", ...args], {
       timeout: 8_000,
       env: {
         ...env,
-        PIKA_SERVICE_URL: origin,
-        PIKA_CENTRAL_URL: origin,
-        PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
-        PIKA_ADMIN_TOKEN_FILE: tokenFile,
+        LAPSPAN_SERVICE_URL: origin,
+        LAPSPAN_CENTRAL_URL: origin,
+        LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1",
+        LAPSPAN_ADMIN_TOKEN_FILE: tokenFile,
         OTEL_EXPORTER_OTLP_ENDPOINT: origin,
       },
     });

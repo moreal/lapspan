@@ -1,16 +1,16 @@
 # Central queue and Device API
 
-Run `nix build .#central` to build `pika-pi-central`. On NixOS, import the
+Run `nix build .#central` to build `lapspan-central`. On NixOS, import the
 [Central module](../nix/README.md). For a local launch, set
-`PIKA_DATABASE_URL_FILE` and `PIKA_ADMIN_TOKEN_FILE` to readable credential
-files, then run `pika-pi-central`. The default address is `127.0.0.1:8765`.
+`LAPSPAN_DATABASE_URL_FILE` and `LAPSPAN_ADMIN_TOKEN_FILE` to readable credential
+files, then run `lapspan-central`. The default address is `127.0.0.1:8765`.
 
 ## Browser workspace
 
-Set `PIKA_OPERATOR_TOKEN_FILE` to a file containing a separate 32-byte
+Set `LAPSPAN_OPERATOR_TOKEN_FILE` to a file containing a separate 32-byte
 hexadecimal token and open `/workspace` through the Central HTTPS origin.
 The Nix package includes the web build. When running a Cargo build locally,
-build the frontend with `yarn --cwd web build` and set `PIKA_CENTRAL_WEB_ROOT`
+build the frontend with `yarn --cwd web build` and set `LAPSPAN_CENTRAL_WEB_ROOT`
 to the absolute path of `web/dist`.
 
 The operator role permits project and issue operations, discussion, and
@@ -102,28 +102,32 @@ status and reopen a saved task. Search for a project by name or ID in the
 ### Authentik sign-in
 
 Create a confidential OpenID Connect application and register the exact
-redirect URI `https://pika.example.org/v1/operator/oidc/callback`. Assign
+redirect URI `https://lapspan.example.org/v1/operator/oidc/callback`. Assign
 the `openid` and `profile` scope mappings and restrict the application to
-the group you choose for Pika Pi operators. Central independently checks
+the group you choose for Lapspan operators. Central independently checks
 the `groups` claim returned by the provider's UserInfo endpoint.
 
-Set `PIKA_OIDC_CONFIG_FILE` to a JSON file with these fields:
+Set `LAPSPAN_OIDC_CONFIG_FILE` to a JSON file with these fields:
 
 ```json
 {
-  "issuer": "https://auth.example.org/application/o/pika-pi/",
-  "origin": "https://pika.example.org",
-  "clientId": "pika-pi",
-  "operatorGroup": "Pika Pi Operators"
+  "issuer": "https://auth.example.org/application/o/lapspan/",
+  "origin": "https://lapspan.example.org",
+  "clientId": "lapspan",
+  "operatorGroup": "Lapspan Operators"
 }
 ```
 
-Set `PIKA_OIDC_CLIENT_SECRET_FILE` to a runtime file with the client secret.
-On NixOS, use `services.pika-pi.central.oidcConfigFile` and
+Set `LAPSPAN_OIDC_CLIENT_SECRET_FILE` to a runtime file with the client secret.
+On NixOS, use `services.lapspan.central.oidcConfigFile` and
 `oidcClientSecretFile`. Omit `operatorTokenFile` for OIDC-only sign-in.
 Browser sessions expire after eight hours or on Central restart. Central
 checks group membership on each sign-in and clears the local session on
 sign-out.
+
+When renaming an existing deployment, keep the issuer URL and each account's
+OIDC subject stable. Central uses them to link sign-ins to existing assignments,
+saved views, and notification history.
 
 Set `deviceManagementGroup` in the same JSON file to let signed-in members
 register Devices, replace enrollment tokens for pending Devices, and revoke
@@ -133,19 +137,19 @@ in both groups. The Device screens use these members' same-origin sessions.
 The admin bearer token continues to work for automation.
 
 Set `modelManagementGroup` to a group distinct from `operatorGroup` and
-`deviceManagementGroup`. Members who can sign in to Pika Pi can register model
+`deviceManagementGroup`. Members who can sign in to Lapspan can register model
 rates and set project spending limits through their same-origin session.
 The admin bearer token also authorizes both settings.
 
 The browser accepts a Git revision and a UTF-8 patch for review. Use an
 operator credential with Chrome and a temporary Central database to run
 `node central/verify-workspace.mjs <origin> <operator-token-file>`.
-Set `PIKA_CHROME_EXECUTABLE` if Chrome is installed at another path.
+Set `LAPSPAN_CHROME_EXECUTABLE` if Chrome is installed at another path.
 
 To also test the implementation artifact download in Chrome on macOS, build
 the workspace with `yarn --cwd web build` and run
-`PIKA_TEST_IMPLEMENTATION_BROWSER=1 node central/verify-implementation.mjs`
-with `PIKA_TEST_IMPLEMENTATION_DATABASE_URL` set to an isolated loopback
+`LAPSPAN_TEST_IMPLEMENTATION_BROWSER=1 node central/verify-implementation.mjs`
+with `LAPSPAN_TEST_IMPLEMENTATION_DATABASE_URL` set to an isolated loopback
 PostgreSQL database.
 
 Generate separate admin, enrollment, and Device tokens from 32 random bytes
@@ -233,7 +237,7 @@ Device can still claim jobs whose requirements are empty. See the
 Upgrade all Central replicas before submitting jobs with capability requirements.
 Capability advertisements come from trusted enrolled Devices within their grants.
 
-To run the integration test, set `PIKA_CENTRAL_TEST_DATABASE` to the URL of
+To run the integration test, set `LAPSPAN_CENTRAL_TEST_DATABASE` to the URL of
 a fresh PostgreSQL database and run `cargo test --locked --manifest-path
 central/Cargo.toml --test http -- --ignored` from the repository root.
 
@@ -257,8 +261,8 @@ The database retains the review ID, stage IDs, outputs and cancellation state
 across Central restarts.
 
 Central can load named review swarms from an operator-managed TOML catalog.
-Set `PIKA_REVIEW_SWARM_CONFIG_FILE` for a local launch or
-`services.pika-pi.central.reviewSwarmConfigFile` on NixOS. The
+Set `LAPSPAN_REVIEW_SWARM_CONFIG_FILE` for a local launch or
+`services.lapspan.central.reviewSwarmConfigFile` on NixOS. The
 [example catalog](../nix/review-swarms.example.toml) includes the default review
 and a three-slot `release-check` swarm.
 
@@ -268,7 +272,7 @@ coordinator = "orchestrator"
 workers = [{ slot = "correctness", agent = "correctness" }, { slot = "tests", agent = "tests" }]
 concurrency = 1
 aggregation = "review-findings"
-projects = ["pika-pi"]
+projects = ["lapspan"]
 ```
 
 Define each workflow under `[workflows.<name>]`. Supply one to 16 unique worker
@@ -320,19 +324,19 @@ and cancel reviews. Existing review IDs also work on the task detail and
 event endpoints.
 
 ```sh
-pika-pi task --central submit my-project review.md review-001 \
+lapspan task --central submit my-project review.md review-001 \
   --revision="$revision" --patch=changes.patch --issue="$issue_id" \
   --criterion='The review cites the affected behavior'
-pika-pi task --central list --project=my-project --state=running
-pika-pi task --central watch task-review-001 0
-pika-pi task --central status task-review-001
+lapspan task --central list --project=my-project --state=running
+lapspan task --central watch task-review-001 0
+lapspan task --central status task-review-001
 ```
 
-The CLI uses `PIKA_CENTRAL_URL` and `PIKA_ADMIN_TOKEN_FILE` and attaches an
+The CLI uses `LAPSPAN_CENTRAL_URL` and `LAPSPAN_ADMIN_TOKEN_FILE` and attaches an
 immutable source snapshot of the submitted Git revision by default.
 The snapshot uses that commit's repository root, even when the CLI runs
 from a subdirectory or the checked-out branch has advanced. The CLI package
-also provides `pika-pi-review-snapshot <checkout> <full-commit-id>` to write
+also provides `lapspan-review-snapshot <checkout> <full-commit-id>` to write
 the same manifest to standard output.
 The browser lets operators submit a patch, a registered source snapshot,
 or both, and links the task to the current issue.
@@ -384,9 +388,9 @@ An issue can own implementation tasks as well as patch reviews. Use the issue's
 Implementation panel or submit Markdown with the CLI.
 
 ```sh
-pika-pi task --central submit app instructions.md request-123 --issue=issue-7 --input=example.txt
-pika-pi task --central list --project=app --kind=implementation
-pika-pi task --central watch implementation-request-123 0
+lapspan task --central submit app instructions.md request-123 --issue=issue-7 --input=example.txt
+lapspan task --central list --project=app --kind=implementation
+lapspan task --central watch implementation-request-123 0
 ```
 
 The request ID is stable for retries within the implementation task kind. Central
@@ -403,7 +407,7 @@ the same instructions and inputs.
 Open an implementation task from its issue to see the original request and
 the project operator's questions and answers. The task link can be reopened
 after work resumes or finishes. The local implementation service retains the
-full operator session for `pika-pi task operator-session PROJECT`.
+full operator session for `lapspan task operator-session PROJECT`.
 
 Choose **Start follow-up** on a finished implementation to submit a new task
 for the same issue. The CLI accepts
@@ -460,7 +464,7 @@ instance binding, assigned tasks, and model reservations survive rotation.
 After rotating a connected executor, keep Central on a version that supports
 rotation for that executor's model accounting.
 
-For file-managed executors, set `PIKA_IMPLEMENTATION_EXECUTORS_FILE` on
+For file-managed executors, set `LAPSPAN_IMPLEMENTATION_EXECUTORS_FILE` on
 Central to a private JSON file that
 maps project IDs to `{ "executorId": "machine-id", "token": "64 hexadecimal characters" }`.
 The file takes precedence for a project configured there.
@@ -480,7 +484,7 @@ candidate tree, patch digest, policy, and captured output. Download an artifact
 from the implementation panel or use the digest shown in task status.
 
 ```sh
-pika-pi task --central verification-artifact implementation-request-123 "$sha256"
+lapspan task --central verification-artifact implementation-request-123 "$sha256"
 ```
 
 Workspace operators can read artifacts for issue-linked tasks. Central verifies
@@ -503,14 +507,14 @@ See the [NixOS settings](../nix/README.md#project-executor) and
 
 ### Execution admission
 
-Set `PIKA_EXECUTION_CONCURRENCY` on Central to cap implementation reservations
+Set `LAPSPAN_EXECUTION_CONCURRENCY` on Central to cap implementation reservations
 and Device leases together. The default is 32, and the accepted range is 1 to
 1024. Replicas sharing a database must use the same limits. A Device lease
 releases its slot when its queue attempt completes, cancels, or is reaped.
 
-Set `PIKA_EXECUTION_RESOURCE_POLICY_FILE` to enable a shared CPU, memory, and
+Set `LAPSPAN_EXECUTION_RESOURCE_POLICY_FILE` to enable a shared CPU, memory, and
 process reservation limit. On NixOS, set `executionResourcePolicyFile` on
-`services.pika-pi.central`. The policy is an operator-owned JSON file. Use the
+`services.lapspan.central`. The policy is an operator-owned JSON file. Use the
 same policy on every Central replica sharing the database.
 
 ```json
@@ -548,7 +552,7 @@ unweighted project execution slots hold new admissions until they clear.
 
 ### Implementation task admission
 
-Set `PIKA_IMPLEMENTATION_CONCURRENCY` on Central to limit admitted
+Set `LAPSPAN_IMPLEMENTATION_CONCURRENCY` on Central to limit admitted
 implementation tasks across all configured project executors. The default is
 8, and the accepted range is 1 to 1024. Run the same Central version and limit
 on replicas that share a database. Central reserves a slot before handing a task to an
@@ -603,7 +607,7 @@ terminal phase. Use `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to supply the full
 traces URL. `OTEL_EXPORTER_OTLP_HEADERS` and
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` configure collector credentials.
 
-Set `PIKA_TRACE_VIEWER_URL=https://jaeger.example.org/trace/{traceId}` on Central
+Set `LAPSPAN_TRACE_VIEWER_URL=https://jaeger.example.org/trace/{traceId}` on Central
 or the local project service to enable trace links in its workspace. Use an
 absolute HTTPS or loopback HTTP URL with no credentials and exactly one literal
 `{traceId}` in its path, query, or fragment. The same-origin
@@ -613,17 +617,17 @@ is absent. Central requires workspace authorization for the endpoint.
 The API's `traceId` identifies the exported workflow. The trace contains
 queue waits, budget waits, Device attempts (including failed, expired, or cancelled
 attempts), and Pi agent and tool spans from accepted results. Reviewer
-attempts share the `pika.swarm` parent span in new reviews. The queue and lease times
+attempts share the `lapspan.swarm` parent span in new reviews. The queue and lease times
 come from PostgreSQL. The Pi timestamps come from the Device clock.
 
-`pika-pi review submit` sends a W3C `traceparent` from its submission span.
+`lapspan review submit` sends a W3C `traceparent` from its submission span.
 Central records valid context from administrators on the first submission
 and forwards it through the queued review stages. Retrying the same review
 keeps its original context. Configure the CLI and Central to export to the
 same collector to see both sides of the submission.
 
 With CLI tracing enabled, implementation submissions send the header from
-`pika.implementation.submit`. Central allocates a trace when the request has no
+`lapspan.implementation.submit`. Central allocates a trace when the request has no
 context, retains the trace ID across retries, and forwards its span context to
 the configured project executor. The trace contains queue and operator waits,
 the implementation and reviewer attempts, and timed required checks. The issue
@@ -644,7 +648,7 @@ with up to 64 responses and 8 MiB per job. Oversized or interrupted provider
 streams go through a fresh provider call on the next attempt.
 
 Reassignment starts a new sandbox and replays matching responses in call
-order. The new attempt's `pika.model.recovery` span links to the producing
+order. The new attempt's `lapspan.model.recovery` span links to the producing
 attempts without exporting request or response content.
 
 ## Reviewer conversations
@@ -677,8 +681,8 @@ conflicting save. The queue preserves the job ID and input across reassignment
 and Central verifies the SHA-256 before publishing the snapshot.
 
 When OTLP export is configured, a recovered direct job emits a
-`pika.runtime.recovery` span under the restoring Device attempt and links it
-to the producing attempt. Search for the job ID in `pika.run.id`.
+`lapspan.runtime.recovery` span under the restoring Device attempt and links it
+to the producing attempt. Search for the job ID in `lapspan.run.id`.
 
 ## Model usage and project budgets
 
@@ -743,17 +747,17 @@ and the gateway reports zero `cacheWrite`. If exact usage is unavailable,
 the reservation remains charged against available budget until an
 administrator reconciles it.
 
-To manage Central issues with the CLI, set `PIKA_CENTRAL_URL` and
-`PIKA_ADMIN_TOKEN_FILE`. Issue JSON contains `title`, `description` and
+To manage Central issues with the CLI, set `LAPSPAN_CENTRAL_URL` and
+`LAPSPAN_ADMIN_TOKEN_FILE`. Issue JSON contains `title`, `description` and
 `criteria`. For `issue edit`, include the current `version` as well.
 
 ```sh
-pika-pi project register my-project 'My project'
-pika-pi issue create my-project save-errors issue.json
-pika-pi issue comment my-project save-errors note-1 'Keep the form editable.'
+lapspan project register my-project 'My project'
+lapspan issue create my-project save-errors issue.json
+lapspan issue comment my-project save-errors note-1 'Keep the form editable.'
 git diff --no-ext-diff --no-textconv --no-color "$base" "$revision" -- > changes.patch
-pika-pi review submit my-project "$revision" changes.patch 'Check save errors.' review-001 save-errors
-pika-pi issue status my-project save-errors
+lapspan review submit my-project "$revision" changes.patch 'Check save errors.' review-001 save-errors
+lapspan issue status my-project save-errors
 ```
 
 New issue-linked reviews require the issue to exist in the specified project.

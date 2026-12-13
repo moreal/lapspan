@@ -3,6 +3,7 @@ import { createEffect, createSignal, on, onCleanup } from "solid-js";
 type Session = { scope: string; tab: string };
 type DraftKind = "implementation" | "review";
 type Row = { bucket: string; key: string; expires: number; value: unknown };
+// Keep the original identifiers so open tabs can restore their stored files after an upgrade.
 const marker = "pika-pi.file-draft-tab.v1";
 const retentionMs = 8 * 60 * 60 * 1000;
 let opening: Promise<IDBDatabase> | undefined;

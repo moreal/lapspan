@@ -35,7 +35,7 @@ function waitFor(promise: Promise<void>, timeoutMessage: string) {
 }
 
 test("foreground delegation validates the batch, joins parallel children, and persists independent sessions", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-delegation-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-delegation-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const project = join(temporary, "project");
   const piDir = join(temporary, "provider");
@@ -179,7 +179,7 @@ aggregation = "ordered-results"
           await waitFor(barrier.promise, "child requests did not overlap");
         }
         if ([fast, inspect].includes(instructions)) {
-          assert.ok(alias?.startsWith("/pika-"), "default child skill was not selected");
+          assert.ok(alias?.startsWith("/lapspan-"), "default child skill was not selected");
           if (completed.length === 0) call = { name: "read", args: { path: alias } };
           else assert.match(content(completed[0]), /APPROVED_SKILL_MARKER/);
           reply = "Fast evidence.";
@@ -217,12 +217,12 @@ aggregation = "ordered-results"
   await writeFile(join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "delegation", defaultModel: "delegation-model" }));
   const brief = join(temporary, "brief.md");
   async function cli(args: string[]) {
-    const executable = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const executable = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = await promisify(execFile)(executable, args, {
       cwd: project, timeout: 45_000,
       env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("PIKA_BUDGET_"))),
-        PI_CODING_AGENT_DIR: piDir, PIKA_SESSIONS_DIR: sessionRoot, PIKA_USER_CONFIG_FILE: userConfig,
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("LAPSPAN_BUDGET_"))),
+        PI_CODING_AGENT_DIR: piDir, LAPSPAN_SESSIONS_DIR: sessionRoot, LAPSPAN_USER_CONFIG_FILE: userConfig,
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `http://127.0.0.1:${address.port}/traces`,
         OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
       },
@@ -239,8 +239,8 @@ aggregation = "ordered-results"
   assert.deepEqual([...starts].sort(), [fast, slow, broken, inspect, verify].sort());
   const children = [...observedDirect, ...observedNamed];
   assert.equal(new Set(children.map(({ runId }) => runId)).size, 5);
-  const turnFor = (id: string) => traces.find(({ name, attributes }) => name === "pika.turn" &&
-    attributes.some(({ key, value }) => key === "pika.session.id" && value.stringValue === id));
+  const turnFor = (id: string) => traces.find(({ name, attributes }) => name === "lapspan.turn" &&
+    attributes.some(({ key, value }) => key === "lapspan.session.id" && value.stringValue === id));
   const leadTurn = turnFor(result.sessionId);
   assert.ok(leadTurn);
   const toolParents = new Map<string, string>();
@@ -266,9 +266,9 @@ aggregation = "ordered-results"
     const parent = traces.find(({ spanId }) => spanId === turn.parentSpanId);
     assert.ok(parent);
     assert.equal(parent.traceId, leadTurn.traceId);
-    assert.equal(parent.name, "pika.delegate");
+    assert.equal(parent.name, "lapspan.delegate");
     const tool = slot ? "swarm" : "delegate";
-    assert.ok(parent.attributes.some(({ key, value }) => key === "pika.tool.name" && value.stringValue === tool));
+    assert.ok(parent.attributes.some(({ key, value }) => key === "lapspan.tool.name" && value.stringValue === tool));
     assert.equal(parent.spanId, toolParents.get(tool) ?? parent.spanId);
     toolParents.set(tool, parent.spanId);
   }

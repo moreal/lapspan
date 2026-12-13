@@ -1,4 +1,5 @@
 import { For, Show, type JSX } from "solid-js";
+import { BrandMark, productName } from "../brand-mark";
 import { ActionButton, ActionLink } from "../ui/action";
 
 export type AppShellNavigationGroup = {
@@ -30,7 +31,7 @@ export function AppShell(props: {
     <a class="skip-link" href="#main-content">Skip to content</a>
     <aside class="pattern-app-sidebar" aria-label="Workspace navigation" data-menu-open={props.menuOpen || undefined}>
       <a class="pattern-app-brand" href={props.brandHref ?? "/"} onClick={props.brandOnClick}>
-        <span aria-hidden="true">π</span><strong>pika-pi</strong>
+        <BrandMark /><strong>{productName}</strong>
       </a>
       <ActionButton class="pattern-app-menu-toggle" variant="tertiary" aria-controls="pattern-app-sidebar-body"
         aria-expanded={props.menuOpen} onClick={props.onMenuToggle}>Workspace menu</ActionButton>

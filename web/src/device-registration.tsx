@@ -18,19 +18,19 @@ type RegisteredDevice = Omit<DeviceGrant, "enrollmentToken">;
 export function downloadDeviceModule(grant: Pick<RegisteredDevice, "id" | "capacity" | "profiles">, enrollmentOnly = false) {
   const profiles = grant.profiles.filter((profile) => bundledReviewProfiles.has(profile));
   const module = `{
-  services.pika-pi.device = {
+  services.lapspan.device = {
     enable = true;
     centralUrl = ${nixString(window.location.origin)};
     deviceId = ${nixString(grant.id)};
     capacity = ${grant.capacity};
-    enrollmentTokenFile = "/run/secrets/pika-pi-enrollment-token";
+    enrollmentTokenFile = "/run/secrets/lapspan-enrollment-token";
 ${enrollmentOnly ? "    enrollmentOnly = true;\n" : ""}${profiles.length ? `    piReviewProfiles = [ ${profiles.map((profile) => JSON.stringify(profile)).join(" ")} ];
-    modelConfigFile = "/etc/pika-pi/review-model.json";
-    modelTokenFile = "/run/secrets/pika-pi-model-token";
+    modelConfigFile = "/etc/lapspan/review-model.json";
+    modelTokenFile = "/run/secrets/lapspan-model-token";
 ` : ""}  };
 }
 `;
-  downloadNixModule(`pika-pi-device-${grant.id}${enrollmentOnly ? "-enroll" : ""}.nix`, module);
+  downloadNixModule(`lapspan-device-${grant.id}${enrollmentOnly ? "-enroll" : ""}.nix`, module);
 }
 
 export function DeviceRegistration(props: {
@@ -110,7 +110,7 @@ export function DeviceRegistration(props: {
           <Field>
             <Field.Label>Central admin token</Field.Label>
             <Input name="adminToken" required type="password" />
-            <Field.Description>Use the deployment administrator’s API token or sign in with an Authentik account in Pika Pi Device Managers.</Field.Description>
+            <Field.Description>Use the deployment administrator’s API token or sign in with an Authentik account in Lapspan Device Managers.</Field.Description>
           </Field>
         </Show>
         <Show when={error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -144,29 +144,29 @@ export function DeviceRegistration(props: {
         <h2>Connect the Device</h2>
         <ol class="runtime-steps">
           <li>Save the enrollment token in the host’s secret store. The homelab SOPS field is <code>enrollment_token</code>.</li>
-          <li>On NixOS, import <code>inputs.pika-pi.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
-          <li>To enroll before configuring workers, set <code>services.pika-pi.device.enrollmentOnly = true</code>. Disable it when the worker profiles are ready.</li>
+          <li>On NixOS, import <code>inputs.lapspan.nixosModules.device</code> and the downloaded module. Set <code>enrollmentTokenFile</code> to the path managed by your secret store.</li>
+          <li>To enroll before configuring workers, set <code>services.lapspan.device.enrollmentOnly = true</code>. Disable it when the worker profiles are ready.</li>
           <Show when={usesModel}>
             <li><a href={workerSetup}
               onClick={(event) => props.onFollow(event, workerSetup)}>Configure review workers</a> after saving the enrollment token.</li>
           </Show>
           <Show when={customProfiles.length}>
-            <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.pika-pi.device.profiles</code>.</li>
+            <li>Configure custom runners for <code>{customProfiles.join(", ")}</code> under <code>services.lapspan.device.profiles</code>.</li>
           </Show>
-          <li>Apply the host configuration and check <code>systemctl status pika-pi-device</code>. This page updates when the Device enrolls and when workers start polling.</li>
+          <li>Apply the host configuration and check <code>systemctl status lapspan-device</code>. This page updates when the Device enrolls and when workers start polling.</li>
         </ol>
         <details>
           <summary>Using an existing Device daemon</summary>
-          <p>Install <code>pika-pi-device</code> from the flake’s <code>device</code> package. Save the token at the file path below and run the command as the account that will run the workers.</p>
+          <p>Install <code>lapspan-device</code> from the flake’s <code>device</code> package. Save the token at the file path below and run the command as the account that will run the workers.</p>
           <CodeBlock label="Enroll a standalone Device" source={[
-            `export PIKA_CENTRAL_URL='${window.location.origin}'`,
-            `export PIKA_DEVICE_ID='${grant.id}'`,
-            `export PIKA_DEVICE_CAPACITY=${grant.capacity}`,
-            'export STATE_DIRECTORY="$HOME/.local/state/pika-pi-device/$PIKA_DEVICE_ID"',
-            'export PIKA_ENROLLMENT_TOKEN_FILE="$HOME/.config/pika-pi/enrollment-token"',
-            "pika-pi-device --enroll-only",
+            `export LAPSPAN_CENTRAL_URL='${window.location.origin}'`,
+            `export LAPSPAN_DEVICE_ID='${grant.id}'`,
+            `export LAPSPAN_DEVICE_CAPACITY=${grant.capacity}`,
+            'export STATE_DIRECTORY="$HOME/.local/state/lapspan-device/$LAPSPAN_DEVICE_ID"',
+            'export LAPSPAN_ENROLLMENT_TOKEN_FILE="$HOME/.config/lapspan/enrollment-token"',
+            "lapspan-device --enroll-only",
           ].join("\n")} />
-          <p>Keep the same state directory. Set <code>PIKA_DEVICE_PROFILES_FILE</code> to the absolute path to the configuration for <code>{grant.profiles.join(", ")}</code>, then run <code>pika-pi-device</code> without <code>--enroll-only</code>.</p>
+          <p>Keep the same state directory. Set <code>LAPSPAN_DEVICE_PROFILES_FILE</code> to the absolute path to the configuration for <code>{grant.profiles.join(", ")}</code>, then run <code>lapspan-device</code> without <code>--enroll-only</code>.</p>
         </details>
         <div class="runtime-actions">
           <ActionButton variant="secondary" onClick={() => downloadDeviceModule(grant)}>Download NixOS module</ActionButton>

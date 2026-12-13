@@ -104,16 +104,16 @@ impl Receipt {
 
 pub(super) fn executable() -> Outcome<PathBuf> {
     configured_executable()?
-        .ok_or_else(|| "Remote review requires PIKA_REVIEW_SNAPSHOT_EXECUTABLE.".into())
+        .ok_or_else(|| "Remote review requires LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE.".into())
 }
 
 pub(crate) fn configured_executable() -> Outcome<Option<PathBuf>> {
-    let Some(executable) = env::var_os("PIKA_REVIEW_SNAPSHOT_EXECUTABLE").map(PathBuf::from) else {
+    let Some(executable) = env::var_os("LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE").map(PathBuf::from) else {
         return Ok(None);
     };
     if !executable.is_absolute() || !executable.is_file() {
         return Err(
-            "PIKA_REVIEW_SNAPSHOT_EXECUTABLE must name an absolute executable path.".into(),
+            "LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE must name an absolute executable path.".into(),
         );
     }
     Ok(Some(executable))

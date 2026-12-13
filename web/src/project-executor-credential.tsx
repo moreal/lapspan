@@ -73,7 +73,7 @@ export function ProjectExecutorCredential(props: {
       <Show when={!props.grantManager}>
         <label class="ui-field">Central admin token
           <input class="ui-input" name="adminToken" type="password" required disabled={busy()} />
-          <span class="ui-field-description">Use a Central admin token or sign in with an Authentik account in Pika Pi Device Managers.</span>
+          <span class="ui-field-description">Use a Central admin token or sign in with an Authentik account in Lapspan Device Managers.</span>
         </label>
       </Show>
       <ActionButton variant="primary" type="submit" disabled={busy() || (kind === "register" && !props.validExecutorId)}>

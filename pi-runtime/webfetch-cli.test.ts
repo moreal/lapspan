@@ -16,11 +16,11 @@ function content(message: Message) {
 }
 
 test("foreground WebFetch enforces origin grants and respects a narrower resume policy", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-webfetch-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-webfetch-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const project = join(temporary, "project");
   const provider = join(temporary, "provider");
-  const config = join(project, ".pika-pi");
+  const config = join(project, ".lapspan");
   const operator = join(temporary, "operator.toml");
   await mkdir(config, { recursive: true });
   await mkdir(provider);
@@ -28,8 +28,8 @@ test("foreground WebFetch enforces origin grants and respects a narrower resume 
   await writeFile(join(config, "config.toml"), agents);
   const traces: string[] = [];
   const blockedResults: string[] = [];
-  const publicProbe = process.env.PIKA_TEST_PUBLIC_WEBFETCH === "1";
-  const lima = process.platform === "darwin" && process.env.PIKA_TEST_LIMA_RESOURCES === "1";
+  const publicProbe = process.env.LAPSPAN_TEST_PUBLIC_WEBFETCH === "1";
+  const lima = process.platform === "darwin" && process.env.LAPSPAN_TEST_LIMA_RESOURCES === "1";
   let localProbe = false;
   let fetched: string | undefined;
   let origin: string;
@@ -99,12 +99,12 @@ test("foreground WebFetch enforces origin grants and respects a narrower resume 
   const brief = join(temporary, "brief.md");
   async function cli(args: string[], prompt: string) {
     await writeFile(brief, prompt);
-    const executable = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const executable = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = await promisify(execFile)(executable, [...args, brief], {
       cwd: project, timeout: 30_000,
       env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("PIKA_BUDGET_"))),
-        PIKA_USER_CONFIG_FILE: operator, PI_CODING_AGENT_DIR: provider, PIKA_SESSIONS_DIR: join(temporary, "sessions"),
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("LAPSPAN_BUDGET_"))),
+        LAPSPAN_USER_CONFIG_FILE: operator, PI_CODING_AGENT_DIR: provider, LAPSPAN_SESSIONS_DIR: join(temporary, "sessions"),
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${origin}/v1/traces`,
         OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/json",
       },

@@ -6,7 +6,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{JobSnapshot, LeaseKey, LockedLease, Queue};
+use lapspan_queue::{JobSnapshot, LeaseKey, LockedLease, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

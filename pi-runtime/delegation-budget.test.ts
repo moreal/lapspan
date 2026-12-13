@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 
 test("the root session reconciles a delegated model settlement before its next request", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-delegated-budget-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-delegated-budget-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const events: { event: string; id?: string; run?: string }[] = [];
   let delayedSettlement: string | undefined;
@@ -62,7 +62,7 @@ test("the root session reconciles a delegated model settlement before its next r
   assert.ok(address && typeof address !== "string");
   const origin = `http://127.0.0.1:${address.port}`;
   const provider = join(temporary, "provider");
-  const config = join(temporary, ".pika-pi");
+  const config = join(temporary, ".lapspan");
   const token = join(temporary, "central-token");
   await mkdir(provider);
   await mkdir(config);
@@ -77,18 +77,18 @@ test("the root session reconciles a delegated model settlement before its next r
   await writeFile(join(provider, "settings.json"), JSON.stringify({
     defaultProvider: "fixture", defaultModel: "fixture", retry: { enabled: false },
   }));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("PIKA_BUDGET_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OTEL_") && !key.startsWith("LAPSPAN_BUDGET_")));
   const brief = join(temporary, "brief.md");
   await writeFile(brief, "Check the run.");
   async function cli(...args: string[]) {
-    const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+    const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
     const result = await promisify(execFile)(command, [...args, brief], {
       cwd: temporary, timeout: 15_000,
       env: {
-        ...env, PI_CODING_AGENT_DIR: provider, PIKA_SESSIONS_DIR: join(temporary, "sessions"),
-        PIKA_USER_CONFIG_FILE: join(temporary, "user.toml"), PIKA_CENTRAL_URL: origin,
-        PIKA_CENTRAL_ALLOW_LOOPBACK_HTTP: "1", PIKA_ADMIN_TOKEN_FILE: token,
-        PIKA_BUDGET_PROJECT: "sample", PIKA_BUDGET_RATE_VERSION: "v1",
+        ...env, PI_CODING_AGENT_DIR: provider, LAPSPAN_SESSIONS_DIR: join(temporary, "sessions"),
+        LAPSPAN_USER_CONFIG_FILE: join(temporary, "user.toml"), LAPSPAN_CENTRAL_URL: origin,
+        LAPSPAN_CENTRAL_ALLOW_LOOPBACK_HTTP: "1", LAPSPAN_ADMIN_TOKEN_FILE: token,
+        LAPSPAN_BUDGET_PROJECT: "sample", LAPSPAN_BUDGET_RATE_VERSION: "v1",
       },
     });
     return JSON.parse(result.stdout);

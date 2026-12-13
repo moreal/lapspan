@@ -12,12 +12,12 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const daemon = fileURLToPath(new URL("./daemon.mjs", import.meta.url));
 const token = "2".repeat(64);
-const runtimePathsFile = process.env.PIKA_TEST_DEVICE_NODE_CLOSURE;
+const runtimePathsFile = process.env.LAPSPAN_TEST_DEVICE_NODE_CLOSURE;
 const supported = process.platform === "darwin" || (process.platform === "linux" &&
-  runtimePathsFile && process.env.PIKA_BWRAP && process.env.PIKA_SANDBOX_PROBE && process.env.PIKA_SANDBOX_PROBE_CLOSURE);
+  runtimePathsFile && process.env.LAPSPAN_BWRAP && process.env.LAPSPAN_SANDBOX_PROBE && process.env.LAPSPAN_SANDBOX_PROBE_CLOSURE);
 
 async function deviceFixture(context, statusFor) {
-  const directory = await mkdtemp(join(tmpdir(), "pika-enrollment-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-enrollment-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const state = join(directory, "state");
   const profiles = join(directory, "profiles.json");
@@ -51,22 +51,22 @@ async function deviceFixture(context, statusFor) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
 
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PIKA_DEVICE_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("LAPSPAN_DEVICE_")));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const start = (enrollmentOnly = false) => run(process.execPath, enrollmentOnly ? [daemon, "--enroll-only"] : [daemon], { timeout: 10_000, env: {
     ...env,
-    PIKA_CENTRAL_URL: origin,
-    PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_DEVICE_ID: "worker",
+    LAPSPAN_CENTRAL_URL: origin,
+    LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_DEVICE_ID: "worker",
     STATE_DIRECTORY: state,
-    PIKA_DEVICE_PROFILES_FILE: enrollmentOnly ? "" : profiles,
-    PIKA_ENROLLMENT_TOKEN_FILE: enrollment,
+    LAPSPAN_DEVICE_PROFILES_FILE: enrollmentOnly ? "" : profiles,
+    LAPSPAN_ENROLLMENT_TOKEN_FILE: enrollment,
   } });
   return { start, state, origin, enrollment, requests, reports };
 }
 
 test("checking the model uses the configured provider without enrolling or printing provider data", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-model-check-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-model-check-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const state = join(directory, "state");
   const config = join(directory, "model.json");
@@ -99,8 +99,8 @@ test("checking the model uses the configured provider without enrolling or print
     provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 40,
   }));
   const check = (report = {}) => run(process.execPath, [daemon, "--check-model"], { timeout: 5_000, env: {
-    STATE_DIRECTORY: state, PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: credential,
-    PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+    STATE_DIRECTORY: state, LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: credential,
+    LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
     ...report,
   } });
   const output = 'data: {"choices":[{"delta":{"content":"fixture-private-output"}}]}\n\n';
@@ -138,14 +138,14 @@ test("checking the model uses the configured provider without enrolling or print
   const deviceToken = "3".repeat(64);
   await mkdir(state);
   await writeFile(join(state, "identity.json"), JSON.stringify({ origin, device: "worker", token: deviceToken }));
-  const reporting = { PIKA_CENTRAL_URL: origin, PIKA_DEVICE_ALLOW_LOOPBACK_HTTP: "1", PIKA_DEVICE_ID: "worker" };
+  const reporting = { LAPSPAN_CENTRAL_URL: origin, LAPSPAN_DEVICE_ALLOW_LOOPBACK_HTTP: "1", LAPSPAN_DEVICE_ID: "worker" };
   frames = [output, usage, terminal];
   await check(reporting);
   status = 401;
   await assert.rejects(check(reporting), /rejected authentication or access/);
   status = 429;
   await assert.rejects(check(reporting), /limited the request/);
-  await assert.rejects(check({ ...reporting, PIKA_DEVICE_MODEL_TOKEN_FILE: join(directory, "missing-token") }),
+  await assert.rejects(check({ ...reporting, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: join(directory, "missing-token") }),
     /token file could not be read/);
   assert.deepEqual(reports, [
     { outcome: "passed" },

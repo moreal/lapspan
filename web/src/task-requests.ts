@@ -51,6 +51,7 @@ function requestFields(task: TaskIdentity) {
 
 export async function beginTaskRequest(task: TaskIdentity) {
   const content = new TextEncoder().encode(JSON.stringify(requestFields(task)));
+  // Reuse the original storage namespace so retries carry the same request ID after an upgrade.
   const key = `pika-pi.task.${await sha256Hex(content)}`;
   let requestId = pendingRequests.get(key) ?? crypto.randomUUID();
   try {

@@ -6,7 +6,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction, types::Json as DbJson};
@@ -254,14 +254,14 @@ pub(super) async fn export_completed<Q>(central: &Central<Q>) -> Result<(), ApiE
                 trace: &trace,
                 id: &trace_root_id(&trace, &id),
                 parent: upstream.as_ref().map(|context| context.parent.as_str()),
-                name: "pika.implementation.group",
+                name: "lapspan.implementation.group",
                 start: start as f64,
                 end: end as f64,
                 outcome: &state,
             }
             .encode(&[
-                ("pika.run.id", &id),
-                ("pika.workflow.kind", "implementation-group"),
+                ("lapspan.run.id", &id),
+                ("lapspan.workflow.kind", "implementation-group"),
             ])
         })
         .collect::<Vec<_>>();

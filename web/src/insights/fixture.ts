@@ -1,8 +1,9 @@
 import type { BudgetSummary, CentralClient, ImplementationAttempt, ImplementationDetail, ImplementationToolSpan, WorkspaceTask } from "../central-api";
+import { productName } from "../brand-mark";
 import type { ReviewDetail } from "../issue-reviews";
 import type { ModelCall, TrajectoryEvent } from "../trajectory-events";
 
-export const demoProject = "pika-pi";
+export const demoProject = productName;
 export const demoNow = Date.UTC(2026, 11, 13, 16, 30);
 
 type ProjectIssue = Awaited<ReturnType<CentralClient["issues"]>>[number];
@@ -10,7 +11,7 @@ type IssueCopy = Partial<Pick<ProjectIssue, "description" | "criteria" | "priori
 
 function issue(number: number, id: string, title: string, status: ProjectIssue["status"], copy?: IssueCopy): ProjectIssue {
   return {
-    id, issue_key: `PIK-${number}`, title, status, priority: "normal", description: "", criteria: "",
+    id, issue_key: `LAP-${number}`, title, status, priority: "normal", description: "", criteria: "",
     version: 1, openBlockerCount: 0, ...copy,
   };
 }

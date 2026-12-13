@@ -3,6 +3,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { render } from "solid-js/web";
 import { createStore, reconcile } from "solid-js/store";
 import { errorMessage, isTerminal, requestRun, RunRequestError, type Run } from "./api";
+import { productName } from "./brand-mark";
 import { InventoryPanel, type Inventory } from "./inventory";
 import { entityLink, readRoute, reviewLink, runLink, sections, type Section } from "./routes";
 import { NewIssue } from "./new-issue";
@@ -279,7 +280,7 @@ function App() {
           <div class="page-heading">
             <h1 tabindex={-1}>{issueId() ? "Run issue" : "Review patch"}</h1>
             <p>{issueId()
-              ? "Describe what to implement. pika-pi will apply changes after independent review."
+              ? `Describe what to implement. ${productName} will apply changes after independent review.`
               : "Describe what to verify in the registered project’s Git changes."}</p>
           </div>
           <Surface as="section" bordered padding="none" class="review-form" aria-label="Review submission">

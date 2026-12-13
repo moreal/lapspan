@@ -15,28 +15,47 @@ start at boot, restart on failure, and keep their state across restarts.
 The Central and Device modules use the flake's `central` and `device`
 packages by default.
 
+## Upgrade an existing Pika Pi deployment
+
+Update the flake input and `services.lapspan` options together with systemd unit
+references, secret restart hooks, and `LAPSPAN_*` environment variables in the
+host configuration. On each host, set the options for the services already
+installed to reuse their current state directories.
+
+```nix
+services.lapspan.central.stateDirectory = "pika-pi-central";
+services.lapspan.device.stateDirectory = "pika-pi-device";
+services.lapspan.project-service.stateDirectory = "pika-pi-project";
+```
+
+Reusing these directories preserves enrolled Device identity, subscription
+credentials, project task state, and the absolute paths already stored for task
+artifacts. Reuse the same PostgreSQL database URL, project and executor IDs, and
+any separately configured model gateway subscription directory. Stop the old
+units before starting the new ones so each state directory has a single owner.
+
 ## Central
 
-Import `inputs.pika-pi.nixosModules.central` and set the service options in
+Import `inputs.lapspan.nixosModules.central` and set the service options in
 the host role.
 
 ```nix
-services.pika-pi.central = {
+services.lapspan.central = {
   enable = true;
-  databaseUrlFile = config.sops.secrets.pika-pi-database-url.path;
-  adminTokenFile = config.sops.secrets.pika-pi-admin-token.path;
-  operatorTokenFile = config.sops.secrets.pika-pi-operator-token.path;
+  databaseUrlFile = config.sops.secrets.lapspan-database-url.path;
+  adminTokenFile = config.sops.secrets.lapspan-admin-token.path;
+  operatorTokenFile = config.sops.secrets.lapspan-operator-token.path;
 };
 ```
 
-The service passes `PIKA_LISTEN_ADDRESS` and `PIKA_PORT`. The process reads
+The service passes `LAPSPAN_LISTEN_ADDRESS` and `LAPSPAN_PORT`. The process reads
 the database URL and administrator token from the systemd credentials directory.
 Provision PostgreSQL separately and grant the service role permission to create
 tables in its schema. Use `sslmode=verify-full` for a remote database with a
 trusted certificate. The default listener is `127.0.0.1:8765`. Configure HTTPS
 and client access through the deployment's reverse proxy. The Central binary
 serves the [queue and Device API](../central/README.md).
-Set `services.pika-pi.central.reviewSwarmConfigFile` to load an optional
+Set `services.lapspan.central.reviewSwarmConfigFile` to load an optional
 [review swarm catalog](../central/README.md#review-swarm) at startup.
 For a declarative catalog, set `reviewSwarmConfigFile = "${./review-swarms.example.toml}";`
 using your own copy of the
@@ -70,36 +89,36 @@ orchestrator can enable it with `reviewGroundedSynthesis = true`.
 Omit `operatorTokenFile` for an API-only instance. Set it to enable the
 [browser workspace](../central/README.md#browser-workspace) at `/workspace`.
 To export [workflow traces](../central/README.md#workflow-traces), configure
-`systemd.services.pika-pi-central.environment.OTEL_EXPORTER_OTLP_ENDPOINT`
+`systemd.services.lapspan-central.environment.OTEL_EXPORTER_OTLP_ENDPOINT`
 and set `OTEL_EXPORTER_OTLP_PROTOCOL` to `http/json` in that environment.
 For collector authentication, load the OTLP header setting from a runtime
 environment file through `serviceConfig.EnvironmentFile`.
 To link from the workspace to your trace viewer, set
-`services.pika-pi.central.traceViewerUrl = "https://jaeger.example.org/trace/{traceId}";`
+`services.lapspan.central.traceViewerUrl = "https://jaeger.example.org/trace/{traceId}";`
 using the viewer URL reachable from your browser. The workspace substitutes one
 trace ID placeholder in the path, query, or fragment. The URL may use HTTPS or
 loopback HTTP and must omit credentials.
 
 ## Device
 
-Import `inputs.pika-pi.nixosModules.device` in the Device host role. Set
+Import `inputs.lapspan.nixosModules.device` in the Device host role. Set
 the Central HTTPS origin, enrollment secret and the profiles this host runs.
 
 ```nix
-services.pika-pi.device = {
+services.lapspan.device = {
   enable = true;
-  centralUrl = "https://pika-pi.example.org";
-  enrollmentTokenFile = config.sops.secrets.pika-pi-enrollment-token.path;
+  centralUrl = "https://lapspan.example.org";
+  enrollmentTokenFile = config.sops.secrets.lapspan-enrollment-token.path;
   piReviewProfiles = [ "orchestrator" "correctness" "tests" ];
-  modelConfigFile = "/etc/pika-pi/review-model.json";
-  modelTokenFile = config.sops.secrets.pika-pi-model-token.path;
+  modelConfigFile = "/etc/lapspan/review-model.json";
+  modelTokenFile = config.sops.secrets.lapspan-model-token.path;
 };
 ```
 
 Register the Device ID with the same profiles and enrollment token using the
 [Central API](../central/README.md). `piReviewProfiles` selects the packaged
 Pi SDK review roles. These require a [metered model provider](../device/README.md#metered-provider).
-Set `services.pika-pi.device.enrollmentOnly = true` to enroll the host before
+Set `services.lapspan.device.enrollmentOnly = true` to enroll the host before
 its model and worker profiles are ready. This runs the Device service once
 and saves its credential without polling Central for jobs. When the host is
 ready, disable enrollment-only mode and redeploy with the same state directory.
@@ -119,7 +138,7 @@ closure. [Runner and artifact contract](../device/README.md)
 Set any of the three resource limits on a packaged or custom profile.
 
 ```nix
-services.pika-pi.device.profiles.orchestrator.resources = {
+services.lapspan.device.profiles.orchestrator.resources = {
   cpuPercent = 100;
   memoryBytes = 536870912;
   maxProcesses = 64;
@@ -137,7 +156,7 @@ To export metrics from a metered Device, configure the Collector's HTTP
 metrics endpoint on the Device service.
 
 ```nix
-systemd.services.pika-pi-device.environment = {
+systemd.services.lapspan-device.environment = {
   OTEL_EXPORTER_OTLP_METRICS_ENDPOINT = "https://collector.example.org/v1/metrics";
   OTEL_EXPORTER_OTLP_METRICS_PROTOCOL = "http/json";
 };
@@ -289,13 +308,13 @@ own one-CPU quota, 512 MiB memory limit, and 64-task limit.
 
 Register the Device ID, allowed projects and profiles on Central. Put the
 enrollment token in a local file, then create and install the VM from the same
-pika-pi release revision.
+lapspan release revision.
 
 ```sh
-git archive --format=tar.gz --output=/tmp/pika-pi-release.tar.gz HEAD
-sh nix/lima/device-vm.sh create pika-device
-sh nix/lima/device-vm.sh install pika-device /tmp/pika-pi-release.tar.gz \
-  https://central.example.org pika-device 2 ./enrollment-token ./model.json ./model-token
+git archive --format=tar.gz --output=/tmp/lapspan-release.tar.gz HEAD
+sh nix/lima/device-vm.sh create lapspan-device
+sh nix/lima/device-vm.sh install lapspan-device /tmp/lapspan-release.tar.gz \
+  https://central.example.org lapspan-device 2 ./enrollment-token ./model.json ./model-token
 ```
 
 `install` runs the metered Pi profiles. The guest builds the pinned Linux
@@ -304,18 +323,18 @@ connection and installs them as systemd credentials. Reinstall uses the same
 guest, Central origin, and Device identity. `install-fixture` uses deterministic
 review responses for integration tests and takes only the enrollment token file.
 
-The launcher uses `~/.local/state/pika-pi/lima` by default. Set `PIKA_LIMA_HOME`
+The launcher uses `~/.local/state/lapspan/lima` by default. Set `LAPSPAN_LIMA_HOME`
 to use a different isolated Lima directory. Inspect the service and stop the VM
 with `limactl` using that Lima directory.
 
 ```sh
-export LIMA_HOME="${PIKA_LIMA_HOME:-$HOME/.local/state/pika-pi/lima}"
-limactl shell pika-device systemctl status pika-pi-device.service
-limactl stop pika-device
+export LIMA_HOME="${LAPSPAN_LIMA_HOME:-$HOME/.local/state/lapspan/lima}"
+limactl shell lapspan-device systemctl status lapspan-device.service
+limactl stop lapspan-device
 ```
 
 In a disposable fixture VM, install `nix/lima/verify-cgroups.py` as
-`/usr/local/libexec/pika-pi-device-verify-cgroups` with root ownership and mode
+`/usr/local/libexec/lapspan-device-verify-cgroups` with root ownership and mode
 `0755`. Allow the guest login to invoke that fixed path as root through
 passwordless sudo with either the `watch` or `clean` argument. Register the Device
 with capacity 2 and grant it access to a project matching its Device ID. Run
@@ -330,17 +349,17 @@ See [Lima VZ](https://lima-vm.io/docs/config/vmtype/vz/) and
 
 Install Lima and create a dedicated VZ guest for macOS CLI profiles that
 request CPU, memory, or process limits. Build the guest and CLI from the same
-pika-pi revision.
+lapspan revision.
 
 ```sh
-git archive --format=tar.gz --output=/tmp/pika-pi-release.tar.gz HEAD
+git archive --format=tar.gz --output=/tmp/lapspan-release.tar.gz HEAD
 sh nix/lima/foreground-vm.sh create
-sh nix/lima/foreground-vm.sh install foreground /tmp/pika-pi-release.tar.gz
+sh nix/lima/foreground-vm.sh install foreground /tmp/lapspan-release.tar.gz
 ```
 
-The CLI uses `~/.local/state/pika-pi/foreground-lima` and the `foreground`
-instance by default. Override them with `PIKA_FOREGROUND_LIMA_HOME` and
-`PIKA_FOREGROUND_LIMA_INSTANCE`. The instance mounts no host directories.
+The CLI uses `~/.local/state/lapspan/foreground-lima` and the `foreground`
+instance by default. Override them with `LAPSPAN_FOREGROUND_LIMA_HOME` and
+`LAPSPAN_FOREGROUND_LIMA_INSTANCE`. The instance mounts no host directories.
 The CLI transfers only declared tool inputs, including committed files for
 read-only workspaces. Model credentials, sessions, and the live checkout stay
 on the Mac. The guest applies the resource limits to each tool and its child
@@ -363,13 +382,13 @@ does not enforce the required temporary-directory read restriction on macOS.
 [Codex CLI release](https://github.com/openai/codex/releases/tag/rust-v0.172.0)
 
 ```nix
-services.pika-pi.project-service = {
+services.lapspan.project-service = {
   enable = true;
   user = "builder";
   project = "app";
   checkout = "/srv/projects/app";
-  codexHome = "/srv/pika-codex";
-  codexExecutable = "/opt/pika-codex/bin/codex";
+  codexHome = "/srv/lapspan-codex";
+  codexExecutable = "/opt/lapspan-codex/bin/codex";
   resources = {
     cpuPercent = 200;
     memoryBytes = 4 * 1024 * 1024 * 1024;
@@ -382,12 +401,12 @@ services.pika-pi.project-service = {
 These defaults cap the combined CPU, memory, threads, and processes of the
 service and its workers. Startup checks the effective unit's cgroup v2 controls
 before accepting tasks. Each Codex process has its own deadline. The state
-database lives under `/var/lib/pika-pi-project` and stays there across restarts.
+database lives under `/var/lib/lapspan-project` and stays there across restarts.
 Point the project executor at `http://127.0.0.1:8765`. For local Pi patch
 reviews and issue refinement, set `profilesFile` to the generated launcher
 profiles. [Local service settings](../service/README.md)
 
-Set `services.pika-pi.project-service.traceViewerUrl` to a viewer URL template
+Set `services.lapspan.project-service.traceViewerUrl` to a viewer URL template
 to show the same trace links in the local workspace.
 
 ## Project executor
@@ -397,9 +416,9 @@ To use a Pi subscription for implementation, set the model gateway's
 directory outside the project's checkout and service database. Create it
 with mode `0700` and ownership matching the checkout owner. As that account,
 authorize the subscription with
-`pika-pi-device-subscription login /var/lib/pika-pi-executor-subscription`.
+`lapspan-device-subscription login /var/lib/lapspan-executor-subscription`.
 Then run
-`pika-pi-device-subscription probe /var/lib/pika-pi-executor-subscription MODEL`
+`lapspan-device-subscription probe /var/lib/lapspan-executor-subscription MODEL`
 to verify model access.
 
 In the gateway JSON, set `provider` to `openai-codex`, `upstreamUrl` to
@@ -411,11 +430,11 @@ configured project can use this sign-in.
 
 Run the local implementation service for the project on a loopback address.
 Register the executor from the project's workspace or configure the executor ID
-and token in Central's `services.pika-pi.central.implementationExecutorsFile`.
+and token in Central's `services.lapspan.central.implementationExecutorsFile`.
 Set
-`services.pika-pi.central.implementationConcurrency` to limit admitted tasks
+`services.lapspan.central.implementationConcurrency` to limit admitted tasks
 across all project executors. It defaults to 8 and accepts values from 1 to
-1024. Set `services.pika-pi.central.executionConcurrency` to cap implementation
+1024. Set `services.lapspan.central.executionConcurrency` to cap implementation
 reservations and Device leases together. It defaults to 32 and accepts the same
 range. See
 [implementation task admission](../central/README.md#implementation-task-admission)
@@ -423,17 +442,17 @@ for how Central counts waiting tasks and disconnected executors. On the
 machine with the checkout, enable the outbound connector.
 
 ```nix
-services.pika-pi.project-executor = {
+services.lapspan.project-executor = {
   enable = true;
   centralUrl = "https://central.example.org";
   project = "app";
   executorId = "app-builder";
   localUrl = "http://127.0.0.1:8765";
-  tokenFile = "/run/secrets/pika-app-executor";
+  tokenFile = "/run/secrets/lapspan-app-executor";
 };
 ```
 
-Import `inputs.pika-pi.nixosModules.project-executor`. The module reads the token
+Import `inputs.lapspan.nixosModules.project-executor`. The module reads the token
 through a systemd credential. Central and the local service can run on separate
 machines.
 
@@ -443,7 +462,7 @@ checkout path, and checkout owner. The download includes the local project
 service and its connector with the project and Central origin filled in.
 Select **Include model settings in the module** to configure the Responses
 endpoint and its model in the download. Otherwise, supply
-`pika-pi-model.json` beside the module. **Register executor** saves the grant
+`lapspan-model.json` beside the module. **Register executor** saves the grant
 in Central and displays the host token. Sign in as a Device Manager or supply
 a Central administrator token to register the grant. Save the host token
 before leaving the page. Use **Replace executor token** to recover a lost
@@ -456,9 +475,9 @@ how to configure the model authentication method.
 For deployments that manage grants in NixOS, expand **File-based executor
 configuration** to generate a token and the matching Central configuration.
 
-For the homelab inventory, copy [the project executor role](examples/homelab/pika-pi-project-executor.nix)
-to `platform/homelab/nixos/roles/pika-pi-project-executor.nix`. Add the role to
-the checkout host and set its `pikaPiExecutor` fields. Set `centralUrl`,
+For the homelab inventory, copy [the project executor role](examples/homelab/lapspan-project-executor.nix)
+to `platform/homelab/nixos/roles/lapspan-project-executor.nix`. Add the role to
+the checkout host and set its `lapspanExecutor` fields. Set `centralUrl`,
 `executorId`, `project`, `checkout`, and `user`. The `model` object must contain
 `upstreamUrl`, `provider`, `model`, `version`, `contextWindow`, and
 `maxOutputTokens`. For Pi subscription authentication, also include
@@ -466,7 +485,7 @@ the checkout host and set its `pikaPiExecutor` fields. Set `centralUrl`,
 model object. The checkout must exist and be writable by `user`.
 
 Store `executor_token` in that host's SOPS file
-`secrets/hosts/<host>/pika-pi.yaml`. Include `model_token` when using provider
+`secrets/hosts/<host>/lapspan.yaml`. Include `model_token` when using provider
 API authentication. Add the matching executor ID and token to
 Central's executor map. Check the connection under **Project executor** on
 the project's **Devices and workers** page.
@@ -477,7 +496,7 @@ For background Pi work that needs Bash or cgroup limits, put the checkout,
 project service, and project executor on a Linux guest. Set the project
 service's `implementationBackend = "pi"` and enable
 `projectPiResourceLimits` when the role policy requests numeric limits.
-On the Mac, use `pika-pi task --central submit` against the same Central
+On the Mac, use `lapspan task --central submit` against the same Central
 workspace. The checkout, worker scratch space, and final Git apply are on
 the Linux guest. The CLI reads status and results through Central.
 
@@ -488,10 +507,10 @@ same executor ID, Central HTTPS origin, and executor credential as the
 connector. Use a separate credential for the upstream model provider.
 
 ```nix
-services.pika-pi.project-service.modelGateway = {
-  configFile = "/etc/pika-pi/app-model-gateway.json";
-  executorTokenFile = "/run/secrets/pika-app-executor";
-  upstreamTokenFile = "/run/secrets/pika-app-responses-token";
+services.lapspan.project-service.modelGateway = {
+  configFile = "/etc/lapspan/app-model-gateway.json";
+  executorTokenFile = "/run/secrets/lapspan-app-executor";
+  upstreamTokenFile = "/run/secrets/lapspan-app-responses-token";
 };
 ```
 
@@ -540,7 +559,7 @@ nix build .#checks.aarch64-linux.project-pi-parallel-restart-vm
 
 ## Foreground cgroup limits
 
-Linux `pika-pi` can apply CPU, memory, and task limits to individual tool
+Linux `lapspan` can apply CPU, memory, and task limits to individual tool
 sandboxes. Run the CLI in a delegated cgroup v2 subtree. The CLI supervisor
 belongs in a child cgroup so the delegated parent can enable controllers and
 create sibling tool cgroups. The packaged join helper needs `openat2`.
@@ -556,14 +575,14 @@ sudo systemd-run --wait --pipe --collect \
   --property="Delegate=cpu memory pids" --property="DelegateSubgroup=control" \
   "$(command -v sh)" -ec '
     relative=$(sed -n "s/^0:://p" /proc/self/cgroup)
-    PIKA_CGROUP_ROOT=/sys/fs/cgroup$(dirname "$relative")
-    printf "%s\n" "+cpu +memory +pids" > "$PIKA_CGROUP_ROOT/cgroup.subtree_control"
-    export PIKA_CGROUP_ROOT
+    LAPSPAN_CGROUP_ROOT=/sys/fs/cgroup$(dirname "$relative")
+    printf "%s\n" "+cpu +memory +pids" > "$LAPSPAN_CGROUP_ROOT/cgroup.subtree_control"
+    export LAPSPAN_CGROUP_ROOT
     exec "$@"
-  ' sh "$(command -v pika-pi)" run orchestrator brief.md
+  ' sh "$(command -v lapspan)" run orchestrator brief.md
 ```
 
-The wrapper supplies `PIKA_CGROUP_JOIN`. The host model and HTTP brokers
+The wrapper supplies `LAPSPAN_CGROUP_JOIN`. The host model and HTTP brokers
 run alongside the supervisor. Tool cgroups are created and removed per
 invocation. Limits are rejected before the model starts if a controller is
 unavailable or the process cannot join its delegated subtree.
@@ -571,13 +590,13 @@ unavailable or the process cannot join its delegated subtree.
 
 ## Homelab
 
-Copy the [Device role](examples/homelab/pika-pi-device.nix) to
-`platform/homelab/nixos/roles/pika-pi-device.nix` in the homelab checkout.
-Add a published pika-pi revision as the `pika-pi` input in the homelab root
+Copy the [Device role](examples/homelab/lapspan-device.nix) to
+`platform/homelab/nixos/roles/lapspan-device.nix` in the homelab checkout.
+Add a published lapspan revision as the `lapspan` input in the homelab root
 flake and update its lockfile.
 
 ```nix
-inputs.pika-pi.url = "git+ssh://git@github.com/moreal/pika-pi.git?rev=<commit>";
+inputs.lapspan.url = "git+ssh://git@github.com/moreal/lapspan.git?rev=<commit>";
 ```
 
 Add a Device under `vms` in `platform/homelab/inventory/hosts.json`.
@@ -585,16 +604,16 @@ Use an available VMID and matching IP address, and replace the example
 Central origin with the deployment's HTTPS origin.
 
 ```json
-"pika-device": {
+"lapspan-device": {
   "type": "nixos",
   "vmid": 207,
   "ip": "192.168.50.207",
   "cores": 2,
   "memory": 4096,
   "disk": 40,
-  "roles": ["pika-pi-device"],
-  "pikaPiDevice": {
-    "centralUrl": "https://pika-pi.example.org",
+  "roles": ["lapspan-device"],
+  "lapspanDevice": {
+    "centralUrl": "https://lapspan.example.org",
     "capacity": 2,
     "resources": {
       "cpuPercent": 100,
@@ -605,19 +624,19 @@ Central origin with the deployment's HTTPS origin.
 }
 ```
 
-Generate the host SSH key with `just host-keygen pika-device` through the
+Generate the host SSH key with `just host-keygen lapspan-device` through the
 homelab development shell. In the workspace, open the project's
 **Devices and workers** page and choose **Register Device** to generate the
 enrollment token. Use the host name, matching capacity, and the `orchestrator`,
 `correctness`, and `tests` profiles. Use SOPS to store the `enrollment_token`
-field in `secrets/hosts/pika-device/pika-pi.yaml`. For a Device shared by multiple
+field in `secrets/hosts/lapspan-device/lapspan.yaml`. For a Device shared by multiple
 projects, use the [Central API](../central/README.md).
 
 The role defaults to one CPU, 1 GiB of memory, and 96 processes and threads
 per review attempt. Allow room in the VM for the daemon and the OS when
 choosing the capacity and per-attempt limits.
 
-Add the review provider's public model configuration under `pikaPiDevice.model`. Use the
+Add the review provider's public model configuration under `lapspanDevice.model`. Use the
 [Device broker fields](../device/README.md#metered-provider) and put its
 token in the encrypted `model_token` field alongside `enrollment_token`.
 SOPS restarts the Device service when that model token changes.
@@ -626,14 +645,14 @@ Include the new role, lockfile, inventory entry, and encrypted credentials
 in the homelab checkout before running `nix develop --command just check`.
 Validate OpenTofu with `just tofu-check` and `just tofu-test` in the same
 development shell. Provision the host through the homelab OpenTofu workflow,
-then run `just nixos-install pika-device`. The Device connects to Central
+then run `just nixos-install lapspan-device`. The Device connects to Central
 through the VM's existing private egress path.
 
 The Device VM integration check starts isolated NixOS Central and Device
 guests and registers the Device over HTTPS. The packaged Pi profiles complete
 a named review through a local streaming provider fixture. The check verifies
 the findings and the settled tokens and cost in Central. Run it from the
-pika-pi checkout with a Linux builder for the target architecture.
+lapspan checkout with a Linux builder for the target architecture.
 
 ```sh
 nix build .#checks.x86_64-linux.device-vm
@@ -649,9 +668,9 @@ nix build .#checks.x86_64-linux.device-cancel-vm
 
 ### Re-enroll a revoked Device
 
-Keep the same Device ID and preserve the systemd state directory at
-`/var/lib/pika-pi-device`. Use the administrator credential for the Central
-requests in this procedure.
+Keep the same Device ID and preserve the configured systemd state directory.
+The default is `/var/lib/lapspan-device`. Use the administrator credential for
+the Central requests in this procedure.
 
 1. Revoke the current Device grant with `DELETE /v1/admin/devices/{device}`.
    Central requeues active attempts if they have retries left.
@@ -659,9 +678,9 @@ requests in this procedure.
    `PUT /v1/admin/devices/{device}` to create a grant with the new token,
    allowed projects, profiles, and capacity.
 3. Replace `enrollment_token` in the host's encrypted
-   `secrets/hosts/<name>/pika-pi.yaml` file. Run `just deploy <name>` from the
-   homelab checkout with the updated role and pika-pi flake input. SOPS restarts
-   `pika-pi-device.service` when the decrypted enrollment token changes.
+   `secrets/hosts/<name>/lapspan.yaml` file. Run `just deploy <name>` from the
+   homelab checkout with the updated role and lapspan flake input. SOPS restarts
+   `lapspan-device.service` when the decrypted enrollment token changes.
 4. Check that `GET /v1/admin/devices/{device}/workers` reports
    `enrolled: true` and lists a worker with a recent `last_seen_at_ms`.
 

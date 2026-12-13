@@ -1,9 +1,9 @@
 {
-  "uid": "pika-pi-model-performance",
-  "title": "pika-pi model performance",
+  "uid": "lapspan-model-performance",
+  "title": "Lapspan model performance",
   "description": "Latency and generation speed distributions for observed model requests.",
   "tags": [
-    "pika-pi"
+    "lapspan"
   ],
   "schemaVersion": 39,
   "version": 1,
@@ -64,9 +64,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\"}, gen_ai_provider_name)",
+        "definition": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\"}, gen_ai_provider_name)",
         "query": {
-          "query": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\"}, gen_ai_provider_name)",
+          "query": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\"}, gen_ai_provider_name)",
           "refId": "provider"
         },
         "current": {
@@ -88,9 +88,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\",gen_ai_provider_name=~\"${provider:regex}\"}, gen_ai_request_model)",
+        "definition": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\",gen_ai_provider_name=~\"${provider:regex}\"}, gen_ai_request_model)",
         "query": {
-          "query": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\",gen_ai_provider_name=~\"${provider:regex}\"}, gen_ai_request_model)",
+          "query": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\",gen_ai_provider_name=~\"${provider:regex}\"}, gen_ai_request_model)",
           "refId": "model"
         },
         "current": {
@@ -112,9 +112,9 @@
           "type": "prometheus",
           "uid": "${prometheus}"
         },
-        "definition": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\"}, pika_outcome)",
+        "definition": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\"}, lapspan_outcome)",
         "query": {
-          "query": "label_values(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\"}, pika_outcome)",
+          "query": "label_values(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\"}, lapspan_outcome)",
           "refId": "outcome"
         },
         "current": {
@@ -172,7 +172,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p50",
           "range": true,
@@ -185,7 +185,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p95",
           "range": true,
@@ -198,7 +198,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(gen_ai_client_operation_duration_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p99",
           "range": true,
@@ -235,7 +235,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (le) (increase(gen_ai_client_operation_duration_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (le) (increase(gen_ai_client_operation_duration_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "range": true,
@@ -284,7 +284,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_time_to_first_output_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_time_to_first_output_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p50",
           "range": true,
@@ -297,7 +297,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_time_to_first_output_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_time_to_first_output_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p95",
           "range": true,
@@ -310,7 +310,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_time_to_first_output_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_time_to_first_output_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p99",
           "range": true,
@@ -347,7 +347,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (le) (increase(pika_model_time_to_first_output_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (le) (increase(lapspan_model_time_to_first_output_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "range": true,
@@ -396,7 +396,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_output_tokens_per_second_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_output_tokens_per_second_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p50",
           "range": true,
@@ -409,7 +409,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_output_tokens_per_second_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_output_tokens_per_second_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p95",
           "range": true,
@@ -422,7 +422,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(pika_model_output_tokens_per_second_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (gen_ai_provider_name, gen_ai_request_model, le) (rate(lapspan_model_output_tokens_per_second_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval])))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · p99",
           "range": true,
@@ -459,7 +459,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (le) (increase(pika_model_output_tokens_per_second_bucket{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (le) (increase(lapspan_model_output_tokens_per_second_bucket{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "heatmap",
           "legendFormat": "{{le}}",
           "range": true,
@@ -508,7 +508,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(gen_ai_client_operation_duration_count{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(gen_ai_client_operation_duration_count{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · request duration",
           "range": true,
@@ -521,7 +521,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(pika_model_time_to_first_output_count{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(lapspan_model_time_to_first_output_count{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · first output",
           "range": true,
@@ -534,7 +534,7 @@
             "uid": "${prometheus}"
           },
           "editorMode": "code",
-          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(pika_model_output_tokens_per_second_count{pika_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",pika_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
+          "expr": "sum by (gen_ai_provider_name, gen_ai_request_model) (rate(lapspan_model_output_tokens_per_second_count{lapspan_telemetry_source=\"$source\",gen_ai_operation_name=\"chat\",gen_ai_provider_name=~\"${provider:regex}\",gen_ai_request_model=~\"${model:regex}\",lapspan_outcome=~\"${outcome:regex}\"}[$__rate_interval]))",
           "format": "time_series",
           "legendFormat": "{{gen_ai_provider_name}} / {{gen_ai_request_model}} · output throughput",
           "range": true,

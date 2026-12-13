@@ -121,9 +121,9 @@ test("checkpoint transport retries truncated downloads and leaves an exhausted l
 });
 
 test("the isolated sandbox accepts checkpoint frames and returns recovery metadata from the host", {
-  skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1",
+  skip: process.platform !== "darwin" || process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1",
 }, async (context) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-runtime-checkpoint-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-runtime-checkpoint-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const sandbox = await createSandbox(directory);
   const snapshot = { generation: 1, ...payload(2) };

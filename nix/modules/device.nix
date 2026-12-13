@@ -1,6 +1,8 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.services.pika-pi.device;
+  cfg = config.services.lapspan.device;
+  statePath = "/var/lib/${cfg.stateDirectory}";
+  subscriptionPath = "${statePath}/subscription";
   limitsFor = profile: lib.filterAttrs (_: value: value != null) profile.resources;
   controllers = lib.filter (controller: lib.any
     (profile: profile.resources.${controller.limit} != null)
@@ -10,12 +12,12 @@ let
     { name = "pids"; limit = "maxProcesses"; }
   ];
   delegatedControllers = map (controller: controller.name) controllers;
-  daemon = "${cfg.package}/bin/pika-pi-device";
-  boundedDaemon = pkgs.writeShellScript "pika-pi-device-delegated" (builtins.readFile ../device-delegated.sh);
+  daemon = "${cfg.package}/bin/lapspan-device";
+  boundedDaemon = pkgs.writeShellScript "lapspan-device-delegated" (builtins.readFile ../device-delegated.sh);
   delegate = lib.concatStringsSep " " delegatedControllers;
   validToolchainCapability = label: builtins.stringLength label <= 64
     && builtins.match "toolchain[.][a-z0-9][a-z0-9_-]*([.][a-z0-9][a-z0-9_-]*)*" label != null;
-  profilesFile = pkgs.writeText "pika-pi-device-profiles.json" (builtins.toJSON (lib.mapAttrs (_: profile: {
+  profilesFile = pkgs.writeText "lapspan-device-profiles.json" (builtins.toJSON (lib.mapAttrs (_: profile: {
     inherit (profile) argv timeoutMs modelBroker deviceTimings;
     runtimePathsFile = "${pkgs.closureInfo { rootPaths = profile.runtimePackages; }}/store-paths";
   } // lib.optionalAttrs (limitsFor profile != {}) {
@@ -38,23 +40,23 @@ let
     inherit (profile) reviewGroundedSynthesis;
   }) cfg.profiles));
   modelEnvironment = lib.optionalAttrs (cfg.modelConfigFile != null) {
-    PIKA_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE = cfg.modelConfigFile;
   } // lib.optionalAttrs cfg.modelSubscription {
-    PIKA_DEVICE_SUBSCRIPTION_DIR = "/var/lib/pika-pi-device/subscription";
+    LAPSPAN_DEVICE_SUBSCRIPTION_DIR = subscriptionPath;
   };
   modelCredentials = lib.optional (cfg.modelTokenFile != null) "model-token:${cfg.modelTokenFile}";
 in
 {
-  options.services.pika-pi.device = {
-    enable = lib.mkEnableOption "the pika-pi Device daemon";
+  options.services.lapspan.device = {
+    enable = lib.mkEnableOption "the lapspan Device daemon";
     enrollmentOnly = lib.mkEnableOption "Device enrollment without starting workers";
     package = lib.mkOption {
       type = lib.types.package;
-      description = "Package containing bin/pika-pi-device and its Linux execution backend.";
+      description = "Package containing bin/lapspan-device and its Linux execution backend.";
     };
     centralUrl = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      example = "https://pika-pi.example.org";
+      example = "https://lapspan.example.org";
       description = "HTTPS URL of the central service.";
     };
     deviceId = lib.mkOption {
@@ -67,9 +69,14 @@ in
       default = 1;
       description = "Maximum concurrent attempts on this Device.";
     };
+    stateDirectory = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9_-][A-Za-z0-9._-]*";
+      default = "lapspan-device";
+      description = "Name of the systemd state directory under /var/lib containing Device identity and subscription credentials.";
+    };
     enrollmentTokenFile = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      example = "/run/secrets/pika-pi-enrollment-token";
+      example = "/run/secrets/lapspan-enrollment-token";
       description = "Absolute runtime path to the Device enrollment token.";
     };
     modelConfigFile = lib.mkOption {
@@ -158,15 +165,15 @@ in
     assertions = [
       {
         assertion = lib.hasPrefix "https://" cfg.centralUrl && cfg.centralUrl != "https://";
-        message = "services.pika-pi.device.centralUrl must be an HTTPS URL.";
+        message = "services.lapspan.device.centralUrl must be an HTTPS URL.";
       }
       {
         assertion = lib.hasPrefix "/" cfg.enrollmentTokenFile && !(lib.hasPrefix "/nix/store/" cfg.enrollmentTokenFile);
-        message = "services.pika-pi.device.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
+        message = "services.lapspan.device.enrollmentTokenFile must be an absolute runtime path outside the Nix store.";
       }
       {
         assertion = cfg.enrollmentOnly || cfg.profiles != {};
-        message = "services.pika-pi.device.profiles must define at least one sandbox profile.";
+        message = "services.lapspan.device.profiles must define at least one sandbox profile.";
       }
       {
         assertion = (cfg.modelConfigFile == null && cfg.modelTokenFile == null && !cfg.modelSubscription
@@ -208,37 +215,37 @@ in
       message = "Device profile ${name} must use the model broker in reviewer mode to record transcripts.";
     }) cfg.profiles;
 
-    users.groups.pika-pi-device = {};
-    users.users.pika-pi-device = {
+    users.groups.lapspan-device = {};
+    users.users.lapspan-device = {
       isSystemUser = true;
-      group = "pika-pi-device";
+      group = "lapspan-device";
     };
 
-    systemd.services.pika-pi-device = {
-      description = "pika-pi Device daemon";
+    systemd.services.lapspan-device = {
+      description = "lapspan Device daemon";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
 
       environment = {
         NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
-        PIKA_CENTRAL_URL = cfg.centralUrl;
-        PIKA_DEVICE_ID = cfg.deviceId;
-        PIKA_DEVICE_CAPACITY = toString cfg.capacity;
+        LAPSPAN_CENTRAL_URL = cfg.centralUrl;
+        LAPSPAN_DEVICE_ID = cfg.deviceId;
+        LAPSPAN_DEVICE_CAPACITY = toString cfg.capacity;
       } // lib.optionalAttrs (!cfg.enrollmentOnly) {
-        PIKA_DEVICE_PROFILES_FILE = toString profilesFile;
+        LAPSPAN_DEVICE_PROFILES_FILE = toString profilesFile;
       } // lib.optionalAttrs (!cfg.enrollmentOnly) modelEnvironment;
 
       serviceConfig = {
         ExecStart = if cfg.enrollmentOnly then "${daemon} --enroll-only"
           else if delegatedControllers == [] then daemon else "${boundedDaemon} ${daemon} ${delegate}";
-        User = "pika-pi-device";
-        Group = "pika-pi-device";
+        User = "lapspan-device";
+        Group = "lapspan-device";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
-        StateDirectory = "pika-pi-device";
+        StateDirectory = cfg.stateDirectory;
         StateDirectoryMode = "0700";
         LoadCredential = [ "enrollment-token:${cfg.enrollmentTokenFile}" ]
           ++ lib.optionals (!cfg.enrollmentOnly) modelCredentials;
@@ -254,19 +261,19 @@ in
       };
     };
 
-    systemd.services.pika-pi-device-model-check = lib.mkIf (cfg.modelConfigFile != null) {
-      description = "Check the pika-pi Device model provider";
+    systemd.services.lapspan-device-model-check = lib.mkIf (cfg.modelConfigFile != null) {
+      description = "Check the lapspan Device model provider";
       environment = {
         NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
-        PIKA_CENTRAL_URL = cfg.centralUrl;
-        PIKA_DEVICE_ID = cfg.deviceId;
-        STATE_DIRECTORY = "/var/lib/pika-pi-device";
+        LAPSPAN_CENTRAL_URL = cfg.centralUrl;
+        LAPSPAN_DEVICE_ID = cfg.deviceId;
+        STATE_DIRECTORY = statePath;
       } // modelEnvironment;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${daemon} --check-model";
-        User = "pika-pi-device";
-        Group = "pika-pi-device";
+        User = "lapspan-device";
+        Group = "lapspan-device";
         LoadCredential = modelCredentials;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
@@ -274,7 +281,7 @@ in
         PrivateTmp = true;
         TimeoutStartSec = "20s";
       } // lib.optionalAttrs cfg.modelSubscription {
-        ReadWritePaths = [ "-/var/lib/pika-pi-device/subscription" ];
+        ReadWritePaths = [ "-${subscriptionPath}" ];
       };
     };
   };

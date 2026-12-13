@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { loadModelBroker } from "./model-broker.mjs";
 
 test("the Device broker exposes only canonical Central budget quotes", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-device-budget-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-device-budget-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "config.json");
   const token = join(directory, "provider-token");
@@ -18,9 +18,9 @@ test("the Device broker exposes only canonical Central budget quotes", async (t)
     provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "not-a-real-provider-token", { mode: 0o600 });
   const broker = await loadModelBroker(directory, {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token,
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token,
   });
-  const assignment = { job: { project: "pika" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } };
+  const assignment = { job: { project: "lapspan" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } };
   const payload = { model: "model", messages: [{ role: "user", content: "Review." }] };
   const provider = t.mock.method(globalThis, "fetch", () => assert.fail("The denied request reached the provider"));
   const cases = [
@@ -48,7 +48,7 @@ test("the Device broker exposes only canonical Central budget quotes", async (t)
 });
 
 test("the Device broker identifies model setup failures without returning provider details", async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), "pika-device-model-failure-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-device-model-failure-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "config.json");
   const token = join(directory, "provider-token");
@@ -56,14 +56,14 @@ test("the Device broker identifies model setup failures without returning provid
     provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "fixture-private-token");
   const broker = await loadModelBroker(directory, {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token,
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token,
   });
   const key = { job: "job", generation: 1, device: "device", worker: "worker" };
   const payload = { model: "model", messages: [{ role: "user", content: "Review." }] };
   let upstreamStatus = 401;
   const upstream = t.mock.method(globalThis, "fetch", async () => new Response("fixture-private-token", { status: upstreamStatus }));
   let reservation = { status: 404, body: { code: "model_rate_missing" } };
-  const lease = broker.forLease({ job: { project: "pika" }, key }, async (path) =>
+  const lease = broker.forLease({ job: { project: "lapspan" }, key }, async (path) =>
     path.endsWith("/reservation") ? reservation : 204);
 
   await lease.request(payload, AbortSignal.timeout(1_000));
@@ -102,7 +102,7 @@ test("Device host reserves before the provider and durably settles streamed usag
     throw error;
   }
   t.after(() => remote.close());
-  const directory = await mkdtemp(join(tmpdir(), "pika-device-model-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-device-model-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "config.json");
   const token = join(directory, "provider-token");
@@ -110,12 +110,12 @@ test("Device host reserves before the provider and durably settles streamed usag
   await writeFile(config, JSON.stringify({ endpoint, id: "model", provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "not-a-real-provider-token", { mode: 0o600 });
   const env = {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token, PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token, LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
   };
   const broker = await loadModelBroker(directory, env);
   let blocked = true;
   let failSettlement = false;
-  const assignment = { job: { project: "pika" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } };
+  const assignment = { job: { project: "lapspan" }, key: { job: "job", generation: 1, device: "device", worker: "worker" } };
   async function put(path, body) {
     const event = path.split("/").at(-1);
     events.push({ event, path, body });
@@ -202,7 +202,7 @@ test("Device exports timing for observed provider output without blocking settle
     throw error;
   }
   t.after(() => { remote.closeAllConnections(); remote.close(); });
-  const directory = await mkdtemp(join(tmpdir(), "pika-device-model-metrics-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-device-model-metrics-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "config.json");
   const token = join(directory, "provider-token");
@@ -211,8 +211,8 @@ test("Device exports timing for observed provider output without blocking settle
     version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "PRIVATE_PROVIDER_TOKEN", { mode: 0o600 });
   const broker = await loadModelBroker(directory, {
-    PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token, PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
-    PIKA_DEVICE_ID: "fixture-device",
+    LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token, LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP: "1",
+    LAPSPAN_DEVICE_ID: "fixture-device",
     OTEL_EXPORTER_OTLP_ENDPOINT: origin, OTEL_EXPORTER_OTLP_HEADERS: "authorization=Bearer%20PRIVATE_COLLECTOR_TOKEN",
     OTEL_EXPORTER_OTLP_TIMEOUT: "5000",
   });
@@ -246,24 +246,24 @@ test("Device exports timing for observed provider output without blocking settle
     assert.doesNotMatch(body, /PRIVATE_|private-project|private-job/);
     const [{ resource, scopeMetrics: [{ scope, metrics }] }] = JSON.parse(body).resourceMetrics;
     assert.deepEqual(resource.attributes, [
-      { key: "service.name", value: { stringValue: "pika-pi-device" } },
+      { key: "service.name", value: { stringValue: "lapspan-device" } },
       { key: "service.instance.id", value: { stringValue: "fixture-device" } },
     ]);
-    assert.equal(scope.name, "pika-pi.device");
+    assert.equal(scope.name, "lapspan.device");
     return Object.fromEntries(metrics.map(({ name, histogram }) => {
       assert.equal(histogram.aggregationTemporality, 2);
       return [name, histogram.dataPoints];
     }));
   });
   const duration = "gen_ai.client.operation.duration";
-  const first = "pika.model.time_to_first_output";
-  const rate = "pika.model.output_tokens_per_second";
+  const first = "lapspan.model.time_to_first_output";
+  const rate = "lapspan.model.output_tokens_per_second";
   const [full, concurrent] = series;
   const [point] = full[duration];
   assert.equal(point.count, "1");
   assert.deepEqual(Object.fromEntries(point.attributes.map(({ key, value }) => [key, value.stringValue])), {
     "gen_ai.operation.name": "chat", "gen_ai.provider.name": "fixture", "gen_ai.request.model": "model",
-    "pika.outcome": "succeeded", "pika.agent.role": "reviewer",
+    "lapspan.outcome": "succeeded", "lapspan.agent.role": "reviewer",
   });
   const firstDelay = full[first][0].sum;
   assert.ok(firstDelay >= 0.03, `Only real output starts the generation timer, got ${firstDelay}s`);
@@ -279,19 +279,19 @@ test("Device exports timing for observed provider output without blocking settle
 });
 
 async function checkpointBroker(t, endpoint = "https://fixture.invalid/v1/chat/completions") {
-  const directory = await mkdtemp(join(tmpdir(), "pika-device-model-checkpoint-"));
+  const directory = await mkdtemp(join(tmpdir(), "lapspan-device-model-checkpoint-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = join(directory, "config.json");
   const token = join(directory, "provider-token");
   await writeFile(config, JSON.stringify({ endpoint, id: "model",
     provider: "fixture", version: "v1", contextWindow: 8192, maxTokens: 256 }));
   await writeFile(token, "not-a-real-provider-token", { mode: 0o600 });
-  return loadModelBroker(directory, { PIKA_DEVICE_MODEL_CONFIG_FILE: config, PIKA_DEVICE_MODEL_TOKEN_FILE: token });
+  return loadModelBroker(directory, { LAPSPAN_DEVICE_MODEL_CONFIG_FILE: config, LAPSPAN_DEVICE_MODEL_TOKEN_FILE: token });
 }
 
 function reviewAssignment(generation, device, slot = "correctness") {
   const id = "review-workflow-" + "a".repeat(64) + slot;
-  return { job: { id, project: "pika", profile: "correctness" }, key: { job: id, generation, device, worker: "worker" } };
+  return { job: { id, project: "lapspan", profile: "correctness" }, key: { job: id, generation, device, worker: "worker" } };
 }
 
 const checkpointPrompt = { model: "model", messages: [{ role: "user", content: "Review." }] };

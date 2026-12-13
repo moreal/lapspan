@@ -162,13 +162,13 @@ async function execute(command, commandArgs, work, policy, inputs, sdkDir, { tim
     if (value) env[name] = value;
   }
   if (sdkDir) env.PI_SDK_DIR = sdkDir;
-  if (workspace) env.PIKA_SANDBOX_WORKSPACE = workspace;
+  if (workspace) env.LAPSPAN_SANDBOX_WORKSPACE = workspace;
   if (egress) {
     env.PATH = dirname(egress.curl) + ":" + env.PATH;
-    env.PIKA_EGRESS_SOCKET = egress.socket;
+    env.LAPSPAN_EGRESS_SOCKET = egress.socket;
   }
-  const supervisor = cleanup || shell ? undefined : process.env.PIKA_LOCAL_WORKER_SUPERVISOR;
-  const fence = cleanup || shell ? undefined : process.env.PIKA_LOCAL_WORKER_FENCE;
+  const supervisor = cleanup || shell ? undefined : process.env.LAPSPAN_LOCAL_WORKER_SUPERVISOR;
+  const fence = cleanup || shell ? undefined : process.env.LAPSPAN_LOCAL_WORKER_FENCE;
   if ((supervisor !== undefined || fence !== undefined) && !(isAbsolute(supervisor ?? "") && isAbsolute(fence ?? ""))) {
     throw new Error("Expected absolute local worker supervisor and fence paths");
   }
@@ -269,7 +269,7 @@ async function verifyShell(command, work, options, shutdown) {
   const policy = profile(command, work, {}, { ...probe, shell: false });
   const status = await execute(command, ["--noprofile", "--norc", "-c",
     'set -m 2>/dev/null || :; case $- in *m*) exit 41;; esac; ' +
-    'enable -f /usr/lib/libSystem.B.dylib __pika_disabled_probe 2>/dev/null; [ "$?" -eq 2 ] || exit 42',
+    'enable -f /usr/lib/libSystem.B.dylib __lapspan_disabled_probe 2>/dev/null; [ "$?" -eq 2 ] || exit 42',
   ], work, policy, {}, undefined, probe, shutdown);
   if (status === 41) throw new Error("Foreground Bash must have job control disabled");
   if (status === 42) throw new Error("Foreground Bash must have dynamic builtin loading disabled");
@@ -291,7 +291,7 @@ async function main(args, shutdown) {
     if (!finishShell && options.cleanup && !ownerLost) writeSync(3, "1");
   } catch (error) {
     if (!finishShell) throw error;
-    console.error(`pika sandbox: ${error.message}`);
+    console.error(`lapspan sandbox: ${error.message}`);
     status = 1;
   } finally {
     owner?.destroy();
@@ -302,13 +302,13 @@ async function main(args, shutdown) {
 
 async function launch(options, shutdown) {
   const command = await realpath(options.command);
-  if (options.shell && (command !== process.env.PIKA_FOREGROUND_BASH || !/^\/nix\/store\/[^/]+\/bin\/bash$/.test(command))) {
+  if (options.shell && (command !== process.env.LAPSPAN_FOREGROUND_BASH || !/^\/nix\/store\/[^/]+\/bin\/bash$/.test(command))) {
     throw new Error("Expected the packaged foreground Bash executable");
   }
   const scratchRoot = options.shell ? process.env.TMPDIR : "/private/tmp";
   if (!scratchRoot || !isAbsolute(scratchRoot)) throw new Error("Expected an absolute shell scratch root");
   const scratch = options.shell ? await trustedDirectory(scratchRoot, [], "scratch directory") : scratchRoot;
-  const directory = await mkdtemp(join(scratch, "pika-sandbox-"));
+  const directory = await mkdtemp(join(scratch, "lapspan-sandbox-"));
   try {
     const input = options.artifact && await stageDeclaredInput(directory, options.artifact, "artifact");
     const snapshot = options.snapshot && await stageDeclaredInput(directory, options.snapshot, "source-snapshot", sourceSnapshotLimit);
@@ -321,7 +321,7 @@ async function launch(options, shutdown) {
     const sdkDir = options.sdkDir && await trustedDirectory(options.sdkDir, protectedPaths);
     if (sdkDir) runtimeDirs.push(sdkDir);
     const commandArgs = options.commandArgs.map((arg) => {
-      if (arg !== "@PIKA_SANDBOX_INPUT@") return arg;
+      if (arg !== "@LAPSPAN_SANDBOX_INPUT@") return arg;
       if (!input) throw new Error("The artifact marker requires --artifact");
       return input;
     });
@@ -329,15 +329,15 @@ async function launch(options, shutdown) {
     await mkdir(work, { mode: 0o700 });
     const runtimeFiles = await Promise.all(options.runtimeFiles.map((path) => trustedFile(path, protectedPaths)));
     const runtimeExecutables = await Promise.all(options.runtimeExecutables.map((path) => trustedFile(path, protectedPaths, true)));
-    const egressSocket = options.shell ? process.env.PIKA_FOREGROUND_EGRESS_SOCKET : undefined;
+    const egressSocket = options.shell ? process.env.LAPSPAN_FOREGROUND_EGRESS_SOCKET : undefined;
     let egress;
     if (egressSocket !== undefined) {
-      const curl = await trustedFile(process.env.PIKA_FOREGROUND_CURL ?? "", protectedPaths, true);
+      const curl = await trustedFile(process.env.LAPSPAN_FOREGROUND_CURL ?? "", protectedPaths, true);
       if (!/^\/nix\/store\/[^/]+\/bin\/curl$/.test(curl)) throw new Error("Expected the packaged foreground curl executable");
       runtimeExecutables.push(curl);
       egress = { socket: egressSocket, curl };
     }
-    const inputs = { PIKA_SANDBOX_INPUT: input, PIKA_SANDBOX_SOURCE_SNAPSHOT: snapshot };
+    const inputs = { LAPSPAN_SANDBOX_INPUT: input, LAPSPAN_SANDBOX_SOURCE_SNAPSHOT: snapshot };
     const profileOptions = { ...options, workspace, runtimeDirs, runtimeFiles, runtimeExecutables, egress };
     if (options.shell) await verifyShell(command, work, profileOptions, shutdown);
     const policy = profile(command, work, inputs, profileOptions);
@@ -355,7 +355,7 @@ process.on("SIGTERM", terminate);
 try {
   process.exitCode = await main(process.argv.slice(2), shutdown);
 } catch (error) {
-  console.error(`pika sandbox: ${error.message}`);
+  console.error(`lapspan sandbox: ${error.message}`);
   process.exitCode = 1;
 } finally {
   process.off("SIGINT", interrupt);

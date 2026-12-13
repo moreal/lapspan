@@ -11,7 +11,7 @@ const shutdownGraceMs = 6_000;
 const framingError = "Invalid foreground Lima response";
 const configurationError = "Expected a private, provisioned foreground Lima instance with pinned SSH keys";
 const ssh = "/usr/bin/ssh";
-const guestCommand = "/usr/local/libexec/pika-pi-foreground-connect";
+const guestCommand = "/usr/local/libexec/lapspan-foreground-connect";
 
 async function privateDirectory(path) {
   const info = await lstat(path);
@@ -62,8 +62,8 @@ function sshFields(config) {
 }
 
 export async function foregroundLimaSshArgs(env = process.env) {
-  const configured = env.PIKA_FOREGROUND_LIMA_HOME ?? join(homedir(), ".local/state/pika-pi/foreground-lima");
-  const instance = env.PIKA_FOREGROUND_LIMA_INSTANCE ?? "foreground";
+  const configured = env.LAPSPAN_FOREGROUND_LIMA_HOME ?? join(homedir(), ".local/state/lapspan/foreground-lima");
+  const instance = env.LAPSPAN_FOREGROUND_LIMA_INSTANCE ?? "foreground";
   const unsafePath = /[%$"\\\x00-\x1f]/;
   if (!isAbsolute(configured) || unsafePath.test(configured) ||
       !/^[a-z0-9][a-z0-9-]{0,63}$/.test(instance)) throw new Error(configurationError);
@@ -77,7 +77,7 @@ export async function foregroundLimaSshArgs(env = process.env) {
     const knownHosts = join(instanceDir, "ssh.known_hosts");
     const [yaml, receipt, config, pins] = await Promise.all([
       trustFile(join(instanceDir, "lima.yaml"), 256 * 1024),
-      trustFile(join(instanceDir, "pika-foreground-profile.sha256"), 65),
+      trustFile(join(instanceDir, "lapspan-foreground-profile.sha256"), 65),
       trustFile(join(instanceDir, "ssh.config"), 8 * 1024),
       trustFile(knownHosts, 8 * 1024),
       trustFile(identity, 8 * 1024, true),

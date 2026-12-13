@@ -8,7 +8,7 @@ import { authorizeSavedSkills, parseSandboxOverride, resolveAgent, resumeSandbox
 import { runSession } from "./runtime.ts";
 
 test("a nested project overrides catalog entries and selects distinct Pi skills", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-config-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-config-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
 
   const root = join(temporary, "repo");
@@ -30,14 +30,14 @@ skills = ["second"]
 delegates = ["worker"]
 [agents.worker]
 `);
-  await file(join(root, ".pika-pi", "config.toml"), "[agents.lead]\nskills = []\n");
-  await file(join(project, ".pika-pi", "config.toml"), `
+  await file(join(root, ".lapspan", "config.toml"), "[agents.lead]\nskills = []\n");
+  await file(join(project, ".lapspan", "config.toml"), `
 [skills]
 first = "local/SKILL.md"
 [agents.lead]
 skills = ["first"]
 `);
-  await file(join(project, ".pika-pi", "local", "SKILL.md"), "---\nname: first\ndescription: Local first skill\n---\nProject content.");
+  await file(join(project, ".lapspan", "local", "SKILL.md"), "---\nname: first\ndescription: Local first skill\n---\nProject content.");
   await file(join(temporary, "user", "second", "SKILL.md"), "---\nname: second\ndescription: User second skill\n---\nUser content.");
   await mkdir(cwd, { recursive: true });
   execFileSync("git", ["init", "-q", root]);
@@ -73,10 +73,10 @@ skills = ["first"]
 });
 
 test("project and agent sandbox policy can only narrow the operator's settings", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-sandbox-policy-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-sandbox-policy-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   await writeFile(userConfig, `
 [sandbox]
@@ -141,10 +141,10 @@ tools = []
 });
 
 test("sandbox resource caps merge by field and can only become tighter", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-resource-policy-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-resource-policy-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   await writeFile(userConfig, `
 [sandbox]
@@ -218,10 +218,10 @@ test("resumed sessions use the tighter of the saved restrictions and the current
 });
 
 test("WebFetch uses canonical operator origins that project and agent scopes can remove", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-web-policy-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-web-policy-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   const operator = `
 [sandbox]
@@ -289,10 +289,10 @@ tools = ["read"]
 });
 
 test("project agents cannot widen an operator-assigned reviewer role", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-role-cap-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-role-cap-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   await writeFile(userConfig, `
 [sandbox]
@@ -321,28 +321,28 @@ role = "orchestrator"
 });
 
 test("an operator can select an absolute user config file", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-operator-config-"));
-  const previous = process.env.PIKA_USER_CONFIG_FILE;
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-operator-config-"));
+  const previous = process.env.LAPSPAN_USER_CONFIG_FILE;
   context.after(async () => {
-    if (previous === undefined) delete process.env.PIKA_USER_CONFIG_FILE;
-    else process.env.PIKA_USER_CONFIG_FILE = previous;
+    if (previous === undefined) delete process.env.LAPSPAN_USER_CONFIG_FILE;
+    else process.env.LAPSPAN_USER_CONFIG_FILE = previous;
     await rm(cwd, { recursive: true, force: true });
   });
   const userConfig = join(cwd, "user.toml");
   await writeFile(userConfig, "[agents.lead]\ninstructions = 'Operator config'");
   const request = { agent: "lead", cwd };
-  process.env.PIKA_USER_CONFIG_FILE = userConfig;
+  process.env.LAPSPAN_USER_CONFIG_FILE = userConfig;
   assert.equal((await resolveAgent(request)).instructions, "Operator config");
-  process.env.PIKA_USER_CONFIG_FILE = "relative.toml";
-  await assert.rejects(resolveAgent(request), /PIKA_USER_CONFIG_FILE must be an absolute path/);
+  process.env.LAPSPAN_USER_CONFIG_FILE = "relative.toml";
+  await assert.rejects(resolveAgent(request), /LAPSPAN_USER_CONFIG_FILE must be an absolute path/);
   assert.equal((await resolveAgent({ ...request, userConfig })).instructions, "Operator config");
 });
 
 test("saved skill paths remain readable within their current authorization", async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-sandbox-skills-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-sandbox-skills-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const cwd = join(temporary, "project");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   const local = join(cwd, "skill", "SKILL.md");
   const external = join(temporary, "project-sibling", "SKILL.md");
   const userConfig = join(temporary, "user.toml");
@@ -384,10 +384,10 @@ user = "project-sibling/SKILL.md"
 });
 
 test("a project overrides named workflows and exposes them only to their coordinator", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-workflows-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-workflows-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   await writeFile(userConfig, `
 [agents.lead]
@@ -425,10 +425,10 @@ aggregation = "ordered-results"
 });
 
 test("invalid swarm configuration is rejected before resolving an agent", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pika-invalid-workflows-"));
+  const cwd = await mkdtemp(join(tmpdir(), "lapspan-invalid-workflows-"));
   context.after(() => rm(cwd, { recursive: true, force: true }));
   const userConfig = join(cwd, "user.toml");
-  const projectConfig = join(cwd, ".pika-pi", "config.toml");
+  const projectConfig = join(cwd, ".lapspan", "config.toml");
   await mkdir(dirname(projectConfig));
   await writeFile(userConfig, `
 [agents.lead]

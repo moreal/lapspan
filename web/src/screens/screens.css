@@ -8,7 +8,7 @@
   background: var(--color-bg-canvas);
 }
 .screen-login > .ui-surface { inline-size: min(100%, var(--layout-content-low)); display: grid; gap: var(--scale-space-5); box-shadow: var(--surface-shadow-floating); }
-.screen-login-brand { display: grid; inline-size: var(--scale-size-12); block-size: var(--scale-size-12); place-items: center; border-radius: var(--component-surface-radius); background: var(--color-bg-brand-solid); color: var(--color-fg-on-brand); font-size: var(--scale-font-size-9); }
+.screen-login > .brand-mark { inline-size: var(--scale-size-12); block-size: var(--scale-size-12); border-radius: var(--component-surface-radius); font-size: var(--scale-font-size-9); }
 .screen-login-heading { display: grid; gap: var(--scale-space-2); }
 .screen-login-method, .screen-login form { display: grid; gap: var(--scale-space-3); padding: var(--scale-space-0); }
 .screen-issue-collection { display: grid; gap: var(--scale-space-4); }

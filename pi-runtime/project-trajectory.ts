@@ -123,7 +123,7 @@ export function projectToolPreview(cwd: string, name: string, args: unknown, pre
   if (typeof args.path !== "string" || args.path.includes("\0") || args.path.startsWith("~") || args.path.startsWith("@")) {
     return { input: undefined, canPreviewResult: false };
   }
-  if (/^\/pika-project-skills\/[a-z0-9_-]{1,64}\/SKILL\.md$/.test(args.path) && name === "read") {
+  if (/^\/lapspan-project-skills\/[a-z0-9_-]{1,64}\/SKILL\.md$/.test(args.path) && name === "read") {
     return { input: preview(args.path), canPreviewResult: false };
   }
   const absolute = resolve(cwd, args.path);

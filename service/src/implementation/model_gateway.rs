@@ -34,14 +34,14 @@ use super::model_settlements::SettlementJournal;
 mod call_trajectory;
 mod request_policy;
 
-const SETTINGS: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE";
-const EXECUTOR_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE";
-const UPSTREAM_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE";
-const SUBSCRIPTION_DIRECTORY: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY";
-const SUBSCRIPTION_HELPER: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER";
+const SETTINGS: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE";
+const EXECUTOR_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE";
+const UPSTREAM_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE";
+const SUBSCRIPTION_DIRECTORY: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_DIRECTORY";
+const SUBSCRIPTION_HELPER: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_SUBSCRIPTION_HELPER";
 const CODEX_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
-const ALLOW_LOCAL: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP";
-const CHILD_TOKEN: &str = "PIKA_IMPLEMENTATION_MODEL_GATEWAY_BEARER";
+const ALLOW_LOCAL: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_ALLOW_LOOPBACK_HTTP";
+const CHILD_TOKEN: &str = "LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_BEARER";
 const MAX_REQUEST: usize = 8 * 1024 * 1024;
 const MAX_EVENT: usize = 1024 * 1024;
 const MAX_STREAM: usize = 32 * 1024 * 1024;
@@ -293,7 +293,7 @@ impl GatewayConfig {
                     return Err("Implementation subscription directory must be absolute".into());
                 }
                 let canonical_directory = directory.canonicalize()?;
-                if let Some(checkout) = env::var_os("PIKA_PROJECT_ROOT") {
+                if let Some(checkout) = env::var_os("LAPSPAN_PROJECT_ROOT") {
                     let checkout = PathBuf::from(checkout).canonicalize()?;
                     if canonical_directory.starts_with(&checkout)
                         || checkout.starts_with(&canonical_directory)
@@ -441,7 +441,7 @@ impl GatewayConfig {
 
 pub(super) async fn check_model(project: &str) -> Outcome<()> {
     if !central_id(project) {
-        return Err("Set PIKA_PROJECT_ID to the Central project ID".into());
+        return Err("Set LAPSPAN_PROJECT_ID to the Central project ID".into());
     }
     let settings =
         env::var_os(SETTINGS).ok_or("Implementation model gateway settings are required")?;
@@ -668,29 +668,29 @@ impl Gateway {
             .env(CHILD_TOKEN, &self.state.bearer)
             .args([
                 "-c",
-                "model_provider=\"pika-implementation-gateway\"",
+                "model_provider=\"lapspan-implementation-gateway\"",
                 "-c",
-                "model_providers.pika-implementation-gateway.name=\"Pika Implementation Gateway\"",
+                "model_providers.lapspan-implementation-gateway.name=\"Lapspan Implementation Gateway\"",
                 "-c",
                 &format!(
-                    "model_providers.pika-implementation-gateway.base_url={}",
+                    "model_providers.lapspan-implementation-gateway.base_url={}",
                     quoted(&self.base_url)
                 ),
                 "-c",
                 &format!(
-                    "model_providers.pika-implementation-gateway.env_key={}",
+                    "model_providers.lapspan-implementation-gateway.env_key={}",
                     quoted(CHILD_TOKEN)
                 ),
                 "-c",
-                "model_providers.pika-implementation-gateway.wire_api=\"responses\"",
+                "model_providers.lapspan-implementation-gateway.wire_api=\"responses\"",
                 "-c",
-                "model_providers.pika-implementation-gateway.requires_openai_auth=false",
+                "model_providers.lapspan-implementation-gateway.requires_openai_auth=false",
                 "-c",
-                "model_providers.pika-implementation-gateway.request_max_retries=0",
+                "model_providers.lapspan-implementation-gateway.request_max_retries=0",
                 "-c",
-                "model_providers.pika-implementation-gateway.stream_max_retries=0",
+                "model_providers.lapspan-implementation-gateway.stream_max_retries=0",
                 "-c",
-                "model_providers.pika-implementation-gateway.supports_websockets=false",
+                "model_providers.lapspan-implementation-gateway.supports_websockets=false",
                 "--model",
                 &self.state.config.model,
             ]);
@@ -1385,7 +1385,7 @@ mod tests {
     const INSTANCE: &str = "d713aa2b000028b70000000000000000";
     const SESSION: &str =
         "task-central-55ca0000000028b70000000000000000-tests-d713aa2b000028b70000000000000000";
-    const WORK: &str = "pika";
+    const WORK: &str = "lapspan";
     const DELTA: &str =
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"private text\"}\r\n\r\n";
     const CREDENTIAL_DELTA: &str =
@@ -1506,7 +1506,7 @@ mod tests {
         subscription: bool,
     ) -> (Arc<Fixture>, Gateway, tokio::task::JoinHandle<()>) {
         let directory = env::temp_dir().join(format!(
-            "pika-model-gateway-{}",
+            "lapspan-model-gateway-{}",
             random_hex::<16>().unwrap()
         ));
         std::fs::create_dir(&directory).unwrap();

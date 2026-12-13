@@ -2,9 +2,9 @@ use super::Cancellation;
 use super::cancellation::{OutputLimitExceeded, WorkerTimeout};
 use super::storage::{OperatorCheckpoint, Store};
 use super::{Outcome, command, list, string, unix_ms, valid_id};
-use pika_pi_domain::artifacts::InputArtifacts;
-use pika_pi_domain::project_sandbox::ProjectSandbox;
-use pika_pi_domain::project_skills::ProjectSkills;
+use lapspan_domain::artifacts::InputArtifacts;
+use lapspan_domain::project_sandbox::ProjectSandbox;
+use lapspan_domain::project_skills::ProjectSkills;
 use serde_json::{Value, json};
 use std::collections::{HashSet, VecDeque};
 use std::env;
@@ -57,11 +57,11 @@ impl std::fmt::Display for AgentLimitError {
         match self {
             Self::InvalidTimeout => write!(
                 formatter,
-                "PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS must be an integer from 1 to {MAX_AGENT_TIMEOUT_MS} milliseconds."
+                "LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS must be an integer from 1 to {MAX_AGENT_TIMEOUT_MS} milliseconds."
             ),
             Self::TimedOut(timeout) => write!(
                 formatter,
-                "Implementation agent timed out after {} ms. Increase PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS or reduce the task scope and retry.",
+                "Implementation agent timed out after {} ms. Increase LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS or reduce the task scope and retry.",
                 timeout.as_millis()
             ),
             Self::StdoutLimit => write!(
@@ -150,7 +150,7 @@ pub(crate) fn retry_model_settlements(
 }
 
 pub(crate) fn check_model() -> Outcome<()> {
-    let project = std::env::var("PIKA_PROJECT_ID").map_err(|_| "PIKA_PROJECT_ID is required")?;
+    let project = std::env::var("LAPSPAN_PROJECT_ID").map_err(|_| "LAPSPAN_PROJECT_ID is required")?;
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(model_gateway::check_model(&project))
 }
 
@@ -296,7 +296,7 @@ fn target_git(root: &Path) -> Command {
 }
 
 fn root() -> Outcome<PathBuf> {
-    let path = env::var_os("PIKA_PROJECT_ROOT").ok_or("PIKA_PROJECT_ROOT is not configured")?;
+    let path = env::var_os("LAPSPAN_PROJECT_ROOT").ok_or("LAPSPAN_PROJECT_ROOT is not configured")?;
     let root = PathBuf::from(path).canonicalize()?;
     if git(
         &root,
@@ -304,17 +304,17 @@ fn root() -> Outcome<PathBuf> {
         b"",
     )? != "\ntrue\n"
     {
-        return Err("PIKA_PROJECT_ROOT must be a Git worktree root".into());
+        return Err("LAPSPAN_PROJECT_ROOT must be a Git worktree root".into());
     }
     Ok(root)
 }
 
 fn runner() -> Outcome<PathBuf> {
-    let path = PathBuf::from(env::var_os("PIKA_CODEX_EXECUTABLE").ok_or(
-        "Implementation is disabled. Configure PIKA_CODEX_EXECUTABLE with an authenticated Codex executable.",
+    let path = PathBuf::from(env::var_os("LAPSPAN_CODEX_EXECUTABLE").ok_or(
+        "Implementation is disabled. Configure LAPSPAN_CODEX_EXECUTABLE with an authenticated Codex executable.",
     )?);
     if !path.is_absolute() || !path.is_file() {
-        return Err("PIKA_CODEX_EXECUTABLE must name an absolute executable path".into());
+        return Err("LAPSPAN_CODEX_EXECUTABLE must name an absolute executable path".into());
     }
     Ok(path)
 }
@@ -322,15 +322,15 @@ fn runner() -> Outcome<PathBuf> {
 fn validate_model(model: &str) -> Outcome<()> {
     if !TRUSTED_IMPLEMENTATION_MODELS.contains(&model) {
         return Err(
-            "PIKA_IMPLEMENTATION_MODEL must be a supported exact model ID (gpt-6.2-sol).".into(),
+            "LAPSPAN_IMPLEMENTATION_MODEL must be a supported exact model ID (gpt-6.2-sol).".into(),
         );
     }
     Ok(())
 }
 
 fn configured_model() -> Outcome<String> {
-    let model = env::var("PIKA_IMPLEMENTATION_MODEL")
-        .map_err(|_| "Configure PIKA_IMPLEMENTATION_MODEL with an exact Codex model ID.")?;
+    let model = env::var("LAPSPAN_IMPLEMENTATION_MODEL")
+        .map_err(|_| "Configure LAPSPAN_IMPLEMENTATION_MODEL with an exact Codex model ID.")?;
     validate_model(&model)?;
     Ok(model)
 }
@@ -473,7 +473,7 @@ fn agent(
     if let ProjectRunner::Pi(pi) = project_runner {
         return pi.run(workspace, access, output, schema, prompt, meter, attempt, cancellation);
     }
-    let timeout = agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
+    let timeout = agent_timeout(env::var_os("LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
     let runner = runner()?.canonicalize()?;
     agent_permissions::require_profile_support(&runner, cancellation)?;
     let mut process = Command::new(&runner);
@@ -485,10 +485,10 @@ fn agent(
         access,
     )?;
     process
-        .env_remove("PIKA_PROJECT_ROOT")
-        .env_remove("PIKA_CODEX_EXECUTABLE")
-        .env_remove("PIKA_IMPLEMENTATION_MODEL")
-        .env_remove("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS")
+        .env_remove("LAPSPAN_PROJECT_ROOT")
+        .env_remove("LAPSPAN_CODEX_EXECUTABLE")
+        .env_remove("LAPSPAN_IMPLEMENTATION_MODEL")
+        .env_remove("LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .arg("--output-last-message")
@@ -1375,7 +1375,7 @@ impl PreparedCommit {
                 "update-ref",
                 "--no-deref",
                 "-m",
-                "pika-pi implementation",
+                "lapspan implementation",
                 &self.target_ref,
                 &self.sha,
                 &self.revision,
@@ -1406,7 +1406,7 @@ fn commit_matches(
     sha: &str,
     revision: &str,
     tree: &str,
-    message: &str,
+    messages: &[&str],
 ) -> Outcome<bool> {
     let details = git(
         root,
@@ -1421,7 +1421,11 @@ fn commit_matches(
         ],
         b"",
     )?;
-    Ok(details == format!("{sha}\n{revision}\n{tree}\n{message}\n"))
+    let header = format!("{sha}\n{revision}\n{tree}\n");
+    Ok(details
+        .strip_prefix(&header)
+        .and_then(|message| message.strip_suffix('\n'))
+        .is_some_and(|message| messages.contains(&message)))
 }
 
 fn prepare_application(
@@ -1459,9 +1463,10 @@ fn prepare_application(
         return Err("The exact patch needs approval from every saved swarm slot.".into());
     }
     let assistant = Backend::saved(run)?.attribution();
-    let message = format!(
-        "Apply pika-pi implementation {id}\n\nPatch SHA-256: {hash}\n\nAssisted-by: {assistant}:{model}\n"
-    );
+    let message_body = format!("{id}\n\nPatch SHA-256: {hash}\n\nAssisted-by: {assistant}:{model}\n");
+    let message = format!("Apply lapspan implementation {message_body}");
+    let legacy_message = format!("Apply pika-pi implementation {message_body}");
+    let recovery_messages = [message.as_str(), legacy_message.as_str()];
     let head = git(root, &["show-ref", "--verify", "--hash", &target_ref], b"")?;
     let head = head.trim();
     let prepared = run
@@ -1476,7 +1481,7 @@ fn prepare_application(
                             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 })
                 .ok_or("The saved local Git commit ID is invalid.")?;
-            if !commit_matches(root, sha, &revision, &tree, &message)? {
+            if !commit_matches(root, sha, &revision, &tree, &recovery_messages)? {
                 return Err("The saved local Git commit does not match the reviewed patch.".into());
             }
             Ok(sha.to_owned())
@@ -1495,7 +1500,7 @@ fn prepare_application(
                     );
                 }
             }
-        } else if commit_matches(root, head, &revision, &tree, &message)? {
+        } else if commit_matches(root, head, &revision, &tree, &recovery_messages)? {
             return Ok(Application::Recovered(head.to_owned()));
         }
         return Err("The target revision changed before application.".into());
@@ -1573,7 +1578,7 @@ mod tests {
     fn completed_tools_survive_replay_beyond_the_attempt_summary() {
         use crate::storage::SqliteStore;
 
-        let path = env::temp_dir().join(format!("pika-tool-history-{}.sqlite", std::process::id()));
+        let path = env::temp_dir().join(format!("lapspan-tool-history-{}.sqlite", std::process::id()));
         let database = SqliteStore::open(path.clone()).unwrap();
         for (id, session) in [("pi", "pi-attempt"), ("codex", "codex-attempt")] {
             database
@@ -1953,6 +1958,37 @@ mod tests {
                 assert_eq!(repo.git(&["status", "--porcelain"]), status);
             }
         }
+    }
+
+    #[test]
+    fn recovers_a_prepared_or_published_commit_from_before_the_rename() {
+        let repo = Repo::new();
+        let mut run = repo.reviewed_run();
+        let tree = run["resultTree"].as_str().unwrap();
+        let revision = run["revision"].as_str().unwrap();
+        let hash = run["patchSha256"].as_str().unwrap();
+        let message = format!(
+            "Apply pika-pi implementation {RUN}\n\nPatch SHA-256: {hash}\n\nAssisted-by: Codex:{MODEL}\n"
+        );
+        let sha = git(
+            &repo.0,
+            &["commit-tree", tree, "-p", revision],
+            message.as_bytes(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+        git(
+            &repo.0,
+            &["apply", "--index", "-"],
+            run["resultDiff"].as_str().unwrap().as_bytes(),
+        )
+        .unwrap();
+
+        run[PREPARED_COMMIT_SHA] = json!(sha);
+        assert_eq!(repo.apply(RUN, &run).unwrap(), sha);
+        run.as_object_mut().unwrap().remove(PREPARED_COMMIT_SHA);
+        assert_eq!(repo.apply(RUN, &run).unwrap(), sha);
     }
 
     #[test]

@@ -6,8 +6,8 @@ use super::{
     runner, string,
 };
 use crate::storage::OperatorCheckpoint;
-use pika_pi_domain::project_sandbox::{ProjectSandbox, valid_toolchain_name};
-use pika_pi_domain::project_skills::ProjectSkills;
+use lapspan_domain::project_sandbox::{ProjectSandbox, valid_toolchain_name};
+use lapspan_domain::project_skills::ProjectSkills;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -29,11 +29,11 @@ pub(crate) enum Backend {
 
 impl Backend {
     pub(super) fn configured() -> Outcome<Self> {
-        match env::var("PIKA_PROJECT_IMPLEMENTATION_BACKEND") {
+        match env::var("LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND") {
             Err(env::VarError::NotPresent) => Ok(Self::Codex),
             Ok(value) if value == "codex" => Ok(Self::Codex),
             Ok(value) if value == "pi" => Ok(Self::Pi),
-            _ => Err("PIKA_PROJECT_IMPLEMENTATION_BACKEND must be codex or pi.".into()),
+            _ => Err("LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND must be codex or pi.".into()),
         }
     }
 
@@ -67,14 +67,14 @@ impl ProjectRunner {
                         "The saved Pi model differs from the configured provider model.".into(),
                     );
                 }
-                let runtime = executable("PIKA_PROJECT_PI_RUNTIME")?;
-                let broker = executable("PIKA_PROJECT_PI_BROKER")?;
+                let runtime = executable("LAPSPAN_PROJECT_PI_RUNTIME")?;
+                let broker = executable("LAPSPAN_PROJECT_PI_BROKER")?;
                 let linux_runner = if cfg!(target_os = "linux") {
-                    Some(executable("PIKA_BWRAP")?)
+                    Some(executable("LAPSPAN_BWRAP")?)
                 } else {
                     None
                 };
-                let paths = closure_paths("PIKA_PROJECT_PI_RUNTIME_CLOSURE")?;
+                let paths = closure_paths("LAPSPAN_PROJECT_PI_RUNTIME_CLOSURE")?;
                 Ok(Self::Pi(PiProject {
                     config,
                     runtime,
@@ -129,7 +129,7 @@ struct EgressDirectory(PathBuf);
 
 impl EgressDirectory {
     fn new() -> Outcome<Self> {
-        let mut template = *b"/tmp/pika-project-egress-XXXXXX\0";
+        let mut template = *b"/tmp/lapspan-project-egress-XXXXXX\0";
         if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -156,7 +156,7 @@ impl PiProject {
         sandbox: &ProjectSandbox,
     ) -> Outcome<String> {
         let timeout =
-            super::agent_timeout(env::var_os("PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
+            super::agent_timeout(env::var_os("LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS").as_deref())?;
         let profiles =
             ProjectProfiles::load(root, &self.revision, cancellation, timeout, skills, sandbox)?;
         let roles = ["operator", "implementation", "reviewer"]
@@ -175,7 +175,7 @@ impl PiProject {
         for (name, role) in roles {
             if role.resources.is_some()
                 && (!cfg!(target_os = "linux")
-                    || ["PIKA_CGROUP_ROOT", "PIKA_CGROUP_JOIN"]
+                    || ["LAPSPAN_CGROUP_ROOT", "LAPSPAN_CGROUP_JOIN"]
                         .iter()
                         .any(|name| env::var_os(name).is_none_or(|value| value.is_empty())))
             {
@@ -190,7 +190,7 @@ impl PiProject {
                     .is_some_and(|tools| tools.iter().any(|tool| tool == "bash"));
                 if shell {
                     if egress_paths.is_none() {
-                        egress_paths = Some(closure_paths("PIKA_PROJECT_PI_EGRESS_CLOSURE")?);
+                        egress_paths = Some(closure_paths("LAPSPAN_PROJECT_PI_EGRESS_CLOSURE")?);
                     }
                     paths.extend(egress_paths.iter().flatten().cloned());
                 }
@@ -361,7 +361,7 @@ impl PiProject {
         let mut process = Command::new(&self.broker);
         process.env_clear().args(argv);
         if profile.resources.is_some() {
-            for name in ["PIKA_CGROUP_ROOT", "PIKA_CGROUP_JOIN"] {
+            for name in ["LAPSPAN_CGROUP_ROOT", "LAPSPAN_CGROUP_JOIN"] {
                 process.env(
                     name,
                     env::var_os(name).ok_or("Missing project Pi cgroup configuration")?,
@@ -489,8 +489,8 @@ fn toolchain_paths(names: BTreeSet<&str>) -> Outcome<BTreeMap<&str, Vec<PathBuf>
         return Ok(BTreeMap::new());
     }
     let catalog = PathBuf::from(
-        env::var_os("PIKA_PROJECT_PI_TOOLCHAINS_FILE")
-            .ok_or("Configure PIKA_PROJECT_PI_TOOLCHAINS_FILE for the selected Pi toolchains.")?,
+        env::var_os("LAPSPAN_PROJECT_PI_TOOLCHAINS_FILE")
+            .ok_or("Configure LAPSPAN_PROJECT_PI_TOOLCHAINS_FILE for the selected Pi toolchains.")?,
     );
     if !catalog.is_absolute()
         || catalog.canonicalize()? != catalog

@@ -182,7 +182,7 @@ async def verify(client: Client, queue: str, root: Path) -> None:
 
 
 async def main(temporal: Path) -> None:
-    with TemporaryDirectory(prefix="pika-temporal-") as directory:
+    with TemporaryDirectory(prefix="lapspan-temporal-") as directory:
         async with (
             await WorkflowEnvironment.start_local(
                 dev_server_existing_path=str(temporal.resolve(strict=True)),

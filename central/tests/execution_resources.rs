@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use pika_pi_central::Central;
+use lapspan_central::Central;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -192,9 +192,9 @@ async fn device_succeeded(app: &Router, lease: &Value) {
 }
 
 #[tokio::test]
-#[ignore = "requires a fresh PostgreSQL database in PIKA_CENTRAL_TEST_DATABASE"]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn replicas_share_resource_admission_and_hold_expired_devices_until_cleanup() {
-    let url = env::var("PIKA_CENTRAL_TEST_DATABASE").unwrap();
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
     let service = open(&url).await;
     let primary = service.router();
     let replica = open(&url).await.router();

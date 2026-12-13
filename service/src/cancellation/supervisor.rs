@@ -409,8 +409,8 @@ pub fn supervise(args: &[OsString]) -> Outcome<()> {
     prepare_control(control)?;
     require_owner(control)?;
     let mut child = worker
-        .env("PIKA_LOCAL_WORKER_SUPERVISOR", env::current_exe()?)
-        .env("PIKA_LOCAL_WORKER_FENCE", fence)
+        .env("LAPSPAN_LOCAL_WORKER_SUPERVISOR", env::current_exe()?)
+        .env("LAPSPAN_LOCAL_WORKER_FENCE", fence)
         .stdin(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().ok_or("missing worker stdin")?;

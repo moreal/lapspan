@@ -51,7 +51,7 @@ static void require_cgroup(int descriptor) {
 
 int main(int argc, char **argv) {
     if (argc < 3 || argv[2][0] != '/') {
-        fputs("usage: pika-cgroup-join CGROUP ABSOLUTE_EXECUTABLE [ARG ...]\n", stderr);
+        fputs("usage: lapspan-cgroup-join CGROUP ABSOLUTE_EXECUTABLE [ARG ...]\n", stderr);
         return EXIT_FAILURE;
     }
     const char *relative = relative_group(argv[1]);

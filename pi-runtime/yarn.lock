@@ -964,6 +964,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"lapspan-runtime@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "lapspan-runtime@workspace:."
+  dependencies:
+    "@earendil-works/pi-coding-agent": "npm:1.7.0"
+    "@iarna/toml": "npm:2.2.5"
+  languageName: unknown
+  linkType: soft
+
 "long@npm:^5.3.2":
   version: 5.3.2
   resolution: "long@npm:5.3.2"
@@ -1091,15 +1100,6 @@ __metadata:
   checksum: 10c0/748c43efd5a569c039d7a00a03b58eecd1d75f3999f5a28303d75f521288df4823bc057d8784eb72358b2895a05f29a070bc9f1f17d28226cc4e62494cc58c4c
   languageName: node
   linkType: hard
-
-"pika-pi-runtime@workspace:.":
-  version: 0.0.0-use.local
-  resolution: "pika-pi-runtime@workspace:."
-  dependencies:
-    "@earendil-works/pi-coding-agent": "npm:1.7.0"
-    "@iarna/toml": "npm:2.2.5"
-  languageName: unknown
-  linkType: soft
 
 "proper-lockfile@npm:4.1.2":
   version: 4.1.2

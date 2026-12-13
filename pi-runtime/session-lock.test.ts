@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import { test } from "node:test";
 
 test("a killed CLI releases its session without racing a second resume or taking over a legacy lock", { timeout: 45_000 }, async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-session-lock-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-session-lock-"));
   const children = new Set<ChildProcess>();
   const interrupted = Promise.withResolvers<void>();
   const recovered = Promise.withResolvers<ServerResponse>();
@@ -59,10 +59,10 @@ test("a killed CLI releases its session without racing a second resume or taking
   } } }));
   await writeFile(join(provider, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "fixture" }));
   const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("PIKA_BUDGET_"))),
-    PI_CODING_AGENT_DIR: provider, PIKA_SESSIONS_DIR: sessionHome, PIKA_USER_CONFIG_FILE: userConfig,
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("OTEL_") && !name.startsWith("LAPSPAN_BUDGET_"))),
+    PI_CODING_AGENT_DIR: provider, LAPSPAN_SESSIONS_DIR: sessionHome, LAPSPAN_USER_CONFIG_FILE: userConfig,
   };
-  const command = process.env.PIKA_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "pika-pi.mjs");
+  const command = process.env.LAPSPAN_TEST_CLI ?? join(import.meta.dirname, "..", "cli", "lapspan.mjs");
   function cli(args: string[], prompt: string) {
     const result = Promise.withResolvers<{ code: number | string | undefined; signal: string | undefined; stdout: string; stderr: string }>();
     const child = execFile(command, [...args, "-"], { cwd: temporary, env, timeout: 20_000 }, (error, stdout, stderr) => {

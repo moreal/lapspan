@@ -887,7 +887,7 @@ mod tests {
     #[test]
     fn checkpoints_promote_with_operator_turns_and_remain_private_after_reopen() {
         let path = std::env::temp_dir().join(format!(
-            "pika-pi-operator-checkpoint-store-{}.sqlite",
+            "lapspan-operator-checkpoint-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -984,7 +984,7 @@ mod tests {
     #[test]
     fn operator_checkpoints_reject_invalid_payload_cancelled_attempt_and_scope_changes() {
         let path = std::env::temp_dir().join(format!(
-            "pika-pi-operator-checkpoint-fences-{}.sqlite",
+            "lapspan-operator-checkpoint-fences-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1056,7 +1056,7 @@ mod tests {
     #[test]
     fn verification_artifacts_survive_reopen_and_require_a_live_attempt() {
         let path = std::env::temp_dir().join(format!(
-            "pika-verification-artifact-store-{}.sqlite",
+            "lapspan-verification-artifact-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1125,7 +1125,7 @@ mod tests {
     #[test]
     fn a_remote_review_releases_only_its_pending_candidate() {
         let path = std::env::temp_dir().join(format!(
-            "pika-remote-review-store-{}.sqlite",
+            "lapspan-remote-review-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1168,7 +1168,7 @@ mod tests {
     #[test]
     fn operator_history_survives_reopen_and_scopes_chronological_tail() {
         let path = std::env::temp_dir().join(format!(
-            "pika-operator-history-store-{}.sqlite",
+            "lapspan-operator-history-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1239,7 +1239,7 @@ mod tests {
     #[test]
     fn review_checkpoints_add_resumable_events_without_rewriting_phase_history() {
         let path = std::env::temp_dir().join(format!(
-            "pika-review-progress-store-{}.sqlite",
+            "lapspan-review-progress-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1342,7 +1342,7 @@ mod tests {
     #[test]
     fn verification_attempt_events_resume_and_include_interruption_in_terminal_cancellation() {
         let path = std::env::temp_dir().join(format!(
-            "pika-verification-progress-store-{}.sqlite",
+            "lapspan-verification-progress-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();
@@ -1409,7 +1409,7 @@ mod tests {
     #[test]
     fn cancellation_records_one_event_and_cannot_cross_the_application_boundary() {
         let path =
-            std::env::temp_dir().join(format!("pika-cancel-store-{}.sqlite", std::process::id()));
+            std::env::temp_dir().join(format!("lapspan-cancel-store-{}.sqlite", std::process::id()));
         let database = SqliteStore::open(path.clone()).unwrap();
         let queued = database.new_id().unwrap();
         let reviewed = database.new_id().unwrap();
@@ -1445,7 +1445,7 @@ mod tests {
     #[test]
     fn interrupted_attempts_retry_only_the_same_slot_and_reject_late_results() {
         let path = std::env::temp_dir().join(format!(
-            "pika-implementation-attempt-store-{}.sqlite",
+            "lapspan-implementation-attempt-store-{}.sqlite",
             std::process::id()
         ));
         let database = SqliteStore::open(path.clone()).unwrap();

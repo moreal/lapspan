@@ -1,13 +1,13 @@
-{ pika, cancellationOnly ? false }:
+{ lapspan, cancellationOnly ? false }:
 {
-  name = if cancellationOnly then "pika-pi-device-cancel-vm" else "pika-pi-device-vm";
+  name = if cancellationOnly then "lapspan-device-cancel-vm" else "lapspan-device-vm";
 
   requiredFeatures.kvm = false;
   qemu.forceAccel = false;
 
   nodes.central = { lib, pkgs, ... }:
     let
-      reviewCatalog = pkgs.writeText "pika-pi-test-review-swarms.toml" ((builtins.replaceStrings
+      reviewCatalog = pkgs.writeText "lapspan-test-review-swarms.toml" ((builtins.replaceStrings
         [ "[workflows.release-check]\n" ]
         [ "[workflows.release-check]\nresumeSession = true\ndurableWaits = true\nrecordWorkerTranscripts = true\n" ]
         (builtins.readFile ../review-swarms.example.toml)) + ''
@@ -33,45 +33,45 @@
           aggregation = "review-findings"
           recordWorkerTranscripts = true
         '');
-      executors = pkgs.writeText "pika-pi-test-executors.json" (builtins.toJSON {
+      executors = pkgs.writeText "lapspan-test-executors.json" (builtins.toJSON {
         fixture = { executorId = "producer"; token = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; };
         consumer = { executorId = "consumer"; token = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"; };
       });
-      tls = pkgs.runCommand "pika-pi-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+      tls = pkgs.runCommand "lapspan-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
         mkdir -p "$out"
         openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
           -subj /CN=central -addext subjectAltName=DNS:central \
           -keyout "$out/server-key.pem" -out "$out/server-cert.pem"
       '';
     in {
-      imports = [ pika.nixosModules.central ];
+      imports = [ lapspan.nixosModules.central ];
 
       networking.firewall.allowedTCPPorts = [ 443 ];
-      environment.systemPackages = [ pkgs.curl pika.packages.${pkgs.stdenv.hostPlatform.system}.pika-pi ];
-      environment.etc."pika-test-tls.pem".source = "${tls}/server-cert.pem";
-      environment.etc."pika-review.patch".source = ./pika-review.patch;
+      environment.systemPackages = [ pkgs.curl lapspan.packages.${pkgs.stdenv.hostPlatform.system}.lapspan ];
+      environment.etc."lapspan-test-tls.pem".source = "${tls}/server-cert.pem";
+      environment.etc."lapspan-review.patch".source = ./lapspan-review.patch;
       security.pki.certificateFiles = [ "${tls}/server-cert.pem" ];
 
       services.postgresql = {
         enable = true;
         enableTCPIP = true;
-        ensureDatabases = [ "pika" ];
-        ensureUsers = [{ name = "pika"; ensureDBOwnership = true; }];
+        ensureDatabases = [ "lapspan" ];
+        ensureUsers = [{ name = "lapspan"; ensureDBOwnership = true; }];
         authentication = lib.mkForce ''
           local all all trust
-          host pika pika 127.0.0.1/32 trust
+          host lapspan lapspan 127.0.0.1/32 trust
         '';
       };
 
-      services.pika-pi.central = {
+      services.lapspan.central = {
         enable = true;
-        databaseUrlFile = "/run/pika-test-database";
-        adminTokenFile = "/run/pika-test-admin";
+        databaseUrlFile = "/run/lapspan-test-database";
+        adminTokenFile = "/run/lapspan-test-admin";
         reviewSwarmConfigFile = "${reviewCatalog}";
-        implementationExecutorsFile = "/run/pika-test-executors.json";
+        implementationExecutorsFile = "/run/lapspan-test-executors.json";
       };
-      systemd.services.pika-pi-central.environment = {
-        PIKA_LEASE_MS = "120000";
+      systemd.services.lapspan-central.environment = {
+        LAPSPAN_LEASE_MS = "120000";
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = "http://127.0.0.1:18786/v1/traces";
         OTEL_EXPORTER_OTLP_TRACES_PROTOCOL = "http/json";
         OTEL_EXPORTER_OTLP_TRACES_HEADERS = "authorization=Bearer%%20fixture-trace-token";
@@ -102,30 +102,30 @@
       };
 
       systemd.tmpfiles.rules = [
-        "f /run/pika-test-database 0600 root root - postgresql://pika@127.0.0.1/pika?sslmode=disable"
-        "f /run/pika-test-admin 0600 root root - 1111111111111111111111111111111111111111111111111111111111111111"
-        "C /run/pika-test-executors.json 0600 root root - ${executors}"
+        "f /run/lapspan-test-database 0600 root root - postgresql://lapspan@127.0.0.1/lapspan?sslmode=disable"
+        "f /run/lapspan-test-admin 0600 root root - 1111111111111111111111111111111111111111111111111111111111111111"
+        "C /run/lapspan-test-executors.json 0600 root root - ${executors}"
       ];
     };
 
   nodes.device = { config, lib, nodes, pkgs, ... }:
     let
       profiles = [ "orchestrator" "correctness" "tests" ];
-      primary = config.systemd.services.pika-pi-device;
+      primary = config.systemd.services.lapspan-device;
     in {
-      imports = [ pika.nixosModules.device ];
+      imports = [ lapspan.nixosModules.device ];
 
       environment.systemPackages = [ pkgs.curl pkgs.findutils pkgs.jq ];
-      security.pki.certificateFiles = [ nodes.central.environment.etc."pika-test-tls.pem".source ];
+      security.pki.certificateFiles = [ nodes.central.environment.etc."lapspan-test-tls.pem".source ];
 
-      services.pika-pi.device = {
+      services.lapspan.device = {
         enable = true;
         centralUrl = "https://central";
         deviceId = "worker";
-        enrollmentTokenFile = "/run/pika-test-enrollment";
+        enrollmentTokenFile = "/run/lapspan-test-enrollment";
         capacity = 2;
         piReviewProfiles = profiles;
-        modelConfigFile = toString (pkgs.writeText "pika-test-review-model.json" (builtins.toJSON {
+        modelConfigFile = toString (pkgs.writeText "lapspan-test-review-model.json" (builtins.toJSON {
           endpoint = "https://central/v1/chat/completions";
           provider = "vm-test";
           id = "review-fixture";
@@ -133,7 +133,7 @@
           contextWindow = 8192;
           maxTokens = 256;
         }));
-        modelTokenFile = "/run/pika-test-model-token";
+        modelTokenFile = "/run/lapspan-test-model-token";
         profiles = lib.genAttrs profiles (_: {
           timeoutMs = 300000;
           resources = {
@@ -144,24 +144,24 @@
         });
       };
 
-      systemd.services.pika-pi-device-follow-up = {
-        description = "Pika Pi review continuation Device";
+      systemd.services.lapspan-device-follow-up = {
+        description = "Lapspan review continuation Device";
         inherit (primary) after wants;
-        environment = primary.environment // { PIKA_DEVICE_ID = "worker-follow-up"; };
+        environment = primary.environment // { LAPSPAN_DEVICE_ID = "worker-follow-up"; };
         serviceConfig = primary.serviceConfig // {
-          StateDirectory = "pika-pi-device-follow-up";
-          InaccessiblePaths = [ "/var/lib/pika-pi-device" ];
+          StateDirectory = "lapspan-device-follow-up";
+          InaccessiblePaths = [ "/var/lib/lapspan-device" ];
           LoadCredential = [
-            "enrollment-token:/run/pika-test-follow-up-enrollment"
-            "model-token:/run/pika-test-model-token"
+            "enrollment-token:/run/lapspan-test-follow-up-enrollment"
+            "model-token:/run/lapspan-test-model-token"
           ];
         };
       };
 
       systemd.tmpfiles.rules = [
-        "f /run/pika-test-enrollment 0600 root root - 2222222222222222222222222222222222222222222222222222222222222222"
-        "f /run/pika-test-follow-up-enrollment 0600 root root - 4444444444444444444444444444444444444444444444444444444444444444"
-        "f /run/pika-test-model-token 0600 root root - fixture-review-token"
+        "f /run/lapspan-test-enrollment 0600 root root - 2222222222222222222222222222222222222222222222222222222222222222"
+        "f /run/lapspan-test-follow-up-enrollment 0600 root root - 4444444444444444444444444444444444444444444444444444444444444444"
+        "f /run/lapspan-test-model-token 0600 root root - fixture-review-token"
       ];
     };
 
@@ -174,12 +174,12 @@
 
     curl = (
         "curl --fail --silent --show-error --connect-timeout 4 --max-time 10 "
-        '-H "Authorization: Bearer $(cat /run/pika-test-admin)" '
+        '-H "Authorization: Bearer $(cat /run/lapspan-test-admin)" '
     )
     cli = (
-        "PIKA_CENTRAL_URL=https://central PIKA_ADMIN_TOKEN_FILE=/run/pika-test-admin "
-        "NODE_EXTRA_CA_CERTS=/etc/pika-test-tls.pem "
-        "/run/current-system/sw/bin/pika-pi task --central"
+        "LAPSPAN_CENTRAL_URL=https://central LAPSPAN_ADMIN_TOKEN_FILE=/run/lapspan-test-admin "
+        "NODE_EXTRA_CA_CERTS=/etc/lapspan-test-tls.pem "
+        "/run/current-system/sw/bin/lapspan task --central"
     )
     traces_url = "http://127.0.0.1:18786/fixture/traces"
 
@@ -192,7 +192,7 @@
     with subtest("Register the project and Device over HTTPS"):
         central.start()
         central.wait_for_unit("postgresql.service")
-        central.wait_for_unit("pika-pi-central.service")
+        central.wait_for_unit("lapspan-central.service")
         central.wait_for_unit("nginx.service")
         central.wait_for_open_port(18786)
         central.wait_until_succeeds(request("/v1/projects"))
@@ -200,10 +200,10 @@
             "systemctl show --value -p ActiveEnterTimestampMonotonic postgresql-setup.service"
         ))
         central_started = int(central.succeed(
-            "systemctl show --value -p InactiveExitTimestampMonotonic pika-pi-central.service"
+            "systemctl show --value -p InactiveExitTimestampMonotonic lapspan-central.service"
         ))
         assert 0 < setup_finished <= central_started, (setup_finished, central_started)
-        central.succeed('test "$(systemctl show --value -p NRestarts pika-pi-central.service)" = 0')
+        central.succeed('test "$(systemctl show --value -p NRestarts lapspan-central.service)" = 0')
         central.succeed(request("/v1/projects/fixture", "PUT", {"name": "Device VM verification"}))
         central.succeed(request("/v1/admin/model-rates", "PUT", {
             "provider": "vm-test", "model": "review-fixture", "version": "v1",
@@ -221,18 +221,18 @@
 
     with subtest("Enroll the real NixOS Device and enable delegated controllers"):
         device.start()
-        device.wait_for_unit("pika-pi-device.service")
-        device.wait_until_succeeds("test -f /var/lib/pika-pi-device/enrolled")
-        device.fail('runuser -u nobody -- test -r /run/pika-test-enrollment')
-        device.fail('runuser -u nobody -- test -r /run/pika-test-model-token')
-        group = device.succeed("systemctl show -p ControlGroup --value pika-pi-device.service").strip()
+        device.wait_for_unit("lapspan-device.service")
+        device.wait_until_succeeds("test -f /var/lib/lapspan-device/enrolled")
+        device.fail('runuser -u nobody -- test -r /run/lapspan-test-enrollment')
+        device.fail('runuser -u nobody -- test -r /run/lapspan-test-model-token')
+        group = device.succeed("systemctl show -p ControlGroup --value lapspan-device.service").strip()
         controls = device.succeed("cat " + shlex.quote("/sys/fs/cgroup" + group + "/cgroup.subtree_control"))
         assert set(controls.split()) == {"cpu", "memory", "pids"}, controls
 
   '' + (if cancellationOnly then "" else ''
     with subtest("Check the configured provider through the Device's systemd credentials"):
-        device.succeed("systemctl start pika-pi-device-model-check.service")
-        device.succeed("journalctl -u pika-pi-device-model-check.service --no-pager | grep -F 'Device model provider returned a response with usage.'")
+        device.succeed("systemctl start lapspan-device-model-check.service")
+        device.succeed("journalctl -u lapspan-device-model-check.service --no-pager | grep -F 'Device model provider returned a response with usage.'")
         inventory = json.loads(central.succeed(request("/v1/projects/fixture/devices")))
         enrolled = next(item for item in inventory["devices"] if item["id"] == "worker")
         assert enrolled["setup"]["provider"]["outcome"] == "passed", enrolled
@@ -240,11 +240,11 @@
         assert not json.loads(central.succeed(request("/v1/projects/fixture/budget")))["usage"]["reportedRequests"]
 
     with subtest("Rotate the Device credential without replacing its state directory"):
-        identity = "/var/lib/pika-pi-device/identity.json"
-        previous = "/run/pika-test-previous-identity.json"
-        device.succeed("systemctl stop pika-pi-device.service")
+        identity = "/var/lib/lapspan-device/identity.json"
+        previous = "/run/lapspan-test-previous-identity.json"
+        device.succeed("systemctl stop lapspan-device.service")
         device.succeed(f"install -m 600 {identity} {previous}")
-        device.succeed("touch /var/lib/pika-pi-device/rotation-fixture")
+        device.succeed("touch /var/lib/lapspan-device/rotation-fixture")
         central.succeed(request("/v1/admin/devices/worker", "DELETE"))
         grant = "3" * 64
         central.succeed(request("/v1/admin/devices/worker", "PUT", {
@@ -256,9 +256,9 @@
         workers_status = request("/v1/admin/devices/worker/workers")
         snapshot = json.loads(central.succeed(workers_status))
         assert not snapshot["enrolled"] and not snapshot["workers"], snapshot
-        device.succeed("umask 077; printf '%s\\n' " + shlex.quote(grant) + " > /run/pika-test-enrollment")
-        device.succeed("systemctl start pika-pi-device.service")
-        device.wait_for_unit("pika-pi-device.service")
+        device.succeed("umask 077; printf '%s\\n' " + shlex.quote(grant) + " > /run/lapspan-test-enrollment")
+        device.succeed("systemctl start lapspan-device.service")
+        device.wait_for_unit("lapspan-device.service")
 
         def replacement_workers_present(_last):
             code, output = central.execute(workers_status)
@@ -272,7 +272,7 @@
         retry(replacement_workers_present, timeout_seconds=60)
         compare = f'set -eu; before=$(jq -er .token {previous}); after=$(jq -er .token {identity}); '
         device.succeed(compare + 'test "$before" != "$after"')
-        device.succeed("test -f /var/lib/pika-pi-device/rotation-fixture")
+        device.succeed("test -f /var/lib/lapspan-device/rotation-fixture")
         old_claim = (
             "curl --silent --show-error --connect-timeout 4 --max-time 10 "
             "--output /dev/null --write-out '%{http_code}' "
@@ -283,20 +283,20 @@
         )
         assert device.succeed(old_claim) == "401"
         device.succeed(f"install -m 600 {identity} {previous}")
-        device.succeed("systemctl restart pika-pi-device.service")
+        device.succeed("systemctl restart lapspan-device.service")
         device.succeed(compare + 'test "$before" = "$after"')
 
     with subtest("Resume a Pi review on another Device, wake on a worker result, and recover a lost lease"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
-        private_marker = "pika-review-resume-private-"
-        follow_up = "pika-pi-device-follow-up.service"
-        follow_up_identity = "/var/lib/pika-pi-device-follow-up/identity.json"
-        patch = central.succeed("cat /etc/pika-review.patch")
+        private_marker = "lapspan-review-resume-private-"
+        follow_up = "lapspan-device-follow-up.service"
+        follow_up_identity = "/var/lib/lapspan-device-follow-up/identity.json"
+        patch = central.succeed("cat /etc/lapspan-review.patch")
         criterion = {"id": "criterion-1", "criterion": "Confirm the review scheduler rejects non-reviewable input."}
         task = json.loads(central.succeed(request("/v1/tasks", "POST", {
             "requestId": "vm-check",
             "project": "fixture",
-            "outcome": "Review pika-pi patch admission.",
+            "outcome": "Review lapspan patch admission.",
             "criteria": [criterion["criterion"]],
             "review": {"workflow": "release-check", "revision": revision, "patch": patch},
         })))
@@ -304,12 +304,12 @@
         assert run == "task-vm-check", task
         status = request("/v1/tasks/" + run)
         watch = cli + " watch " + shlex.quote(run)
-        central.succeed("systemd-run --unit=pika-review-watch /bin/sh -c " + shlex.quote(
-            watch + " > /run/pika-review-watch.log 2>&1"
+        central.succeed("systemd-run --unit=lapspan-review-watch /bin/sh -c " + shlex.quote(
+            watch + " > /run/lapspan-review-watch.log 2>&1"
         ))
-        central.wait_until_succeeds("grep -q '\"phase\":\"waiting\"' /run/pika-review-watch.log")
-        central.succeed("systemctl stop pika-review-watch.service")
-        before = [json.loads(line) for line in central.succeed("cat /run/pika-review-watch.log").splitlines()]
+        central.wait_until_succeeds("grep -q '\"phase\":\"waiting\"' /run/lapspan-review-watch.log")
+        central.succeed("systemctl stop lapspan-review-watch.service")
+        before = [json.loads(line) for line in central.succeed("cat /run/lapspan-review-watch.log").splitlines()]
         assert [event["phase"] for event in before] == ["planning", "waiting"], before
 
         question = {
@@ -324,7 +324,7 @@
         assert waiting["stages"]["plan"]["attempts"][0]["key"]["device"] == "worker", waiting
         assert private_marker not in json.dumps(waiting)
 
-        device.succeed("systemctl stop pika-pi-device.service")
+        device.succeed("systemctl stop lapspan-device.service")
         central.succeed(request("/v1/admin/devices/worker-follow-up", "PUT", {
             "enrollment_token": "4" * 64,
             "projects": ["fixture"],
@@ -334,13 +334,13 @@
         device.succeed("test ! -e " + follow_up_identity)
         device.succeed("systemctl start " + follow_up)
         device.wait_for_unit(follow_up)
-        device.wait_until_succeeds("test -f /var/lib/pika-pi-device-follow-up/enrolled")
+        device.wait_until_succeeds("test -f /var/lib/lapspan-device-follow-up/enrolled")
         device.succeed(
-            "test \"$(jq -er .token /var/lib/pika-pi-device/identity.json)\" != "
+            "test \"$(jq -er .token /var/lib/lapspan-device/identity.json)\" != "
             "\"$(jq -er .token " + follow_up_identity + ")\""
         )
-        central.succeed("systemctl restart pika-pi-central.service")
-        central.wait_for_unit("pika-pi-central.service")
+        central.succeed("systemctl restart lapspan-central.service")
+        central.wait_for_unit("lapspan-central.service")
         central.wait_until_succeeds(status)
         assert json.loads(central.succeed(cli + " status " + shlex.quote(run))) == waiting
         answer = "Prioritize a useful error for empty patches and unchanged inputs."
@@ -377,7 +377,7 @@
             "UPDATE pika_queue_attempts SET expires_at=clock_timestamp() "
             f"WHERE job_id='{old_key['job']}' AND generation=1 AND state='leased' RETURNING job_id"
         )
-        assert central.succeed("runuser -u postgres -- psql pika -qAtc " + shlex.quote(expire)).strip() == old_key["job"]
+        assert central.succeed("runuser -u postgres -- psql lapspan -qAtc " + shlex.quote(expire)).strip() == old_key["job"]
 
         def lease_expired(_last):
             code, text = central.execute(status)
@@ -387,8 +387,8 @@
         central.succeed("curl -fs -X POST http://127.0.0.1:18786/fixture/release")
         device.succeed("systemctl thaw " + follow_up)
 
-        central.succeed("systemd-run --unit=pika-review-resume /bin/sh -c " + shlex.quote(
-            watch + " " + str(before[-1]["cursor"]) + " > /run/pika-review-resume.log 2>&1"
+        central.succeed("systemd-run --unit=lapspan-review-resume /bin/sh -c " + shlex.quote(
+            watch + " " + str(before[-1]["cursor"]) + " > /run/lapspan-review-resume.log 2>&1"
         ))
         progress = []
 
@@ -417,8 +417,8 @@
             log.error(central.succeed("journalctl -u review-provider.service -n 25 --no-pager"))
         assert result["phase"] == "partial", result
         assert private_marker not in json.dumps(result)
-        central.wait_until_succeeds("grep -q '\"phase\":\"partial\"' /run/pika-review-resume.log")
-        after = [json.loads(line) for line in central.succeed("cat /run/pika-review-resume.log").splitlines()]
+        central.wait_until_succeeds("grep -q '\"phase\":\"partial\"' /run/lapspan-review-resume.log")
+        after = [json.loads(line) for line in central.succeed("cat /run/lapspan-review-resume.log").splitlines()]
         assert [event["phase"] for event in after] == ["planning", "reviewing", "synthesizing", "partial"], after
         cursors = [event["cursor"] for event in before + after]
         assert cursors == sorted(set(cursors)), cursors
@@ -532,7 +532,7 @@
         }, usage
 
         retry(lambda _last: central.execute(
-            "curl -fs " + traces_url + " | grep -q '\"name\": \"pika.review\"'"
+            "curl -fs " + traces_url + " | grep -q '\"name\": \"lapspan.review\"'"
         )[0] == 0, timeout_seconds=30)
         batches = json.loads(central.succeed("curl -fs " + traces_url))
         spans = [
@@ -545,7 +545,7 @@
         ]
         trace_body = json.dumps(spans)
         for private in (
-            private_marker, answer, question["question"], "Review pika-pi patch admission.",
+            private_marker, answer, question["question"], "Review lapspan patch admission.",
             "central/src/reviews.rs", "let valid_patch", "Quote the added patch validation",
             "fixture-review-token", "fixture-trace-token",
         ):
@@ -558,27 +558,27 @@
             [match] = [
                 span for span in spans
                 if span["name"] == name
-                and (stage is None or tag(span, "pika.stage") == stage)
-                and (outcome is None or tag(span, "pika.outcome") == outcome)
+                and (stage is None or tag(span, "lapspan.stage") == stage)
+                and (outcome is None or tag(span, "lapspan.outcome") == outcome)
             ]
             return match
 
-        root = find_span("pika.review", outcome="partial")
+        root = find_span("lapspan.review", outcome="partial")
         span_by_id = {span["spanId"]: span for span in spans}
         assert len(span_by_id) == len(spans), spans
-        swarm = find_span("pika.swarm", "plan")
+        swarm = find_span("lapspan.swarm", "plan")
         planned = span_by_id[swarm["parentSpanId"]]
         assert span_by_id[planned["parentSpanId"]]["parentSpanId"] == root["spanId"]
-        failed = find_span("pika.device.attempt", "second-look", "failed")
+        failed = find_span("lapspan.device.attempt", "second-look", "failed")
         assert failed["status"]["code"] == 2 and failed["parentSpanId"] == swarm["spanId"], failed
         assert find_span("gen_ai.chat", "second-look")["parentSpanId"] == failed["spanId"]
-        sibling = find_span("pika.device.attempt", "behavior", "expired")
+        sibling = find_span("lapspan.device.attempt", "behavior", "expired")
         assert sibling["parentSpanId"] == swarm["spanId"], sibling
         assert int(sibling["startTimeUnixNano"]) <= int(failed["startTimeUnixNano"]) < int(sibling["endTimeUnixNano"])
-        wake_span = find_span("pika.agent", "wake")
+        wake_span = find_span("lapspan.agent", "wake")
         assert wake_span["spanId"] == wake_attempt["output"]["span"]["spanId"], wake_span
         assert span_by_id[wake_span["parentSpanId"]]["parentSpanId"] == planned["spanId"]
-        synthesis_span = find_span("pika.device.attempt", "synthesis")
+        synthesis_span = find_span("lapspan.device.attempt", "synthesis")
         assert synthesis_span["parentSpanId"] == wake_span["spanId"], synthesis_span
 
     with subtest("Use the packaged Pi planner to decompose a scoped project group"):
@@ -615,7 +615,7 @@
 
     with subtest("Review the committed source snapshot without a diff"):
         revision = "189dab84b33fbc718618cf208baa05f668799952"
-        private_source = "pika-fixture-private-source-sentinel"
+        private_source = "lapspan-fixture-private-source-sentinel"
         source = f"# {private_source}\nDEFAULT_RETRY_LIMIT = 0\n"
         manifest = json.dumps({"version": 1, "revision": revision, "files": [{
             "path": "src/settings.py", "mode": "100644", "contentBase64": base64.b64encode(source.encode()).decode(),
@@ -679,14 +679,14 @@
             ]
 
         retry(lambda _last: any(
-            span["name"] == "pika.review" for span in source_review_spans()
+            span["name"] == "lapspan.review" for span in source_review_spans()
         ), timeout_seconds=30)
         source_trace = json.dumps(source_review_spans())
         assert private_source not in source_trace and "DEFAULT_RETRY_LIMIT" not in source_trace
   '') + ''
     with subtest("Cancel both active sandboxed Pi reviewers through the Central task CLI"):
         cancel_outcome = "Cancel this review after both reviewers read the patch."
-        cancel_marker = "pika-cancel-private-review-patch-7fdb43"
+        cancel_marker = "lapspan-cancel-private-review-patch-7fdb43"
         cancel_patch = (
             "diff --git a/cancellation.txt b/cancellation.txt\nnew file mode 100644\n"
             "--- /dev/null\n+++ b/cancellation.txt\n@@ -0,0 +1 @@\n"
@@ -724,8 +724,8 @@
             active[slot] = attempt["key"]
         assert len({(key["device"], key["worker"]) for key in active.values()}) == 2, active
         units = {
-            "worker": "pika-pi-device.service",
-            "worker-follow-up": "pika-pi-device-follow-up.service",
+            "worker": "lapspan-device.service",
+            "worker-follow-up": "lapspan-device-follow-up.service",
         }
         cgroups = []
         for device_id in {key["device"] for key in active.values()}:
@@ -733,7 +733,7 @@
             assert control.startswith("/system.slice/"), control
             cgroups += device.succeed(shlex.join([
                 "find", "/sys/fs/cgroup" + control, "-mindepth", "1", "-maxdepth", "1", "-type", "d",
-                "-name", "pika-tool-*",
+                "-name", "lapspan-tool-*",
             ])).splitlines()
         assert len(cgroups) == 2, cgroups
         for group in cgroups:
@@ -777,19 +777,19 @@
         def attribute(span, key):
             return next((item["value"]["stringValue"] for item in span["attributes"] if item["key"] == key), None)
 
-        retry(lambda _last: any(span["name"] == "pika.review" for span in cancellation_spans()), timeout_seconds=30)
+        retry(lambda _last: any(span["name"] == "lapspan.review" for span in cancellation_spans()), timeout_seconds=30)
         spans = cancellation_spans()
-        [swarm] = [span for span in spans if span["name"] == "pika.swarm"]
-        [root] = [span for span in spans if span["name"] == "pika.review"]
+        [swarm] = [span for span in spans if span["name"] == "lapspan.swarm"]
+        [root] = [span for span in spans if span["name"] == "lapspan.review"]
         parents = {span["spanId"]: span["parentSpanId"] for span in spans if "parentSpanId" in span}
         assert parents[parents[swarm["parentSpanId"]]] == root["spanId"], spans
-        assert attribute(root, "pika.outcome") == "cancelled", root
+        assert attribute(root, "lapspan.outcome") == "cancelled", root
         workers = [
             span for span in spans
-            if span["name"] == "pika.device.attempt" and attribute(span, "pika.stage") in cancel_slots
+            if span["name"] == "lapspan.device.attempt" and attribute(span, "lapspan.stage") in cancel_slots
         ]
-        assert {attribute(span, "pika.stage") for span in workers} == cancel_slots and len(workers) == 2, workers
-        assert all(span["parentSpanId"] == swarm["spanId"] and attribute(span, "pika.outcome") == "cancelled"
+        assert {attribute(span, "lapspan.stage") for span in workers} == cancel_slots and len(workers) == 2, workers
+        assert all(span["parentSpanId"] == swarm["spanId"] and attribute(span, "lapspan.outcome") == "cancelled"
                    for span in workers), workers
         assert max(int(span["startTimeUnixNano"]) for span in workers) < min(
             int(span["endTimeUnixNano"]) for span in workers

@@ -407,7 +407,7 @@ function normalizeCodexStream(response) {
 }
 
 async function loadModelProvider(env) {
-  const path = env.PIKA_DEVICE_MODEL_CONFIG_FILE;
+  const path = env.LAPSPAN_DEVICE_MODEL_CONFIG_FILE;
   if (!path) return;
   const raw = await readFile(path, "utf8");
   let config;
@@ -417,7 +417,7 @@ async function loadModelProvider(env) {
   const { endpoint, provider, id, version, contextWindow, maxTokens, auth = "api-key", allowedProjects } = config;
   const url = typeof endpoint === "string" && URL.parse(endpoint);
   const responses = url && url.pathname.endsWith("/responses");
-  const loopback = ["127.0.0.1", "[::1]"].includes(url?.hostname) && env.PIKA_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
+  const loopback = ["127.0.0.1", "[::1]"].includes(url?.hostname) && env.LAPSPAN_DEVICE_MODEL_ALLOW_LOOPBACK_HTTP === "1";
   if (!url || (url.protocol !== "https:" && !(loopback && url.protocol === "http:")) ||
       url.username || url.password || url.hash || url.search || (!responses && !url.pathname.endsWith("/chat/completions")) ||
       ![provider, version].every((value) => typeof value === "string" && identifier.test(value)) ||
@@ -428,7 +428,7 @@ async function loadModelProvider(env) {
   }
   const descriptor = { url, provider, id, version, contextWindow, maxTokens, responses, auth };
   if (auth === "pi-codex") {
-    const subscription = env.PIKA_DEVICE_SUBSCRIPTION_DIR;
+    const subscription = env.LAPSPAN_DEVICE_SUBSCRIPTION_DIR;
     if (url.href !== "https://chatgpt.com/backend-api/codex/responses" || provider !== "openai-codex" ||
         !subscription || !Array.isArray(allowedProjects) || !allowedProjects.length ||
         !allowedProjects.every((project) => typeof project === "string" && identifier.test(project))) {
@@ -459,10 +459,10 @@ async function loadModelProvider(env) {
       },
     };
   }
-  if (auth !== "api-key" || allowedProjects !== undefined || env.PIKA_DEVICE_SUBSCRIPTION_DIR) {
+  if (auth !== "api-key" || allowedProjects !== undefined || env.LAPSPAN_DEVICE_SUBSCRIPTION_DIR) {
     throw new Error("Invalid Device model authentication configuration");
   }
-  const tokenPath = env.PIKA_DEVICE_MODEL_TOKEN_FILE ??
+  const tokenPath = env.LAPSPAN_DEVICE_MODEL_TOKEN_FILE ??
     (env.CREDENTIALS_DIRECTORY && join(env.CREDENTIALS_DIRECTORY, "model-token"));
   if (!tokenPath) throw new ModelProbeError("credentials", "Device model token file is required");
   const token = (await readFile(tokenPath, "utf8").catch(() => {

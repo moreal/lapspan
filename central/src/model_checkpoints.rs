@@ -6,7 +6,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use pika_pi_queue::{LeaseKey, LockedLease, Queue};
+use lapspan_queue::{LeaseKey, LockedLease, Queue};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction, types::Json as DbJson};

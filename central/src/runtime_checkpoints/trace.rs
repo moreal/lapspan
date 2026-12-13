@@ -1,4 +1,4 @@
-use pika_pi_queue::{Attempt, AttemptState, Completion, JobSnapshot, LeaseKey, Queue};
+use lapspan_queue::{Attempt, AttemptState, Completion, JobSnapshot, LeaseKey, Queue};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -67,15 +67,15 @@ fn job_trace(job: &JobSnapshot, key: &LeaseKey) -> Option<Vec<Value>> {
     let previous_id = span_id(&trace, "runtime.attempt", generation);
     let current_id = span_id(&trace, "runtime.attempt", key.generation);
     let tags = [
-        ("pika.workflow.kind", "runtime"),
-        ("pika.run.id", key.job.as_str()),
+        ("lapspan.workflow.kind", "runtime"),
+        ("lapspan.run.id", key.job.as_str()),
     ];
     let mut spans = vec![
         Span {
             trace: &trace,
             id: &root,
             parent: None,
-            name: "pika.runtime",
+            name: "lapspan.runtime",
             start: job.submitted_at_ms as f64,
             end: finished as f64,
             outcome,
@@ -92,7 +92,7 @@ fn job_trace(job: &JobSnapshot, key: &LeaseKey) -> Option<Vec<Value>> {
         trace: &trace,
         id: &span_id(&trace, "runtime.recovery", key.generation),
         parent: Some(&current_id),
-        name: "pika.runtime.recovery",
+        name: "lapspan.runtime.recovery",
         start,
         end,
         outcome: "restored",
@@ -123,7 +123,7 @@ fn attempt_span(
             trace,
             id,
             parent: Some(root),
-            name: "pika.device.attempt",
+            name: "lapspan.device.attempt",
             start: attempt.started_at_ms as f64,
             end: attempt.finished_at_ms? as f64,
             outcome,
@@ -135,7 +135,7 @@ fn attempt_span(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pika_pi_queue::{Job, JobState};
+    use lapspan_queue::{Job, JobState};
 
     fn restored_job() -> JobSnapshot {
         let key = LeaseKey {
@@ -192,12 +192,12 @@ mod tests {
         let [root, source, restored, recovery] = spans.as_slice() else {
             panic!("expected a job, two attempts and one recovery span");
         };
-        assert_eq!(root["name"], "pika.runtime");
-        assert_eq!(source["name"], "pika.device.attempt");
-        assert_eq!(restored["name"], "pika.device.attempt");
+        assert_eq!(root["name"], "lapspan.runtime");
+        assert_eq!(source["name"], "lapspan.device.attempt");
+        assert_eq!(restored["name"], "lapspan.device.attempt");
         assert_eq!(source["parentSpanId"], root["spanId"]);
         assert_eq!(restored["parentSpanId"], root["spanId"]);
-        assert_eq!(recovery["name"], "pika.runtime.recovery");
+        assert_eq!(recovery["name"], "lapspan.runtime.recovery");
         assert_eq!(recovery["startTimeUnixNano"], "1280500000");
         assert_eq!(recovery["endTimeUnixNano"], "1301000000");
         assert_eq!(recovery["parentSpanId"], restored["spanId"]);

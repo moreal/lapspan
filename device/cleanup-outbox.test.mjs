@@ -15,7 +15,7 @@ async function waitFor(predicate) {
 }
 
 test("replays a private receipt after reopening the Device state directory", async (t) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-cleanup-test-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-cleanup-test-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const settings = { state, origin: "https://central.example", device: "device" };
   const outbox = await openCleanupOutbox(settings);
@@ -44,7 +44,7 @@ test("replays a private receipt after reopening the Device state directory", asy
 });
 
 test("retries uncertain delivery while letting a newer receipt finish", async (t) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-cleanup-test-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-cleanup-test-"));
   t.after(() => rm(state, { recursive: true, force: true }));
   const settings = { state, origin: "https://central.example", device: "device" };
   const outbox = await openCleanupOutbox(settings);

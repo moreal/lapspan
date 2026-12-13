@@ -1,3 +1,15 @@
+.brand-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  border-radius: var(--component-control-radius);
+  background: var(--color-bg-brand-solid);
+  color: var(--color-fg-on-brand);
+  font-size: var(--type-section-title-size);
+  font-weight: var(--type-section-title-weight);
+  line-height: 1;
+}
+
 .ui-text {
   color: var(--color-fg-primary);
   overflow-wrap: anywhere;

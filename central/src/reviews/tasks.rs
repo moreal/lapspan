@@ -7,10 +7,10 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use pika_pi_domain::{
+use lapspan_domain::{
     artifacts::InputArtifacts, project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
 };
-use pika_pi_queue::Queue;
+use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json as DbJson;

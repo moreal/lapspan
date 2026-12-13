@@ -3,24 +3,24 @@ import { createReadStream } from "node:fs";
 import { centralClient as client } from "../pi-runtime/central-client.mjs";
 import { committedRevisionSnapshot } from "./review-snapshot.mjs";
 
-export const deviceReviewUsage = `  pika-pi device-review submit <project> <correctness|tests> <revision> <patch-path|-> <job-id>
-  pika-pi device-review status <job-id>
-  pika-pi device-review events <job-id> [after-cursor]
-  pika-pi device-review cancel <job-id>`;
+export const deviceReviewUsage = `  lapspan device-review submit <project> <correctness|tests> <revision> <patch-path|-> <job-id>
+  lapspan device-review status <job-id>
+  lapspan device-review events <job-id> [after-cursor]
+  lapspan device-review cancel <job-id>`;
 
-export const reviewUsage = `  pika-pi review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path> | --patch-only=true]
-  pika-pi review submit-snapshot <project> <revision> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path>]
-  pika-pi review status <review-id>
-  pika-pi review cancel <review-id>`;
+export const reviewUsage = `  lapspan review submit <project> <revision> <patch-path|-> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path> | --patch-only=true]
+  lapspan review submit-snapshot <project> <revision> <instructions> <review-id> [issue-id] [--workflow=<name>] [--checkout=<path>]
+  lapspan review status <review-id>
+  lapspan review cancel <review-id>`;
 
-export const workspaceUsage = `  pika-pi project list [after-id]
-  pika-pi project register <project> <name>
-  pika-pi issue list <project> [after-id]
-  pika-pi issue status <project> <issue>
-  pika-pi issue create <project> <issue> <json-path|->
-  pika-pi issue edit <project> <issue> <json-path|->
-  pika-pi issue comment <project> <issue> <comment-id> <text>
-  pika-pi issue comments <project> <issue> [after-cursor]`;
+export const workspaceUsage = `  lapspan project list [after-id]
+  lapspan project register <project> <name>
+  lapspan issue list <project> [after-id]
+  lapspan issue status <project> <issue>
+  lapspan issue create <project> <issue> <json-path|->
+  lapspan issue edit <project> <issue> <json-path|->
+  lapspan issue comment <project> <issue> <comment-id> <text>
+  lapspan issue comments <project> <issue> [after-cursor]`;
 
 const maxArtifact = 1024 * 1024;
 const identifier = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$/;

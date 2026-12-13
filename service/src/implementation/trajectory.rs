@@ -4,7 +4,7 @@ const MAX_EVENTS: usize = 32;
 const MAX_BYTES: usize = 24 * 1024;
 
 pub(super) fn content_enabled() -> bool {
-    std::env::var_os("PIKA_TRAJECTORY_CONTENT").is_some_and(|value| value == "1")
+    std::env::var_os("LAPSPAN_TRAJECTORY_CONTENT").is_some_and(|value| value == "1")
 }
 
 pub(super) fn preview(text: &str) -> Option<String> {

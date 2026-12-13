@@ -9,22 +9,22 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { createSandbox } from "./sandbox.mjs";
 
-const isolated = { skip: process.platform !== "darwin" || process.env.PIKA_TEST_MACOS_SANDBOX !== "1" };
+const isolated = { skip: process.platform !== "darwin" || process.env.LAPSPAN_TEST_MACOS_SANDBOX !== "1" };
 const artifact = Buffer.from("review artifact");
 const input = { artifact: { content_base64: artifact.toString("base64"), sha256: createHash("sha256").update(artifact).digest("hex") } };
 const profile = (script) => ({ argv: ["/bin/bash", "-c", script], runtimeDirs: [], runtimeFiles: [], timeoutMs: 3000 });
 
 test("the attempt receives only a verified, read-only source snapshot", isolated, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-source-snapshot-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-source-snapshot-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const source = "committed source\n";
   const digest = createHash("sha256").update(source).digest("hex");
   const assignment = { ...input, sourceSnapshotSha256: digest };
   const worker = profile(`
-    IFS= read -r snapshot < "$PIKA_SANDBOX_SOURCE_SNAPSHOT" || exit 10
+    IFS= read -r snapshot < "$LAPSPAN_SANDBOX_SOURCE_SNAPSHOT" || exit 10
     [ "$snapshot" = "committed source" ] || exit 11
-    if { printf unsafe > "$PIKA_SANDBOX_SOURCE_SNAPSHOT"; } 2>/dev/null; then exit 12; fi
+    if { printf unsafe > "$LAPSPAN_SANDBOX_SOURCE_SNAPSHOT"; } 2>/dev/null; then exit 12; fi
     printf '{"reviewed":true}'
   `);
   const signal = new AbortController().signal;
@@ -39,7 +39,7 @@ test("the attempt receives only a verified, read-only source snapshot", isolated
 });
 
 test("the sandbox exchanges model frames while returning an ordinary attempt result", isolated, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-model-pipe-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-model-pipe-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const exchanges = [];
@@ -54,7 +54,7 @@ test("the sandbox exchanges model frames while returning an ordinary attempt res
   const result = await sandbox(profile(`
     read -r hello
     case "$hello" in *test-model*) ;; *) exit 1;; esac
-    [ -z "$PIKA_DEVICE_MODEL_TOKEN" ] || exit 2
+    [ -z "$LAPSPAN_DEVICE_MODEL_TOKEN" ] || exit 2
     if { printf 1 >&3; } 2>/dev/null; then exit 6; fi
     printf '%s\\n' '{"kind":"model","body":{"messages":[]}}'
     read -r response; read -r chunk; read -r end
@@ -68,7 +68,7 @@ test("the sandbox exchanges model frames while returning an ordinary attempt res
 });
 
 test("the sandbox uses the host budget denial even when the command reports success", isolated, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-model-budget-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-model-budget-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const command = profile(`
@@ -97,7 +97,7 @@ test("the sandbox uses the host budget denial even when the command reports succ
 });
 
 test("invalid frames cannot invoke the model host", isolated, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-bad-model-pipe-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-bad-model-pipe-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const invalid = await sandbox(profile("printf '%s\\n' '{\"kind\":\"model\",\"body\":[1,2]}'"), input, new AbortController().signal, {
@@ -108,7 +108,7 @@ test("invalid frames cannot invoke the model host", isolated, async (context) =>
 });
 
 test("ending the sandbox attempt aborts its pending model request and confirms cleanup", { ...isolated, timeout: 7_000 }, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-model-cancel-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-model-cancel-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const lease = new AbortController();
@@ -145,7 +145,7 @@ test("ending the sandbox attempt aborts its pending model request and confirms c
 });
 
 test("a killed launcher does not confirm cleanup while its isolated child is alive", { ...isolated, timeout: 7_000 }, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-model-kill-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-model-kill-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const lease = new AbortController();
@@ -181,7 +181,7 @@ test("a killed launcher does not confirm cleanup while its isolated child is ali
 test("failure to remove the Device attempt directory prevents cleanup confirmation", {
   skip: isolated.skip || process.getuid?.() === 0, timeout: 7_000,
 }, async (context) => {
-  const state = await mkdtemp(join(tmpdir(), "pika-model-cleanup-failure-"));
+  const state = await mkdtemp(join(tmpdir(), "lapspan-model-cleanup-failure-"));
   context.after(() => rm(state, { recursive: true, force: true }));
   const sandbox = await createSandbox(state);
   const lease = new AbortController();
@@ -212,14 +212,14 @@ test("failure to remove the Device attempt directory prevents cleanup confirmati
   }
 });
 
-const packagedProfile = process.env.PIKA_TEST_MODEL_PROFILE;
+const packagedProfile = process.env.LAPSPAN_TEST_MODEL_PROFILE;
 test("the packaged Pi reviewer sends the declared diff and returns provider findings over the isolated pipe", {
   skip: isolated.skip || !packagedProfile,
 }, async (context) => {
-  const temporary = await mkdtemp(join(tmpdir(), "pika-pi-model-pipe-"));
+  const temporary = await mkdtemp(join(tmpdir(), "lapspan-model-pipe-"));
   context.after(() => rm(temporary, { recursive: true, force: true }));
   const sandbox = await createSandbox(temporary);
-  const manifest = JSON.parse(await readFile(join(packagedProfile, "share/pika-pi/runtime.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(packagedProfile, "share/lapspan/runtime.json"), "utf8"));
   const closure = execFileSync("nix", ["path-info", "--recursive", packagedProfile], { encoding: "utf8" }).trim().split("\n");
   const runtime = { argv: [manifest.executable, ...manifest.args, "--device-review"], timeoutMs: 10_000, runtimeDirs: [], runtimeFiles: [] };
   for (const entry of closure) {

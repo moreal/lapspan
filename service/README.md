@@ -1,4 +1,4 @@
-# pika-pi service
+# Lapspan service
 
 The Rust command stores a run in SQLite and advances one persisted phase per invocation. A Pi orchestrator requests two reviews. Embedded Hatchet dispatches them to two workers on one logical Device. Each worker reads a hash-checked copy of the patch inside a macOS sandbox. A new Pi orchestrator turn receives both reports and commits the final review.
 
@@ -14,7 +14,7 @@ node service/verify.mjs /absolute/path/to/pi-coding-agent
 
 The verifier builds the input from an actual Rust source file and checks the two distinct worker IDs, genuine Pi tool events, persisted results across Rust process invocations, and final evidence. The verifier represents the source as an addition against an empty file. The provider is deterministic and uses no external model endpoint.
 
-The Rust command accepts `submit DATABASE RUN_ID REVISION PATCH_SHA256 PROMPT`, `status DATABASE RUN_ID`, and `advance DATABASE RUN_ID`. The service operator supplies the absolute launcher argument arrays as JSON in `PIKA_ORCHESTRATOR`, `PIKA_WORKER`, and `PIKA_HATCHET`. See the verifier for a concrete configuration. These are trusted launch settings. Use one advancing process per run.
+The Rust command accepts `submit DATABASE RUN_ID REVISION PATCH_SHA256 PROMPT`, `status DATABASE RUN_ID`, and `advance DATABASE RUN_ID`. The service operator supplies the absolute launcher argument arrays as JSON in `LAPSPAN_ORCHESTRATOR`, `LAPSPAN_WORKER`, and `LAPSPAN_HATCHET`. See the verifier for a concrete configuration. These are trusted launch settings. Use one advancing process per run.
 
 The embedded engine and Device membership exist for this invocation. The Rust phase checkpoint survives normal process exits. A crash before the dispatch checkpoint can redo review work. Production scheduling, arbitrary checkpoint replay, standalone sandbox parity across operating systems, and live model usage accounting remain outside this integration proof.
 
@@ -37,8 +37,8 @@ cargo build --locked --manifest-path service/Cargo.toml
 
 state=$(mktemp -d)
 node service/nix-profiles.mjs "$orchestrator" "$correctness" "$tests" > "$state/profiles.json"
-PIKA_PROJECT_ROOT="$PWD" PIKA_BOOTSTRAP_SOURCE=domain/src/lib.rs \
-  service/target/debug/pika-pi-service serve \
+LAPSPAN_PROJECT_ROOT="$PWD" LAPSPAN_BOOTSTRAP_SOURCE=domain/src/lib.rs \
+  service/target/debug/lapspan-service serve \
   127.0.0.1:8765 "$state" "$PWD/web/dist" "$state/profiles.json"
 ```
 
@@ -52,7 +52,7 @@ configured project. Task event replay includes
 reviewer fails, the lead still receives the successful report and the failed
 profile. Run `node service/verify-review-recovery.mjs` after building the service
 to verify recovery after a real service process kill. Set
-`PIKA_TEST_HATCHET_BRIDGE` to the absolute path of `hatchet/review-bridge.cjs`
+`LAPSPAN_TEST_HATCHET_BRIDGE` to the absolute path of `hatchet/review-bridge.cjs`
 to run the same check through the embedded engine.
 
 Use **Refine issue** on a saved issue to generate a requirements draft from the issue and optional context. The deterministic Pi fixture runs inside the orchestrator sandbox. Drafts and edits remain separate from the original issue. Adopting a draft creates a requirements version and a submitted run stores a snapshot of that version. The fixture uses the submitted context and has no repository access.
@@ -69,10 +69,10 @@ the logged-in user. The service listens at `http://127.0.0.1:8765` and continues
 running when you close the submitting terminal.
 
 ```sh
-root="$HOME/Library/Application Support/pika-pi"
+root="$HOME/Library/Application Support/lapspan"
 state="$root/project"
 codex_home="$root/codex"
-label=dev.moreal.pika-pi-project-service
+label=dev.moreal.lapspan-project-service
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
 
@@ -81,7 +81,7 @@ mkdir -p "$HOME/Library/LaunchAgents"
 nix build .#project-service --out-link "$state/service"
 nix build .#web --out-link "$state/web"
 if [ ! -e "$plist" ]; then
-  install -m 600 "$state/service/share/pika-pi/pika-pi-project-service.plist" "$plist"
+  install -m 600 "$state/service/share/lapspan/lapspan-project-service.plist" "$plist"
 fi
 if [ ! -e "$state/profiles.json" ]; then
   (umask 077 && printf '{}\n' > "$state/profiles.json")
@@ -92,10 +92,14 @@ Edit the installed plist before loading it. Replace `/Users/you` with your
 absolute home directory in every path. Keep the Nix output links while the
 service uses them so garbage collection retains the packages.
 
-Set `PIKA_PROJECT_ROOT` to the clean Git checkout you authorize the service to
-update and set `PIKA_PROJECT_ID` to its project ID. For implementation tasks,
-set `PIKA_CODEX_EXECUTABLE` to an absolute path to Codex CLI 0.172.0 or later,
-`PIKA_IMPLEMENTATION_MODEL` to `gpt-6.2-sol`, and `CODEX_HOME` to the private,
+When upgrading an existing installation, stop the previous LaunchAgent first.
+Use its existing project state and Codex directories in the new plist so the
+service can resume saved tasks and operator conversations.
+
+Set `LAPSPAN_PROJECT_ROOT` to the clean Git checkout you authorize the service to
+update and set `LAPSPAN_PROJECT_ID` to its project ID. For implementation tasks,
+set `LAPSPAN_CODEX_EXECUTABLE` to an absolute path to Codex CLI 0.172.0 or later,
+`LAPSPAN_IMPLEMENTATION_MODEL` to `gpt-6.2-sol`, and `CODEX_HOME` to the private,
 authenticated Codex directory. Keep the checkout, state, and Codex home in
 separate runtime directories. For Central-assigned work, include the gateway
 settings and credential file paths. Keep credential values in the files
@@ -108,8 +112,8 @@ An empty profiles file is sufficient for implementation tasks. For local Pi
 patch reviews and issue refinement, follow the profile generation example above.
 Build each role with a persistent `--out-link` and keep the Node.js runtime and
 Hatchet bridge referenced by the profiles available. For Central review
-snapshots, keep a persistent `--out-link` to `.#pika-pi` and set
-`PIKA_REVIEW_SNAPSHOT_EXECUTABLE` to its `bin/pika-pi-review-snapshot` path.
+snapshots, keep a persistent `--out-link` to `.#lapspan` and set
+`LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE` to its `bin/lapspan-review-snapshot` path.
 
 ```sh
 plutil -lint "$plist"
@@ -126,19 +130,19 @@ From the repository root, run the integration verifier with Node.js and
 Python 3. It uses a temporary LaunchAgent and a fixture Git checkout.
 
 ```sh
-cli=$(nix build --no-link --print-out-paths .#pika-pi)
+cli=$(nix build --no-link --print-out-paths .#lapspan)
 node service/verify-launch-agent.mjs \
-  "$state/service/bin/pika-pi-service" "$cli/bin/pika-pi" "$state/web" \
-  "$state/service/share/pika-pi/pika-pi-project-service.plist"
+  "$state/service/bin/lapspan-service" "$cli/bin/lapspan" "$state/web" \
+  "$state/service/share/lapspan/lapspan-project-service.plist"
 ```
 
 ### Implement an issue
 
-Configure `PIKA_PROJECT_ROOT` as the clean Git worktree that pika-pi can update.
+Configure `LAPSPAN_PROJECT_ROOT` as the clean Git worktree that lapspan can update.
 It must have a baseline commit. Keep the service state directory outside that
 worktree.
 
-Set `PIKA_PROJECT_IMPLEMENTATION_BACKEND=pi` or use `implementationBackend = "pi"`
+Set `LAPSPAN_PROJECT_IMPLEMENTATION_BACKEND=pi` or use `implementationBackend = "pi"`
 in the NixOS module. The service package supplies the Pi runtime and its sandbox
 closure. Configure the Responses model gateway with a provider URL, exact model
 ID, and private credential files. Central assignments reserve and settle usage
@@ -161,9 +165,11 @@ read-only file. Required checks still run separately under the verification poli
 #### Pi project role profiles
 
 Use `projectPiProfilesFile` in the NixOS module or set
-`PIKA_PROJECT_PI_PROFILES_FILE` to the trusted TOML file. A project can further
-configure its roles under `projectService.roles` in `.pika-pi/config.toml` at the
-task's Git revision. The trusted file uses the same settings under `roles`.
+`LAPSPAN_PROJECT_PI_PROFILES_FILE` to the trusted TOML file. A project can further
+configure its roles under `projectService.roles` in `.lapspan/config.toml` at the
+task's Git revision. Revisions that only have `.pika-pi/config.toml` use that
+file and resolve project skills relative to it. The trusted file uses the same
+settings under `roles`.
 Catalog paths are relative to the TOML file. A project catalog entry can supply
 its own tracked `SKILL.md`. A role can retain trusted skills already assigned to
 it. An explicit `skills = []` clears the selection.
@@ -207,7 +213,7 @@ can choose skills for each project role. For example, submit a task with no
 operator skills and select `change-review` for the implementation worker.
 
 ```sh
-pika-pi task submit local instructions.md change-settings \
+lapspan task submit local instructions.md change-settings \
   --skills=operator: \
   --skills=implementation:change-review
 ```
@@ -227,7 +233,7 @@ Use `--sandbox` to narrow a Pi implementation task's role policies through
 the local service or Central.
 
 ```sh
-pika-pi task submit local instructions.md change-settings \
+lapspan task submit local instructions.md change-settings \
   --sandbox='{"implementation":{"resources":{"cpuPercent":40},"timeoutMs":180000}}'
 ```
 
@@ -256,9 +262,9 @@ per-attempt HTTPS policy. For Bash on Linux, use the packaged `curl` tool
 with the private socket exposed to the attempt.
 
 ```sh
-curl --fail --silent --show-error --unix-socket "$PIKA_EGRESS_SOCKET" \
+curl --fail --silent --show-error --unix-socket "$LAPSPAN_EGRESS_SOCKET" \
   --get --data-urlencode 'url=https://docs.example.com/guide' \
-  http://pika/v1/fetch
+  http://lapspan/v1/fetch
 ```
 
 The broker supports HTTPS GET with a bounded text response. It checks exact
@@ -270,7 +276,7 @@ On Linux, register extra packages in the NixOS module before assigning them
 to a role.
 
 ```nix
-services.pika-pi.project-service.projectPiToolchains = {
+services.lapspan.project-service.projectPiToolchains = {
   rust = [ pkgs.cargo pkgs.rustc ];
   frontend = [ pkgs.nodejs_24 ];
 };
@@ -286,8 +292,8 @@ Enable `projectPiResourceLimits = true` for per-attempt Linux CPU, memory, and
 process limits. The service keeps its systemd unit-wide limits as well. The
 macOS backend rejects numeric resource limits for project Pi roles.
 
-The default `codex` backend requires `PIKA_CODEX_EXECUTABLE` to point to native
-Codex CLI 0.172.0 or later and `PIKA_IMPLEMENTATION_MODEL=gpt-6.2-sol`. Local-only
+The default `codex` backend requires `LAPSPAN_CODEX_EXECUTABLE` to point to native
+Codex CLI 0.172.0 or later and `LAPSPAN_IMPLEMENTATION_MODEL=gpt-6.2-sol`. Local-only
 Codex tasks use the configured Codex authentication.
 
 **Run issue** submits implementation work against the baseline. The project
@@ -313,7 +319,7 @@ On macOS, verify the policy with the real CLI and a fake model on loopback
 after building the service.
 
 ```sh
-python3 service/verify-agent-permissions.py service/target/debug/pika-pi-service "$(command -v codex)"
+python3 service/verify-agent-permissions.py service/target/debug/lapspan-service "$(command -v codex)"
 ```
 
 Add `--metered` to run the same four agent roles through the model gateway.
@@ -322,16 +328,16 @@ The fixture checks that each Codex tool round trip reserves and settles usage.
 The project operator, implementation worker, and each local reviewer have a
 separate execution deadline and a 16 MiB limit on stdout and on the final
 response file. Set
-`PIKA_IMPLEMENTATION_AGENT_TIMEOUT_MS` to a whole number between 1 and 86400000.
+`LAPSPAN_IMPLEMENTATION_AGENT_TIMEOUT_MS` to a whole number between 1 and 86400000.
 The default is 1800000 milliseconds (30 minutes). The supervisor cleans up the
 child process group before the service records a limit failure. On Linux it
 also reaps adopted descendants in other process groups. [NixOS cgroup settings](../nix/README.md#local-project-service)
 
-Set `PIKA_IMPLEMENTATION_CHECKS` on the service to a JSON array of required
+Set `LAPSPAN_IMPLEMENTATION_CHECKS` on the service to a JSON array of required
 checks. For example, a repository with a required manifest can use:
 
 ```sh
-export PIKA_IMPLEMENTATION_CHECKS='[{"id":"manifest","argv":["/usr/bin/grep","-q","edition","Cargo.toml"],"timeoutMs":2000}]'
+export LAPSPAN_IMPLEMENTATION_CHECKS='[{"id":"manifest","argv":["/usr/bin/grep","-q","edition","Cargo.toml"],"timeoutMs":2000}]'
 ```
 
 Each check runs in its own private copy of the exact candidate tree. The service
@@ -343,7 +349,7 @@ Each completed attempt has a local JSON artifact containing the check result,
 the policy used, and up to 16 KiB each of standard output and standard error.
 The artifact indicates truncation and preserves binary output as Base64.
 Open the download link in the local task detail or use
-`pika-pi task verification-artifact <task-id> <sha256>`. The artifact digest
+`lapspan task verification-artifact <task-id> <sha256>`. The artifact digest
 appears on the check in task status. Task events and telemetry carry check
 metadata only.
 
@@ -355,7 +361,7 @@ as arrays of strings. Include at least one property. An unconditional proof
 can use an empty assumptions array. Keep credentials in private runtime files.
 
 Use absolute executables. On macOS a checker runs as a single sandboxed process.
-On Linux set `PIKA_BWRAP` to the absolute Bubblewrap executable and set each
+On Linux set `LAPSPAN_BWRAP` to the absolute Bubblewrap executable and set each
 check's `runtimePaths` to the Nix store closure for its executable and tools.
 Checks have a private home and temporary directory. Direct network access is
 disabled.
@@ -367,7 +373,7 @@ project service supplies a loopback endpoint and a temporary credential to
 each Codex operator, worker, or local reviewer invocation. The gateway
 reserves model usage against the project budget in Central before sending
 the request to the configured upstream provider. Local-only implementation
-tasks continue to use `PIKA_IMPLEMENTATION_MODEL` and local authentication.
+tasks continue to use `LAPSPAN_IMPLEMENTATION_MODEL` and local authentication.
 
 Write a JSON file with these fields. Use the same `executorId` as the
 project's connector and the same `provider`, `model`, and `version` as the
@@ -404,9 +410,9 @@ Outside NixOS, set these variables on the project service to absolute file paths
 
 | Variable | File |
 | --- | --- |
-| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE` | Gateway JSON settings |
-| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE` | Project executor token registered in Central |
-| `PIKA_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE` | Upstream model provider bearer token |
+| `LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_CONFIG_FILE` | Gateway JSON settings |
+| `LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_EXECUTOR_TOKEN_FILE` | Project executor token registered in Central |
+| `LAPSPAN_IMPLEMENTATION_MODEL_GATEWAY_UPSTREAM_TOKEN_FILE` | Upstream model provider bearer token |
 
 See [NixOS gateway configuration](../nix/README.md#model-gateway-for-central-assigned-tasks)
 for systemd credentials. See [Central model budgets](../central/README.md#model-usage-and-project-budgets)
@@ -414,22 +420,22 @@ for rates, budget waits, and settlement.
 
 ### Submit and follow tasks from the CLI
 
-The local service represents the checkout named by `PIKA_PROJECT_ROOT`.
-Set `PIKA_PROJECT_ID` on the service to name that project. The default ID is
-`local`. Set `PIKA_SERVICE_URL` on the CLI if the service listens at an
+The local service represents the checkout named by `LAPSPAN_PROJECT_ROOT`.
+Set `LAPSPAN_PROJECT_ID` on the service to name that project. The default ID is
+`local`. Set `LAPSPAN_SERVICE_URL` on the CLI if the service listens at an
 address other than `http://127.0.0.1:8765`.
 
 ```sh
-pika-pi task submit local instructions.md change-settings \
+lapspan task submit local instructions.md change-settings \
   --input=expected-settings.txt \
   --constraint='Keep the existing settings format' \
   --criterion='A failed write reaches the caller'
-pika-pi task list --project=local --state=waiting
-pika-pi task status task-change-settings
-pika-pi task watch task-change-settings 0
-pika-pi task answer task-change-settings "$question_id" answer.md
-pika-pi task cancel task-change-settings
-pika-pi task operator-session local
+lapspan task list --project=local --state=waiting
+lapspan task status task-change-settings
+lapspan task watch task-change-settings 0
+lapspan task answer task-change-settings "$question_id" answer.md
+lapspan task cancel task-change-settings
+lapspan task operator-session local
 ```
 
 New implementation tasks begin in a read-only project operator turn. The
@@ -454,7 +460,7 @@ contains the verified commit and review results.
 
 ### Choose a named review swarm
 
-Set `PIKA_IMPLEMENTATION_SWARM_CONFIG_FILE` on the project service to a TOML
+Set `LAPSPAN_IMPLEMENTATION_SWARM_CONFIG_FILE` on the project service to a TOML
 file controlled by the service operator. This exposes the configured workflow
 names to the operating agent for that checkout. For example:
 
@@ -485,8 +491,8 @@ before reviewer results arrive. An answer can invalidate the previous
 decision, and the task detail then reflects the operating agent's new plan.
 
 For a Central-connected project, set `remoteReview = true` in the workflow
-and set `PIKA_REVIEW_SNAPSHOT_EXECUTABLE` to the absolute path of
-`pika-pi-review-snapshot` from the CLI package. Allow that workflow name in
+and set `LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE` to the absolute path of
+`lapspan-review-snapshot` from the CLI package. Allow that workflow name in
 the project's Central executor configuration. The project service sends the
 tracked files from the candidate's baseline commit and the candidate patch
 to registered review Devices. Enable this for projects whose source can be
@@ -515,14 +521,14 @@ temporary checkout and a deterministic runner.
 
 ### Central reviews on an issue
 
-Set `PIKA_CENTRAL_URL` to the Central HTTPS origin, `PIKA_CENTRAL_PROJECT` to the
-registered project ID and `PIKA_ADMIN_TOKEN_FILE` to a file readable by the
+Set `LAPSPAN_CENTRAL_URL` to the Central HTTPS origin, `LAPSPAN_CENTRAL_PROJECT` to the
+registered project ID and `LAPSPAN_ADMIN_TOKEN_FILE` to a file readable by the
 service. The issue page then offers **Start Central review**. The local service
 captures the configured project's Git patch and its committed baseline and submits
 them with the issue ID. The NixOS project-service module configures the snapshot
-helper by default. For a manually started service, set `PIKA_REVIEW_SNAPSHOT_EXECUTABLE`
-to the absolute path of `pika-pi-review-snapshot` from the CLI package.
-Set `PIKA_CENTRAL_WEB_ALLOW_PATCH_ONLY=1` on a service with no snapshot helper
+helper by default. For a manually started service, set `LAPSPAN_REVIEW_SNAPSHOT_EXECUTABLE`
+to the absolute path of `lapspan-review-snapshot` from the CLI package.
+Set `LAPSPAN_CENTRAL_WEB_ALLOW_PATCH_ONLY=1` on a service with no snapshot helper
 to explicitly enable patch-only submissions.
 The issue shows its review history, stage attempts and findings. The browser
 uses the local service and the Central credential stays on the server.
