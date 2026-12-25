@@ -376,6 +376,21 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 
 출처: [boat 대화](https://docs.boat.dev/integrated-agents/conversations.md), [boat 재개와 fork](https://docs.boat.dev/snapshots/resume-and-fork.md), [Amp 에이전트 간 협업](https://ampcode.com/docs/orbs/agent-to-agent), [Amp API](https://ampcode.com/api/external), [Claude Code 클라우드](https://code.claude.com/docs/en/claude-code-on-the-web)
 
+## 화면 변경
+
+Central 프론트엔드에서 네 곳이 바뀐다. 현재 화면과 시안을 나란히 놓은 그림은 이 문서를 올린 PR 본문에 있다. 시안은 제품 코드가 아니며 화면 문구는 기존 UI처럼 영어다.
+
+| 화면 | 바뀌는 점 |
+| --- | --- |
+| 새 구현 요청 | 실행할 서비스, 밖으로 나가는 코드, 시도당 예약 금액을 제출 전에 보여 준다. |
+| 구현 작업 | 외부에서 실행 중이면 **Active execution sessions** 자리에 **Cloud session**을 둔다. 상태, 시도 횟수, 시간 한도, 모델 비용, 기준 커밋을 보여 주고 후속 지시를 받는다. 취소는 기존 **Cancel implementation**을 쓴다. |
+| 리뷰가 변경을 요청한 작업 | **Review timeline**에 거부된 후보와 의견, 진행 중인 수정을 보여 준다. 화면 구성요소는 이미 있지만 service가 데이터를 보내지 않는다. [코드] |
+| 프로젝트의 **Devices and workers** | **Cloud sessions** 표를 추가한다. 실행 중이거나 정리하지 못한 세션을 한곳에서 찾고 해당 작업으로 이동한다. |
+
+- 서비스가 후속 지시를 지원하지 않으면 입력란 대신 이유를 보여 준다. 정리에 실패하면 **Cleanup incomplete**와 다음 재시도 시각을 표시한다.
+- 세션 상태를 별도의 실행 세션 화면에만 두는 안과 비교했다. 작업 화면에 두면 상태를 보기까지 화면 이동이 한 번 줄어든다. 대신 대화가 아래로 밀리므로 코드 전송 범위와 이전 세션은 접어 둔다.
+- 전역 메뉴는 늘리지 않는다. 프로젝트 화면에 표를 추가한 후보 모델에서 사라지는 경로는 없었다.
+
 ## 테스트
 
 ### 가짜 boat 서버
@@ -426,7 +441,7 @@ Central은 폐기 가능한 PostgreSQL에서 예산 동시 예약, 재전송된 
 | 3 | service: 장부, 감시 루프, 재시작 복구, 취소와 정리 | 단계별 강제 종료 테스트 |
 | 4 | service: 코드 묶음, 결과 가져오기, 구현 역할 연결, 인계 묶음과 자동 수정 | 가짜 서버로 리뷰 거부, 수정, 커밋까지 완료. loopback 주소에서만 실행 가능 |
 | 5 | Central과 `project-executor.mjs`: 예산 예약, 기능 협상, 세션 목록, 후속 지시, 취소 | PostgreSQL 테스트와 이전 버전 호환 테스트 |
-| 6 | web: 외부 세션 상태, 지원하지 않는 동작, 비용, 정리 오류 표시 | `AGENTS.md`의 화면 비교 절차, web 테스트, Storybook |
+| 6 | web: 외부 세션 상태, 지원하지 않는 동작, 비용, 정리 오류 표시 | [화면 변경](#화면-변경)의 시안, `AGENTS.md`의 화면 비교 절차, web 테스트, Storybook |
 | 7 | NixOS 설정, 운영 문서, 1회 시험 실행 스크립트 | Nix 검사. 별도 승인 후 시험 실행하고 결과를 기록 |
 
 - 1 → 2 → 3 → 4 → 5 → 6 → 7 순서로 진행한다. 5번의 Central 예산 부분은 2번과 동시에 진행할 수 있다.
