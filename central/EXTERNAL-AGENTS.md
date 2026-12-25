@@ -20,7 +20,7 @@ Central에서 만든 구현 작업을 boat.dev의 Pi 같은 외부 클라우드 
 - **[문서]** 2026-12-25에 공식 문서에서 확인했다. 실제 API는 호출하지 않았다.
 - **[미확인]** 문서에서 답을 찾지 못했거나 문서끼리 다르다. 구현이 이 동작에 기대면 안 된다.
 
-boat, Amp, OpenRouter 문서는 요약을 돌려주는 웹 조회 도구로 읽었다. 이 환경에서는 원문을 직접 받을 수 없었다. 필드 이름과 오류 코드는 PR 2에서 [OpenAPI 원문](https://docs.boat.dev/openapi/boat-v1.yaml)과 대조한다. Claude Code 문서는 원문으로 읽었고, routine API 참조 페이지만 요약으로 읽었다.
+boat, Amp, OpenRouter 문서는 요약을 돌려주는 웹 조회 도구로 읽었다. 이 환경에서는 원문을 직접 받을 수 없었다. 필드 이름과 오류 코드는 PR 2에서 [OpenAPI 원문](https://docs.boat.dev/openapi/boat-v1.yaml)과 대조한다. Claude Code 문서는 원문으로 읽었다. routine API 참조 페이지는 요약으로 읽었다.
 
 ## 연결 위치
 
@@ -247,6 +247,24 @@ Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저�
 
 출처: [API 키 권한](https://docs.boat.dev/api-keys/scopes.md), [AI credentials](https://docs.boat.dev/ai-credentials.md), [OpenRouter 관리 키](https://openrouter.ai/docs/guides/overview/auth/management-api-keys)
 
+### 클라우드에서 로그인한 결과를 회수하지 않는다
+
+에이전트가 실행되는 환경 안에서 로그인하고, 그때 생긴 토큰이나 인증 파일을 내려받아 다시 쓰는 방식은 기본 설계에서 제외한다. 인증은 executor 호스트나 서비스의 설정 화면에서 먼저 끝내고, 실행 환경에는 필요한 값만 넣는다.
+
+- 에이전트가 읽을 수 있는 파일이므로 회수한 토큰은 이미 노출된 값으로 봐야 한다.
+- 로그인 파일은 계정 전체 권한이나 갱신 토큰을 담을 수 있다. 세션별 한도와 폐기를 적용하기 어렵다.
+- 복사본 여러 개가 토큰을 각자 갱신할 때의 동작은 문서에서 확인하지 못했다.
+
+| 서비스 | 미리 인증하는 곳과 executor가 보관하는 값 | 환경 안에서 만든 로그인 |
+| --- | --- | --- |
+| boat의 Pi | boat API 키와 모델 키를 호스트에 보관한다. 구독 로그인은 boat의 **Agents & Proxying** 화면에서 할 수 있고, boat가 sandbox에 전달한다. | `/home/user` 파일은 파일 API로 읽을 수 있으므로 회수가 기술적으로는 가능하다. 수동 로그인을 계정에 다시 저장하는 기능과 Pi 인증 파일의 경로는 확인하지 못했다. 추천안의 `noEnv`에서는 계정 로그인을 쓰지 않는다. |
+| Amp Orbs | Amp 개인 토큰을 호스트에 보관한다. orb에 필요한 값은 Amp secrets에 등록하거나 OIDC로 짧은 토큰을 받는다. | 일반 로그인 파일을 내보내는 기능은 확인하지 못했다. Profiles는 Chrome 로그인 상태를 다른 orb에서 재사용하지만 내보내기 방법은 문서에 없다. |
+| Claude 클라우드 | 호스트에서 `claude auth login`을 한다. 이 로그인은 최대 30일이며 다시 로그인해야 한다. `claude setup-token`의 1년 토큰과 API 키로는 클라우드 세션을 만들 수 없다. | 브라우저가 필요한 AWS SSO 같은 로그인은 지원하지 않는다. API 키는 환경의 network secret으로 등록하면 VM 밖에서 요청에 붙는다. 저장한 값은 다시 볼 수 없다. |
+
+꼭 환경 안에서 로그인해야 하는 서비스가 생기면 에이전트를 실행하지 않는 별도 인증 절차로 설계한다. 사용자가 직접 로그인하고, 정해진 파일 하나만 호스트의 비밀 저장소로 옮긴 뒤 환경을 삭제하는 방식이다. 서비스 약관과 토큰 갱신 방식을 먼저 확인한다.
+
+출처: [boat 키와 구독](https://docs.boat.dev/integrated-agents/keys.md), [Amp secrets](https://ampcode.com/docs/orbs/handling-secrets), [Amp Profiles](https://ampcode.com/docs/orbs/profiles), [Claude 자동화 인증](https://code.claude.com/docs/en/self-hosted-environments-testing#authenticate-from-ci), [Claude 클라우드 환경](https://code.claude.com/docs/en/cloud-environments)
+
 ## 비용 한도
 
 boat에는 자동 AI 비용 한도가 없고, 개인 계정에는 금액 상한도 없다. [문서] 한 가지 장치에 의존하지 않고 네 단계로 제한한다.
@@ -316,6 +334,21 @@ boat에는 자동 AI 비용 한도가 없고, 개인 계정에는 금액 상한�
 - 외부 요약과 patch는 리뷰어에게 신뢰하지 않는 자료로 전달한다.
 - 외부 서비스에 push나 PR 생성 권한을 주지 않는다.
 
+### 서비스별 산출물 회수
+
+| 서비스 | 코드 변경 | 그 밖의 파일과 기록 |
+| --- | --- | --- |
+| boat의 Pi | sandbox에서 만든 patch를 파일 API로 받는다. | `/artifacts`로 파일당 50 MiB까지 받을 수 있다. 대화와 도구 사용은 `/events`로 읽는다. |
+| Amp Orbs | `amp sync --apply <thread>` 또는 push한 Git 브랜치. push하지 않은 변경도 `amp sync`로 받을 수 있다. | 메시지와 이벤트 API가 있다. 임의의 파일을 내려받는 API는 확인하지 못했다. |
+| Claude 클라우드 | push한 GitHub 브랜치 | 스크립트로 파일이나 로그를 받는 방법은 확인하지 못했다. VM이 회수되면 push하지 않은 변경은 사라진다. |
+
+- 첫 버전에서 후보가 되는 것은 patch뿐이다.
+- 로그, 스크린샷, 보고서는 에이전트가 `/home/user/lapspan/artifacts/`에 두고 `result.json`에 이름과 SHA-256을 적는다. 최대 8개, 합계 10 MiB만 받아 executor 호스트에 신뢰하지 않는 자료로 저장한다. Central에는 이름, 크기, digest만 보낸다.
+- 목록에 없는 파일, 경로 이탈, symlink, digest 불일치, 세션 키가 든 파일은 거부한다. 산출물이 거부되어도 patch 검증과는 별도로 표시한다.
+- 산출물을 저장한 뒤에 sandbox를 삭제한다.
+
+출처: [boat 산출물](https://docs.boat.dev/api/reference/agent/download-sandbox-artifact.md), [Amp Orbs](https://ampcode.com/docs/orbs)
+
 Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`에서 같은 형식의 patch로 바꾼다.
 
 ## 테스트
@@ -346,6 +379,7 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 | 후속 지시의 `native`, `late`, 응답 유실 | 상태를 구분하고 중복 전송 없음 |
 | 실행 기한 초과 | 키 폐기, 중단, 삭제 |
 | 잘못된 patch, 너무 큰 patch, 경로 이탈, 키 포함 | 후보로 저장하지 않음 |
+| 산출물의 경로 이탈, symlink, 크기 초과, digest 불일치 | 해당 산출물을 저장하지 않고 이유를 표시 |
 | 리뷰 거부, 필수 검사 실패, 기준 변경 | 기존과 같이 적용하지 않음 |
 | 오래된 executor | 작업을 배정하지 않고 업그레이드 필요로 표시 |
 | 비밀 값 표식 | DB, 로그, Central 요청, 이벤트에 없음 |
@@ -379,10 +413,11 @@ Central은 폐기 가능한 PostgreSQL에서 예산 동시 예약, 재전송된 
 | --- | --- | --- | --- |
 | 1 | 연결 위치 | project service의 구현 역할 | Central 직접 호출은 executor 없이 동작하지만 적용과 검사 절차를 새로 만들어야 한다. |
 | 2 | 모델 인증 | OpenRouter의 세션별 한도 키 | boat proxy는 키를 숨기지만 문서상 $500 플랜이 필요하고 자동 비용 한도가 없다. 고정 키는 단순하지만 세션별 한도와 폐기가 안 된다. |
-| 3 | 코드 범위 | 허용한 프로젝트의 추적 파일 전체, 이력 제외 | 일부 파일만 보내면 노출은 줄지만 빌드와 정확한 tree 검증이 어렵다. |
-| 4 | 기본 한도 | 동시 1개, 60분, 모델 $5, 총 예약 $6 | 값을 높이면 큰 작업이 가능하지만 최대 손실도 커진다. |
-| 5 | 네트워크 | 모델 서비스만 허용 | registry를 열면 sandbox에서 의존성 설치와 테스트가 쉬워지지만 유출 경로가 늘어난다. |
-| 6 | 실패 복구용 디스크 | 결과를 가져올 때까지 유지하고 바로 삭제 | snapshot을 끄면 보관은 줄지만 service 중단 중에 끝난 결과를 잃을 수 있다. |
-| 7 | 사용할 Pi 모델 | 시험 실행 전에 선택 | 가격과 데이터 보관 정책이 모델마다 다르다. |
+| 3 | 로그인 결과 회수 | 회수하지 않고 호스트나 서비스 설정에서 미리 인증 | 회수하면 환경 안에서만 되는 로그인도 쓸 수 있지만, 에이전트에 노출된 계정 토큰을 보관하게 된다. |
+| 4 | 코드 범위 | 허용한 프로젝트의 추적 파일 전체, 이력 제외 | 일부 파일만 보내면 노출은 줄지만 빌드와 정확한 tree 검증이 어렵다. |
+| 5 | 기본 한도 | 동시 1개, 60분, 모델 $5, 총 예약 $6 | 값을 높이면 큰 작업이 가능하지만 최대 손실도 커진다. |
+| 6 | 네트워크 | 모델 서비스만 허용 | registry를 열면 sandbox에서 의존성 설치와 테스트가 쉬워지지만 유출 경로가 늘어난다. |
+| 7 | 실패 복구용 디스크 | 결과를 가져올 때까지 유지하고 바로 삭제 | snapshot을 끄면 보관은 줄지만 service 중단 중에 끝난 결과를 잃을 수 있다. |
+| 8 | 사용할 Pi 모델 | 시험 실행 전에 선택 | 가격과 데이터 보관 정책이 모델마다 다르다. |
 
 설계 승인은 가짜 서버를 이용한 PR 1~7의 구현까지 포함한다. boat와 OpenRouter 계정 준비, 유료 자원 생성, 실제 시험 실행은 그때 다시 승인받는다.
