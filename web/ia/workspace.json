@@ -120,7 +120,15 @@
     "trajectory_event",
     "research_index",
     "research_session",
-    "research_experiment"
+    "research_experiment",
+    "project_board",
+    "project_activity",
+    "budget",
+    "issue_templates",
+    "notifications",
+    "work_all",
+    "task_groups",
+    "runtime_projects"
   ],
   "scenarios": [
     {"starts": ["runtime_projects"], "targets": ["project_devices", "executor_setup", "device_registration", "review_worker_setup"]},
@@ -348,6 +356,10 @@
     {"from": ["trajectory_event"], "to": "execution_session", "action": "관련 세션 열기", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory-inspector.tsx:TrajectoryInspector", "condition": "다른 세션을 가리키는 부모, 자식 또는 이전 시도 참조가 있을 때"},
     {"from": ["session_timing"], "to": "execution_session", "action": "Open session", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": ""},
     {"from": ["run_trajectory"], "to": "implementation_task", "action": "Open run", "kind": "hop", "when": "any", "source": "web/src/insights/run-detail.tsx:RunDetail", "condition": ""},
-    {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""}
+    {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["project_issues", "project_board"], "to": "budget", "action": "모델 설정 관리", "kind": "hop", "when": "any", "source": "web/src/central-app.tsx:ProjectView", "condition": "이슈 목록 아래 모델 예산 영역"},
+    {"from": ["feature_map", "agent_runs", "project_costs"], "to": "project_issues", "action": "이슈", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["budget"], "to": "project_issues", "action": "이슈", "kind": "hop", "when": "any", "source": "web/src/central-app.tsx:ProjectModelBudget", "condition": ""},
+    {"from": ["new_issue"], "to": "issue_templates", "action": "템플릿 관리", "kind": "hop", "when": "any", "source": "web/src/issue-templates.tsx:IssueTemplatePicker", "condition": "프로젝트가 선택됐을 때"}
   ]
 }
