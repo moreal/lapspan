@@ -810,6 +810,7 @@ pub fn execute(
                     artifacts,
                 } => {
                     run["externalArtifacts"] = json!(artifacts);
+                    run["implementationRepair"] = Value::Null;
                     let result = implementation_result(&output, messages, &attempt.session_id);
                     (attempt, result)
                 }

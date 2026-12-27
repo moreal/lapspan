@@ -114,6 +114,9 @@ impl Client {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse().ok())
                 .map(Duration::from_secs);
+            if status == StatusCode::NO_CONTENT {
+                return Ok(Value::Null);
+            }
             let body = read_json(response).await;
             if status.is_success() {
                 return body.ok_or_else(invalid_response);

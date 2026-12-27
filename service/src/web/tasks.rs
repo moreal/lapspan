@@ -3,6 +3,7 @@ use super::{
     json_response, run_events, run_status, stored_run, submit_request,
 };
 use crate::{Cancellation, Outcome, unix_ms, valid_id};
+use crate::implementation::external_agent::Config;
 use crate::{
     cancellation::OutputLimitExceeded,
     implementation::{digest, remote_review, verification::VERIFICATION_ARTIFACT_LIMIT},
@@ -140,7 +141,7 @@ async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
         200,
         json!({"project":web.app.project,"instanceId":web.app.instance_id,
             "projectTaskSkills":true,"projectTaskSandbox":true,"projectTaskFollowUp":true,
-            "projectTaskExternalAgent":web.app.external_agent.is_some()}),
+            "externalAgent":web.app.external_agent.as_ref().map(Config::plan)}),
     )
 }
 
@@ -727,7 +728,8 @@ fn project_task_response(app: &App, mut run: Value, token: Option<&str>) -> Resp
                 | "applicationStartedAtMs"
                 | "externalSessions"
                 | "externalArtifacts"
-                | "supersededCandidates"
+                | "implementationReviewRounds"
+                | "implementationRepair"
         )
     });
     run["state"] = json!(state);
@@ -1157,7 +1159,10 @@ pub(super) fn submit(
         let Some(config) = &app.external_agent else {
             return error_response(400, "External agents are not configured for this project.");
         };
-        run["externalAgent"] = config.plan();
+        if !config.accepts(&id) {
+            return error_response(400, "External agents only run tasks from Central.");
+        }
+        run["externalAgent"] = json!(config.plan());
     }
     run["taskRequest"] = document;
     if let Some(hash) = token_hash {

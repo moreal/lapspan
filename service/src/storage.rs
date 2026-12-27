@@ -114,6 +114,9 @@ pub trait Store: Send + Sync {
     fn save_external_session(&self, id: &str, step: &Value, record: &Value) -> Outcome<()>;
     fn external_sessions(&self, run_id: &str) -> Outcome<Vec<Value>>;
     fn open_external_sessions(&self) -> Outcome<Vec<Value>>;
+    fn unreported_external_sessions(&self) -> Outcome<Vec<Value>>;
+    fn save_external_report(&self, id: &str, revision: i64, digest: &str, done: bool)
+    -> Outcome<()>;
     fn add_external_follow_up(
         &self,
         run_id: &str,
@@ -501,6 +504,35 @@ impl Store for SqliteStore {
              FROM external_sessions JOIN runs ON runs.id=external_sessions.run_id
              WHERE external_sessions.step<>'released' ORDER BY external_sessions.rowid;",
         )
+    }
+
+    fn unreported_external_sessions(&self) -> Outcome<Vec<Value>> {
+        self.documents(
+            "SELECT json_object('record', json(session.document),
+                 'revision', coalesce(report.revision, 0), 'digest', report.digest)
+             FROM external_sessions AS session
+             LEFT JOIN external_session_reports AS report ON report.session_id=session.id
+             WHERE coalesce(report.done, 0)=0 ORDER BY session.rowid;",
+        )
+    }
+
+    fn save_external_report(
+        &self,
+        id: &str,
+        revision: i64,
+        digest: &str,
+        done: bool,
+    ) -> Outcome<()> {
+        self.query(&format!(
+            "INSERT INTO external_session_reports(session_id, revision, digest, done)
+             VALUES({}, {revision}, {}, {})
+             ON CONFLICT(session_id) DO UPDATE SET
+                 revision=excluded.revision, digest=excluded.digest, done=excluded.done;",
+            literal(id),
+            literal(digest),
+            i32::from(done)
+        ))?;
+        Ok(())
     }
 
     fn add_external_follow_up(
@@ -893,6 +925,12 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
          );
          CREATE UNIQUE INDEX IF NOT EXISTS external_session_open_run
              ON external_sessions(run_id) WHERE step<>'released';
+         CREATE TABLE IF NOT EXISTS external_session_reports(
+             session_id TEXT PRIMARY KEY REFERENCES external_sessions(id),
+             revision INTEGER NOT NULL,
+             digest TEXT NOT NULL,
+             done INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS external_follow_ups(
              run_id TEXT NOT NULL REFERENCES runs(id),
              request_id TEXT NOT NULL,

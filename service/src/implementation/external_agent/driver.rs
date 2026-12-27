@@ -1,3 +1,4 @@
+use super::central::{self, Central};
 use super::client::CallError;
 use super::model_keys::ModelKeys;
 use super::{
@@ -11,6 +12,7 @@ use lapspan_domain::external_agent::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -48,6 +50,9 @@ pub(crate) struct Driver {
     timing: Timing,
     state: PathBuf,
     instance: String,
+    central: Option<Central>,
+    local_test: bool,
+    report_after_ms: Cell<u64>,
 }
 
 enum Progress {
@@ -97,7 +102,15 @@ fn refused(code: &str) -> Progress {
 
 impl Driver {
     pub(crate) fn new(config: &Config, state: PathBuf, instance: String) -> Outcome<Self> {
+        let local_test = config.local_test();
+        let central = Central::configured(&config.settings.project, &instance)?;
+        if central.is_none() && !local_test {
+            return Err("External agents need the implementation model gateway to reserve a budget in Central.".into());
+        }
         Ok(Self {
+            central,
+            local_test,
+            report_after_ms: Cell::new(0),
             agent: config.agent()?,
             keys: config.keys()?,
             timing: config.settings.timing,
@@ -149,7 +162,82 @@ impl Driver {
                 released = true;
             }
         }
+        if let Some(central) = &self.central {
+            self.report(database, central)?;
+        }
         Ok(released)
+    }
+
+    fn report(&self, database: &dyn Store, central: &Central) -> Outcome<()> {
+        if unix_ms()? < self.report_after_ms.get() {
+            return Ok(());
+        }
+        for row in database.unreported_external_sessions()? {
+            let record: Record = serde_json::from_value(row["record"].clone())?;
+            let revision = row["revision"].as_i64().unwrap_or(0) + 1;
+            let Some(request) = central::request_id(&record.run_id) else {
+                continue;
+            };
+            if !record.session.reserved {
+                if record.session.step == Step::Released {
+                    database.save_external_report(&record.id, revision, "", true)?;
+                }
+                continue;
+            }
+            if record.session.step == Step::Reserving {
+                continue;
+            }
+            let report = record.report(&database.external_follow_ups(&record.run_id)?)?;
+            let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?));
+            if row["digest"] == digest {
+                continue;
+            }
+            database.save_external_report(&record.id, revision, "", false)?;
+            match central.report(&record.id, request, revision, &report) {
+                Ok(()) => {
+                    database.save_external_report(
+                        &record.id,
+                        revision,
+                        &digest,
+                        report.released(),
+                    )?;
+                }
+                Err(error) if error.missing() => {
+                    database.save_external_report(
+                        &record.id,
+                        revision,
+                        &digest,
+                        report.released(),
+                    )?;
+                }
+                Err(error) => {
+                    eprintln!("external session {} report: {}", record.id, error.code());
+                    self.report_after_ms
+                        .set(unix_ms()? + self.timing.poll_ms * 4);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn reserve(&self, record: &Record) -> Outcome<Progress> {
+        let (Some(central), Some(request)) = (&self.central, central::request_id(&record.run_id))
+        else {
+            return Ok(if self.local_test {
+                Progress::Reply(Reply::Done)
+            } else {
+                refused("reservation_required")
+            });
+        };
+        Ok(
+            match central.reserve(&record.id, request, &record.report(&[])?) {
+                Ok(()) => Progress::Reply(Reply::Done),
+                Err(CallError::Rejected { status: 402, .. }) => Progress::Reply(Reply::OverBudget),
+                Err(error) if error.missing() => refused(error.code()),
+                Err(error) => error.into(),
+            },
+        )
     }
 
     fn save(&self, database: &dyn Store, record: &mut Record) -> Outcome<()> {
@@ -259,12 +347,12 @@ impl Driver {
         let key_file = directory.join("model-key");
         let sandbox = record.sandbox.clone().unwrap_or_default();
         Ok(match action {
-            Action::Reserve => Progress::Reply(Reply::Done),
+            Action::Reserve => self.reserve(record)?,
             Action::CreateKey => {
                 let expires = now + record.plan.run_ms + 2 * 60 * 60 * 1_000;
                 match self.keys.create(
                     &key_name,
-                    record.plan.model_limit_nano_usd,
+                    record.plan.model_limit_nano_usd.0,
                     &timestamp(expires),
                 ) {
                     Ok(key) => {
@@ -309,7 +397,7 @@ impl Driver {
                     session: &record.id,
                     instance: &self.instance,
                     model_key: &key,
-                    network: &record.plan.network,
+                    network: &record.plan.network_hosts,
                 }) {
                     Ok(sandbox) => {
                         record.sandbox = Some(sandbox);

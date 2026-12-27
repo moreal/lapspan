@@ -8,7 +8,8 @@ use axum::{
     routing::{get, post},
 };
 use lapspan_domain::{
-    artifacts::InputArtifacts, project_sandbox::ProjectSandbox, project_skills::ProjectSkills,
+    artifacts::InputArtifacts, external_agent::Backend, project_sandbox::ProjectSandbox,
+    project_skills::ProjectSkills,
 };
 use lapspan_queue::Queue;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,7 @@ struct TaskRequest {
     skills: ProjectSkills,
     #[serde(default)]
     sandbox: ProjectSandbox,
+    external_agent: Option<Backend>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +122,11 @@ impl TaskRequest {
         if !self.sandbox.is_empty() {
             return Err(ApiError::Invalid(
                 "project sandbox restrictions are only supported for implementation tasks",
+            ));
+        }
+        if self.external_agent.is_some() {
+            return Err(ApiError::Invalid(
+                "external agents are only supported for implementation tasks",
             ));
         }
         if !self.input_artifacts.is_empty() {
@@ -186,6 +193,7 @@ async fn submit<Q: Queue + Clone>(
                 input_artifacts: input.input_artifacts,
                 skills: input.skills,
                 sandbox: input.sandbox,
+                external_agent: input.external_agent,
             },
         )
         .await;

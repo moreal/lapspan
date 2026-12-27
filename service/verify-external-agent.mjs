@@ -425,12 +425,29 @@ const scenarios = {
       assert.equal(prompts[1].file, "body { color: orange; }\n");
       assert.match(prompts[1].text, /Orange fails the contrast requirement/);
       assert.equal(await world.reviewCount(), 4);
-      assert.equal(task.supersededCandidates.length, 1);
-      assert.notEqual(task.supersededCandidates[0].patchSha256, task.patchSha256);
-      assert.match(task.supersededCandidates[0].resultDiff, /orange/);
+      assert.equal(task.implementationReviewRounds.length, 1);
+      assert.notEqual(task.implementationReviewRounds[0].patchSha256, task.patchSha256);
+      assert.match(task.implementationReviewRounds[0].resultDiff, /orange/);
       assert.match(task.resultDiff, /-body \{ color: green/);
       assert.ok(task.implementationReviews.every(({ patchSha256, approved }) => approved && patchSha256 === task.patchSha256));
       await clean(world);
+    } finally { await world.close(); }
+  },
+
+  async "a repair that cannot finish leaves the earlier candidate"() {
+    let turns = 0;
+    const world = await fixture({ agent: async (turn) => {
+      if (++turns > 1) throw new Error("agent crashed");
+      return paint("orange")(turn);
+    } });
+    try {
+      const task = await world.settled(await world.submit());
+      assert.equal(task.state, "failed");
+      assert.match(task.error, /stopped before it finished/);
+      assert.match(task.resultDiff, /orange/);
+      assert.ok(task.implementationReviews.some(({ approved }) => !approved));
+      assert.deepEqual([task.implementationReviewRounds, task.implementationRepair], [[], null]);
+      untouched(world);
     } finally { await world.close(); }
   },
 
@@ -646,7 +663,7 @@ if (process.env.LAPSPAN_FOREGROUND_BASH && process.env.LAPSPAN_FOREGROUND_SHELL_
       const task = await world.settled(await world.submit());
       applied(world, task, "teal");
       assert.match(prompts[1], /Unexpected color: body \{ color: pink/);
-      assert.equal(task.supersededCandidates[0].failedCheck, "styles");
+      assert.equal(task.implementationReviewRounds[0].failedCheck, "styles");
       assert.deepEqual(task.implementationVerification.checks.map(({ status }) => status), ["passed"]);
       assert.equal(await world.reviewCount(), 4);
     } finally { await world.close(); }

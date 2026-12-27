@@ -254,6 +254,7 @@ impl<Q: Queue + Clone + 'static> Central<Q> {
             .merge(reviews::tasks::routes::<Q>())
             .merge(implementation_tasks::groups::routes::<Q>())
             .merge(implementation_tasks::executor_routes::<Q>())
+            .merge(implementation_tasks::external_sessions::routes::<Q>())
             .route("/v1/jobs", post(submit::<Q>))
             .route("/v1/jobs/{job}", get(inspect::<Q>))
             .route("/v1/jobs/{job}/events", get(events::<Q>))

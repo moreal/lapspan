@@ -9,6 +9,7 @@ use axum::{
 };
 use lapspan_domain::{
     artifacts::InputArtifacts,
+    external_agent::{Backend, Plan},
     implementation_follow_up::{
         Clarification, FinalState, ImplementationFollowUp, MAX_ANSWER_BYTES, MAX_ANSWERS,
         MAX_OUTCOME_BYTES, valid_commit,
@@ -28,6 +29,7 @@ use crate::{
 
 pub(super) mod attempts;
 mod dependencies;
+pub(crate) mod external_sessions;
 pub(crate) mod executors;
 pub(crate) use executors::Executors;
 pub(crate) mod group_plan;
@@ -53,6 +55,7 @@ pub(crate) struct ImplementationRequest {
     pub input_artifacts: InputArtifacts,
     pub skills: ProjectSkills,
     pub sandbox: ProjectSandbox,
+    pub external_agent: Option<Backend>,
 }
 
 fn local_identifier(text: &str, limit: usize) -> bool {
@@ -265,6 +268,9 @@ async fn submit_in<Q>(
     if !request.sandbox.is_empty() {
         document["sandbox"] = json!(request.sandbox);
     }
+    if let Some(backend) = request.external_agent {
+        document["externalAgent"] = json!(backend);
+    }
     lock_request_id(tx, &id).await?;
     if let Some((DbJson(saved), saved_group, was_retry)) =
         sqlx::query_as::<_, (DbJson<Value>, Option<String>, bool)>(
@@ -338,7 +344,7 @@ async fn submit_in<Q>(
     if !request.input_artifacts.is_empty() {
         local["inputArtifacts"] = json!(request.input_artifacts);
     }
-    for field in ["skills", "sandbox"] {
+    for field in ["skills", "sandbox", "externalAgent"] {
         if let Some(value) = document.get(field) {
             local[field] = value.clone();
         }
@@ -383,7 +389,7 @@ fn reply(status: StatusCode, document: Value) -> Reply {
 }
 
 async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value, ApiError> {
-    Ok(sqlx::query_scalar::<_, DbJson<Value>>(
+    let mut task = sqlx::query_scalar::<_, DbJson<Value>>(
         "SELECT observation || jsonb_build_object('id',id,'project',project,'issueId',issue_id,'kind','implementation',
          'outcome',request->'outcome','prompt',request->'outcome','taskRequest',request,'inputArtifacts',request->'inputArtifacts','state',state,'phase',phase,'traceId',trace_id,
          'executionInstructions',jsonb_build_object('constraints',COALESCE(local_request->'constraints','[]'::jsonb),
@@ -482,7 +488,9 @@ async fn load(pool: &PgPool, access: WorkspaceAccess, id: &str) -> Result<Value,
                  (SELECT 1 FROM pika_implementation_task_questions q
                   WHERE q.task_id=a.task_id AND q.question_id=a.question_id)) history))
          FROM pika_implementation_tasks WHERE id=$1 AND (NOT $2 OR issue_id IS NOT NULL)")
-        .bind(id).bind(access == WorkspaceAccess::Operator).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?.0)
+        .bind(id).bind(access == WorkspaceAccess::Operator).fetch_optional(pool).await?.ok_or(ApiError::NotFound)?.0;
+    external_sessions::attach(pool, &mut task).await?;
+    Ok(task)
 }
 
 pub(crate) async fn detail<Q: Queue>(central: &Central<Q>, headers: &HeaderMap, id: &str) -> Reply {
@@ -852,14 +860,22 @@ struct PollCapabilities {
     project_task_sandbox: bool,
     #[serde(default)]
     project_task_follow_up: bool,
+    external_agent: Option<String>,
 }
 
 impl PollCapabilities {
+    fn external_agent(&self) -> Option<Plan> {
+        serde_json::from_str(self.external_agent.as_deref()?)
+            .ok()
+            .filter(Plan::valid)
+    }
+
     fn unsupported_fields(&self) -> Vec<&'static str> {
         [
             ("skills", self.project_task_skills),
             ("sandbox", self.project_task_sandbox),
             ("followUp", self.project_task_follow_up),
+            ("externalAgent", self.external_agent().is_some()),
         ]
         .into_iter()
         .filter_map(|(field, supported)| (!supported).then_some(field))
@@ -1007,6 +1023,7 @@ async fn poll<Q: Queue + Clone>(
     Json(input): Json<Poll>,
 ) -> Reply {
     let unsupported_fields = capabilities.unsupported_fields();
+    let external_agent = capabilities.external_agent().map(DbJson);
     let authentication = authenticate_executor(
         &central,
         &project,
@@ -1127,15 +1144,17 @@ async fn poll<Q: Queue + Clone>(
         tasks.push(task);
     }
     sqlx::query(
-        "UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp(), unsupported_task_fields=$4
+        "UPDATE pika_implementation_executor_bindings SET last_poll_at=clock_timestamp(), unsupported_task_fields=$4,
+             external_agent=$5
          WHERE project=$1 AND executor_id=$2 AND instance_id=$3
            AND (last_poll_at IS NULL OR last_poll_at < clock_timestamp()-interval '5 seconds'
-                OR unsupported_task_fields IS DISTINCT FROM $4)",
+                OR unsupported_task_fields IS DISTINCT FROM $4 OR external_agent IS DISTINCT FROM $5)",
     )
     .bind(&project)
     .bind(&input.executor_id)
     .bind(&input.local_instance)
     .bind(unsupported_fields)
+    .bind(external_agent)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -1154,6 +1173,8 @@ struct Sync {
     events: Vec<Value>,
     observation: Value,
     action_id: Option<String>,
+    #[serde(default)]
+    action_refused: bool,
     #[serde(default)]
     rejected: bool,
 }
@@ -1360,6 +1381,68 @@ fn implementation_reviews(value: &Value, task: &Value) -> Result<Value, ApiError
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
+}
+
+fn superseded_candidate(value: &Value, digest: &str) -> Result<(), ApiError> {
+    let valid = value["round"]
+        .as_u64()
+        .is_some_and(|round| (1..=100).contains(&round))
+        && value[digest]
+            .as_str()
+            .is_some_and(|hash| lowercase_hex(hash, 64))
+        && value["failedCheck"].as_str().map_or(
+            value["failedCheck"].is_null(),
+            |check| !check.is_empty() && check.len() <= 100,
+        );
+    if !valid {
+        return Err(ApiError::Invalid("invalid implementation repair evidence"));
+    }
+    Ok(())
+}
+
+fn implementation_review_rounds(value: &Value, task: &Value) -> Result<Value, ApiError> {
+    let invalid = || ApiError::Invalid("invalid implementation review rounds");
+    value
+        .as_array()
+        .filter(|rounds| rounds.len() <= 100)
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|round| {
+            superseded_candidate(round, "patchSha256")?;
+            if !git_oid(&round["resultTree"])
+                || trace::epoch(&round["repairedAtMs"]).is_none()
+                || !round["implementationSummary"].as_str().is_some_and(|text| {
+                    text.len() <= MAX_INSTRUCTIONS && !text.contains('\0')
+                })
+            {
+                return Err(invalid());
+            }
+            let mut projected = sanitize(
+                round,
+                &[
+                    "round",
+                    "patchSha256",
+                    "resultTree",
+                    "implementationSummary",
+                    "repairedAtMs",
+                    "failedCheck",
+                ],
+            );
+            projected["reviews"] = implementation_reviews(&round["reviews"], task)?;
+            Ok(projected)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+fn implementation_repair(value: &Value, task: &Value) -> Result<Value, ApiError> {
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    superseded_candidate(value, "previousPatchSha256")?;
+    let mut projected = sanitize(value, &["round", "previousPatchSha256", "failedCheck"]);
+    projected["feedback"] = implementation_reviews(&value["feedback"], task)?;
+    Ok(projected)
 }
 
 fn phase_state(value: &Value) -> Result<(&str, &str), ApiError> {
@@ -1677,6 +1760,11 @@ async fn sync<Q: Queue + Clone>(
         }
         observation["implementationReviews"] = reviews;
     }
+    if let Some(rounds) = input.observation.get("implementationReviewRounds") {
+        observation["implementationReviewRounds"] = implementation_review_rounds(rounds, &task)?;
+        observation["implementationRepair"] =
+            implementation_repair(&input.observation["implementationRepair"], &task)?;
+    }
     if let Some(verification) = input.observation.get("implementationVerification") {
         let mut projected = bounded_object(verification, &["policySha256", "requiredChecks"])?;
         if !projected["requiredChecks"]
@@ -1726,6 +1814,13 @@ async fn sync<Q: Queue + Clone>(
         .action_id
         .as_deref()
         .is_some_and(|id| task["action"]["id"] == id);
+    if acknowledged
+        && input.action_refused
+        && task["action"]["kind"] == "follow_up"
+        && let Some(request) = task["action"]["requestId"].as_str()
+    {
+        external_sessions::refuse_follow_up(&mut tx, &id, request).await?;
+    }
     let previous_hold = &task["observation"]["budgetHold"];
     let next_hold = &observation["budgetHold"];
     if !next_hold.is_null() && previous_hold["id"] == next_hold["id"] && previous_hold != next_hold
@@ -1746,7 +1841,10 @@ async fn sync<Q: Queue + Clone>(
          observation=(CASE WHEN $3<>'waiting' THEN observation-'question'-'budgetHold'
              WHEN $5::jsonb ? 'budgetHold' THEN observation-'question'
              WHEN $5::jsonb ? 'question' THEN observation-'budgetHold'
-             ELSE observation END) || $5,
+             ELSE observation END)
+             - CASE WHEN jsonb_typeof($5::jsonb->'implementationRepair')='object'
+                 THEN ARRAY['patchSha256','resultTree','resultDiff','resultSummary'] ELSE ARRAY[]::text[] END
+             || $5,
          action=CASE WHEN $6 THEN NULL ELSE action END,
          execution_slot=execution_slot AND NOT $7 WHERE id=$1",
     )

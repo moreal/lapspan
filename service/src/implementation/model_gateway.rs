@@ -150,6 +150,12 @@ pub(super) struct GatewayConfig {
     max_output_tokens: u64,
 }
 
+pub(super) struct CentralAccount {
+    pub url: Url,
+    pub executor: String,
+    pub token: String,
+}
+
 #[derive(Debug)]
 struct ProbeFailure {
     reason: &'static str,
@@ -184,6 +190,14 @@ impl ProbeFailure {
 }
 
 impl GatewayConfig {
+    pub(super) fn central_account(&self) -> CentralAccount {
+        CentralAccount {
+            url: self.central.clone(),
+            executor: self.executor_id.clone(),
+            token: self.executor_token.clone(),
+        }
+    }
+
     pub(super) fn model(&self) -> &str {
         &self.model
     }

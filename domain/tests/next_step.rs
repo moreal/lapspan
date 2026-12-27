@@ -15,6 +15,7 @@ fn implementations() -> impl Iterator<Item = Implementation> {
                 needs_executor: bits & 8 != 0,
                 executor_configured: bits & 16 != 0,
                 settled: bits & 32 != 0,
+                cleanup_incomplete: false,
             })
         })
 }
@@ -125,5 +126,19 @@ fn a_plan_is_submitted_once_per_policy() {
             };
             assert_eq!(plan.next_step(), expected);
         }
+    }
+}
+
+#[test]
+fn an_unfinished_cleanup_is_shown_in_every_task_state() {
+    for task in implementations() {
+        assert_eq!(
+            Implementation {
+                cleanup_incomplete: true,
+                ..task
+            }
+            .next_step(),
+            Some(NextStep::CheckCleanup)
+        );
     }
 }

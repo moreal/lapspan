@@ -51,6 +51,13 @@ impl Capabilities {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    #[default]
+    Boat,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
@@ -365,6 +372,10 @@ pub enum Start {
 }
 
 pub fn next_attempt(since_answer: &[Session], changes_requested: bool) -> Option<Start> {
+    let since_answer = since_answer
+        .iter()
+        .filter(|session| session.outcome != Some(Outcome::OverBudget))
+        .collect::<Vec<_>>();
     let Some(last) = since_answer.last() else {
         return Some(Start::First);
     };
@@ -404,4 +415,160 @@ pub fn cleanup_retry_ms(failures: u32) -> u64 {
 
 pub fn cleanup_incomplete(session: &Session, cleaning_since_ms: u64, now_ms: u64) -> bool {
     session.step == Step::Cleaning && now_ms.saturating_sub(cleaning_since_ms) >= CLEANUP_NOTICE_MS
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct NanoUsd(pub i64);
+
+impl Serialize for NanoUsd {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for NanoUsd {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse()
+            .ok()
+            .filter(|amount: &i64| *amount >= 0 && amount.to_string() == text)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom("expected a nano-USD amount"))
+    }
+}
+
+pub const MAX_SESSION_LIMIT: NanoUsd = NanoUsd(1_000_000_000_000);
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub backend: Backend,
+    pub agent: String,
+    pub model: String,
+    pub network_hosts: Vec<String>,
+    pub run_ms: u64,
+    pub model_limit_nano_usd: NanoUsd,
+    pub sandbox_limit_nano_usd: NanoUsd,
+}
+
+impl Plan {
+    pub fn reservation(&self) -> NanoUsd {
+        NanoUsd(
+            self.model_limit_nano_usd
+                .0
+                .saturating_add(self.sandbox_limit_nano_usd.0),
+        )
+    }
+
+    pub fn valid(&self) -> bool {
+        plain(&self.agent, 64)
+            && plain(&self.model, 256)
+            && (1..=MAX_NETWORK_HOSTS).contains(&self.network_hosts.len())
+            && self.network_hosts.iter().all(|host| plain(host, 253))
+            && (1_000..=24 * 60 * 60 * 1_000).contains(&self.run_ms)
+            && self.model_limit_nano_usd.0 > 0
+            && self.sandbox_limit_nano_usd.0 > 0
+            && self.reservation() <= MAX_SESSION_LIMIT
+    }
+}
+
+pub const MAX_NETWORK_HOSTS: usize = 33;
+pub const MAX_FOLLOW_UPS: usize = 100;
+pub const MAX_FOLLOW_UP_BYTES: usize = 4_096;
+pub const MAX_REPORTED_ARTIFACTS: usize = 64;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpReport {
+    pub request_id: String,
+    pub state: FollowUp,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactReport {
+    pub name: String,
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionReport {
+    pub attempt: usize,
+    pub start: Start,
+    #[serde(flatten)]
+    pub plan: Plan,
+    pub capabilities: Capabilities,
+    pub base_revision: String,
+    pub step: Step,
+    pub outcome: Option<Outcome>,
+    pub settled: bool,
+    pub sandbox_id: Option<String>,
+    pub created_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub deadline_at_ms: Option<u64>,
+    pub released_at_ms: Option<u64>,
+    pub model_cost_nano_usd: Option<NanoUsd>,
+    pub sandbox_cost_nano_usd: Option<NanoUsd>,
+    pub follow_ups: Vec<FollowUpReport>,
+    pub artifacts: Vec<ArtifactReport>,
+    pub cleanup_since_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub retry_at_ms: Option<u64>,
+}
+
+impl SessionReport {
+    pub fn valid(&self) -> bool {
+        self.plan.valid()
+            && (1..=1_000).contains(&self.attempt)
+            && plain(&self.base_revision, 64)
+            && optional(&self.sandbox_id, 128)
+            && optional(&self.last_error, 64)
+            && self.follow_ups.len() <= MAX_FOLLOW_UPS
+            && self
+                .follow_ups
+                .iter()
+                .all(|follow_up| plain(&follow_up.request_id, 128))
+            && self.artifacts.len() <= MAX_REPORTED_ARTIFACTS
+            && self.artifacts.iter().all(|artifact| {
+                (artifact.name.is_empty() || plain(&artifact.name, 128))
+                    && optional(&artifact.sha256, 64)
+                    && artifact
+                        .rejected
+                        .as_ref()
+                        .is_none_or(|reason| reason.len() <= 256 && !reason.contains('\0'))
+            })
+            && self
+                .cost()
+                .is_none_or(|cost| cost.0 <= MAX_SESSION_LIMIT.0 * 100)
+    }
+
+    pub fn cost(&self) -> Option<NanoUsd> {
+        if !self.settled {
+            return None;
+        }
+        self.model_cost_nano_usd?
+            .0
+            .checked_add(self.sandbox_cost_nano_usd?.0)
+            .map(NanoUsd)
+    }
+
+    pub fn released(&self) -> bool {
+        self.step == Step::Released
+    }
+}
+
+fn optional(value: &Option<String>, limit: usize) -> bool {
+    value.as_ref().is_none_or(|value| plain(value, limit))
+}
+
+fn plain(value: &str, limit: usize) -> bool {
+    (1..=limit).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
