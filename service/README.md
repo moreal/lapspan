@@ -561,6 +561,26 @@ Run `node central/verify-external-agent.mjs` with
 `LAPSPAN_TEST_IMPLEMENTATION_DATABASE_URL` set to an isolated loopback PostgreSQL
 database to test the budget, session reports and follow-ups through Central.
 
+#### Try the real services once
+
+The fake server follows the public documentation. `service/trial-external-agent.mjs`
+checks the parts that the documentation leaves open with one paid session. It uses
+a synthetic repository with one file and never reads the project. Without
+`--start-paid-session` it prints what it would create and calls nothing.
+
+```sh
+export LAPSPAN_EXTERNAL_AGENT_BOAT_TOKEN_FILE=/absolute/path/to/boat-token
+export LAPSPAN_EXTERNAL_AGENT_MODEL_KEY_ADMIN_TOKEN_FILE=/absolute/path/to/key-token
+node service/trial-external-agent.mjs --model openrouter:<vendor>/<model> --output ./boat-trial
+```
+
+The model key is limited to $0.50 and expires in one hour. boat bills the sandbox
+separately, and the script cannot cap that cost. It removes the sandbox and the
+key at the end, also after Ctrl-C. If it is killed or reports something as not
+removed, run it again with `--cleanup ./boat-trial`. The report in the output
+directory holds no credentials. `node service/verify-trial-external-agent.mjs`
+runs the script against the fake server.
+
 ### Central reviews on an issue
 
 Set `LAPSPAN_CENTRAL_URL` to the Central HTTPS origin, `LAPSPAN_CENTRAL_PROJECT` to the
