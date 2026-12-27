@@ -143,6 +143,7 @@ impl Run {
 }
 
 pub mod artifacts;
+pub mod external_agent;
 pub mod implementation_follow_up;
 pub mod next_step;
 pub mod project_sandbox;
