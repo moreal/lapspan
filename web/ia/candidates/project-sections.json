@@ -286,7 +286,9 @@
     {"from":["project_issues"],"to":"issue_overview","action":"이슈 제목","kind":"hop","when":"any","source":"web/src/patterns/issue-row.tsx:25","condition":"목록에 이슈가 있을 때 · 개요가 기본 탭"},
     {"from":["project_archive"],"to":"issue_overview","action":"이슈 제목","kind":"hop","when":"any","source":"web/src/patterns/issue-row.tsx:25","condition":"보관된 이슈가 있을 때 · 개요가 기본 탭"},
     {"from":["project_board"],"to":"issue_overview","action":"이슈 제목","kind":"hop","when":"any","source":"web/src/issue-board.tsx:153","condition":"보드에 이슈가 있을 때 · 개요가 기본 탭"},
+    {"from":["project_issues","project_board"],"to":"issue_templates","action":"이슈 템플릿","kind":"hop","when":"any","source":"web/src/central-app.tsx:536","condition":""},
     {"from":["project_issues","project_board"],"to":"new_issue","action":"새 이슈","kind":"hop","when":"any","source":"web/src/central-app.tsx:540","condition":""},
+    {"from":["issue_templates"],"to":"project_issues","action":"이슈","kind":"hop","when":"any","source":"web/src/issue-templates.tsx:168","condition":""},
     {"from":["issue_templates"],"to":"new_issue","action":"새 이슈","kind":"hop","when":"any","source":"web/src/issue-templates.tsx:174","condition":""},
     {"from":["project_activity"],"to":"issue_activity","action":"이슈 키와 제목","kind":"hop","when":"any","source":"web/src/project-activity.tsx:80","condition":"활동 행이 있을 때 · 해당 이벤트를 표시"},
     {"from":["project_activity"],"to":"implementation_task","action":"작업 결과 제목","kind":"hop","when":"any","source":"web/src/project-activity.tsx:90","condition":"구현 활동 행"},
@@ -413,8 +415,14 @@
     {"from":["work_inbox","work_queued","work_all"],"to":"task_groups","action":"Groups 탭","kind":"hop","when":"any","source":"proposal","condition":""},
     {"from":["task_groups","task_group"],"to":"work_inbox","action":"Needs an answer 탭","kind":"hop","when":"any","source":"proposal","condition":""},
     {"from":["task_groups","task_group"],"to":"work_all","action":"All 탭","kind":"hop","when":"any","source":"proposal","condition":""},
-    {"from":["budget"],"to":"issue_templates","action":"Issue templates 탭","kind":"hop","when":"any","source":"proposal","condition":""},
-    {"from":["issue_templates"],"to":"budget","action":"Models 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["project_archive","project_activity"],"to":"issue_templates","action":"Templates 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["issue_templates"],"to":"project_board","action":"보드 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["issue_templates"],"to":"project_archive","action":"보관함 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["issue_templates"],"to":"project_activity","action":"활동 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["feature_map","agent_runs"],"to":"budget","action":"Budget 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["budget"],"to":"agent_runs","action":"All tasks 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["budget"],"to":"feature_map","action":"By feature 탭","kind":"hop","when":"any","source":"proposal","condition":""},
+    {"from":["budget"],"to":"project_costs","action":"Costs 탭","kind":"hop","when":"any","source":"proposal","condition":""},
     {"from":["workspace"],"to":"project_issues","action":"프로젝트 목록의 이름","kind":"hop","when":"any","source":"proposal","condition":"프로젝트가 등록되어 있을 때"},
     {"from":["@project"],"to":"project_issues","action":"Issues","kind":"hop","when":"desktop","source":"proposal","condition":"선택한 프로젝트 아래"},
     {"from":["project_menu"],"to":"project_issues","action":"Issues","kind":"hop","when":"mobile","source":"proposal","condition":"메뉴 안 선택한 프로젝트 아래"},
@@ -427,9 +435,6 @@
     {"from":["project_issues","project_board","project_archive","project_activity","feature_map","agent_runs","project_costs","research_session","research_experiment","project_devices","executor_setup","device_registration","review_worker_setup","device_worker_setup","budget","issue_templates"],"to":"research_index","action":"Research 탭","kind":"hop","when":"mobile","source":"proposal","condition":"프로젝트 화면 위쪽"},
     {"from":["@project"],"to":"project_devices","action":"Runtime","kind":"hop","when":"desktop","source":"proposal","condition":"선택한 프로젝트 아래"},
     {"from":["project_menu"],"to":"project_devices","action":"Runtime","kind":"hop","when":"mobile","source":"proposal","condition":"메뉴 안 선택한 프로젝트 아래"},
-    {"from":["project_issues","project_board","project_archive","project_activity","feature_map","agent_runs","project_costs","research_index","research_session","research_experiment","executor_setup","device_registration","review_worker_setup","device_worker_setup","budget","issue_templates"],"to":"project_devices","action":"Runtime 탭","kind":"hop","when":"mobile","source":"proposal","condition":"프로젝트 화면 위쪽"},
-    {"from":["@project"],"to":"budget","action":"Settings","kind":"hop","when":"desktop","source":"proposal","condition":"선택한 프로젝트 아래"},
-    {"from":["project_menu"],"to":"budget","action":"Settings","kind":"hop","when":"mobile","source":"proposal","condition":"메뉴 안 선택한 프로젝트 아래"},
-    {"from":["project_issues","project_board","project_archive","project_activity","feature_map","agent_runs","project_costs","research_index","research_session","research_experiment","project_devices","executor_setup","device_registration","review_worker_setup","device_worker_setup","issue_templates"],"to":"budget","action":"Settings 탭","kind":"hop","when":"mobile","source":"proposal","condition":"프로젝트 화면 위쪽"}
+    {"from":["project_issues","project_board","project_archive","project_activity","feature_map","agent_runs","project_costs","research_index","research_session","research_experiment","executor_setup","device_registration","review_worker_setup","device_worker_setup","budget","issue_templates"],"to":"project_devices","action":"Runtime 탭","kind":"hop","when":"mobile","source":"proposal","condition":"프로젝트 화면 위쪽"}
   ]
 }
