@@ -1,35 +1,42 @@
 import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
 import { errorMessage } from "./api";
-import { taskStates, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
+import { AttentionList } from "./attention-list";
+import { attentionKinds, taskStates, type AttentionKind, type AttentionPage, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
 import { workViews, type WorkView } from "./central-routes";
-import { InboxTaskQuestion } from "./inbox-task-question";
 import { ProjectSearch } from "./project-search";
 import { QueuedRuntime } from "./queued-runtime";
 import { refreshWhenVisible } from "./visible-refresh";
-import { WorkspaceTaskList, workspaceTaskStates } from "./workspace-task-list";
+import { workspaceTaskStates } from "./next-step";
+import { WorkspaceTaskList } from "./workspace-task-list";
 import { ActionButton, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
 import { EmptyState } from "./ui/empty-state";
 import { PaginationControls } from "./ui/pagination-controls";
 import { RouteTabs } from "./ui/route-tabs";
 
-function taskKind(value: FormDataEntryValue | null): WorkspaceTaskQuery["kind"] {
-  return value === "review" || value === "implementation" ? value : undefined;
+type InboxQuery = Omit<WorkspaceTaskQuery, "kind"> & { kind?: AttentionKind };
+
+const kindLabels: Record<AttentionKind, string> = { implementation: "Implementation", review: "Review", research: "Research" };
+
+function taskKind(value: FormDataEntryValue | null, mode: WorkView): InboxQuery["kind"] {
+  return attentionKinds.find((kind) => kind === value && (mode === "attention" || kind !== "research"));
 }
 
-function queryFromSearch(search: string, mode: WorkView): WorkspaceTaskQuery {
+const listedKind = ({ kind }: InboxQuery) => kind === "research" ? undefined : kind;
+
+function queryFromSearch(search: string, mode: WorkView): InboxQuery {
   const params = new URLSearchParams(search);
   return {
     project: params.get("project") || undefined,
     state: mode === "all" ? taskStates.find((state) => state === params.get("state")) : undefined,
-    kind: taskKind(params.get("kind")),
+    kind: taskKind(params.get("kind"), mode),
     assignee: params.get("assignee") === "me" ? "me" : undefined,
     after: params.get("after") || undefined,
   };
 }
 
-function queryString(query: WorkspaceTaskQuery) {
+function queryString(query: InboxQuery) {
   const params = new URLSearchParams();
   if (query.project) params.set("project", query.project);
   if (query.state) params.set("state", query.state);
@@ -39,10 +46,10 @@ function queryString(query: WorkspaceTaskQuery) {
   return params.size ? `?${params}` : "";
 }
 
-type Loaded = { key: string; page?: TaskPage<WorkspaceTask>; error?: string };
+type Loaded = { key: string; page?: TaskPage<WorkspaceTask>; attention?: AttentionPage; error?: string };
 
 const views = [
-  { id: "attention", label: "Needs an answer" },
+  { id: "attention", label: "Needs attention" },
   { id: "queued", label: "Queued" },
   { id: "all", label: "All tasks" },
 ] satisfies { id: WorkView; label: string }[];
@@ -95,18 +102,21 @@ export function WorkInbox(props: {
   const [result, { refetch }] = createResource<Loaded, string>(key, async (requested, { value }) => {
     try {
       const filters = query();
-      const page = await props.client.workspaceTasks(queued() ? { ...filters, state: "queued" } : filters, attention());
+      if (attention()) return { key: requested, attention: await props.client.attention(filters) };
+      const tasks = { ...filters, kind: listedKind(filters) };
+      const page = await props.client.workspaceTasks(queued() ? { ...tasks, state: "queued" } : tasks);
       return { key: requested, page };
     }
     catch (cause) {
-      return { key: requested, page: value?.key === requested ? value.page : undefined, error: errorMessage(cause, "Could not load work.") };
+      const previous = value?.key === requested ? value : undefined;
+      return { key: requested, page: previous?.page, attention: previous?.attention, error: errorMessage(cause, "Could not load work.") };
     }
   });
   const current = () => result()?.key === key() ? result() : undefined;
   createEffect(on(() => props.taskRevision, () => { void refetch(); }, { defer: true }));
   refreshWhenVisible(() => { void refetch(); }, () => !result.loading);
 
-  function change(next: WorkspaceTaskQuery) {
+  function change(next: InboxQuery) {
     setAnswered("");
     props.onFilterChange(workViews[props.mode] + queryString(next));
   }
@@ -114,7 +124,7 @@ export function WorkInbox(props: {
     const filters = query();
     return [
       ...(filters.project ? [`Project: ${projectName()}`] : []),
-      ...(filters.kind ? [`Task type: ${filters.kind === "implementation" ? "Implementation" : "Review"}`] : []),
+      ...(filters.kind ? [`Task type: ${kindLabels[filters.kind]}`] : []),
       ...(filters.assignee ? ["Issue assignee: Assigned to me"] : []),
       ...(filters.state ? [`Status: ${workspaceTaskStates[filters.state]}`] : []),
     ];
@@ -127,19 +137,19 @@ export function WorkInbox(props: {
 
   const alternate = (view: WorkView) => {
     const { project, kind, assignee } = query();
-    return workViews[view] + queryString({ project, kind, assignee });
+    return workViews[view] + queryString({ project, kind: view === "attention" ? kind : listedKind({ kind }), assignee });
   };
   return <>
     <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
     <RouteTabs class="work-inbox-nav" label="Work views" items={views} current={props.mode} href={alternate} onFollow={props.onFollow} />
-    <Surface as="section" bordered class="issue-detail work-inbox" aria-label={attention() ? "Tasks needing an answer" : queued() ? "Queued tasks" : "Workspace tasks"}>
+    <Surface as="section" bordered class="issue-detail work-inbox" aria-label={attention() ? "Tasks needing attention" : queued() ? "Queued tasks" : "Workspace tasks"}>
       <CollectionToolbar label="Filter work" activeFilters={activeFilters()} onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           const project = form.get("project");
           const state = form.get("state");
           change({ project: typeof project === "string" ? project.trim() || undefined : undefined,
-            state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind")),
+            state: props.mode === "all" ? taskStates.find((entry) => entry === state) : undefined, kind: taskKind(form.get("kind"), props.mode),
             assignee: props.personalAccount && form.get("assignee") === "me" ? "me" : undefined });
         }}
         primary={<FormField.Picker label="Project" id="work-project-trigger" name="project" ref={projectTrigger}
@@ -147,8 +157,9 @@ export function WorkInbox(props: {
         filters={<>
           <FormField.Select label="Task type" name="kind" value={query().kind ?? ""}>
             <option value="">All types</option>
-            <option value="implementation">Implementation</option>
-            <option value="review">Review</option>
+            <For each={attention() ? attentionKinds : attentionKinds.filter((kind) => kind !== "research")}>{(kind) =>
+              <option value={kind}>{kindLabels[kind]}</option>
+            }</For>
           </FormField.Select>
           <Show when={props.personalAccount || query().assignee}>
             <FormField.Select label="Issue assignee" name="assignee" value={query().assignee ?? ""}>
@@ -186,22 +197,29 @@ export function WorkInbox(props: {
         </div>
       </dialog>
       <Show when={queued() && !query().assignee && query().project} keyed>{(project) =>
-        <QueuedRuntime client={props.client} project={project} kind={query().kind} onFollow={props.onFollow} />
+        <QueuedRuntime client={props.client} project={project} kind={listedKind(query())} onFollow={props.onFollow} />
       }</Show>
       <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>}</Show>
       <p class="work-inbox-feedback" role="status">{answered()}</p>
-      <Show when={!current()?.page && result.loading}><p role="status" class="muted">Loading work…</p></Show>
+      <Show when={!current()?.page && !current()?.attention && result.loading}><p role="status" class="muted">Loading work…</p></Show>
+      <Show when={current()?.attention}>{(page) => <>
+        <Show when={page().items.length > 0} fallback={
+          <EmptyState compact title={query().assignee ? "Nothing on your assigned issues needs attention." : "Nothing needs attention."} />}>
+          <AttentionList client={props.client} items={page().items} onFollow={props.onFollow} onAnswered={(item, hadFocus) => {
+            if (hadFocus) heading.focus();
+            setAnswered("Answer sent for “" + item.title + "”.");
+            props.onAnswered();
+            void refetch();
+          }} />
+        </Show>
+        <div class="issue-list-actions">
+          <PaginationControls after={query().after} nextCursor={page().nextCursor} nextLabel="More items"
+            nextVariant="secondary" busy={result.loading} onPageChange={(after) => change({ ...query(), after })} />
+        </div>
+      </>}</Show>
       <Show when={current()?.page}>{(page) => <>
-        <Show when={page().tasks.length > 0} fallback={<EmptyState compact title={attention() && query().assignee ? "No tasks on your assigned issues need an answer." : attention() ? "No tasks need an answer." :
-          queued() ? "No queued tasks match these filters." : "No tasks match these filters."} />}>
-          <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow}
-            renderQuestion={attention() ? (task) => <InboxTaskQuestion client={props.client} task={task}
-              onAnswered={(hadFocus) => {
-                if (hadFocus) heading.focus();
-                setAnswered("Answer sent for “" + task.outcome + "”.");
-                props.onAnswered();
-                void refetch();
-              }} /> : undefined} />
+        <Show when={page().tasks.length > 0} fallback={<EmptyState compact title={queued() ? "No queued tasks match these filters." : "No tasks match these filters."} />}>
+          <WorkspaceTaskList tasks={page().tasks} showIssue onFollow={props.onFollow} />
         </Show>
         <div class="issue-list-actions">
           <PaginationControls after={query().after} nextCursor={page().nextCursor} nextLabel="Older tasks"

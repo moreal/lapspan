@@ -198,6 +198,8 @@ async fn research_registers_scores_and_rolls_back_a_loop_experiment() {
     .await;
     let revision = &edited["sessions"][0]["revision"];
     assert_ne!(revision, first_revision);
+    let session = id.as_str().unwrap();
+    assert_eq!(edited["nextSteps"][session], "submit_plan");
     call(
         &app,
         "POST",
@@ -252,6 +254,7 @@ async fn research_registers_scores_and_rolls_back_a_loop_experiment() {
 
     let registered = command(&app, submit.clone()).await;
     assert_eq!(registered["sessions"][0]["status"], "registered");
+    assert_eq!(registered["nextSteps"], json!({}));
     let experiment = &registered["experiments"][0];
     let experiment_id = &experiment["id"];
     assert_eq!(registered["experiments"].as_array().unwrap().len(), 1);

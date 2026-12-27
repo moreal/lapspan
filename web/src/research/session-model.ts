@@ -1,3 +1,5 @@
+import type { NextStep } from "../central-api";
+import { stepLabel } from "../next-step.ts";
 import type { ResearchSession, ResearchState, Subject } from "./types";
 
 export const subjectNames: Record<Subject, string> = {
@@ -20,7 +22,8 @@ export const researchStatuses = {
   rolled_back: { label: "Rolled back", tone: "neutral" },
 } as const;
 
-export function researchStatus(status: string) {
+export function researchStatus(status: string, step?: NextStep) {
+  if (step) return { label: stepLabel(step, status), tone: "waiting" as const };
   return researchStatuses[status as keyof typeof researchStatuses] ?? { label: status, tone: "neutral" as const };
 }
 
@@ -50,7 +53,7 @@ export function researchUpdates(state: ResearchState) {
       kind: "session" as const,
       id: session.id,
       title: session.title,
-      status: session.status === "held" ? "Proposal on hold" : "Proposal ready",
+      status: researchStatus(session.status, state.nextSteps[session.id]).label,
       detail: session.reason,
     })),
     ...state.experiments.slice().reverse().map((experiment) => ({
@@ -59,7 +62,7 @@ export function researchUpdates(state: ResearchState) {
       title: experiment.plan?.question ?? experiment.id,
       status: experiment.appliedVersion === state.activeLoopVersion && experiment.appliedVersion
         ? "Current Loop version"
-        : experiment.appliedVersion ? "Previously activated" : researchStatus(experiment.status).label,
+        : experiment.appliedVersion ? "Previously activated" : researchStatus(experiment.status, state.nextSteps[experiment.id]).label,
       detail: experiment.finding?.summary,
     })),
   ];

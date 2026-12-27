@@ -24,7 +24,7 @@ const originalSession: ResearchSession = {
   turns: [{ id: "first", role: "loop", atMs: 1_797_000_000_000, text: "One cursor fault escaped the original review. I propose testing it on a fresh holdout." }],
 };
 const start: ResearchState = {
-  sessions: [originalSession], experiments: [], autoRegister: false, capNanoUsd: 100_000_000_000,
+  sessions: [originalSession], experiments: [], autoRegister: false, capNanoUsd: 100_000_000_000, nextSteps: { [sessionId]: "submit_plan" },
   evalSets: [{ id: "cursor-holdout", name: "Cursor holdout", digest,
     cases: [{ id: "first", input: "Inspect pagination with a repeated cursor." }] }],
 };
@@ -56,6 +56,7 @@ function Preview(props: { session?: string; failFirstLoad?: boolean; initial?: R
           break;
         case "submit":
           state.sessions[0] = { ...state.sessions[0], status: "held", reason: "Independent review workers are unavailable." };
+          state.nextSteps = { [sessionId]: "revise_plan" };
           break;
       }
       return structuredClone(state);
@@ -81,7 +82,8 @@ export const ConversationAndRegistration = meta.story({
     await expect(within(planPanel).getByRole("heading", { name: "Experiment plan" })).toHaveFocus();
     await userEvent.click(within(planPanel).getByRole("button", { name: "Submit for independent review" }));
     await expect(await canvas.findByRole("status")).toHaveTextContent("Independent review workers are unavailable.");
-    await expect(within(planPanel).getByRole("button", { name: "Retry plan review" })).toBeVisible();
+    await expect(within(planPanel).getByText(/This revision was already reviewed/)).toBeVisible();
+    await expect(within(planPanel).queryByRole("button", { name: "Submit for independent review" })).not.toBeInTheDocument();
   },
 });
 

@@ -1,3 +1,4 @@
+mod attention;
 mod budget;
 mod execution_resources;
 mod implementation_tasks;
@@ -245,6 +246,7 @@ impl<Q: Queue> Central<Q> {
 impl<Q: Queue + Clone + 'static> Central<Q> {
     pub fn router(&self) -> Router {
         Router::new()
+            .merge(attention::routes::<Q>())
             .merge(budget::routes::<Q>())
             .merge(research::routes::<Q>())
             .merge(workspace::routes::<Q>())

@@ -2,6 +2,7 @@ import { createResource, createSignal, For, Show } from "solid-js";
 import type { CentralClient, WorkspaceTask } from "../central-api";
 import { implementationLink, reviewLink } from "../central-routes";
 import type { ReviewDetail } from "../issue-reviews";
+import { taskStatus } from "../next-step";
 import { refreshWhenVisible } from "../visible-refresh";
 import { TraceReference } from "../trace-reference";
 import { ReviewConversationPanel, type LoadReviewConversation } from "../review-conversation";
@@ -82,7 +83,7 @@ export function RunDetail(props: {
   return <section class="ins-run" aria-label="Selected run">
     <div class="ins-flex">
       <span>{props.task.kind === "review" ? "Review" : "Implementation"} · {props.task.phase.replaceAll("_", " ")}</span>
-      <Status phase={props.task.state} label={props.task.needsAnswer ? "Needs input" : props.task.state} />
+      <Status {...taskStatus(props.task)} />
     </div>
     <Text role="section" as="h3">{props.task.outcome}</Text>
     <div class="ins-flex">

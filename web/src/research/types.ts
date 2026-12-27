@@ -1,3 +1,5 @@
+import type { NextStep } from "../central-api";
+
 export type Subject = "implementation" | "reviewer" | "loop";
 export type Arm = {
   id: string;
@@ -73,6 +75,7 @@ export type PlanRevision = { sessionId: string; revision: number; digest: string
 export type ResearchState = {
   sessions: ResearchSession[]; experiments: ResearchExperiment[]; evalSets: EvalSet[];
   autoRegister: boolean; capNanoUsd: number; activeLoopVersion?: string; revisions?: PlanRevision[];
+  nextSteps: Record<string, NextStep>;
 };
 export type ResearchCommand =
   | { kind: "createSession"; title: string; subject: Subject; text: string }

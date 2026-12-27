@@ -183,7 +183,6 @@ textarea.ui-input { padding-block: var(--scale-space-2); resize: vertical; }
 .ui-badge[data-tone="info"] { background: var(--color-status-active-bg); color: var(--color-status-active-fg); }
 .ui-badge[data-tone="success"] { background: var(--color-status-success-bg); color: var(--color-status-success-fg); }
 .ui-badge[data-tone="danger"] { background: var(--color-status-danger-bg); color: var(--color-status-danger-fg); }
-.ui-status { text-transform: capitalize; }
 
 .ui-segmented-filter { flex-wrap: wrap; }
 .ui-tabs-list, .ui-segmented-filter {

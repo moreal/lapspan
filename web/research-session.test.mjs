@@ -18,6 +18,7 @@ const state = {
   experiments: [previous],
   evalSets: [{ id: "holdout", cases: [{ id: "one" }, { id: "two" }] }],
   capNanoUsd: 10_000_000_000,
+  nextSteps: {},
 };
 
 test("a frozen record links only to the plan revision it registered", () => {

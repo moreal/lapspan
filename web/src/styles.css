@@ -455,6 +455,8 @@ form { display: grid; gap: var(--scale-space-5); }
 .work-inbox-entry small { display: block; color: var(--color-fg-secondary); margin-block-start: var(--scale-space-0-5); }
 .work-inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--scale-space-1-5) var(--scale-space-3); font-size: var(--type-label-size); color: var(--color-fg-secondary); }
 .work-inbox-feedback:empty { margin: 0; }
+.attention-step { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--scale-space-2) var(--scale-space-4); padding: 0 var(--scale-space-2) var(--scale-space-3); }
+.attention-step > span { flex: 1 1 18rem; }
 .inbox-task-question { margin: 0 var(--scale-space-2) var(--scale-space-3); }
 .central-workspace .inbox-task-question > summary { margin-block: var(--scale-space-1-5); }
 .inbox-task-question-body { padding: var(--scale-space-3) 0; max-inline-size: 46rem; }

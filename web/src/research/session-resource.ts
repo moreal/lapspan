@@ -9,6 +9,7 @@ export type ResearchRequest = (path: string, init?: RequestInit) => Promise<unkn
 function readState(value: unknown): ResearchState {
   if (value && typeof value === "object" && "sessions" in value && Array.isArray(value.sessions) &&
       "experiments" in value && Array.isArray(value.experiments) && "evalSets" in value && Array.isArray(value.evalSets) &&
+      "nextSteps" in value && value.nextSteps && typeof value.nextSteps === "object" &&
       "autoRegister" in value && typeof value.autoRegister === "boolean" &&
       "capNanoUsd" in value && Number.isSafeInteger(value.capNanoUsd)) {
     return value as ResearchState;

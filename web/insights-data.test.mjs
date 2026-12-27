@@ -9,7 +9,7 @@ function issue(id, parent = null, status = "todo") {
 function run(id, issueId, createdAtMs, kind = "implementation") {
   return {
     id, issueId, createdAtMs, kind, project: "example", projectName: "Example", issueTitle: issueId,
-    outcome: id, state: "succeeded", phase: "completed", needsAnswer: false, cancelRequested: false,
+    outcome: id, state: "succeeded", phase: "completed", cancelRequested: false,
   };
 }
 
@@ -65,10 +65,9 @@ test("loads the complete active issue list and task pages in the selected projec
       assert.equal(after, "issue-099");
       return [child];
     },
-    async workspaceTasks({ project, after, limit }, needsAnswer) {
+    async workspaceTasks({ project, after, limit }) {
       assert.equal(project, "example");
       assert.equal(limit, 50);
-      assert.equal(needsAnswer, false);
       if (!after) return { tasks: [older], nextCursor: "second-page" };
       assert.equal(after, "second-page");
       return { tasks: [newer, older], nextCursor: null };

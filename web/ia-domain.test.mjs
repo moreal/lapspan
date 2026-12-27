@@ -71,8 +71,8 @@ test("known gaps between the screens and Central are listed", () => {
   const found = Object.entries(subjects).filter(([, subject]) => !subject.proposed)
     .flatMap(([id, subject]) => gaps(subject).map(({ action, refused, hidden }) =>
       `${id}.${action} ${[refused && "refused", hidden && "hidden"].filter(Boolean).join("+")}`));
-  assert.deepEqual(found, ["implementation.rerun refused", "implementation.follow_up refused",
-    "research_session.message hidden", "research_session.save_plan hidden", "research_session.submit_plan refused"]);
+  assert.deepEqual(found, ["implementation.follow_up refused",
+    "research_session.message hidden", "research_session.save_plan hidden"]);
 });
 
 test("the proposed status tells every step for a person apart", () => {

@@ -6860,6 +6860,215 @@ async fn task_pages_keep_scoped_cursors_across_state_transitions() {
 
 #[tokio::test]
 #[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
+async fn attention_lists_every_item_that_waits_on_a_person() {
+    let url = env::var("LAPSPAN_CENTRAL_TEST_DATABASE").unwrap();
+    let service = Central::connect(&url, ADMIN, Duration::from_secs(30))
+        .await
+        .unwrap()
+        .with_implementation_executors(
+            &json!({"attention":{"executorId":"fixture","token":GRANT}}).to_string(),
+        )
+        .unwrap();
+    let app = service.router();
+    for project in ["attention", "attention-bare"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/{project}"),
+            ADMIN,
+            json!({"name":project}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    for issue in ["open", "closed"] {
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/projects/attention/issues/{issue}"),
+            ADMIN,
+            json!({"title":issue,"description":"Work","criteria":""}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    for (request, issue) in [
+        ("queued", "open"),
+        ("question", "open"),
+        ("answered", "open"),
+        ("budget", "open"),
+        ("failed", "open"),
+        ("rerun", "open"),
+        ("source", "open"),
+        ("settled", "closed"),
+    ] {
+        call(
+            &app,
+            "POST",
+            "/v1/tasks",
+            ADMIN,
+            json!({"requestId":request,"project":"attention","issueId":issue,"outcome":request}),
+            StatusCode::ACCEPTED,
+        )
+        .await;
+    }
+    let revision = "a".repeat(40);
+    for review in ["blocked-review", "failed-review", "partial-review", "asking-review"] {
+        call(
+            &app,
+            "POST",
+            "/v1/reviews",
+            ADMIN,
+            json!({"id":review,"project":"attention","issueId":"open","revision":revision,
+                "patch":"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n","prompt":review}),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+    service.advance_reviews().await.unwrap();
+    let storage = sqlx::PgPool::connect(&url).await.unwrap();
+    for statement in [
+        "UPDATE pika_issues SET status='done' WHERE id='closed'",
+        "UPDATE pika_implementation_tasks SET state='waiting',phase='waiting',observation=
+            CASE request->>'outcome' WHEN 'budget' THEN '{\"budgetHold\":{\"id\":\"hold\"}}'::jsonb
+            ELSE '{\"question\":{\"id\":\"q\"}}'::jsonb END
+         WHERE request->>'outcome' IN ('question','answered','budget')",
+        "INSERT INTO pika_implementation_task_answers(task_id,question_id,answer)
+         SELECT id,'q','Yes' FROM pika_implementation_tasks WHERE request->>'outcome'='answered'",
+        "UPDATE pika_implementation_tasks SET state='failed',phase='failed'
+         WHERE request->>'outcome' IN ('failed','source','rerun','settled')",
+        "UPDATE pika_implementation_tasks rerun SET retry_of_task_id=source.id,retry_root_task_id=source.id,
+            created_at=source.created_at+interval '1 second'
+         FROM pika_implementation_tasks source
+         WHERE rerun.request->>'outcome'='rerun' AND source.request->>'outcome'='source'",
+        "UPDATE pika_review_workflows SET phase='failed' WHERE id='failed-review'",
+        "UPDATE pika_review_workflows SET phase='partial' WHERE id='partial-review'",
+        "UPDATE pika_review_workflows SET phase='waiting' WHERE id='asking-review'",
+        "INSERT INTO pika_review_questions(workflow_id,round,question,reason) VALUES ('asking-review',1,'Which?','Scope')",
+    ] {
+        sqlx::query(statement).execute(&storage).await.unwrap();
+    }
+    let session = |id: &str, status: &str, digest: Option<&str>, cap: u64| {
+        let mut session = json!({"id":id,"title":id,"subject":"loop","turns":[{"id":"t","role":"user","text":"t","atMs":1}],
+            "revision":1,"status":status});
+        if let Some(digest) = digest {
+            session["digest"] = json!(digest);
+            session["plan"] = json!({"capNanoUsd":cap});
+        }
+        session
+    };
+    let experiment = |id: &str, session: &str, revision: u64| {
+        json!({"id":id,"sessionId":session,"revision":revision,"status":"held","plan":{"question":id},
+            "finding":{"summary":"Inconclusive"}})
+    };
+    sqlx::query("INSERT INTO lapspan_research(project,document) VALUES ('attention-bare',$1)")
+        .bind(json!({"policy_version":2,
+            "jobs":[{"stage":"seal","digest":"sealed","policy_version":2},{"stage":"seal","digest":"stale","policy_version":1}],
+            "view":{"capNanoUsd":10,"sessions":[
+                session("ready","draft",Some("new"),10),
+                session("expensive","draft",Some("new"),11),
+                session("reviewed","held",Some("sealed"),10),
+                session("policy-changed","held",Some("stale"),10),
+                session("unplanned","draft",None,0),
+                session("thinking","proposing",None,0),
+                session("registered","registered",Some("sealed"),10)],
+                "experiments":[experiment("inconclusive","registered",1),experiment("replaced","registered",0)]}}))
+        .execute(&storage)
+        .await
+        .unwrap();
+
+    let steps = |page: &Value| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["title"].as_str().unwrap().to_owned(),
+                    item["step"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let read = async |query: &str| {
+        call(
+            &app,
+            "GET",
+            &format!("/v1/workspace/attention{query}"),
+            ADMIN,
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await
+    };
+    let all = read("").await;
+    let mut listed = steps(&all);
+    assert_eq!(all["total"], listed.len());
+    assert!(listed[..2].iter().all(|(_, step)| step == "answer"));
+    assert!(listed[2..].iter().all(|(_, step)| step != "answer"));
+    assert!(listed[2..5].iter().all(|(title, _)| ["queued", "budget", "blocked-review"].contains(&title.as_str())));
+    listed.sort();
+    let mut expected = [
+        ("queued", "fix_runtime"),
+        ("question", "answer"),
+        ("budget", "raise_budget"),
+        ("failed", "decide_after_failure"),
+        ("rerun", "decide_after_failure"),
+        ("blocked-review", "fix_runtime"),
+        ("failed-review", "decide_after_failure"),
+        ("partial-review", "decide_after_failure"),
+        ("asking-review", "answer"),
+        ("ready", "submit_plan"),
+        ("expensive", "revise_plan"),
+        ("reviewed", "revise_plan"),
+        ("policy-changed", "submit_plan"),
+        ("unplanned", "revise_plan"),
+        ("inconclusive", "revise_plan"),
+    ]
+    .map(|(title, step)| (title.to_owned(), step.to_owned()));
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert_eq!(read("?project=attention&kind=review").await["total"], 4);
+    assert_eq!(read("?project=attention&kind=research").await["total"], 0);
+
+    let tasks = call(&app, "GET", "/v1/tasks?project=attention", ADMIN, Value::Null, StatusCode::OK).await;
+    let step_of = |outcome: &str| {
+        tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["outcome"] == outcome)
+            .unwrap()["nextStep"]
+            .clone()
+    };
+    assert_eq!(step_of("failed"), "decide_after_failure");
+    assert_eq!(step_of("source"), Value::Null);
+    assert_eq!(step_of("settled"), Value::Null);
+
+    sqlx::query("DELETE FROM lapspan_research").execute(&storage).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pika_implementation_tasks(id,project,issue_id,executor_id,request,local_request,trace_id,state,phase,created_at)
+         SELECT 'implementation-bulk-'||n,project,issue_id,executor_id,request,local_request,trace_id,'failed','failed',created_at
+         FROM pika_implementation_tasks, generate_series(1,60) n WHERE request->>'outcome'='failed'",
+    )
+    .execute(&storage)
+    .await
+    .unwrap();
+    let first = read("?kind=implementation").await;
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let second = read(&format!("?kind=implementation&after={cursor}")).await;
+    assert!(second["nextCursor"].is_null());
+    let ids: std::collections::BTreeSet<_> = [&first, &second]
+        .into_iter()
+        .flat_map(|page| page["items"].as_array().unwrap())
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 65);
+    assert_eq!(first["total"], 65);
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh PostgreSQL database in LAPSPAN_CENTRAL_TEST_DATABASE"]
 async fn review_questions_resume_once_with_durable_operator_answers() {
     use base64::{Engine, engine::general_purpose::STANDARD};
 

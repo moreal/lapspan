@@ -252,10 +252,40 @@ export interface WorkspaceTask {
   outcome: string;
   state: TaskState;
   phase: string;
-  needsAnswer: boolean;
+  nextStep?: NextStep;
   cancelRequested: boolean;
   createdAtMs: number;
 }
+
+export const nextSteps = ["answer", "raise_budget", "fix_runtime", "decide_after_failure", "submit_plan", "revise_plan"] as const;
+export type NextStep = (typeof nextSteps)[number];
+
+interface AttentionFacts {
+  id: string;
+  project: string;
+  projectName: string;
+  title: string;
+  phase: string;
+  step: NextStep;
+  reason?: string;
+  atMs: number;
+}
+
+export type AttentionItem = AttentionFacts & (
+  | { kind: "implementation" | "review"; issueId: string; issueTitle: string }
+  | { kind: "research_session" | "experiment" });
+
+export const attentionKinds = ["implementation", "review", "research"] as const;
+export type AttentionKind = (typeof attentionKinds)[number];
+
+export interface AttentionQuery {
+  project?: string;
+  kind?: AttentionKind;
+  assignee?: "me";
+  after?: string;
+}
+
+export interface AttentionPage { items: AttentionItem[]; total: number; nextCursor: string | null }
 
 export interface WorkspaceTaskQuery {
   project?: string;
@@ -631,8 +661,15 @@ const isWorkspaceTask = (value: unknown): value is WorkspaceTask =>
   record(value) && (value.kind === "implementation" || value.kind === "review") &&
   typeof value.id === "string" && typeof value.project === "string" && typeof value.projectName === "string" &&
   typeof value.issueId === "string" && typeof value.issueTitle === "string" && typeof value.outcome === "string" && typeof value.phase === "string" &&
-  taskStates.some((state) => state === value.state) && typeof value.needsAnswer === "boolean" &&
+  taskStates.some((state) => state === value.state) && (value.nextStep === undefined || nextSteps.some((step) => step === value.nextStep)) &&
   typeof value.cancelRequested === "boolean" && isTimestamp(value.createdAtMs);
+
+const isAttentionItem = (value: unknown): value is AttentionItem =>
+  record(value) && typeof value.id === "string" && typeof value.project === "string" && typeof value.projectName === "string" &&
+  typeof value.title === "string" && typeof value.phase === "string" && nextSteps.some((step) => step === value.step) &&
+  (value.reason === undefined || typeof value.reason === "string") && isTimestamp(value.atMs) &&
+  (value.kind === "research_session" || value.kind === "experiment" ||
+    (value.kind === "implementation" || value.kind === "review") && typeof value.issueId === "string" && typeof value.issueTitle === "string");
 
 const isTaskGroupTarget = (value: unknown): value is TaskGroupTarget =>
   record(value) && (typeof value.id === "string" || value.id === null) && typeof value.project === "string" &&
@@ -1045,9 +1082,8 @@ export function centralClient(token?: string) {
       if (typeof response.hasMore !== "boolean") throw new Error("Central returned an unexpected search page.");
       return { results: list(response.results, isWorkspaceSearchHit), hasMore: response.hasMore };
     },
-    workspaceTasks: async (query: WorkspaceTaskQuery, needsAnswer: boolean): Promise<TaskPage<WorkspaceTask>> => {
+    workspaceTasks: async (query: WorkspaceTaskQuery): Promise<TaskPage<WorkspaceTask>> => {
       const params = new URLSearchParams({ issue_linked: "true" });
-      if (needsAnswer) params.set("needs_answer", "true");
       if (query.project) params.set("project", query.project);
       if (query.issue) params.set("issue", query.issue);
       if (query.state) params.set("state", query.state);
@@ -1060,6 +1096,18 @@ export function centralClient(token?: string) {
         throw new Error("Central returned an unexpected task cursor.");
       }
       return { tasks: list(page.tasks, isWorkspaceTask), nextCursor: page.nextCursor };
+    },
+    attention: async (query: AttentionQuery): Promise<AttentionPage> => {
+      const params = new URLSearchParams();
+      if (query.project) params.set("project", query.project);
+      if (query.kind) params.set("kind", query.kind);
+      if (query.assignee) params.set("assignee", query.assignee);
+      if (query.after) params.set("after", query.after);
+      const page = decode(await request(`/v1/workspace/attention?${params}`), record);
+      if (!isNatural(page.total) || page.nextCursor !== null && (typeof page.nextCursor !== "string" || !page.nextCursor)) {
+        throw new Error("Central returned an unexpected attention page.");
+      }
+      return { items: list(page.items, isAttentionItem), total: page.total, nextCursor: page.nextCursor };
     },
     executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
       const value = decode(await request(`${projectPath(project)}/executor`), record);

@@ -6,12 +6,12 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use lapspan_domain::research::*;
+use lapspan_domain::{next_step::NextStep, research::*};
 use lapspan_queue::{Job, JobState, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, types::Json as DbJson};
+use sqlx::{PgConnection, PgPool, types::Json as DbJson};
 use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
@@ -19,6 +19,7 @@ use std::{
 
 mod dispatch;
 mod engine;
+pub(crate) mod next_step;
 mod signals;
 mod spend;
 #[cfg(test)]
@@ -502,12 +503,27 @@ async fn read<Q: Queue + Clone>(
     let view = sqlx::query_scalar::<_, DbJson<ResearchState>>(
         "SELECT document->'view' FROM lapspan_research WHERE project=$1",
     )
-    .bind(project)
+    .bind(&project)
     .fetch_optional(db)
     .await?
     .map(|v| v.0)
     .unwrap_or_default();
-    Ok(Json(view).into_response())
+    respond(db, &project, view).await
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectView {
+    #[serde(flatten)]
+    state: ResearchState,
+    next_steps: BTreeMap<String, NextStep>,
+}
+async fn respond(db: &PgPool, project: &str, state: ResearchState) -> Reply {
+    let next_steps = next_step::items(db, Some(project))
+        .await?
+        .into_iter()
+        .map(|item| (item.id, item.step))
+        .collect();
+    Ok(Json(ProjectView { state, next_steps }).into_response())
 }
 async fn load(db: &mut PgConnection, project: &str) -> Result<Document, ApiError> {
     crate::budget::lock_project_in(db, project).await?;
@@ -538,7 +554,7 @@ async fn write<Q: Queue + Clone>(
     doc.apply(body)?;
     persist(&mut tx, &project, &mut doc, cursor).await?;
     tx.commit().await?;
-    Ok(Json(doc.view).into_response())
+    respond(c.reviews.pool(), &project, doc.view).await
 }
 async fn persist(
     db: &mut PgConnection,

@@ -74,14 +74,14 @@ export const AgentRuns = meta.story({
   render: () => <InsightsPreview initial="runs" />,
   play: async ({ canvas, userEvent }) => {
     const filter = await canvas.findByLabelText("Run status");
-    await userEvent.selectOptions(filter, "Needs input");
+    await userEvent.selectOptions(filter, "Needs attention");
     await waitFor(() => expect(canvas.getByText("2 shown")).toBeVisible());
     await userEvent.click(canvas.getByRole("button", { name: "Focus on run" }));
     await userEvent.click(canvas.getByRole("link", { name: "Costs" }));
     await expect(await canvas.findByText("Project budget")).toBeVisible();
     await userEvent.click(canvas.getByRole("link", { name: "Agent runs" }));
     await userEvent.click(await canvas.findByRole("button", { name: "Show list" }));
-    await expect(canvas.getByLabelText("Run status")).toHaveValue("Needs input");
+    await expect(canvas.getByLabelText("Run status")).toHaveValue("Needs attention");
   },
 });
 

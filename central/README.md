@@ -134,7 +134,12 @@ The update is atomic. If any selected issue changed in another session,
 the list refreshes so you can review the latest versions before selecting again.
 
 **Work inbox** shows issue-linked implementation and review tasks across
-projects. **Needs an answer** lists tasks with an unanswered operator question.
+projects. **Needs attention** lists everything that waits on a person, with
+unanswered questions first, then work that is stopped by the budget or the
+runtime, then failures and research plans that need a decision. Each item
+states the reason and links to the page that resolves it. A failed task leaves
+the list after a rerun or follow-up starts, or when its issue is closed.
+Research plans and held experiments appear here too.
 **Queued** shows tasks waiting to run. Links in **Devices and workers** open
 that view for the project's reviews or implementations. With a project
 selected, the queue shows the executor's connection state and review worker

@@ -11,7 +11,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lapspan_domain::{project_sandbox::ProjectSandbox, project_skills::ProjectSkills};
-use lapspan_queue::{AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
+use lapspan_queue::{Attempt, AttemptState, Job, JobSnapshot, JobState, LeaseKey, Queue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -26,6 +26,7 @@ use crate::{
 mod criteria;
 mod dispatches;
 mod evidence;
+pub(crate) mod next_step;
 mod questions;
 pub(super) mod sessions;
 mod swarm;
@@ -1937,6 +1938,15 @@ pub(super) async fn workflow_coverage<Q: Queue + Clone>(
         .into_response())
 }
 
+fn model_failure(attempt: &Attempt) -> Option<&str> {
+    if attempt.state != AttemptState::Failed {
+        return None;
+    }
+    attempt.output.as_ref()?["modelFailure"]
+        .as_str()
+        .filter(|failure| matches!(*failure, "model_rate_missing" | "model_provider_unauthorized"))
+}
+
 fn public_review_attempts(
     job: &JobSnapshot,
     verdict: Option<&ReportVerdict>,
@@ -1960,13 +1970,7 @@ fn public_review_attempts(
                     .flatten()
                     .map_or(Value::Null, |report| json!({"report":report}));
             }
-            if attempt.state == AttemptState::Failed
-                && let Some(failure @ ("model_rate_missing" | "model_provider_unauthorized")) =
-                    attempt
-                        .output
-                        .as_ref()
-                        .and_then(|output| output["modelFailure"].as_str())
-            {
+            if let Some(failure) = model_failure(attempt) {
                 public["modelFailure"] = json!(failure);
             }
             public

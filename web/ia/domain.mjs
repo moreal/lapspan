@@ -118,7 +118,6 @@ export const subjects = {
         refusal: s => unless([!["failed", "error"].includes(s.phase), "not_failed"], [s.grouped, "grouped"],
           [s.mayHaveApplied || s.lineageApplied, "may_have_applied"], [s.duplicate, "duplicate"],
           [!s.executorConfigured, "executor_missing"]),
-        currentButton: s => ["failed", "error"].includes(s.phase) && !s.grouped && !s.mayHaveApplied && !s.lineageApplied && !s.duplicate,
         source: "central/src/implementation_tasks/retries.rs",
       },
       follow_up: {
@@ -204,7 +203,6 @@ export const subjects = {
       submit_plan: {
         refusal: s => unless([!s.hasPlan, "no_plan"], [["reviewing", "registered"].includes(s.status), "already_submitted"],
           [s.status === "proposing", "proposing"], [s.alreadyReviewed, "already_reviewed"], [s.overLimit, "over_limit"]),
-        currentButton: s => s.hasPlan && ["draft", "held"].includes(s.status) && !s.overLimit,
         source: "central/src/research.rs:review",
       },
     },
