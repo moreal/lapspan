@@ -115,7 +115,7 @@ test("updating source locations alone does not change a user path", () => {
   assert.deepEqual(compare(baseline, analyzeScenarios(candidate)), []);
 });
 
-test("the shared sidebar keeps Work inbox available from issue pages", () => {
+test("the shared sidebar keeps Agent tasks available from issue pages", () => {
   assert.equal(route("issue_overview", "work_inbox").length, 1);
   assert.equal(route("issue_overview", "work_inbox", "first", "mobile").length, 2);
 });
@@ -149,16 +149,16 @@ test("a pending task is not a shortcut to a completed patch", () => {
   }
 });
 
-test("project insights expose run timing and project costs without leaving the project", () => {
+test("agent tasks expose attempt timing and project costs without leaving the project", () => {
   for (const viewport of ["desktop", "mobile"]) {
     assert.deepEqual(route("project_issues", "session_timing", "first", viewport).map(edge => edge.to),
-      ["feature_map", "run_trajectory", "session_timing"]);
+      ["agent_runs", "run_trajectory", "session_timing"]);
     assert.deepEqual(route("project_issues", "project_costs", "first", viewport).map(edge => edge.to),
-      ["feature_map", "project_costs"]);
+      ["agent_runs", "project_costs"]);
   }
 });
 
-test("Agent runs exposes recorded event evidence through a run selection and session disclosure", () => {
+test("Agent tasks exposes recorded event evidence through a run selection and session disclosure", () => {
   for (const viewport of ["desktop", "mobile"]) {
     for (const visit of ["first", "retained", "recent"]) {
       const path = route("agent_runs", "trajectory_event", visit, viewport);
@@ -197,10 +197,11 @@ test("first visits open a named Research session from the project issue collecti
   }
 });
 
-test("Insights reaches Research through the sidebar disclosure on narrow screens", () => {
-  assert.deepEqual(route("agent_runs", "research_index").map(({ to }) => to), ["research_index"]);
-  assert.deepEqual(route("agent_runs", "research_index", "first", "mobile").map(({ to }) => to),
-    ["project_menu", "research_index"]);
+test("every project section opens the others in one action", () => {
+  const sections = ["project_issues", "agent_runs", "research_index", "project_devices"];
+  for (const { start, target, viewport, path } of analyze({ ...workspace, starts: sections, targets: sections })) {
+    if (start !== target) assert.equal(path?.length, 1, `${viewport} ${start} ${target}`);
+  }
 });
 
 test("experiment details link back to the session that registered them", () => {

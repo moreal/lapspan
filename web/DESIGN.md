@@ -87,7 +87,10 @@ Every interactive control defines enabled, pressed, selected, busy, disabled, fo
 
 Use `transform` and `opacity` for motion. Keep frequent product interactions at 120 ms or remove their motion. Use the 180 ms token for occasional entry and exit. Do not use `transition: all`.
 
-Work and Runtime remain distinct navigation groups on desktop and narrow screens.
+The sidebar separates **All projects** from **Projects**. The selected project
+lists Issues, Agent tasks, Research and Runtime. Narrow screens repeat those
+sections as tabs above the page. See `ia/INFORMATION-ARCHITECTURE.md` for the
+structure and the words used for tasks and attempts.
 
 ## Table pattern
 

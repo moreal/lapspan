@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { experimentLink, projectLink, researchLink, researchSessionLink } from "../central-routes";
+import { experimentLink, researchLink, researchSessionLink } from "../central-routes";
 import { formatNanoUsd } from "../budget";
 import { ActionButton, ActionLink, Badge, EmptyState, Field, Input, Surface, Text } from "../ui";
 import { AgentAvatar, type AgentCue } from "../ui/agent-avatar";
@@ -197,8 +197,6 @@ function ResearchWorkspace(props: ResearchPageProps) {
         <Text role="screen" tabindex={-1}>Research</Text>
         <Text role="meta" tone="secondary">{props.project}</Text>
       </div>
-      <ActionLink variant="tertiary" href={projectLink(props.project)}
-        onClick={(event) => follow(event, projectLink(props.project))}>Project issues</ActionLink>
     </header>
     <Show when={resource.loadError()}>
       <div class="research-notice research-spread">

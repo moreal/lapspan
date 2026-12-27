@@ -4,6 +4,7 @@ import { errorMessage } from "./api";
 import type { CentralClient, Project, TaskGroup, TaskGroupTargetRequest, TaskState } from "./central-api";
 import { ImplementationProgress } from "./central-implementation-history";
 import { implementationLink, taskGroupLink, taskGroupsLink } from "./central-routes";
+import { WorkspaceTaskTabs } from "./agent-task-tabs";
 import { createTaskDetail } from "./central-task-detail";
 import { DataTable, StatusLabel, textColumn } from "./data-table";
 import { beginTaskRequest } from "./task-requests";
@@ -49,7 +50,8 @@ export function TaskGroupList(props: {
   onCleanup(() => window.clearInterval(timer));
 
   return <>
-    <header class="page-heading"><h1 tabindex={-1}>Task groups</h1></header>
+    <header class="page-heading"><h1 tabindex={-1}>Agent tasks</h1><p>All projects</p></header>
+    <WorkspaceTaskTabs current="groups" onFollow={props.onFollow} />
     <Surface as="section" bordered class="issue-detail" aria-label="Cross-project work">
       <TaskGroupForm client={props.client} projects={props.projects} onOpen={props.onOpen} />
       <Show when={groups()?.error}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
@@ -216,7 +218,7 @@ export function TaskGroupView(props: { client: CentralClient; id: string; onFoll
 
   return <>
     <header class="page-heading">
-      <a class="back-link" href={taskGroupsLink} onClick={(event) => props.onFollow(event, taskGroupsLink)}>‹ Task groups</a>
+      <a class="back-link" href={taskGroupsLink} onClick={(event) => props.onFollow(event, taskGroupsLink)}>‹ Groups</a>
       <h1 tabindex={-1}>{heading(detail.data()?.outcome ?? "Task group")}</h1>
     </header>
     <Show when={detail.error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>

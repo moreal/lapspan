@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { allowed, ambiguousLabels, gaps, groupings, partitions, personSteps, placeRelations, proposedLabel, relationSensitivity,
-  scoreGrouping, states, stepCosts, structures } from "./ia/derive.mjs";
+import { allowed, ambiguousLabels, gaps, groupings, partitions, placeRelations, relationSensitivity, scoreGrouping, states,
+  statusLabel, stepsFromInbox } from "./ia/derive.mjs";
 import { concepts, subjects } from "./ia/domain.mjs";
 import { analyze } from "./ia/paths.mjs";
+import workspace from "./ia/workspace.json" with { type: "json" };
+import { stepLabel } from "./src/next-step.ts";
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const quoted = text => [...text.matchAll(/"([a-z_]+)"/g)].map(match => match[1]);
@@ -75,26 +77,29 @@ test("known gaps between the screens and Central are listed", () => {
     "research_session.message hidden", "research_session.save_plan hidden"]);
 });
 
-test("the proposed status tells every step for a person apart", () => {
-  for (const subject of Object.values(subjects).filter(({ currentLabel }) => currentLabel)) {
-    assert.deepEqual(ambiguousLabels(subject, state => proposedLabel(subject, state)), [], subject.title);
+test("the status tells every step for a person apart", () => {
+  for (const subject of Object.values(subjects).filter(({ stateLabel }) => stateLabel)) {
+    assert.deepEqual(ambiguousLabels(subject), [], subject.title);
   }
 });
 
-test("listing every step for a person never adds actions", () => {
-  const current = stepCosts(structures.current);
-  const attention = stepCosts(structures.attention, { inbox: true });
-  assert.equal(attention.length, personSteps().length);
-  attention.forEach((cost, index) => assert.ok(cost <= current[index], JSON.stringify(personSteps()[index])));
+test("the modeled status names match the workspace", () => {
+  for (const id of ["implementation", "review", "research_session", "experiment"]) for (const state of states(subjects[id])) {
+    const { who, step } = subjects[id].next(state);
+    if (who === "person") assert.equal(statusLabel(subjects[id], state), stepLabel(step, state.phase ?? state.status));
+  }
 });
 
-test("the proposed sections lose no route and keep work evidence as close as today", () => {
-  const evidence = ["issue_overview", "implementation_task", "result_diff", "review_detail", "review_patch"];
-  const key = row => `${row.viewport}|${row.visit}|${row.start}|${row.target}`;
-  const current = new Map(analyze(structures.current).map(row => [key(row), row.path]));
-  for (const row of analyze(structures.sections)) {
-    assert.ok(row.path, key(row));
-    if (evidence.includes(row.target)) assert.ok(row.path.length <= current.get(key(row)).length, key(row));
+test("the inbox opens the page that resolves each step directly", () => {
+  const steps = stepsFromInbox();
+  assert.equal(steps.length, 11);
+  for (const { subject, step, costs } of steps) for (const cost of costs) assert.ok(cost <= 1, `${subject} ${step}: ${cost}`);
+});
+
+test("work evidence stays within three actions of the issue", () => {
+  const targets = ["implementation_task", "result_diff", "review_detail", "review_patch"];
+  for (const row of analyze({ ...workspace, starts: ["issue_overview"], targets })) {
+    assert.ok(row.path?.length <= 3, `${row.viewport} ${row.visit} ${row.target}`);
   }
 });
 

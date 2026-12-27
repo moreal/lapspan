@@ -1,5 +1,6 @@
 import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, on, Show } from "solid-js";
+import { WorkspaceTaskTabs } from "./agent-task-tabs";
 import { errorMessage } from "./api";
 import { AttentionList } from "./attention-list";
 import { attentionKinds, taskStates, type AttentionKind, type AttentionPage, type CentralClient, type Project, type TaskPage, type WorkspaceTask, type WorkspaceTaskQuery } from "./central-api";
@@ -13,7 +14,6 @@ import { ActionButton, Surface } from "./ui";
 import { CollectionToolbar } from "./ui/collection-toolbar";
 import { EmptyState } from "./ui/empty-state";
 import { PaginationControls } from "./ui/pagination-controls";
-import { RouteTabs } from "./ui/route-tabs";
 
 type InboxQuery = Omit<WorkspaceTaskQuery, "kind"> & { kind?: AttentionKind };
 
@@ -47,12 +47,6 @@ function queryString(query: InboxQuery) {
 }
 
 type Loaded = { key: string; page?: TaskPage<WorkspaceTask>; attention?: AttentionPage; error?: string };
-
-const views = [
-  { id: "attention", label: "Needs attention" },
-  { id: "queued", label: "Queued" },
-  { id: "all", label: "All tasks" },
-] satisfies { id: WorkView; label: string }[];
 
 export function WorkInbox(props: {
   mode: WorkView;
@@ -109,7 +103,7 @@ export function WorkInbox(props: {
     }
     catch (cause) {
       const previous = value?.key === requested ? value : undefined;
-      return { key: requested, page: previous?.page, attention: previous?.attention, error: errorMessage(cause, "Could not load work.") };
+      return { key: requested, page: previous?.page, attention: previous?.attention, error: errorMessage(cause, "Could not load tasks.") };
     }
   });
   const current = () => result()?.key === key() ? result() : undefined;
@@ -140,10 +134,10 @@ export function WorkInbox(props: {
     return workViews[view] + queryString({ project, kind: view === "attention" ? kind : listedKind({ kind }), assignee });
   };
   return <>
-    <header class="page-heading"><h1 tabindex={-1} ref={heading}>Work inbox</h1></header>
-    <RouteTabs class="work-inbox-nav" label="Work views" items={views} current={props.mode} href={alternate} onFollow={props.onFollow} />
+    <header class="page-heading"><h1 tabindex={-1} ref={heading}>Agent tasks</h1><p>All projects</p></header>
+    <WorkspaceTaskTabs current={props.mode} href={alternate} onFollow={props.onFollow} />
     <Surface as="section" bordered class="issue-detail work-inbox" aria-label={attention() ? "Tasks needing attention" : queued() ? "Queued tasks" : "Workspace tasks"}>
-      <CollectionToolbar label="Filter work" activeFilters={activeFilters()} onSubmit={(event) => {
+      <CollectionToolbar label="Filter tasks" activeFilters={activeFilters()} onSubmit={(event) => {
           event.preventDefault();
           const form = new FormData(event.currentTarget);
           const project = form.get("project");
@@ -201,7 +195,7 @@ export function WorkInbox(props: {
       }</Show>
       <Show when={current()?.error}>{(error) => <p class="error" role="alert">{error()} <ActionButton variant="secondary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>}</Show>
       <p class="work-inbox-feedback" role="status">{answered()}</p>
-      <Show when={!current()?.page && !current()?.attention && result.loading}><p role="status" class="muted">Loading work…</p></Show>
+      <Show when={!current()?.page && !current()?.attention && result.loading}><p role="status" class="muted">Loading tasks…</p></Show>
       <Show when={current()?.attention}>{(page) => <>
         <Show when={page().items.length > 0} fallback={
           <EmptyState compact title={query().assignee ? "Nothing on your assigned issues needs attention." : "Nothing needs attention."} />}>

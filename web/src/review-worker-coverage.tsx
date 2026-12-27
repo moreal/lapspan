@@ -68,7 +68,7 @@ export function ReviewWorkerCoverage(props: {
                   }</For>
                 </ul>
               </details>
-              <ActionLink href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>View Devices and workers</ActionLink>
+              <ActionLink href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>View Runtime</ActionLink>
             </Show>
           </Show>
         </Show>

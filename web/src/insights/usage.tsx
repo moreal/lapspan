@@ -14,9 +14,9 @@ export function Usage(props: { report: BudgetSummary }) {
   const usage = () => props.report.usage;
   const tokens = () => categories.map(([key, label]) => ({ label, count: BigInt(usage().tokens[key]) }));
   const total = () => tokens().reduce((sum, t) => sum + t.count, 0n);
-  return <section class="ins-usage" aria-label={props.report.run ? "Run usage" : "Project usage"}>
+  return <section class="ins-usage" aria-label={props.report.run ? "Task usage" : "Project usage"}>
     <div class="ins-flex">
-      <Text role="section" as="h3">{props.report.run ? "Run cost" : "Project usage"}</Text>
+      <Text role="section" as="h3">{props.report.run ? "Task cost" : "Project usage"}</Text>
       <strong>{usage().reportedRequests ? formatNanoUsd(usage().estimatedCostNanoUsd) : "No reported usage"}</strong>
     </div>
     <p>{numbers.format(usage().reportedRequests)} reported requests · {numbers.format(usage().unknownRequests)} unreported</p>

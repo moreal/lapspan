@@ -20,7 +20,7 @@ export function IssueRecentWork(props: {
         const { tasks } = await props.client.workspaceTasks({ project: props.project, issue: props.issue, limit: 4 });
         return { tasks };
       } catch (cause) {
-        return { tasks: value?.tasks, error: errorMessage(cause, "Could not load recent work.") };
+        return { tasks: value?.tasks, error: errorMessage(cause, "Could not load recent tasks.") };
       }
     },
   );
@@ -36,11 +36,11 @@ export function IssueRecentWork(props: {
 
   const implementation = () => issueSectionLink(props.project, props.issue, "implementation");
   return <Surface as="section" bordered class="issue-detail issue-recent-work" aria-labelledby="issue-recent-work">
-    <h2 id="issue-recent-work">Recent work</h2>
+    <h2 id="issue-recent-work">Recent tasks</h2>
     <Show when={result()?.error}>{(error) =>
       <p class="error" role="alert">{error()} <ActionButton variant="tertiary" type="button" onClick={() => void refetch()}>Retry</ActionButton></p>
     }</Show>
-    <Show when={!result() && result.loading}><p role="status" class="muted">Loading recent work…</p></Show>
+    <Show when={!result() && result.loading}><p role="status" class="muted">Loading recent tasks…</p></Show>
     <Show when={result()?.tasks}>{(tasks) =>
       <Show when={tasks().length} fallback={
         <p class="muted">No tasks yet. <a href={implementation()} onClick={(event) => props.onFollow(event, implementation())}>Start an implementation</a>.</p>

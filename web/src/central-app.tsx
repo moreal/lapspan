@@ -32,7 +32,8 @@ import { ProjectIssueList } from "./project-issue-list";
 import { SavedIssueViews } from "./saved-issue-views";
 import { IssueProjectPicker } from "./issue-project-picker";
 import { isIssuePriority, isIssueStatus, issueAssigneeFilters, issueDueFilters, issueFilters, issuePriorities, issueQuery, issueSorts, issueStatuses, type IssueTriage } from "./issue-triage";
-import { attentionLink, boardLink, devicesLink, implementationLink, insightsLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, researchLink, reviewLink, runtimeLink, taskGroupsLink, workspaceRoot, workspaceRoute, type IssueSection } from "./central-routes";
+import { type IssueSection, attentionLink, boardLink, implementationLink, issueArchiveLink, issueLink, issueSectionLink, issueTemplatesLink, myIssuesLink, newIssueLink, notificationsLink, projectActivityLink, projectLink, projectSection, projectSectionIds, projectSections, reviewLink, runtimeLink, workspaceRoot, workspaceRoute } from "./central-routes";
+import { ProjectTaskTabs } from "./agent-task-tabs";
 import { TaskGroupList, TaskGroupView } from "./central-task-groups";
 import { TraceViewerProvider } from "./trace-reference";
 import { WorkspaceSearch } from "./workspace-search";
@@ -61,8 +62,7 @@ const projectIssueViews = {
   board: { label: "Board", link: boardLink },
   archive: { label: "Archive", link: issueArchiveLink },
   activity: { label: "Activity", link: projectActivityLink },
-  insights: { label: "Insights", link: (project: string) => insightsLink(project, "features") },
-  research: { label: "Research", link: researchLink },
+  templates: { label: "Templates", link: issueTemplatesLink },
 };
 const projectIssueTabs = (Object.keys(projectIssueViews) as (keyof typeof projectIssueViews)[])
   .map((id) => ({ id, label: projectIssueViews[id].label }));
@@ -74,7 +74,7 @@ function ProjectIssueNavigation(props: {
   issueSearch?: string;
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
-  return <RouteTabs label="Project views" items={projectIssueTabs} current={props.mode} onFollow={props.onFollow}
+  return <RouteTabs label="Issue views" items={projectIssueTabs} current={props.mode} onFollow={props.onFollow}
     href={(mode) => projectIssueViews[mode].link(props.project) +
       (mode === "list" || mode === "board" || mode === "archive" ? props.issueSearch ?? "" : "")} />;
 }
@@ -242,7 +242,7 @@ function Workspace(props: {
   }, { defer: true }));
   const workInboxLabel = () => {
     const count = attentionCount();
-    return count ? `Work inbox, ${count} ${count === 1 ? "item needs" : "items need"} attention` : undefined;
+    return count ? `Agent tasks, ${count} ${count === 1 ? "item needs" : "items need"} attention` : undefined;
   };
   const refreshWorkspaceCounts = () => {
     if (document.hidden) return;
@@ -259,7 +259,6 @@ function Workspace(props: {
     (after) => capture(() => props.client.projects(after || undefined)));
   const projectSave = action();
   const projectIssueView = (): ProjectIssueView => route().archive ? "archive" : route().board ? "board" : "list";
-  const runtime = () => route().project ? devicesLink(route().project) : runtimeLink;
   const newIssueParent = () => route().newIssue && route().project
     ? new URLSearchParams(route().search).get("parent") || undefined : undefined;
   const nextProjectCursor = () => {
@@ -322,20 +321,17 @@ function Workspace(props: {
   }
 
   const workspaceNavigation = (): AppShellNavigationGroup[] => [{
-    label: "Work",
+    label: "All projects",
     items: [
-      { label: "Work inbox", href: attentionLink, current: Boolean(route().work), badge: countBadge(attentionCount()),
+      { label: "Agent tasks", href: attentionLink, current: Boolean(route().work || route().taskGroups), badge: countBadge(attentionCount()),
         ariaLabel: workInboxLabel(), onClick: (event) => follow(event, attentionLink) },
       { label: "Notifications", href: notificationsLink, current: Boolean(route().notifications),
         badge: countBadge(unreadCount()),
         ariaLabel: unreadCount() ? `Notifications, ${unreadCount()} unread` : undefined,
         onClick: (event) => follow(event, notificationsLink) },
       { label: "My issues", href: myIssuesLink, current: Boolean(route().myIssues), onClick: (event) => follow(event, myIssuesLink) },
-      { label: "Task groups", href: taskGroupsLink, current: Boolean(route().taskGroups), onClick: (event) => follow(event, taskGroupsLink) },
+      { label: "Runtime", href: runtimeLink, current: route().devices && !route().project, onClick: (event) => follow(event, runtimeLink) },
     ],
-  }, {
-    label: "Runtime",
-    items: [{ label: "Devices and workers", href: runtime(), current: Boolean(route().devices), onClick: (event) => follow(event, runtime()) }],
   }, {
     label: "Projects",
     items: projectNavigationItems(),
@@ -355,18 +351,15 @@ function Workspace(props: {
     return visible.map(project => {
       const selected = active.project === project.id;
       const href = projectLink(project.id);
-      const research = researchLink(project.id);
       return {
         label: project.name,
         href,
-        current: selected && !active.devices && !active.issue && !active.newIssue && !active.research,
         onClick: event => follow(event, href),
-        children: selected ? [{
-          label: projectIssueViews.research.label,
-          href: research,
-          current: active.research,
-          onClick: event => follow(event, research),
-        }] : undefined,
+        children: selected ? projectSectionIds.map(id => {
+          const { label, link } = projectSections[id];
+          return { label, href: link(project.id), current: projectSection(active) === id,
+            onClick: (event: MouseEvent) => follow(event, link(project.id)) };
+        }) : undefined,
       };
     });
   }
@@ -390,6 +383,11 @@ function Workspace(props: {
       </Show>
       <Show when={props.signOutError}><p class="error" role="alert">{props.signOutError}</p></Show>
     </div>} mainClass="central-workspace">
+      <Show when={!route().issue && projectSection(route())}>{(section) =>
+        <RouteTabs class="project-sections" variant="underline" label="Project sections" current={section()} onFollow={follow}
+          items={projectSectionIds.map(id => ({ id, label: projectSections[id].label }))}
+          href={(id) => projectSections[id].link(route().project)} />
+      }</Show>
       <Switch>
         <Match when={route().newIssue}>
           <header class="page-heading issue-create-heading">
@@ -404,6 +402,7 @@ function Workspace(props: {
         <Match when={route().templates}>
           <Show when={route().project} keyed>{(project) =>
             <ProjectIssueTemplates client={props.client} project={project}
+              navigation={<ProjectIssueNavigation project={project} mode="templates" onFollow={follow} />}
               projectName={projects()?.data?.find(({ id }) => id === project)?.name} onFollow={follow} />
           }</Show>
         </Match>
@@ -445,8 +444,22 @@ function Workspace(props: {
         <Match when={!route().project}>
           <header class="page-heading"><h1 tabindex={-1}>Projects</h1></header>
           <Show when={projects()?.error}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
+          <Show when={projects()?.data?.length}>
+            <Surface as="section" bordered class="issue-detail" aria-label="Your projects">
+              <ul class="work-inbox-list">
+                <For each={projects()?.data}>{(project) => <li>
+                  <a class="work-inbox-entry" href={projectLink(project.id)} onClick={(event) => follow(event, projectLink(project.id))}>
+                    <span><strong>{project.name}</strong><small>{project.id}</small></span>
+                  </a>
+                </li>}</For>
+              </ul>
+              <PaginationControls after={projectPage()} nextCursor={nextProjectCursor()} nextLabel="Next projects"
+                nextFirst busy={projects.loading} onPageChange={changeProjectPage} />
+            </Surface>
+          </Show>
           <Surface as="section" bordered class="issue-detail" aria-label="Register a project">
-            <h2>New project</h2>
+            <details open={projects()?.data?.length === 0}>
+            <summary>New project</summary>
             <form onSubmit={(event) => {
               const form = formData(event);
               void projectSave.run(async () => {
@@ -462,6 +475,7 @@ function Workspace(props: {
               <Show when={projectSave.error()}>{(error) => <p role="alert" class="error">{error()}</p>}</Show>
               <ActionButton variant="primary" type="submit" busy={projectSave.busy()} busyLabel="Registering project…">Register project</ActionButton>
             </form>
+            </details>
           </Surface>
         </Match>
         <Match when={route().insights}>
@@ -590,10 +604,6 @@ function ProjectView(props: {
     <IssueCollectionScreen title={project()?.data?.name ?? props.project} count={visibleIssues()?.data?.length}
       description={archived() ? "Archived issues" : "Issues"} state={collectionState()}
       actions={<Show when={!archived()}><>
-        <ActionLink variant="secondary" href={issueTemplatesLink(props.project)}
-          onClick={(event) => props.onFollow(event, issueTemplatesLink(props.project))}>Issue templates</ActionLink>
-        <ActionLink variant="secondary" href={devicesLink(props.project)}
-          onClick={(event) => props.onFollow(event, devicesLink(props.project))}>Devices and workers</ActionLink>
         <ActionLink variant="primary" href={newIssueLink(props.project)}
           onClick={(event) => props.onFollow(event, newIssueLink(props.project))}>New issue</ActionLink>
       </></Show>}
@@ -627,9 +637,6 @@ function ProjectView(props: {
         }</Show>
       </Show>
     </IssueCollectionScreen>
-    <Show when={!archived()}>
-      <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} onManage={props.onFollow} />
-    </Show>
   </>;
 }
 
@@ -640,13 +647,12 @@ function ProjectModelBudget(props: {
   onFollow: (event: MouseEvent, path: string) => void;
 }) {
   const [version, setVersion] = createSignal(0);
-  const back = () => projectLink(props.project);
   return <>
     <header class="page-heading">
-      <a class="back-link" href={back()} onClick={(event) => props.onFollow(event, back())}>‹ Issues</a>
-      <h1 tabindex={-1}>Model settings</h1>
+      <h1 tabindex={-1}>Agent tasks</h1>
       <p>{props.project}</p>
     </header>
+    <ProjectTaskTabs project={props.project} current="budget" onFollow={props.onFollow} />
     <ModelBudget client={props.client} project={props.project} view={{ kind: "project" }} refreshVersion={version()} />
     <ModelBudgetSettings project={props.project} modelManager={props.canManageModelSettings ? props.client : undefined}
       onBudgetSaved={() => setVersion((current) => current + 1)} />

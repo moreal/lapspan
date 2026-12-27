@@ -1,8 +1,8 @@
-import { RouteTabs } from "../ui/route-tabs";
+import { ProjectTaskTabs } from "../agent-task-tabs";
 import { FormField } from "../ui/form-field";
 import { createMemo, createResource, createSignal, For, Index, Match, onCleanup, onMount, Show, Switch } from "solid-js";
 import type { Issue, WorkspaceTask } from "../central-api";
-import { budgetLink, insightsLink, issueLink, projectLink, type InsightsView } from "../central-routes";
+import { budgetLink, insightsLink, issueLink, type InsightsView } from "../central-routes";
 import { formatNanoUsd } from "../budget";
 import { issueStatuses } from "../issue-triage";
 import { ActionButton, Badge, EmptyState, Skeleton, Status, Text } from "../ui";
@@ -12,8 +12,6 @@ import { features, loadSnapshot, type Feature, type Snapshot } from "./data";
 import { RunDetail, type Follow, type ProjectReader } from "./run-detail";
 import { ProjectCost } from "./usage";
 
-const views = { features: "Feature map", runs: "Agent runs", costs: "Costs" };
-const viewTabs = (Object.keys(views) as InsightsView[]).map(id => ({ id, label: views[id] }));
 const filters = ["All", "Running", "Needs attention", "Failed", "Queued", "Waiting", "Succeeded", "Cancelled"];
 const needsAttention = (task: WorkspaceTask) => task.nextStep !== undefined;
 
@@ -59,7 +57,7 @@ function FeatureLabel(props: { feature: Feature }) {
   return <>
     <span class="ins-flex"><small>{feature().root.issue_key ?? feature().root.id}</small>
       <Show when={attention()} fallback={
-        <Show when={running()} fallback={<small>{feature().tasks.length} {feature().tasks.length === 1 ? "run" : "runs"}</small>}>
+        <Show when={running()} fallback={<small>{feature().tasks.length} {feature().tasks.length === 1 ? "task" : "tasks"}</small>}>
           <Badge tone="info">{running()} running</Badge>
         </Show>
       }>
@@ -120,20 +118,20 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
   }));
   const selectFeature = (id: string) => { setFeatureId(id); setTaskId(""); };
   const preview = () => props.previewTime !== undefined;
-  const selector = () => isMap() ? "features" : "runs";
+  const selector = () => isMap() ? "features" : "tasks";
   return <div class="ins-grid" classList={{ "ins-focused": focused() }}>
     <ActionButton class="ins-focus" variant="secondary" aria-pressed={focused()} disabled={!focused() && !selected()} onClick={() => setFocused(!focused())}>
-      {focused() ? "Show list" : "Focus on run"}
+      {focused() ? "Show list" : "Focus on task"}
     </ActionButton>
-    <section class="ins-box ins-master" aria-label={isMap() ? "Features" : "Runs"}>
+    <section class="ins-box ins-master" aria-label={isMap() ? "Features" : "Tasks"}>
       <div class="ins-filters">
-        <div class="ins-flex"><Text role="section">{isMap() ? "Features" : "Runs"}</Text>
+        <div class="ins-flex"><Text role="section">{isMap() ? "Features" : "Tasks"}</Text>
           <small>{isMap() ? visible().length : runs().length} shown</small>
         </div>
         <FormField.InlineInput type="search" label={`Search ${selector()}`} placeholder={`Search ${selector()}…`}
           value={query()} onInput={e => setQuery(e.currentTarget.value)} />
         <Show when={!isMap()}>
-          <FormField.InlineSelect label="Run status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
+          <FormField.InlineSelect label="Task status" value={filter()} onChange={e => setFilter(e.currentTarget.value)}>
             <For each={filters}>{f => <option>{f}</option>}</For>
           </FormField.InlineSelect>
         </Show>
@@ -160,14 +158,14 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
         </Show>
       </div>
     </section>
-    <section class="ins-box ins-content" aria-label="Run inspector">
+    <section class="ins-box ins-content" aria-label="Task inspector">
       <Show when={isMap() && feature()}>{group => <>
         <FeatureIssues feature={group()} project={props.project} preview={preview()} onFollow={props.onFollow} />
-        <Show when={runs().length}><FormField.Select fieldClass="ins-select" label="Agent run" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
+        <Show when={runs().length}><FormField.Select fieldClass="ins-select" label="Agent task" value={selected()?.id} onChange={e => setTaskId(e.currentTarget.value)}>
             <Index each={runs()}>{task => <option value={task().id}>{task().state} · {task().outcome}</option>}</Index>
           </FormField.Select></Show>
       </>}</Show>
-      <Show when={selected()} fallback={<EmptyState compact title={isMap() && feature() ? "No runs for this feature" : `No matching ${selector()}`}
+      <Show when={selected()} fallback={<EmptyState compact title={isMap() && feature() ? "No tasks for this feature" : `No matching ${selector()}`}
         description={query() || filter() !== "All" ? "Try another search or filter." : "Issue-linked work appears here when available."} />}>
         {task => <RunDetail client={props.client} task={task()} onFollow={props.onFollow}
           now={props.previewTime} preview={preview()} />}
@@ -186,26 +184,21 @@ export function ProjectInsights(props: InsightsProps) {
     return loadSnapshot(props.client, props.project, value, controller.signal);
   });
   refreshWhenVisible(() => void refetch(), () => !preview() && !snapshot.loading && revision !== props.taskRevision);
-  const path = (view: InsightsView) => insightsLink(props.project, view);
-  const home = () => projectLink(props.project);
   const settings = () => budgetLink(props.project);
   return <div class="insights">
     <div class="ins-flex">
       <div class="ins-title">
         <div class="ins-context">
-          <Show when={!preview()} fallback={<Badge>Sample data</Badge>}>
-            <a href={home()} onClick={e => props.onFollow(e, home())}>‹ Issues</a>
-          </Show>
+          <Show when={preview()}><Badge>Sample data</Badge></Show>
           <span>{props.project}</span>
         </div>
-        <Text role="screen" tabindex={-1}>Project insights</Text>
+        <Text role="screen" tabindex={-1}>Agent tasks</Text>
       </div>
       <Show when={!preview()}>
         <ActionButton disabled={snapshot.loading} onClick={() => void refetch()}>Refresh</ActionButton>
       </Show>
     </div>
-    <RouteTabs label="Project insights" variant="underline" items={viewTabs} current={props.view}
-      href={path} onFollow={props.onFollow} />
+    <ProjectTaskTabs project={props.project} current={props.view} onFollow={props.onFollow} />
     <Show when={snapshot()} fallback={<div role="status">Loading project…<Skeleton shape="block" /></div>}>
       {data => <>
         <For each={data().warnings}>{warning => <p role="alert" class="ins-note">{warning}</p>}</For>
@@ -220,7 +213,7 @@ export function ProjectInsights(props: InsightsProps) {
           <Match when={props.view !== "costs"}>
             <p class="ins-caption">{props.view === "features"
               ? "Each feature groups a top-level issue with its active sub-issues. Progress counts issues marked Done."
-              : "Issue-linked runs, newest first. Select a run to inspect its trajectory and usage."}</p>
+              : "Implementation and review tasks for this project, newest first. Select a task to inspect its trajectory and usage."}</p>
             <Show when={props.view} keyed>{view => <Explorer memory={props.memory} client={props.client} project={props.project}
               view={view} onFollow={props.onFollow} previewTime={props.previewTime} data={data()} />}</Show>
           </Match>

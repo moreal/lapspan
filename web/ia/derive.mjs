@@ -1,7 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { analyze } from "./paths.mjs";
 import { concepts, subjects } from "./domain.mjs";
-import sections from "./candidates/project-sections.json" with { type: "json" };
 import workspace from "./workspace.json" with { type: "json" };
 
 export function states({ fields, valid }) {
@@ -52,13 +51,13 @@ const nextLabels = {
   check_cleanup: "Cleanup incomplete",
 };
 
-export function proposedLabel(subject, state) {
+export function statusLabel(subject, state) {
   const { step } = subject.next(state);
-  if (step === "decide_after_failure") return `${subject.currentLabel(state)}, needs a decision`;
-  return nextLabels[step] ?? subject.currentLabel(state);
+  if (step === "decide_after_failure") return `${subject.stateLabel(state)}, needs a decision`;
+  return nextLabels[step] ?? subject.stateLabel(state);
 }
 
-export function ambiguousLabels(subject, label = state => subject.currentLabel(state)) {
+export function ambiguousLabels(subject, label = state => statusLabel(subject, state)) {
   const groups = new Map();
   for (const state of states(subject)) {
     const { who, step } = subject.next(state);
@@ -68,10 +67,8 @@ export function ambiguousLabels(subject, label = state => subject.currentLabel(s
   return [...groups].filter(([, steps]) => steps.size > 1).map(([name, steps]) => ({ label: name, steps: [...steps].sort() }));
 }
 
-const detailNode = { implementation: "implementation_task", review: "review_detail", research_session: "research_session",
-  experiment: "research_experiment" };
-const actionNode = { implementation: "implementation_task", review: "review_detail", budget: "budget",
-  executor: "executor_setup", device: "review_worker_setup", research_session: "research_session" };
+const actionNode = { implementation: "pending_implementation", review: "pending_review", budget: "budget",
+  executor: "executor_setup", device: "project_devices", research_session: "pending_research" };
 
 export function personSteps() {
   return Object.entries(subjects).filter(([, subject]) => !subject.proposed && !subject.shownOnlyOnRuntime).flatMap(([id, subject]) => {
@@ -80,38 +77,15 @@ export function personSteps() {
       const { who, step, at } = subject.next(state);
       if (who === "person") steps.set(`${step}@${at}`, { subject: id, step, at });
     }
-    return [...steps.values()].map(row => ({ ...row, seen: detailNode[id], resolved: actionNode[row.at],
-      listed: row.step === "answer" }));
+    return [...steps.values()].map(row => ({ ...row, resolved: actionNode[row.at] }));
   });
 }
 
-export function withAttention(graph) {
-  const targets = [...new Set(personSteps().map(row => row.resolved))];
-  return { ...graph, edges: [...graph.edges, ...targets.map(to =>
-    ({ from: ["work_inbox"], to, action: "필요한 조치", kind: "hop", when: "any", source: "proposal", condition: "사람을 기다리는 항목" }))] };
-}
-
-export const structures = { current: workspace, sections, attention: withAttention(sections) };
-
-export function stepCosts(graph, { inbox = false } = {}) {
-  const steps = personSteps();
-  const seen = [...new Set(steps.map(row => row.seen))];
-  const resolved = [...new Set(steps.map(row => row.resolved))];
-  const rows = analyze({ ...graph, starts: [...new Set([...graph.starts, ...seen])],
-    targets: [...new Set([...seen, ...resolved, "work_inbox"])] }).filter(row => row.visit === "first");
-  const costs = new Map(rows.map(row => [`${row.viewport}|${row.start}|${row.target}`, row.path?.length ?? Infinity]));
-  return steps.map(row => {
-    let total = 0;
-    for (const viewport of ["desktop", "mobile"]) {
-      const cost = (from, to) => from === to ? 0 : costs.get(`${viewport}|${from}|${to}`);
-      for (const start of graph.starts) {
-        const known = cost(start, row.seen) + cost(row.seen, row.resolved);
-        const listed = cost(start, "work_inbox") + cost("work_inbox", row.resolved);
-        total += inbox || row.listed ? Math.min(known, listed) : known;
-      }
-    }
-    return total;
-  });
+export function stepsFromInbox(graph = workspace) {
+  const rows = analyze({ ...graph, starts: ["work_inbox"], targets: [...new Set(personSteps().map(row => row.resolved))] })
+    .filter(row => row.visit === "first");
+  return personSteps().map(step => ({ ...step, costs: rows.filter(row => row.target === step.resolved)
+    .map(row => row.path?.length ?? Infinity) }));
 }
 
 export function placeRelations() {
@@ -208,16 +182,10 @@ function report() {
     for (const gap of subject.proposed ? [] : gaps(subject)) console.log("  gap", JSON.stringify(gap));
     console.log("  fields for the next step:", requiredFields(subject, state => subject.next(state).step).map(set => set.join("+")).join(" or "));
     console.log("  fields for actions:", requiredFields(subject, state => allowed(subject, state).join()).map(set => set.join("+")).join(" or "));
-    if (subject.currentLabel) {
-      console.log("  ambiguous labels now:", JSON.stringify(ambiguousLabels(subject)));
-      console.log("  ambiguous labels proposed:", JSON.stringify(ambiguousLabels(subject, state => proposedLabel(subject, state))));
-    }
+    if (subject.stateLabel) console.log("  ambiguous labels:", JSON.stringify(ambiguousLabels(subject)));
   }
-  console.log("\n## Steps for a person (18 starts per step: 9 screens x 2 widths)");
-  const [current, proposed, attention] = [stepCosts(structures.current), stepCosts(structures.sections),
-    stepCosts(structures.attention, { inbox: true })];
-  personSteps().forEach((row, index) => console.log(`${row.subject} ${row.step} at ${row.at}: listed ${row.listed}, ${current[index]} / ${proposed[index]} / ${attention[index]}`));
-  console.log("total current / sections / sections + attention", sum(current), sum(proposed), sum(attention));
+  console.log("\n## Steps for a person, actions from the inbox (desktop / mobile)");
+  for (const row of stepsFromInbox()) console.log(`${row.subject} ${row.step} at ${row.at}: ${row.costs.join(" / ")}`);
   console.log("\n## Groupings");
   console.log("relations", placeRelations().map(pair => pair.join("-")).join(", "));
   for (const [id, groups] of Object.entries(groupings)) {

@@ -88,7 +88,7 @@ export function RunDetail(props: {
     <Text role="section" as="h3">{props.task.outcome}</Text>
     <div class="ins-flex">
       <small>{props.task.issueTitle} · {new Date(props.task.createdAtMs).toLocaleString()}</small>
-      <Show when={!props.preview}><a href={url()} onClick={e => props.onFollow(e, url())}>Open run ↗</a></Show>
+      <Show when={!props.preview}><a href={url()} onClick={e => props.onFollow(e, url())}>Open task ↗</a></Show>
     </div>
     <Show when={current()} fallback={<p role="status">Loading trajectory…</p>}>{result => {
       const implementation = () => {
@@ -104,7 +104,7 @@ export function RunDetail(props: {
         <Show when={!props.preview && retryOf()}>{original =>
           <p>Retry of <a href={url(original())} onClick={event => props.onFollow(event, url(original()))}>{original()}</a></p>}
         </Show>
-        <Show when={!result().value}><p role="alert">Run details unavailable. Refresh to try again.</p></Show>
+        <Show when={!result().value}><p role="alert">Task details unavailable. Refresh to try again.</p></Show>
         <Show when={implementation()}>{task => <>
           <Show when={task().commitSha && task().state === "succeeded"}>
             <p class="ins-success"><AgentAvatar agent="ship" size="inline" /><span>Applied · <code>{task().commitSha}</code></span></p>
@@ -114,7 +114,7 @@ export function RunDetail(props: {
           <Trajectory detail={task()} modelCalls={scopedUsage()?.modelCalls} now={props.now ?? Date.now()} onFollow={props.onFollow} />
           <Show when={!props.preview && task().retries?.length}>
             <details>
-              <summary>Reruns · {task().retries?.length}</summary>
+              <summary>Repeated tasks · {task().retries?.length}</summary>
               <For each={task().retries}>{retry => <div class="ins-flex">
                 <a href={url(retry.id)} onClick={event => props.onFollow(event, url(retry.id))}>{retry.outcome}</a>
                 <Status phase={retry.state} label={retry.state} />
@@ -134,7 +134,7 @@ export function RunDetail(props: {
       </>;
     }}</Show>
     <Show when={scopedUsage()} fallback={
-      <p>{usage.loading ? "Loading usage…" : "Run usage unavailable"}</p>
+      <p>{usage.loading ? "Loading usage…" : "Task usage unavailable"}</p>
     }>{report => <Usage report={report()} />}</Show>
   </section>;
 }

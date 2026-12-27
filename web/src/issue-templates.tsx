@@ -1,8 +1,8 @@
 import { FormField } from "./ui/form-field";
-import { createResource, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createResource, createSignal, For, onCleanup, onMount, Show, type JSX } from "solid-js";
 import { errorMessage, RunRequestError } from "./api";
 import type { CentralClient, IssueTemplate, IssueTemplateInput } from "./central-api";
-import { issueTemplatesLink, newIssueLink, projectLink } from "./central-routes";
+import { issueTemplatesLink, newIssueLink } from "./central-routes";
 import { DataTable, textColumn } from "./data-table";
 import { isIssuePriority, isIssueStatus, issuePriorities, issueStatuses } from "./issue-triage";
 import { Markdown } from "./markdown";
@@ -115,13 +115,12 @@ export function IssueTemplatePicker(props: {
 
 type TemplateEdit = { kind: "new"; id: string } | { kind: "edit"; template: IssueTemplate };
 
-export function ProjectIssueTemplates(props: { client: CentralClient; project: string; projectName?: string; onFollow: Follow }) {
+export function ProjectIssueTemplates(props: { client: CentralClient; project: string; projectName?: string; navigation?: JSX.Element; onFollow: Follow }) {
   const catalog = createTemplateCatalog(props.client, props.project, true);
   const [editor, setEditor] = createSignal<TemplateEdit>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [notice, setNotice] = createSignal("");
-  const back = () => projectLink(props.project);
   const compose = () => newIssueLink(props.project);
   let newButton: HTMLButtonElement | undefined;
   let disposed = false;
@@ -164,8 +163,7 @@ export function ProjectIssueTemplates(props: { client: CentralClient; project: s
 
   return <>
     <header class="page-heading">
-      <a class="back-link" href={back()} onClick={(event) => props.onFollow(event, back())}>‹ Issues</a>
-      <h1 tabindex={-1}>Issue templates</h1>
+      <h1 tabindex={-1}>Issues</h1>
       <p>{props.projectName ?? props.project}</p>
       <div class="issue-list-actions">
         <ActionButton ref={newButton} type="button" disabled={busy() || editor() !== undefined}
@@ -173,6 +171,7 @@ export function ProjectIssueTemplates(props: { client: CentralClient; project: s
         <ActionLink href={compose()} onClick={(event) => props.onFollow(event, compose())}>New issue</ActionLink>
       </div>
     </header>
+    {props.navigation}
     <Surface as="section" bordered class="issue-detail" aria-label="Project issue templates" aria-busy={catalog.loading() || busy()}>
       <Show when={notice()}>{(message) => <p class="muted" role="status">{message()}</p>}</Show>
       <Show when={!editor() && error()}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>
