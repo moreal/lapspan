@@ -44,7 +44,7 @@ export const subjects = {
     },
     valid: s => !(s.duplicate && (s.hasDuplicates || s.status !== "canceled")),
     next: () => nobody,
-    currentLabel: s => s.status,
+    stateLabel: s => s.status,
     actions: {
       change_status: {
         refusal: s => unless([s.duplicate, "duplicate"]),
@@ -102,8 +102,7 @@ export const subjects = {
       }
       return taskTerminal.includes(s.phase) ? nobody : system("running");
     },
-    currentLabel: s => s.wait === "question" && !s.cancelRequested ? "Answer needed"
-      : s.cancelRequested ? "Cancelling" : taskState(s.phase),
+    stateLabel: s => s.cancelRequested ? "Cancelling" : taskState(s.phase),
     actions: {
       answer: {
         refusal: s => unless([s.wait !== "question", "no_open_question"], [s.cancelRequested, "cancelling"]),
@@ -158,7 +157,7 @@ export const subjects = {
       if (reviewRunning.includes(s.phase)) return system("running");
       return nobody;
     },
-    currentLabel: s => s.phase === "waiting" ? "Answer needed" : s.phase === "cancelling" ? "Cancelling"
+    stateLabel: s => s.phase === "cancelling" ? "Cancelling"
       : s.phase === "partial" ? "Partial results" : taskState(s.phase),
     actions: {
       answer: { refusal: s => unless([s.phase !== "waiting", "no_open_question"]), source: "central/src/reviews/questions.rs:answer" },
@@ -192,7 +191,7 @@ export const subjects = {
       if (!s.hasPlan || s.overLimit || s.alreadyReviewed) return next("person", "revise_plan", "research_session");
       return next("person", "submit_plan", "research_session");
     },
-    currentLabel: s => s.status,
+    stateLabel: s => s.status,
     actions: {
       message: {
         refusal: s => unless([s.status === "reviewing", "reviewing"]),
@@ -218,7 +217,7 @@ export const subjects = {
     valid: s => (s.applied === "none" || s.status === "completed") && !(s.followedUp && s.status !== "held"),
     next: s => experimentRunning.includes(s.status) ? system("running")
       : s.status === "held" && !s.followedUp ? next("person", "revise_plan", "research_session") : nobody,
-    currentLabel: s => s.status,
+    stateLabel: s => s.status,
     actions: {
       cancel: { refusal: s => unless([!experimentRunning.includes(s.status), "finished"]), source: "central/src/research.rs:Command::Cancel" },
       rollback: { refusal: s => unless([s.applied !== "active", "not_active"]), source: "central/src/research.rs:Command::Rollback" },
@@ -231,7 +230,7 @@ export const subjects = {
     fields: { connection: ["unconfigured", "awaiting_connection", "online", "stale"], modelCheck: ["none", "passed", "failed"] },
     valid: s => s.connection !== "unconfigured" || s.modelCheck === "none",
     next: s => s.connection !== "online" || s.modelCheck === "failed" ? next("person", "fix_runtime", "executor") : nobody,
-    currentLabel: s => ({ unconfigured: "Not configured", awaiting_connection: "Waiting for first poll", online: "Connected", stale: "No recent poll" })[s.connection],
+    stateLabel: s => ({ unconfigured: "Not configured", awaiting_connection: "Waiting for first poll", online: "Connected", stale: "No recent poll" })[s.connection],
     actions: {},
   },
 

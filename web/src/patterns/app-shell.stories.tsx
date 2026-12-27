@@ -4,18 +4,19 @@ import { Text } from "../ui";
 import { AppShell, type AppShellNavigationGroup } from "./app-shell";
 
 const catalogNavigation = [
-  { label: "Work", items: [
-    { label: "Issues", href: "#issues", current: true },
-    { label: "Work inbox", href: "#inbox", badge: "3" },
+  { label: "All projects", items: [
+    { label: "Agent tasks", href: "#tasks", badge: "3" },
     { label: "Notifications", href: "#notifications", badge: "12" },
-  ] },
-  { label: "Runtime", items: [
-    { label: "Devices", href: "#devices" },
-    { label: "Workers", href: "#workers" },
-    { label: "Task groups", href: "#groups" },
+    { label: "My issues", href: "#my-issues" },
+    { label: "Runtime", href: "#runtime" },
   ] },
   { label: "Projects", items: [
-    { label: "Orbit", href: "#orbit", children: [{ label: "Research", href: "#orbit-research" }] },
+    { label: "Orbit", href: "#orbit", children: [
+      { label: "Issues", href: "#orbit", current: true },
+      { label: "Agent tasks", href: "#orbit-tasks" },
+      { label: "Research", href: "#orbit-research" },
+      { label: "Runtime", href: "#orbit-runtime" },
+    ] },
     { label: "Atlas", href: "#atlas" },
   ] },
 ] satisfies readonly AppShellNavigationGroup[];

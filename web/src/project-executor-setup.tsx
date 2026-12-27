@@ -231,7 +231,7 @@ export function ProjectExecutorSetup(props: {
         <li>Create <code>{subscriptionDirectory}</code> with mode <code>0700</code> and ownership matching the checkout owner. As that account, run <code>lapspan-device-subscription login {subscriptionDirectory}</code> and complete the browser prompt.</li>
       </Show>
       <li>Deploy the checkout host. In <a href={budgetLink(props.project)}
-        onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Model settings</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
+        onClick={(event) => props.onFollow(event, budgetLink(props.project))}>Budget</a>, register the model rate and set the project budget. The connection status above updates when Central receives a poll.</li>
       <li>On hosts with a model gateway, run <code>sudo systemctl start lapspan-project-model-check.service</code> to report a short model check. See the result under Last model check.</li>
     </ol>
   </>;

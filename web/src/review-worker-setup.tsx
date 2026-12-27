@@ -85,7 +85,7 @@ export function ReviewWorkerSetup(props: {
       }>
         <li>On the Device, run <code>sudo -u lapspan-device lapspan-device-subscription login /var/lib/lapspan-device/subscription</code> and set <code>modelSubscription = true</code>. For homelab, put the downloaded model fields under <code>lapspanDevice.model</code>.</li>
       </Show>
-      <li>Use <a href={budget()} onClick={(event) => props.onFollow(event, budget())}>Model settings</a> to register the matching provider, model and rate version and set the project’s budget.</li>
+      <li>Use <a href={budget()} onClick={(event) => props.onFollow(event, budget())}>Budget</a> to register the matching provider, model and rate version and set the project’s budget.</li>
       <li>Apply the model settings on the host, then run <code>sudo systemctl start lapspan-device-model-check.service</code>. The Device reports the result under Last model check.</li>
       <li>Set <code>enrollmentOnly</code> to <code>false</code> and apply the host configuration. Check <code>systemctl status lapspan-device</code> and confirm the workers appear below.</li>
     </ol>

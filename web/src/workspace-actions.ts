@@ -1,5 +1,5 @@
 import {
-  attentionLink, boardLink, budgetLink, deviceSetupLink, devicesLink, executorSetupLink, issueSectionLink,
+  attentionLink, boardLink, budgetLink, deviceSetupLink, devicesLink, executorSetupLink, insightsLink, issueSectionLink,
   issueTemplatesLink, myIssuesLink, newIssueLink, newSubIssueLink, notificationsLink, projectActivityLink, projectLink, queuedWorkLink,
   reviewWorkerSetupLink, runtimeLink, taskGroupsLink, workspaceRoot,
 } from "./central-routes";
@@ -26,17 +26,19 @@ export function workspaceActions({ project, issue }: { project: string; issue: s
       { label: "Issue board", path: boardLink(project), scope: "Project", keywords: "kanban columns status" },
       { label: "Project activity", path: projectActivityLink(project), scope: "Project", keywords: "recent changes comments history" },
       { label: "Issue templates", path: issueTemplatesLink(project), scope: "Project", keywords: "manage reusable defaults" },
-      { label: "Model settings", path: budgetLink(project), scope: "Project", keywords: "budget rates usage" },
+      { label: "Project agent tasks", path: insightsLink(project, "runs"), scope: "Project", keywords: "insights runs work history" },
+      { label: "Project budget", path: budgetLink(project), scope: "Project", keywords: "model settings rates usage costs" },
+      { label: "Project runtime", path: devicesLink(project), scope: "Project", keywords: "devices workers executor register" },
       { label: "Register Device", path: deviceSetupLink(project), scope: "Project", keywords: "enroll hardware host worker" },
       { label: "Connect project executor", path: executorSetupLink(project), scope: "Project", keywords: "register worker implementation runtime" },
       { label: "Configure review workers", path: reviewWorkerSetupLink(project), scope: "Project", keywords: "connect setup runtime model" },
     ] satisfies WorkspaceAction[] : []),
-    { label: "Work inbox", path: attentionLink, scope: "Workspace", keywords: "attention questions queued tasks" },
+    { label: "Agent tasks", path: attentionLink, scope: "Workspace", keywords: "work inbox attention questions queued tasks" },
     { label: "Queued tasks", path: queuedWorkLink, scope: "Workspace", keywords: "work inbox pending queue" },
     { label: "My issues", path: myIssuesLink, scope: "Workspace", keywords: "assigned to me" },
     { label: "Notifications", path: notificationsLink, scope: "Workspace", keywords: "unread updates" },
     { label: "Task groups", path: taskGroupsLink, scope: "Workspace", keywords: "batch multi project tasks" },
-    { label: "Devices and workers", path: project ? devicesLink(project) : runtimeLink, scope: project ? "Project" : "Workspace", keywords: "executor runtime register" },
+    { label: "Runtime", path: runtimeLink, scope: "Workspace", keywords: "devices workers executor runtime register" },
     { label: "All projects", path: workspaceRoot, scope: "Workspace", keywords: "projects home" },
   ];
 }

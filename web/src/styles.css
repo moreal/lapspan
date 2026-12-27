@@ -886,3 +886,6 @@ form { display: grid; gap: var(--scale-space-5); }
   .budget-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 }
+
+.project-sections { display: none; }
+@media (max-width: 47.99rem) { .project-sections { display: flex; margin-block-end: var(--scale-space-4); } }

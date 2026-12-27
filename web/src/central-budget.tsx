@@ -73,7 +73,7 @@ export function ModelBudget(props: {
     aria-busy={report.loading}
   >
     <header class="budget-heading">
-      <Show when={projectView()} fallback={<h3>Run usage</h3>}><h2>Model budget</h2></Show>
+      <Show when={projectView()} fallback={<h3>Task usage</h3>}><h2>Model budget</h2></Show>
       <div class="runtime-actions">
         <Show when={props.onManage}><ActionLink variant="secondary" href={budgetLink(props.project)}
           onClick={(event) => props.onManage?.(event, budgetLink(props.project))}>Manage model settings</ActionLink></Show>
@@ -90,8 +90,8 @@ export function ModelBudget(props: {
         event.preventDefault();
         setFilter(runField?.value.trim() ?? "");
       }}>
-        <FormField.Input label="Run ID" ref={runField} name="usage-run" maxlength={128} spellcheck={false} />
-        <ActionButton variant="primary" type="submit">View run</ActionButton>
+        <FormField.Input label="Task ID" ref={runField} name="usage-run" maxlength={128} spellcheck={false} />
+        <ActionButton variant="primary" type="submit">View task</ActionButton>
         <Show when={filter()}><ActionButton variant="tertiary" onClick={() => {
           if (runField) {
             runField.value = "";
@@ -102,7 +102,7 @@ export function ModelBudget(props: {
       </form>
     </Show>
     <Show when={current()}>{(data) => <>
-      <Show when={projectView()}><h3>{data().run === null ? "Project usage" : "Run usage"}</h3></Show>
+      <Show when={projectView()}><h3>{data().run === null ? "Project usage" : "Task usage"}</h3></Show>
       <Show when={projectView() && data().run !== null}><p class="budget-run"><code>{data().run}</code></p></Show>
       <Measures entries={usageMeasures(data().usage)} />
     </>}</Show>

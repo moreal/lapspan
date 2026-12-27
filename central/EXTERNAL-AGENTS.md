@@ -385,7 +385,7 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 | 새 구현 요청 | 실행할 서비스, 밖으로 나가는 코드, 시도당 예약 금액을 제출 전에 보여 준다. |
 | 구현 작업 | 외부에서 실행 중이면 **Active execution sessions** 자리에 **Cloud session**을 둔다. 상태, 시도 횟수, 시간 한도, 모델 비용, 기준 커밋을 보여 주고 후속 지시를 받는다. 취소는 기존 **Cancel implementation**을 쓴다. |
 | 리뷰가 변경을 요청한 작업 | **Review timeline**에 거부된 후보와 의견, 진행 중인 수정을 보여 준다. 화면 구성요소는 이미 있지만 service가 데이터를 보내지 않는다. [코드] |
-| 프로젝트의 **Runtime** (지금의 **Devices and workers**) | **Cloud sessions** 표를 추가한다. 실행 중이거나 정리하지 못한 세션을 한곳에서 찾고 해당 작업으로 이동한다. |
+| 프로젝트의 **Runtime** | **Cloud sessions** 표를 추가한다. 실행 중이거나 정리하지 못한 세션을 한곳에서 찾고 해당 작업으로 이동한다. |
 | 받은함 | 정리가 15분 넘게 끝나지 않은 세션을 **Cleanup incomplete**로 올린다. |
 
 - 서비스가 후속 지시를 지원하지 않으면 입력란 대신 이유를 보여 준다. 정리에 실패하면 **Cleanup incomplete**와 다음 재시도 시각을 표시한다.

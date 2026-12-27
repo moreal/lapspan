@@ -177,14 +177,14 @@ export function IssueReviewPanel(props: {
             const missingRate = failure === "model_rate_missing";
             const path = missingRate ? budgetLink(props.project) : reviewWorkerSetupLink(props.project);
             return <ActionLink href={path} onClick={(event) => props.onFollow(event, path)}>
-              {missingRate ? "Model settings" : "Configure review workers"}
+              {missingRate ? "Open budget" : "Configure review workers"}
             </ActionLink>;
           }}
           workerSetup={(state) => {
             const needsDevice = state === "no_online_workers";
             const path = needsDevice ? registerDevice() : devicesLink(props.project);
             return <ActionLink href={path} onClick={(event) => props.onFollow(event, path)}>
-              {needsDevice ? "Register a Device" : "View Devices and workers"}
+              {needsDevice ? "Register a Device" : "View Runtime"}
             </ActionLink>;
           }} />
         <Show when={actionError("detail")}>{(message) => <p class="error" role="alert">{message()}</p>}</Show>

@@ -19,7 +19,7 @@ Existing IP workspace links redirect to the same page on localhost.
 
 Local mode automatically enrolls this host as a Device for all current and
 future projects in this database, with one slot and the bundled orchestrator,
-correctness and tests profiles. The **Devices and workers** page shows
+correctness and tests profiles. The **Runtime** page shows
 enrollment separately from worker availability. Enrollment starts no workers,
 model calls or project executors. Revoked credentials stay revoked on restart.
 
@@ -133,14 +133,14 @@ issues**. Set a status, a priority, or both, then select **Apply to selected**.
 The update is atomic. If any selected issue changed in another session,
 the list refreshes so you can review the latest versions before selecting again.
 
-**Work inbox** shows issue-linked implementation and review tasks across
+**Agent tasks** under **All projects** shows issue-linked implementation and review tasks across
 projects. **Needs attention** lists everything that waits on a person, with
 unanswered questions first, then work that is stopped by the budget or the
 runtime, then failures and research plans that need a decision. Each item
 states the reason and links to the page that resolves it. A failed task leaves
 the list after a rerun or follow-up starts, or when its issue is closed.
 Research plans and held experiments appear here too.
-**Queued** shows tasks waiting to run. Links in **Devices and workers** open
+**Queued** shows tasks waiting to run. Links in **Runtime** open
 that view for the project's reviews or implementations. With a project
 selected, the queue shows the executor's connection state and review worker
 capacity for the selected task type. Use **All tasks** to filter by project or
@@ -206,7 +206,7 @@ as `Authorization: Bearer <token>` over HTTPS. The Device generates its own
 credential and persists it before requesting enrollment so that an interrupted
 enrollment can be retried with the same credential.
 
-Open **Devices and workers** in the workspace sidebar, choose a project, and
+Open **Runtime** in the workspace sidebar, choose a project, and
 select **Register Device**. Enter the host ID, allowed profiles, concurrent slots, and
 the Central admin token. Save the generated enrollment token in the Device
 host's runtime secret file. The grant stays pending until the Device enrolls.
@@ -483,7 +483,7 @@ is already queued, running, or waiting, the new request ID resolves to it.
 A successful retry or one that reached application blocks further reruns
 from earlier attempts in that lineage.
 
-The issue composer and **Devices and workers** show project executor status.
+The issue composer and **Runtime** show project executor status.
 An implementation task lists active execution sessions above its conversation.
 Open a session to follow its status. Closed sessions remain in the progress
 timeline. The task detail API returns active session metadata in `activeSessions`.

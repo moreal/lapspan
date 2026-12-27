@@ -31,6 +31,21 @@ export const attentionLink = `${workLink}/attention`;
 export const queuedWorkLink = `${workLink}/queued`;
 export const queuedWorkFor = (project: string, kind: "implementation" | "review") =>
   queuedWorkLink + "?" + new URLSearchParams({ project, kind });
+export const projectSections = {
+  issues: { label: "Issues", link: projectLink },
+  tasks: { label: "Agent tasks", link: (project: string) => insightsLink(project, "runs") },
+  research: { label: "Research", link: researchLink },
+  runtime: { label: "Runtime", link: devicesLink },
+};
+export type ProjectSection = keyof typeof projectSections;
+export const projectSectionIds = Object.keys(projectSections) as ProjectSection[];
+export function projectSection(route: WorkspaceRoute): ProjectSection | undefined {
+  if (!route.project || route.newIssue) return undefined;
+  if (route.insights || route.budget) return "tasks";
+  if (route.research) return "research";
+  if (route.devices) return "runtime";
+  return "issues";
+}
 export const workViews = { attention: attentionLink, queued: queuedWorkLink, all: workLink };
 export type WorkView = keyof typeof workViews;
 export const taskGroupLink = (id: string) => `${taskGroupsLink}/${encodeURIComponent(id)}`;

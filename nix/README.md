@@ -549,7 +549,7 @@ with mode `0700` and ownership matching the checkout owner. As that account,
 authorize the subscription with
 `lapspan-device-subscription login /var/lib/lapspan-executor-subscription`.
 After configuring the gateway, run `sudo systemctl start
-lapspan-project-model-check.service`. **Devices and workers** shows the result
+lapspan-project-model-check.service`. **Runtime** shows the result
 for that project alongside its executor connection status.
 
 In the gateway JSON, set `provider` to `openai-codex`, `upstreamUrl` to
@@ -622,7 +622,7 @@ Store `executor_token` in that host's SOPS file
 `secrets/hosts/<host>/lapspan.yaml`. Include `model_token` when using provider
 API authentication. Add the matching executor ID and token to
 Central's executor map. Check the connection under **Project executor** on
-the project's **Devices and workers** page.
+the project's **Runtime** page.
 
 ### Submit from macOS to a Linux project worker
 
@@ -760,7 +760,7 @@ Central origin with the deployment's HTTPS origin.
 
 Generate the host SSH key with `just host-keygen lapspan-device` through the
 homelab development shell. In the workspace, open the project's
-**Devices and workers** page and choose **Register Device** to generate the
+**Runtime** page and choose **Register Device** to generate the
 enrollment token. Use the host name, matching capacity, and the `orchestrator`,
 `correctness`, and `tests` profiles. Use SOPS to store the `enrollment_token`
 field in `secrets/hosts/lapspan-device/lapspan.yaml`. For a Device shared by multiple

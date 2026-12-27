@@ -1,6 +1,6 @@
 import { createResource, createSignal, For, Show } from "solid-js";
 import type { CentralClient, Device, LocalDevice, Project } from "./central-api";
-import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, runtimeLink, type RuntimeSetup } from "./central-routes";
+import { deviceSetupLink, devicesLink, executorSetupLink, queuedWorkFor, reviewWorkerSetupLink, type RuntimeSetup } from "./central-routes";
 import { refreshWhenVisible } from "./visible-refresh";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
@@ -56,8 +56,8 @@ export function RuntimeProjects(props: {
   }
   return <>
     <header class="page-heading">
-      <h1 tabindex={-1}>Devices and workers</h1>
-      <p>Check project connections and set up execution or review workers.</p>
+      <h1 tabindex={-1}>Runtime</h1>
+      <p>All projects. Check project connections and set up execution or review workers.</p>
     </header>
     <Show when={props.localDevice}>{device =>
       <Surface as="section" bordered class="runtime-local" aria-label="Local Device">
@@ -225,15 +225,14 @@ export function DeviceInventory(props: {
   </>;
   return <>
     <header class="page-heading runtime-heading">
-      <a href={runtimeLink} onClick={(event) => props.onFollow(event, runtimeLink)}>All projects</a>
-      <h1 tabindex={-1}>{props.setup ? setupTitles[props.setup] : "Devices and workers"}</h1>
+      <h1 tabindex={-1}>{props.setup ? setupTitles[props.setup] : "Runtime"}</h1>
       <p>{props.project}</p>
       <Show when={props.setup} fallback={
         <div class="runtime-actions">
           <RuntimeSetupLinks enrolled={localEnrolled()} project={props.project} onFollow={props.onFollow} />
         </div>
       }>
-        <a href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>Back to Devices and workers</a>
+        <a href={inventory()} onClick={(event) => props.onFollow(event, inventory())}>Back to Runtime</a>
       </Show>
     </header>
     <Show when={props.setup === "register"}>
