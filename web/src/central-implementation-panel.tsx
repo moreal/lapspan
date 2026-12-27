@@ -470,8 +470,12 @@ export function IssueImplementationPanel(props: {
         <Show when={(!active(current()) && !props.issue.duplicateOf) || current().retryOfTaskId}>
           <div class="runtime-actions">
             <Show when={current().canRetry && !props.issue.duplicateOf}>
-              <ActionButton type="button" disabled={busy()}
-                onClick={() => retryImplementation(current().id)}>Run implementation again</ActionButton>
+              <Show when={!executorMissing()} fallback={
+                <ActionLink href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect an executor to run again</ActionLink>
+              }>
+                <ActionButton type="button" disabled={busy()}
+                  onClick={() => retryImplementation(current().id)}>Run implementation again</ActionButton>
+              </Show>
             </Show>
             <Show when={!active(current()) && !props.issue.duplicateOf}>
               <ActionButton id="start-implementation-follow-up" type="button" disabled={busy()}

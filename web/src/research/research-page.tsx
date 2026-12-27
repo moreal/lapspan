@@ -246,7 +246,7 @@ function ResearchWorkspace(props: ResearchPageProps) {
                   onClick={(event) => follow(event, sessionPath(item.id))}>
                   <Text as="strong" role="label">{item.title}</Text>
                   <span class="research-menu-meta">
-                    <ResearchStatus status={item.status} />
+                    <ResearchStatus status={item.status} step={state().nextSteps[item.id]} />
                     <Text role="meta" tone="secondary">{subjectNames[item.subject]}</Text>
                   </span>
                 </a>
@@ -258,7 +258,7 @@ function ResearchWorkspace(props: ResearchPageProps) {
                 <For each={registry()} fallback={<li><Text role="meta" tone="secondary">No registered experiments</Text></li>}>
                   {(item) => <li><a href={experimentPath(item.id)} onClick={(event) => follow(event, experimentPath(item.id))}>
                     <Text as="strong" role="label">{item.plan.question}</Text>
-                    <span class="research-menu-meta"><ResearchStatus status={item.status} /></span>
+                    <span class="research-menu-meta"><ResearchStatus status={item.status} step={state().nextSteps[item.id]} /></span>
                   </a></li>}
                 </For>
               </ul>

@@ -17,7 +17,7 @@ export function IssueRecentWork(props: {
     () => props.active,
     async (_, { value }) => {
       try {
-        const { tasks } = await props.client.workspaceTasks({ project: props.project, issue: props.issue, limit: 4 }, false);
+        const { tasks } = await props.client.workspaceTasks({ project: props.project, issue: props.issue, limit: 4 });
         return { tasks };
       } catch (cause) {
         return { tasks: value?.tasks, error: errorMessage(cause, "Could not load recent work.") };

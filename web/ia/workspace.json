@@ -47,7 +47,7 @@
     "review_sources": "리뷰어 출처",
     "review_patch": "제출 패치",
     "review_citation_patch": "인용 근거가 표시된 제출 패치",
-    "work_inbox": "답변이 필요한 작업",
+    "work_inbox": "사람의 조치가 필요한 항목",
     "work_queued": "대기 작업",
     "work_all": "전체 작업",
     "inbox_answer": "받은함의 질문 답변 폼",
@@ -75,6 +75,7 @@
     "all_reviews": "프로젝트 전체 리뷰",
     "pending_implementation": "미완료 구현 작업 상세",
     "pending_review": "미완료 리뷰 상세",
+    "pending_research": "조치가 필요한 연구 계획 또는 실험",
     "feature_map": "기능 맵",
     "agent_runs": "에이전트 실행 목록",
     "project_costs": "프로젝트 비용",
@@ -120,7 +121,15 @@
     "trajectory_event",
     "research_index",
     "research_session",
-    "research_experiment"
+    "research_experiment",
+    "project_board",
+    "project_activity",
+    "budget",
+    "issue_templates",
+    "notifications",
+    "work_all",
+    "task_groups",
+    "runtime_projects"
   ],
   "scenarios": [
     {"starts": ["runtime_projects"], "targets": ["project_devices", "executor_setup", "device_registration", "review_worker_setup"]},
@@ -281,8 +290,12 @@
     {"from": ["work_inbox", "work_queued"], "to": "work_all", "action": "전체 작업", "kind": "hop", "when": "any", "source": "web/src/work-inbox.tsx:132", "condition": ""},
     {"from": ["work_all", "all_implementations"], "to": "implementation_task", "action": "작업 결과 제목", "kind": "hop", "when": "any", "source": "web/src/workspace-task-list.tsx:30", "condition": "현재 보기의 구현 작업 행"},
     {"from": ["work_all", "all_reviews"], "to": "review_detail", "action": "작업 결과 제목", "kind": "hop", "when": "any", "source": "web/src/workspace-task-list.tsx:30", "condition": "현재 보기의 리뷰 작업 행"},
-    {"from": ["work_queued", "work_all"], "to": "work_inbox", "action": "답변 필요", "kind": "hop", "when": "any", "source": "web/src/work-inbox.tsx:132", "condition": ""},
+    {"from": ["work_queued", "work_all"], "to": "work_inbox", "action": "조치 필요", "kind": "hop", "when": "any", "source": "web/src/work-inbox.tsx:132", "condition": ""},
     {"from": ["work_inbox"], "to": "inbox_answer", "action": "질문에 답하기", "kind": "expand", "when": "any", "source": "web/src/inbox-task-question.tsx:59", "condition": "답변이 필요한 행"},
+    {"from": ["work_inbox"], "to": "executor_setup", "action": "실행기 설정", "kind": "hop", "when": "any", "source": "web/src/attention-list.tsx:AttentionList", "condition": "실행기가 없거나 실행할 수 없는 구현"},
+    {"from": ["work_inbox"], "to": "project_devices", "action": "워커 설정", "kind": "hop", "when": "any", "source": "web/src/attention-list.tsx:AttentionList", "condition": "맞는 워커가 없는 리뷰"},
+    {"from": ["work_inbox"], "to": "budget", "action": "예산 열기", "kind": "hop", "when": "any", "source": "web/src/attention-list.tsx:AttentionList", "condition": "예산이나 단가가 막은 작업"},
+    {"from": ["work_inbox"], "to": "pending_research", "action": "계획 검토 또는 실험 열기", "kind": "hop", "when": "any", "source": "web/src/attention-list.tsx:AttentionList", "condition": "제출하거나 고칠 연구 계획과 보류된 실험"},
     {"from": ["work_queued", "queued_implementations"], "to": "executor_setup", "action": "프로젝트 실행기 연결", "kind": "hop", "when": "any", "source": "web/src/queued-runtime.tsx:19", "condition": "프로젝트 필터 지정 · 내 담당 필터 없음 · 구현 런타임 안내가 표시될 때"},
     {"from": ["work_queued", "queued_reviews"], "to": "review_worker_setup", "action": "리뷰 워커 구성", "kind": "hop", "when": "any", "source": "web/src/queued-runtime.tsx:42", "condition": "프로젝트 필터 지정 · 내 담당 필터 없음 · 리뷰 런타임 안내가 표시될 때"},
     {"from": ["work_queued", "queued_reviews"], "to": "device_registration", "action": "기기 등록", "kind": "hop", "when": "any", "source": "web/src/queued-runtime.tsx:44", "condition": "리뷰 런타임이 등록 경로를 제공할 때"},
@@ -348,6 +361,10 @@
     {"from": ["trajectory_event"], "to": "execution_session", "action": "관련 세션 열기", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory-inspector.tsx:TrajectoryInspector", "condition": "다른 세션을 가리키는 부모, 자식 또는 이전 시도 참조가 있을 때"},
     {"from": ["session_timing"], "to": "execution_session", "action": "Open session", "kind": "hop", "when": "any", "source": "web/src/insights/trajectory.tsx:TrajectorySession", "condition": ""},
     {"from": ["run_trajectory"], "to": "implementation_task", "action": "Open run", "kind": "hop", "when": "any", "source": "web/src/insights/run-detail.tsx:RunDetail", "condition": ""},
-    {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""}
+    {"from": ["project_costs"], "to": "budget", "action": "Model rates and budget settings", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["project_issues", "project_board"], "to": "budget", "action": "모델 설정 관리", "kind": "hop", "when": "any", "source": "web/src/central-app.tsx:ProjectView", "condition": "이슈 목록 아래 모델 예산 영역"},
+    {"from": ["feature_map", "agent_runs", "project_costs"], "to": "project_issues", "action": "이슈", "kind": "hop", "when": "any", "source": "web/src/insights/project-insights.tsx:ProjectInsights", "condition": ""},
+    {"from": ["budget"], "to": "project_issues", "action": "이슈", "kind": "hop", "when": "any", "source": "web/src/central-app.tsx:ProjectModelBudget", "condition": ""},
+    {"from": ["new_issue"], "to": "issue_templates", "action": "템플릿 관리", "kind": "hop", "when": "any", "source": "web/src/issue-templates.tsx:IssueTemplatePicker", "condition": "프로젝트가 선택됐을 때"}
   ]
 }

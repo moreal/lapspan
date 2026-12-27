@@ -121,6 +121,13 @@ pub(crate) enum ExecutorAuthentication {
     },
 }
 
+#[derive(Default)]
+pub(super) struct Credentials {
+    pub projects: Vec<String>,
+    pub executors: Vec<String>,
+    pub digests: Vec<Vec<u8>>,
+}
+
 impl ExecutorAuthentication {
     pub(super) fn credential_digest(&self) -> &[u8; 32] {
         match self {
@@ -221,6 +228,16 @@ impl Executors {
             );
         }
         Ok(Self(executors))
+    }
+
+    pub(super) fn credentials(&self) -> Credentials {
+        let mut credentials = Credentials::default();
+        for (project, executor) in &self.0 {
+            credentials.projects.push(project.clone());
+            credentials.executors.push(executor.id.clone());
+            credentials.digests.push(executor.credential.to_vec());
+        }
+        credentials
     }
 
     pub(crate) async fn id(

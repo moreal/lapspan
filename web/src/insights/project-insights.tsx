@@ -6,6 +6,7 @@ import { budgetLink, insightsLink, issueLink, projectLink, type InsightsView } f
 import { formatNanoUsd } from "../budget";
 import { issueStatuses } from "../issue-triage";
 import { ActionButton, Badge, EmptyState, Skeleton, Status, Text } from "../ui";
+import { taskStatus } from "../next-step";
 import { refreshWhenVisible } from "../visible-refresh";
 import { features, loadSnapshot, type Feature, type Snapshot } from "./data";
 import { RunDetail, type Follow, type ProjectReader } from "./run-detail";
@@ -13,8 +14,8 @@ import { ProjectCost } from "./usage";
 
 const views = { features: "Feature map", runs: "Agent runs", costs: "Costs" };
 const viewTabs = (Object.keys(views) as InsightsView[]).map(id => ({ id, label: views[id] }));
-const filters = ["All", "Running", "Needs input", "Failed", "Queued", "Waiting", "Succeeded", "Cancelled"];
-const needsInput = (task: WorkspaceTask) => task.needsAnswer;
+const filters = ["All", "Running", "Needs attention", "Failed", "Queued", "Waiting", "Succeeded", "Cancelled"];
+const needsAttention = (task: WorkspaceTask) => task.nextStep !== undefined;
 
 export type ExplorerState = {
   focused: boolean;
@@ -46,14 +47,14 @@ function Summary(props: { data: Snapshot }) {
   return <dl class="ins-summary">
     <div><dt>Issues done</dt><dd>{done()} <small>/ {props.data.issues.length}</small></dd></div>
     <div><dt>Running</dt><dd>{running()}</dd></div>
-    <div><dt>Needs input</dt><dd>{props.data.tasks.filter(needsInput).length}</dd></div>
+    <div><dt>Need attention</dt><dd>{props.data.tasks.filter(needsAttention).length}</dd></div>
     <div><dt>Est. project spend</dt><dd>{spend()}</dd></div>
   </dl>;
 }
 
 function FeatureLabel(props: { feature: Feature }) {
   const feature = () => props.feature;
-  const attention = () => feature().tasks.filter(needsInput).length;
+  const attention = () => feature().tasks.filter(needsAttention).length;
   const running = () => feature().tasks.filter(task => task.state === "running").length;
   return <>
     <span class="ins-flex"><small>{feature().root.issue_key ?? feature().root.id}</small>
@@ -62,7 +63,7 @@ function FeatureLabel(props: { feature: Feature }) {
           <Badge tone="info">{running()} running</Badge>
         </Show>
       }>
-        <Badge tone="waiting">{attention()} {attention() === 1 ? "needs" : "need"} input</Badge>
+        <Badge tone="waiting">{attention()} {attention() === 1 ? "needs" : "need"} attention</Badge>
       </Show>
     </span>
     <strong>{feature().root.title}</strong>
@@ -107,7 +108,7 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
   const feature = () => featureIndex().get(featureId()) ?? visible()[0];
   const runs = createMemo(() => isMap() ? feature()?.tasks ?? [] : props.data.tasks.filter(task =>
     matches([task.issueTitle, task.outcome, task.id, task.phase, task.kind].join(" ")) &&
-    (filter() === "All" || (filter() === "Needs input" ? needsInput(task) : task.state === filter().toLowerCase()))));
+    (filter() === "All" || (filter() === "Needs attention" ? needsAttention(task) : task.state === filter().toLowerCase()))));
   const runIndex = createMemo(() => new Map(runs().map(task => [task.id, task])));
   const selected = createMemo(() => runIndex().get(taskId()) ?? runs()[0]);
   onMount(() => {
@@ -144,7 +145,7 @@ function Explorer(props: InsightsProps & { data: Snapshot }) {
             return <button type="button" class="ins-choice"
             aria-pressed={selected()?.id === task().id} onClick={() => setTaskId(task().id)}>
             <span class="ins-flex"><small>{task().kind}</small>
-              <Status phase={task().state} label={task().needsAnswer ? "Needs input" : task().state} /></span>
+              <Status {...taskStatus(task())} /></span>
             <strong>{task().outcome}</strong><small>{task().issueTitle}</small>
           </button>;
           }}</For>

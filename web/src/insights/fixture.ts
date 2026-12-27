@@ -83,7 +83,7 @@ function task<K extends WorkspaceTask["kind"]>(
 ): WorkspaceTask & { kind: K } {
   return {
     kind, id: `${kind}-${slug}`, project: demoProject, projectName: demoProject, issueId: target.id, issueTitle: target.title,
-    createdAtMs: ago(minutesAgo), state, phase, outcome, needsAnswer: false, cancelRequested: false,
+    createdAtMs: ago(minutesAgo), state, phase, outcome, cancelRequested: false,
   };
 }
 
@@ -93,7 +93,7 @@ type ImplementationExtras = Omit<Partial<ImplementationDetail>, "id" | "kind" | 
 function implementation(work: ImplementationWork, extras: ImplementationExtras = {}) {
   const { id, kind, project, issueId, state, phase, outcome } = work;
   return {
-    task: { ...work, needsAnswer: Boolean(extras.question) },
+    task: { ...work, ...(extras.question && { nextStep: "answer" as const }) },
     detail: { id, kind, project, issueId, state, phase, outcome, ...extras } satisfies ImplementationDetail,
   };
 }
@@ -318,7 +318,7 @@ function reviewAttempt(job: string, generation: number, state: string, start: nu
 function review(work: ReviewWork, revision: string, stages: ReviewDetail["stages"],
   extras?: Partial<Pick<ReviewDetail, "findings" | "error" | "question" | "canRetry" | "retryOf">>) {
   return {
-    task: { ...work, needsAnswer: Boolean(extras?.question) },
+    task: { ...work, ...(extras?.question && { nextStep: "answer" as const }) },
     detail: {
       id: work.id, prompt: work.outcome, phase: work.phase, revision: revision.repeat(5), traceId: `trace-${work.id}`,
       workflow: "release-review", findings: null, error: null, stageOrder: Object.keys(stages), stages, ...extras,
@@ -402,10 +402,10 @@ export const demoClient = {
     if (project !== demoProject || options?.archived) return [];
     return [...issues];
   },
-  async workspaceTasks(query, needsAnswer) {
+  async workspaceTasks(query) {
     const matching = tasks.filter((task) =>
       (!query.project || query.project === task.project) && (!query.issue || query.issue === task.issueId) &&
-      (!query.state || query.state === task.state) && (!query.kind || query.kind === task.kind) && (!needsAnswer || task.needsAnswer),
+      (!query.state || query.state === task.state) && (!query.kind || query.kind === task.kind),
     );
     const start = query.after ? matching.findIndex((task) => task.id === query.after) + 1 : 0;
     const end = start + (query.limit ?? matching.length);

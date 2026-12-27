@@ -2,7 +2,7 @@ import { FormField } from "./ui/form-field";
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, Show, Switch, type JSX } from "solid-js";
 import { createStore } from "solid-js/store";
 import { render } from "solid-js/web";
-import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type IssueTemplate, type TaskPage, type WorkspaceTask } from "./central-api";
+import { centralClient, isImplementationReviewId, workspaceActorLabel, type CentralClient, type Issue, type IssueInput, type IssueTemplate } from "./central-api";
 import { errorMessage, RunRequestError } from "./api";
 import { IssueReviewPanel } from "./central-review-panel";
 import { IssueImplementationPanel } from "./central-implementation-panel";
@@ -55,7 +55,7 @@ import { AppShell, type AppShellNavigationGroup } from "./patterns/app-shell";
 import "./styles.css";
 
 const idPattern = "[A-Za-z0-9_\\-][A-Za-z0-9_.\\-]{0,127}";
-const questionBadgeLimit = 9;
+const countBadge = (count = 0) => count > 99 ? "99+" : count ? String(count) : undefined;
 const projectIssueViews = {
   list: { label: "List", link: projectLink },
   board: { label: "Board", link: boardLink },
@@ -227,31 +227,27 @@ function Workspace(props: {
   const personalAccount = () => profile()?.data?.kind === "account";
   const [unread, { refetch: updateUnread }] = createResource(personalAccount, () => capture(props.client.unreadNotifications));
   const unreadCount = () => unread()?.data ?? 0;
-  const [questions, { refetch: updateQuestions }] = createResource<TaskPage<WorkspaceTask> | undefined>(async (_, { value }) => {
+  const [attentionCount, { refetch: updateAttention }] = createResource<number>(async (_, { value }) => {
     try {
-      return await props.client.workspaceTasks({ limit: questionBadgeLimit }, true);
+      return (await props.client.attention({})).total;
     } catch (cause) {
       if (props.local && cause instanceof RunRequestError && cause.status === 401) props.onSessionExpired();
-      return value;
+      return value ?? 0;
     }
   });
-  const questionCount = () => questions()?.tasks.length ?? 0;
   const updates = createTaskUpdates(props.client, () => ({ kind: "workspace" }));
-  createEffect(on(updates.tasks, () => { void updateQuestions(); }, { defer: true }));
+  createEffect(on(updates.tasks, () => { void updateAttention(); }, { defer: true }));
   createEffect(on(updates.notifications, () => {
     if (personalAccount()) void updateUnread();
   }, { defer: true }));
-  const questionBadge = () => questions()?.nextCursor ? `${questionBadgeLimit}+` : String(questionCount());
   const workInboxLabel = () => {
-    const count = questionCount();
-    if (!count) return undefined;
-    const waiting = questions()?.nextCursor ? `More than ${questionBadgeLimit}` : count;
-    return `Work inbox, ${waiting} ${count === 1 ? "task needs" : "tasks need"} an answer`;
+    const count = attentionCount();
+    return count ? `Work inbox, ${count} ${count === 1 ? "item needs" : "items need"} attention` : undefined;
   };
   const refreshWorkspaceCounts = () => {
     if (document.hidden) return;
     if (personalAccount() && !unread.loading) void updateUnread();
-    if (!questions.loading) void updateQuestions();
+    if (!attentionCount.loading) void updateAttention();
   };
   const workspaceCountsTimer = window.setInterval(refreshWorkspaceCounts, 6_000);
   document.addEventListener("visibilitychange", refreshWorkspaceCounts);
@@ -328,10 +324,10 @@ function Workspace(props: {
   const workspaceNavigation = (): AppShellNavigationGroup[] => [{
     label: "Work",
     items: [
-      { label: "Work inbox", href: attentionLink, current: Boolean(route().work), badge: questionCount() ? questionBadge() : undefined,
+      { label: "Work inbox", href: attentionLink, current: Boolean(route().work), badge: countBadge(attentionCount()),
         ariaLabel: workInboxLabel(), onClick: (event) => follow(event, attentionLink) },
       { label: "Notifications", href: notificationsLink, current: Boolean(route().notifications),
-        badge: unreadCount() ? unreadCount() > 99 ? "99+" : String(unreadCount()) : undefined,
+        badge: countBadge(unreadCount()),
         ariaLabel: unreadCount() ? `Notifications, ${unreadCount()} unread` : undefined,
         onClick: (event) => follow(event, notificationsLink) },
       { label: "My issues", href: myIssuesLink, current: Boolean(route().myIssues), onClick: (event) => follow(event, myIssuesLink) },
@@ -423,7 +419,7 @@ function Workspace(props: {
         </Match>
         <Match when={route().work}>
           <Show when={route().work} keyed>{(mode) => <WorkInbox mode={mode} search={route().search} client={props.client} projects={projects()?.data}
-            personalAccount={personalAccount()} taskRevision={updates.tasks()} onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateQuestions()} />}</Show>
+            personalAccount={personalAccount()} taskRevision={updates.tasks()} onFollow={follow} onFilterChange={replaceView} onAnswered={() => void updateAttention()} />}</Show>
         </Match>
         <Match when={route().taskGroups}>
           <Show when={route().taskGroup} keyed fallback={

@@ -64,7 +64,7 @@ export async function loadSnapshot(
       return { rows, next: rows.length === issuePageSize ? rows.at(-1)?.id : undefined };
     }),
     loadPages("issue-linked runs", signal, async (after) => {
-      const page = await client.workspaceTasks({ project, after, limit: taskPageSize }, false);
+      const page = await client.workspaceTasks({ project, after, limit: taskPageSize });
       return { rows: page.tasks, next: page.nextCursor ?? undefined };
     }),
     client.budget(project).catch(() => undefined),

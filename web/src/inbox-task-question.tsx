@@ -6,7 +6,7 @@ import { ActionButton } from "./ui";
 
 export function InboxTaskQuestion(props: {
   client: CentralClient;
-  task: WorkspaceTask;
+  task: Pick<WorkspaceTask, "kind" | "id" | "project" | "issueId">;
   onAnswered: (hadFocus: boolean) => void;
 }) {
   const [opened, setOpened] = createSignal(false);

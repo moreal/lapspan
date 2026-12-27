@@ -19,7 +19,9 @@ use super::{
     Request, authorize_review, cancel_review, require_review_issue, review_detail, submit_review,
 };
 use crate::implementation_tasks::{self, ImplementationRequest};
-use crate::{ApiError, Central, Reply, WorkspaceAccess, WorkspacePrincipal, check_identifier};
+use crate::{
+    ApiError, Central, Reply, WorkspaceAccess, WorkspacePrincipal, attention, check_identifier,
+};
 
 pub(crate) fn routes<Q: Queue + Clone + 'static>() -> Router<Central<Q>> {
     Router::new()
@@ -453,6 +455,16 @@ async fn list<Q: Queue + Clone>(
     for task in &mut tasks {
         if task["kind"] == "review" {
             add_fields(task)?;
+        }
+    }
+    let ids: Vec<_> = tasks
+        .iter()
+        .filter_map(|task| task["id"].as_str().map(str::to_owned))
+        .collect();
+    let steps = attention::task_steps(&central, &ids).await?;
+    for (task, id) in tasks.iter_mut().zip(&ids) {
+        if let Some(step) = steps.get(id) {
+            task["nextStep"] = json!(step);
         }
     }
     Ok(Json(json!({"tasks": tasks, "nextCursor": next})).into_response())

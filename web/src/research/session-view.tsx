@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, type JSX } from 
 import { ActionButton, ActionLink, Badge, EmptyState, Field, Surface, Text, TextArea } from "../ui";
 import { AgentAvatar } from "../ui/agent-avatar";
 import { ConversationFrame } from "../patterns/conversation";
+import type { NextStep } from "../central-api";
 import { formatNanoUsd } from "../budget";
 import { byteLimitMessage } from "../display-values";
 import { PlanEditor } from "./plan-editor";
@@ -23,8 +24,8 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", tim
 const turnNames: Record<Turn["role"], string> = { loop: "Loop", user: "You", system: "Research" };
 const money = (nanoUsd: number) => formatNanoUsd(String(nanoUsd));
 
-export function ResearchStatus(props: { status: string }) {
-  const presentation = () => researchStatus(props.status);
+export function ResearchStatus(props: { status: string; step?: NextStep }) {
+  const presentation = () => researchStatus(props.status, props.step);
   return <Badge tone={presentation().tone}>{presentation().label}</Badge>;
 }
 
@@ -74,7 +75,7 @@ export function SessionConversation(props: SessionViewProps & { onOpenPlan: () =
         <Text as="h2" role="section" tabindex={-1} data-research-focus>{props.session.title}</Text>
         <Text role="meta" tone="secondary">{subjectNames[props.session.subject]}</Text>
       </div>
-      <ResearchStatus status={props.session.status} />
+      <ResearchStatus status={props.session.status} step={props.state.nextSteps[props.session.id]} />
     </div>
     <div ref={scrollRegion} class="research-conversation-scroll" onScroll={(event) => {
       const region = event.currentTarget;
@@ -115,7 +116,7 @@ export function SessionConversation(props: SessionViewProps & { onOpenPlan: () =
               <Surface class="research-stack" bordered padding="compact">
                 <div class="research-spread">
                   <Text as="strong" role="label">{experiment.id} · Revision {experiment.revision}</Text>
-                  <ResearchStatus status={experiment.status} />
+                  <ResearchStatus status={experiment.status} step={props.state.nextSteps[experiment.id]} />
                 </div>
                 <Show when={experiment.finding}>{(finding) => <Text>{finding().summary}</Text>}</Show>
                 <ActionLink href={props.experimentPath(experiment.id)}
@@ -234,7 +235,7 @@ function RevisionHistory(props: Pick<SessionViewProps, "session" | "state" | "ex
 export function SessionPlan(props: SessionViewProps & { onOpenEvalSets: () => void }) {
   const [editing, setEditing] = createSignal(false);
   const summary = createMemo(() => planSummary(props.session, props.state));
-  const readyForReview = () => props.session.status === "draft" || props.session.status === "held";
+  const step = () => props.state.nextSteps[props.session.id];
 
   return <>
     <div class="research-panel-header research-spread">
@@ -261,14 +262,18 @@ export function SessionPlan(props: SessionViewProps & { onOpenEvalSets: () => vo
         onEditingChange={setEditing} onOpenEvalSets={props.onOpenEvalSets}
         onSave={async (plan, revision) => Boolean(await props.send({ kind: "plan", sessionId: props.session.id, revision, plan }))} />
       <Show when={summary().experiment} fallback={
-        <Show when={props.session.plan && readyForReview()}>
+        <Show when={props.session.plan && step()}>
+          <Show when={summary().overLimit || step() === "submit_plan"} fallback={
+            <Text as="p" role="meta" tone="secondary">This revision was already reviewed. Save a new revision before submitting again.</Text>
+          }>
           <ActionButton variant="primary" wide busy={props.pending === "submit"} busyLabel="Submitting plan…"
             disabled={editing() || !summary().evalSet || summary().overLimit || Boolean(props.pending && props.pending !== "submit")}
             onClick={() => void props.send({ kind: "submit", sessionId: props.session.id, revision: props.session.revision })}>
-            {props.session.status === "held" ? "Retry plan review" : "Submit for independent review"}
+            Submit for independent review
           </ActionButton>
           <Show when={!summary().evalSet}>
             <Text as="p" role="meta" tone="secondary">Choose an available evaluation set before submitting.</Text>
+          </Show>
           </Show>
         </Show>
       }>{(experiment) =>
