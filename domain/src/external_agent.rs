@@ -143,6 +143,7 @@ pub enum Action {
 pub enum Reply {
     Done,
     Unknown,
+    NotSent,
     Refused,
     OverBudget,
     Absent,
@@ -294,8 +295,18 @@ impl Session {
             (Action::Collect, Reply::Refused) => self.conclude(Outcome::InvalidResult),
             (Action::StopPrompt, Reply::Done | Reply::Absent) => self.prompt = Prompt::Ended,
             (Action::Settle, Reply::Done | Reply::Refused) => self.settled = true,
+            (Action::CreateKey, Reply::NotSent) => self.key = Key::None,
+            (Action::CreateSandbox, Reply::NotSent) => {
+                if self.sandbox == Sandbox::Requested {
+                    self.sandbox = Sandbox::None;
+                }
+            }
+            (Action::SendPrompt, Reply::NotSent) => {
+                self.prompt = Prompt::NotSent;
+                self.step = Step::ReadyToPrompt;
+            }
             (Action::CreateSandbox, Reply::Unknown) => self.sandbox = Sandbox::Unconfirmed,
-            (_, Reply::Unknown) => {}
+            (_, Reply::Unknown | Reply::NotSent) => {}
             _ => {
                 return Err(UnexpectedReply {
                     action: Some(action),

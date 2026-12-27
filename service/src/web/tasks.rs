@@ -1,5 +1,5 @@
 use super::{
-    App, ResponseError, Submission, Web, answer_run, cancel_run, error_response, json_request_body,
+    App, ResponseError, Submission, Web, answer_run, attach_external_sessions, cancel_run, error_response, json_request_body,
     json_response, run_events, run_status, stored_run, submit_request,
 };
 use crate::{Cancellation, Outcome, unix_ms, valid_id};
@@ -28,7 +28,7 @@ const MAX_INSTRUCTIONS: usize = 16_384;
 const VERIFICATION_ARTIFACT_NOT_FOUND: ResponseError = (404, "Verification artifact not found.");
 const PROJECT_RESUME_TOKEN_HEADER: &str = "x-pika-project-resume-token";
 const RESUME_TOKEN_HASH: &str = "centralResumeTokenHash";
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "requestId",
     "project",
     "outcome",
@@ -37,7 +37,9 @@ const FIELDS: [&str; 8] = [
     "issueId",
     "inputArtifacts",
     "followUp",
+    "externalAgent",
 ];
+const MAX_FOLLOW_UP: usize = 4_096;
 const STATES: [&str; 6] = [
     "queued",
     "running",
@@ -66,6 +68,7 @@ pub(super) fn routes() -> Router<Arc<Web>> {
         )
         .route("/v1/tasks/{id}/answer", post(answer_run))
         .route("/v1/tasks/{id}/cancel", post(cancel_run))
+        .route("/v1/tasks/{id}/follow-up", post(follow_up))
         .route(
             "/v1/projects/{project}/operator-session",
             get(operator_session),
@@ -136,7 +139,8 @@ async fn executor_identity(State(web): State<Arc<Web>>) -> Response {
     json_response(
         200,
         json!({"project":web.app.project,"instanceId":web.app.instance_id,
-            "projectTaskSkills":true,"projectTaskSandbox":true,"projectTaskFollowUp":true}),
+            "projectTaskSkills":true,"projectTaskSandbox":true,"projectTaskFollowUp":true,
+            "projectTaskExternalAgent":web.app.external_agent.is_some()}),
     )
 }
 
@@ -398,6 +402,7 @@ struct TaskRequest<'a> {
     issue_id: Option<&'a str>,
     input_artifacts: InputArtifacts,
     follow_up: Option<ImplementationFollowUp>,
+    external_agent: bool,
     skills: &'a ProjectSkills,
     sandbox: &'a ProjectSandbox,
 }
@@ -475,7 +480,13 @@ impl<'a> TaskRequest<'a> {
         if follow_up.as_ref().is_some_and(|context| !context.valid()) {
             return Err("Previous implementation context does not meet its limits.");
         }
+        let external_agent = match input.get("externalAgent") {
+            None => false,
+            Some(agent) if agent == "boat" => true,
+            Some(_) => return Err("Expected a supported external agent."),
+        };
         Ok(Self {
+            external_agent,
             request_id,
             project,
             outcome,
@@ -502,6 +513,9 @@ impl<'a> TaskRequest<'a> {
         }
         if let Some(context) = &self.follow_up {
             request["followUp"] = json!(context);
+        }
+        if self.external_agent {
+            request["externalAgent"] = json!("boat");
         }
         if !self.skills.is_empty() {
             request["skills"] = json!(self.skills);
@@ -656,13 +670,24 @@ fn project_task_response(app: &App, mut run: Value, token: Option<&str>) -> Resp
         let Ok(active) = app.active_run.lock() else {
             return error_response(500, "Could not confirm task cleanup.");
         };
-        exporting
+        let Ok(external) = app
+            .database
+            .external_sessions(id)
+            .map(|sessions| sessions.iter().any(|session| session["session"]["step"] != "released"))
+        else {
+            return error_response(500, "Could not confirm task cleanup.");
+        };
+        external
+            || exporting
             || active
                 .as_ref()
                 .is_some_and(|(active_id, _)| active_id == id)
     } else {
         false
     };
+    if let Err((status, message)) = attach_external_sessions(app, &mut run) {
+        return error_response(status, message);
+    }
     let resume_protected = run.get(RESUME_TOKEN_HASH).is_some();
     let plan = match implementation_review_plan(&run) {
         Ok(plan) => plan,
@@ -700,6 +725,9 @@ fn project_task_response(app: &App, mut run: Value, token: Option<&str>) -> Resp
                 | "startedAtMs"
                 | "finishedAtMs"
                 | "applicationStartedAtMs"
+                | "externalSessions"
+                | "externalArtifacts"
+                | "supersededCandidates"
         )
     });
     run["state"] = json!(state);
@@ -788,6 +816,75 @@ async fn resume_budget(
             Err(error) => {
                 eprintln!("resume budget hold: {error}");
                 error_response(500, "Could not resume the task.")
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FollowUpInput {
+    request_id: String,
+    message: String,
+}
+
+async fn follow_up(
+    State(web): State<Arc<Web>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let fenced = request
+        .headers()
+        .contains_key(super::PROJECT_INSTANCE_HEADER);
+    let token = resume_token(request.headers()).map(str::to_owned);
+    let body = match json_request_body(request).await {
+        Ok(body) => body,
+        Err((status, message)) => return error_response(status, message),
+    };
+    let input = match serde_json::from_slice::<FollowUpInput>(&body) {
+        Ok(input)
+            if valid_id(&input.request_id)
+                && !input.message.trim().is_empty()
+                && input.message.len() <= MAX_FOLLOW_UP
+                && !input.message.contains('\0') =>
+        {
+            input
+        }
+        _ => return error_response(400, "Expected a request ID and a message up to 4 KiB."),
+    };
+    web.blocking(move |web| {
+        let run = match stored_run(web, &id) {
+            Ok(run) => run,
+            Err((status, message)) => return error_response(status, message),
+        };
+        if is_central_task(&id, &run) {
+            if !fenced {
+                return error_response(409, "Send this instruction through Central.");
+            }
+            if let Err((status, message)) = verify_resume_token(&run, token.as_deref()) {
+                return error_response(status, message);
+            }
+        }
+        let database = &web.app.database;
+        let saved = unix_ms().and_then(|now| {
+            database.add_external_follow_up(&id, &input.request_id, &input.message, now)?;
+            database.external_follow_ups(&id)
+        });
+        match saved {
+            Ok(saved) => match saved
+                .iter()
+                .find(|entry| entry["requestId"] == input.request_id)
+            {
+                Some(entry) if entry["message"] == input.message => {
+                    super::run_response(web, 202, run, true)
+                }
+                Some(_) => error_response(409, "Request ID already belongs to another message."),
+                None => error_response(409, "This task has no running external session."),
+            },
+            Err(error) => {
+                eprintln!("save external follow-up: {error}");
+                error_response(500, "Could not save the instruction.")
             }
         }
     })
@@ -1055,6 +1152,12 @@ pub(super) fn submit(
             400,
             "Project sandbox restrictions require the Pi implementation backend.",
         );
+    }
+    if request.external_agent {
+        let Some(config) = &app.external_agent else {
+            return error_response(400, "External agents are not configured for this project.");
+        };
+        run["externalAgent"] = config.plan();
     }
     run["taskRequest"] = document;
     if let Some(hash) = token_hash {

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 mod agent_permissions;
 mod attempt_spans;
+pub(crate) mod external_agent;
 mod model_gateway;
 mod model_settlements;
 mod operator;
@@ -202,6 +203,23 @@ impl<'a> AgentAttempt<'a> {
             trajectory: trajectory::Recorder::default(),
             project_session: None,
         })
+    }
+
+    fn resume(
+        database: &'a dyn Store,
+        role: &'a str,
+        session_id: String,
+        started_at_ms: u64,
+    ) -> Self {
+        Self {
+            database,
+            role,
+            session_id,
+            started_at_ms,
+            spans: attempt_spans::AttemptSpans::new(started_at_ms),
+            trajectory: trajectory::Recorder::default(),
+            project_session: None,
+        }
     }
 
     fn observe_tool(
@@ -727,6 +745,15 @@ pub fn execute(
         task.push_str("\nEnd of declared input artifacts.");
     }
     let requirements = run["requirements"].to_string();
+    let external = external_agent::requested(&run).then_some(external_agent::Work {
+        database,
+        state,
+        root: &root,
+        work: &work,
+        id,
+        revision: &revision,
+        cancellation,
+    });
     let has_candidate = phase == "delegated"
         && (run.get("resultDiff").is_some() || run.get("resultTree").is_some());
     if has_candidate {
@@ -773,47 +800,49 @@ pub fn execute(
             }
         }
         let workspace = work.join("implementation");
-        let implementation_schema = work.join("implementation-schema.json");
-        fs::write(&implementation_schema, IMPLEMENTATION_SCHEMA)?;
-        let attempt = database.new_id()?;
-        let mut execution = AgentAttempt::start(
-            database,
-            id,
-            "implementation",
-            None,
-            format!("{id}-implementation-{attempt}"),
-        )?;
-        let result = execution.spans.measure("checkout", || checkout(&root, &workspace, &revision, cancellation))
-        .and_then(|()| agent(
-            &project_runner,
-            &workspace,
-            agent_permissions::Access::Write,
-            &work.join("implementation.txt"),
-            Some(&implementation_schema),
-            Some(&model),
-            &format!(
-                "Implement the task in this isolated checkout. Use the smallest change that meets the requirements. Follow the operator's verification procedure when available and include its actual results and the requested evidence in your summary. State any checks you could not run. Keep changes in the checkout without committing or publishing. If ambiguity would change the intended result or authority, return status waiting with a focused question and its reason. Return ready with empty question and reason only when the patch is ready for review.\nTask: {task}\nRequirements: {requirements}"
-            ),
-            meter.as_ref(),
-            &mut execution,
-            cancellation,
-        )).and_then(|(output, messages)| {
-            let implementation: Value = serde_json::from_str(&output)?;
-            let summary = string(&implementation, "summary")?;
-            let waiting = match implementation["status"].as_str() {
-                Some("waiting") => {
-                    let question = string(&implementation, "question")?;
-                    let reason = string(&implementation, "reason")?;
-                    if question.len() > 4096 || reason.len() > 4096 {
-                        return Err("Question and reason must be at most 4 KiB each.".into());
-                    }
-                    Some(json!({"id":attempt,"question":question,"reason":reason}))
+        let (mut execution, result) = if let Some(external) = &external {
+            match external.advance(run.clone(), &task, &requirements)? {
+                external_agent::Advance::Pending(run) => return Ok(run),
+                external_agent::Advance::Ready {
+                    attempt,
+                    output,
+                    messages,
+                    artifacts,
+                } => {
+                    run["externalArtifacts"] = json!(artifacts);
+                    let result = implementation_result(&output, messages, &attempt.session_id);
+                    (attempt, result)
                 }
-                Some("ready") if implementation["question"] == "" && implementation["reason"] == "" => None,
-                _ => return Err("Invalid implementation result status.".into()),
-            };
-            Ok((summary, messages, waiting))
-        });
+            }
+        } else {
+            let implementation_schema = work.join("implementation-schema.json");
+            fs::write(&implementation_schema, IMPLEMENTATION_SCHEMA)?;
+            let mut execution = AgentAttempt::start(
+                database,
+                id,
+                "implementation",
+                None,
+                format!("{id}-implementation-{}", database.new_id()?),
+            )?;
+            let result = execution.spans.measure("checkout", || checkout(&root, &workspace, &revision, cancellation))
+            .and_then(|()| agent(
+                &project_runner,
+                &workspace,
+                agent_permissions::Access::Write,
+                &work.join("implementation.txt"),
+                Some(&implementation_schema),
+                Some(&model),
+                &format!(
+                    "Implement the task in this isolated checkout. Use the smallest change that meets the requirements. Follow the operator's verification procedure when available and include its actual results and the requested evidence in your summary. State any checks you could not run. Keep changes in the checkout without committing or publishing. If ambiguity would change the intended result or authority, return status waiting with a focused question and its reason. Return ready with empty question and reason only when the patch is ready for review.\nTask: {task}\nRequirements: {requirements}"
+                ),
+                meter.as_ref(),
+                &mut execution,
+                cancellation,
+            )).and_then(|(output, messages)| {
+                implementation_result(&output, messages, &execution.session_id)
+            });
+            (execution, result)
+        };
         let (summary, messages, waiting) = match result {
             Ok(result) => result,
             Err(error) => {
@@ -844,7 +873,13 @@ pub fn execute(
             return Ok(run);
         }
         let candidate = staged_result(&workspace, &revision, cancellation)
-            .map(|(patch, tree)| (digest(&patch), patch, tree));
+            .map(|(patch, tree)| (digest(&patch), patch, tree))
+            .map_err(|error| match external {
+                Some(_) if cancellation.check().is_ok() => {
+                    external_agent::UnusableResult::from_error(error)
+                }
+                _ => error,
+            });
         let finished = unix_ms()?;
         let (hash, patch, tree) = match candidate {
             Ok(candidate) => candidate,
@@ -896,6 +931,11 @@ pub fn execute(
             }
             _ => return Err("The candidate requires a persisted remote review result.".into()),
         }
+    }
+    if let Some(external) = &external
+        && let Some(next) = external.repair(&mut run, &task, &requirements)?
+    {
+        return Ok(next);
     }
     let patch = string(&run, "resultDiff")?;
     let hash = string(&run, "patchSha256")?;
@@ -1031,6 +1071,12 @@ pub fn execute(
             saved?;
             failed.map_or(Ok(hold), Err)
         })?;
+        if let Some(external) = &external
+            && hold.is_none()
+            && let Some(next) = external.repair(&mut run, &task, &requirements)?
+        {
+            return Ok(next);
+        }
         let completed = completed_reviews(&run, &hash, &schedule)?;
         if let Some(amount) = hold {
             return Err(BudgetHold(amount).into());
@@ -1039,17 +1085,47 @@ pub fn execute(
             return Err("All independent review slots must complete before application.".into());
         }
     }
-    verification::Policy::configured()?.execute(
+    if let Err(error) = verification::Policy::configured()?.execute(
         database,
         id,
         &root,
         &work,
         &mut run,
         cancellation,
-    )?;
+    ) {
+        if let Some(external) = &external
+            && let Some(next) = external.repair(&mut run, &task, &requirements)?
+        {
+            return Ok(next);
+        }
+        return Err(error);
+    }
     run["phase"] = json!("reviewed");
     database.save_run(id, "delegated", &run)?;
     apply(database, id, run, cancellation)
+}
+
+fn implementation_result(
+    output: &str,
+    messages: Vec<Value>,
+    session_id: &str,
+) -> Outcome<(String, Vec<Value>, Option<Value>)> {
+    let implementation: Value = serde_json::from_str(output)?;
+    let summary = string(&implementation, "summary")?;
+    let waiting = match implementation["status"].as_str() {
+        Some("waiting") => {
+            let question = string(&implementation, "question")?;
+            let reason = string(&implementation, "reason")?;
+            if question.len() > 4096 || reason.len() > 4096 {
+                return Err("Question and reason must be at most 4 KiB each.".into());
+            }
+            let id = session_id.rsplit('-').next().unwrap_or(session_id);
+            Some(json!({"id":id,"question":question,"reason":reason}))
+        }
+        Some("ready") if implementation["question"] == "" && implementation["reason"] == "" => None,
+        _ => return Err("Invalid implementation result status.".into()),
+    };
+    Ok((summary, messages, waiting))
 }
 
 fn stop_before_review(
@@ -1462,8 +1538,11 @@ fn prepare_application(
     if schedule.name.is_some() && completed_reviews(run, &hash, &schedule)?.contains(&false) {
         return Err("The exact patch needs approval from every saved swarm slot.".into());
     }
-    let assistant = Backend::saved(run)?.attribution();
-    let message_body = format!("{id}\n\nPatch SHA-256: {hash}\n\nAssisted-by: {assistant}:{model}\n");
+    let assisted_by = match external_agent::attribution(run) {
+        Some(external) => external,
+        None => format!("{}:{model}", Backend::saved(run)?.attribution()),
+    };
+    let message_body = format!("{id}\n\nPatch SHA-256: {hash}\n\nAssisted-by: {assisted_by}\n");
     let message = format!("Apply lapspan implementation {message_body}");
     let legacy_message = format!("Apply pika-pi implementation {message_body}");
     let recovery_messages = [message.as_str(), legacy_message.as_str()];

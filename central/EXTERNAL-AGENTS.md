@@ -62,36 +62,15 @@ Central                       executor 호스트                     외부
 
 ## 공통 인터페이스
 
-service에 Rust trait로 둔다. 지원 범위는 백엔드가 직접 선언한다.
+service의 `implementation/external_agent/mod.rs`에 Rust trait `ExternalAgent`로 둔다. 백엔드는 외부 호출 하나씩만 구현한다. 순서, 재시도, 정리는 `domain/src/external_agent.rs`의 상태 전이와 `driver.rs`가 정하므로 서비스마다 다시 만들지 않는다.
 
-```rust
-trait ExternalAgent {
-    fn capabilities(&self) -> Capabilities;
-    fn start(&self, request: &StartRequest) -> Result<Started, CallError>;
-    fn list(&self, owner: &OwnerTag, cursor: Option<&str>) -> Result<Page<RemoteSession>, CallError>;
-    fn status(&self, session: &RemoteRef) -> Result<RemoteStatus, CallError>;
-    fn events(&self, session: &RemoteRef, cursor: Option<&str>) -> Result<Page<RemoteEvent>, CallError>;
-    fn follow_up(&self, session: &RemoteRef, message: &FollowUp) -> Result<Delivery, CallError>;
-    fn stop(&self, session: &RemoteRef) -> Result<StopProgress, CallError>;
+호출 실패는 세 가지로 나눈다.
 
-    // 요청한 여섯 동작을 완결하는 데 필요한 내부 동작
-    fn collect(&self, session: &RemoteRef) -> Result<UntrustedPatch, CallError>;
-    fn release(&self, session: &RemoteRef) -> Result<ReleaseProgress, CallError>;
-}
-
-enum Support {
-    Native,
-    Limited { reason: &'static str },
-    Unsupported { reason: &'static str },
-}
-
-enum CallError {
-    Unsupported,
-    Rejected { code: String },         // 실행되지 않았음이 확실함
-    RetryAfter { delay: Duration },    // 실행되지 않았고 다시 시도할 수 있음
-    Unknown,                           // 실행 여부를 알 수 없음
-}
-```
+| 분류 | 뜻 | 동작 |
+| --- | --- | --- |
+| `Rejected` | 실행되지 않았고 다시 보내도 같다. | 시도를 끝내고 정리한다. |
+| `NotSent` | 실행되지 않았지만 다시 보낼 수 있다. 연결 실패, 429, 기계 부족이 해당한다. | `Retry-After`를 지켜 다시 보낸다. |
+| `Unknown` | 실행 여부를 알 수 없다. | 동작마다 정한 [단계별 복구](#단계별-복구)를 따른다. |
 
 - `Capabilities`는 동작마다 `Support`를 가진다. 여기에 시작 요청의 중복 방지, 이벤트 cursor, 비용 조회 지원 여부를 더한다.
 - `Unsupported`와 `Unknown`을 빈 목록이나 성공으로 바꾸지 않는다.
@@ -128,7 +107,7 @@ enum CallError {
 | 생성 | `Idempotency-Key`는 24시간 유지된다. 같은 키에 다른 본문은 `409 idempotency_key_reused`다. | 요청 본문도 재시도 때 같아야 한다. |
 | prompt | `202`와 `promptId`, `conversationId`를 돌려준다. 중복 방지 키는 문서에 없다. | 응답을 못 받으면 다시 보내지 않는다. |
 | 실행 상태 | `sending`, `queued`, `running`, `finished`, `failed`, `interrupted` | sandbox의 `idle` 대신 prompt 상태로 완료를 판단한다. |
-| 이벤트 | `sort=asc`와 cursor로 읽는다. 일부 이벤트는 `is_streaming`인 중간 상태다. | 이벤트 ID로 중복을 제거하고 표시용으로만 쓴다. |
+| 이벤트 | `sort=asc`와 cursor로 읽는다. 일부 이벤트는 `is_streaming`인 중간 상태다. | 실행이 끝난 뒤 완료된 응답만 읽어 표시용으로 저장한다. |
 | `steer` | Pi는 실행 중인 turn에 전달한다. 실행 중이 아니면 `409 no_running_turn`이다. `late`면 새 turn으로 실행된다. | `late`면 sandbox가 다시 `idle`이 될 때까지 결과를 가져오지 않는다. |
 | TTL | 기본 1시간이다. **prompt가 실행 중이거나 대기 중이면 TTL만큼 계속 연장된다.** | TTL은 실행 시간 한도가 아니다. |
 | 정지 | 디스크를 저장한 뒤 정지한다. 저장에 실패하면 계속 실행된다. | 접수 응답이 아니라 완료 상태를 확인한다. |
@@ -172,17 +151,14 @@ enum CallError {
 
 로컬 SQLite의 `external_sessions`가 원본이다.
 
-| 필드 | 용도 |
+| 내용 | 용도 |
 | --- | --- |
-| `id`, `run_id`, `attempt` | 외부 호출 전에 만드는 임의 ID와 작업 연결 |
-| `backend`, `capabilities` | 시작할 때의 백엔드와 지원 범위 |
-| `idempotency_key`, `request_sha256` | 생성 요청 재시도 |
-| `sandbox_id`, `conversation_id`, `prompt_id` | 외부 세션 ID |
-| `model_key_hash` | 모델 키 폐기와 사용량 조회. 비밀 값이 아님 |
-| `step`, `desired` | 현재 단계와 `run`, `collect`, `cancel` 중 목표 |
-| `event_cursor`, `deadline_at_ms` | 이벤트 위치와 실행 기한 |
-| `cap_nano_usd`, `cost_nano_usd` | 예약액과 확인된 비용 |
-| `cleanup_error`, `released_at_ms` | 정리 상태 |
+| 세션 ID, 작업, 시도 번호, 정리 여부 | 외부 호출 전에 만드는 임의 ID와 작업 연결 |
+| 실행 계획 | 시작할 때의 백엔드, 모델, 네트워크, 기한, 비용 한도. 설정이 바뀌어도 이 값을 쓴다. |
+| 상태 | 도메인의 `Session`. 현재 단계와 외부에 남아 있는 자원 |
+| 외부 ID | 모델 키 hash, sandbox, 대화, prompt, 삭제 작업 |
+| 시각과 재시도 | 단계 시작, 실행 기한, 다음 호출 시각, 마지막 오류 코드 |
+| 비용 | 모델과 sandbox의 확인된 비용 |
 
 작업 하나에 끝나지 않은 외부 세션은 하나만 허용한다. SQLite 부분 unique index로 강제한다. 작업이 실패하거나 취소되어도 장부 행은 정리가 끝날 때까지 남는다.
 
@@ -206,7 +182,8 @@ Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저�
 
 - 재시도할 생성 요청에는 모델 키가 들어 있다. 이 값은 장부에 넣지 않고 service의 비공개 상태 디렉터리에 `0600` 파일로 둔다. 가져온 patch에 키가 섞였는지도 이 값으로 검사하고, 세션 정리가 끝나면 지운다.
 - 새 시도는 이전 키의 폐기와 이전 sandbox의 정리를 확인한 뒤 시작한다. 자동 재시도는 한 번이고 비용 상한도 새로 예약한다. 따라서 제안한 한도에서 작업 하나의 외부 비용 예약은 최대 $12다. 다시 실패하면 작업을 실패로 끝낸다.
-- 재시작할 때와 10분마다 label로 외부 목록을 대조한다. 장부에 있고 정리 대상인 sandbox만 자동 삭제한다. 장부에 없는 것은 알리기만 한다.
+- 외부 호출은 장부에 기록한 뒤에만 하므로 장부에 없는 sandbox는 생기지 않는다. 생성 응답을 못 받은 sandbox는 세션 ID label로 찾는다. 전체 목록을 주기적으로 대조하지는 않는다.
+- 실행을 뺀 단계 하나가 30분 넘게 진행되지 않으면 시도를 끝내고 정리한다.
 - label에는 임의의 인스턴스 ID와 세션 ID만 넣는다. boat는 label을 잠긴 데이터로 취급하지 않으므로 프로젝트나 이슈 이름을 넣지 않는다. [문서]
 
 이 방식은 외부 호출의 정확히 한 번 실행을 보장하지 않는다. 대신 다음을 보장한다.
@@ -227,7 +204,7 @@ Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저�
 ### 취소와 정리
 
 1. Central이 기존 방식으로 취소를 기록한다. 로컬 service는 장부의 목표를 `cancel`로 바꾼다.
-2. 모델 키를 비활성화한다. boat가 응답하지 않아도 추가 모델 비용을 막기 위해 먼저 한다. 사용량을 정산한 뒤 키를 삭제한다. 이 문서의 키 폐기는 이 두 단계를 뜻한다.
+2. 모델 키를 비활성화한다. boat가 응답하지 않아도 추가 모델 비용을 막기 위해 먼저 한다. sandbox를 삭제한 뒤 사용량을 정산하고 키를 삭제한다. 이 문서의 키 폐기는 이 두 단계를 뜻한다.
 3. 해당 conversation을 `interrupt`하고 prompt가 끝났는지 확인한다.
 4. sandbox를 삭제하고 삭제 작업이 `completed`인지 확인한다. 실행 중 삭제가 거부되면 `stop` 완료 후 다시 삭제한다.
 5. 그전까지 `cleanupPending=true`를 유지한다. Central은 정리가 확인된 뒤에 취소를 확정한다.
@@ -265,7 +242,7 @@ boat에는 자동 AI 비용 한도가 없고, 개인 계정에는 금액 상한�
 | Central 예산 예약 | $6 | 프로젝트 예산 초과. 모델 $5와 sandbox $1 |
 
 - 새 표에 예약액을 저장하고 `pika_project_model_budget` view에 합산한다. `pika_research_spend`와 같은 방식이다. 기존 예산 확인 쿼리는 모두 이 view를 읽는다. [코드]
-- 끝나면 OpenRouter의 키별 `usage`와 boat의 `/usage`로 정산한다. 비용을 확인하지 못하면 예약을 유지한다. 기존 모델 요청과 같은 규칙이다.
+- 끝나면 OpenRouter의 키별 `usage`와 boat의 `/usage`로 정산한다. boat의 비용은 세션 ID label로 묶어 조회하므로 삭제한 sandbox도 포함된다. 비용을 확인하지 못하면 예약을 유지한다. 기존 모델 요청과 같은 규칙이다.
 - boat의 `default` 크기는 4 vCPU, 8 GB이며 정가가 시간당 $0.036이다. $1은 약 27시간에 해당한다. `/usage`의 금액은 플랜에 포함된 시간을 빼지 않은 정가다. [문서]
 - sandbox TTL은 60분으로 둔다. prompt가 끝난 뒤 service가 정리하지 못한 sandbox를 멈추는 용도다.
 - 로컬 operator와 리뷰 비용은 지금처럼 모델 gateway에서 따로 예약한다.
@@ -326,12 +303,12 @@ boat에는 자동 AI 비용 한도가 없고, 개인 계정에는 금액 상한�
 
 | 서비스 | 코드 변경 | 그 밖의 파일과 기록 |
 | --- | --- | --- |
-| boat의 Pi | sandbox에서 만든 patch를 파일 API로 받는다. | `/artifacts`로 파일당 50 MiB까지 받을 수 있다. 대화와 도구 사용은 `/events`로 읽는다. |
+| boat의 Pi | sandbox에서 만든 patch를 파일 API로 받는다. | 첫 버전은 파일 API로 받는다. `/artifacts`로는 파일당 50 MiB까지 받을 수 있다. 대화와 도구 사용은 `/events`로 읽는다. |
 | Amp Orbs | `amp sync --apply <thread>` 또는 push한 Git 브랜치. push하지 않은 변경도 `amp sync`로 받을 수 있다. | 메시지와 이벤트 API가 있다. 임의의 파일을 내려받는 API는 확인하지 못했다. |
 | Claude 클라우드 | push한 GitHub 브랜치 | 스크립트로 파일이나 로그를 받는 방법은 확인하지 못했다. VM이 회수되면 push하지 않은 변경은 사라진다. |
 
 - 첫 버전에서 후보가 되는 것은 patch뿐이다.
-- 로그, 스크린샷, 보고서는 에이전트가 `/home/user/lapspan/artifacts/`에 두고 `result.json`에 이름과 SHA-256을 적는다. 최대 8개, 합계 10 MiB만 받아 executor 호스트에 신뢰하지 않는 자료로 저장한다. Central에는 이름, 크기, digest만 보낸다.
+- 로그, 스크린샷, 보고서는 에이전트가 `/home/user/lapspan/artifacts/`에 두고 `result.json`에 이름과 SHA-256을 적는다. 최대 8개, 파일당 5 MiB, 합계 10 MiB만 받아 executor 호스트에 신뢰하지 않는 자료로 저장한다. Central에는 이름, 크기, digest만 보낸다.
 - 목록에 없는 파일, 경로 이탈, symlink, digest 불일치, 세션 키가 든 파일은 거부한다. 산출물이 거부되어도 patch 검증과는 별도로 표시한다.
 - 산출물을 저장한 뒤에 sandbox를 삭제한다.
 
@@ -362,6 +339,8 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 2. 이전 sandbox와 모델 키를 정리하고 새 시도를 시작한다.
 3. 새 patch는 digest가 다르므로 독립 리뷰와 필수 검사를 처음부터 다시 거친다. 이전 승인은 쓰지 않는다.
 4. 다시 거부되면 작업을 끝내고 마지막 patch와 의견을 보여 준다.
+
+원격 리뷰 workflow를 쓰는 작업은 자동 수정을 하지 않는다. 원격 리뷰 결과가 작업 하나에 patch 하나로 묶여 있기 때문이다. 리뷰가 거부되면 지금처럼 끝난다.
 
 자동 수정은 한 번이다. 실패 복구용 재시도와 횟수를 나눠 쓰므로 외부 시도는 작업당 최대 두 번이고, 비용 예약의 최댓값도 $12로 유지된다.
 
@@ -401,7 +380,7 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 
 `service/fixtures/fake-boat.mjs`에 Node 표준 라이브러리로 만든다. 임의의 loopback 포트에서 실행하고 실제 임시 Git 저장소로 patch를 만든다. 모델 키 API도 같은 프로세스에서 흉내 낸다.
 
-- 문서에 있는 동작만 구현한다. 응답 예시는 OpenAPI와 대조하고 확인 날짜를 적는다.
+- 문서에 있는 동작만 구현한다. 응답 형식은 2026-12-27에 공개 API 문서와 대조했다. OpenAPI 원본 파일과 직접 비교하지는 않았다.
 - 알 수 없는 필드, 빠진 header, 잘못된 상태 전이는 실제 문서처럼 거부한다.
 - [미확인] 동작은 여러 경우를 켤 수 있게 한다. 예를 들어 생성 직후 label 목록에 보이는 경우와 보이지 않는 경우를 모두 시험한다.
 - 요청 처리 전, 처리 후 응답 전, 응답 도중에 연결을 끊을 수 있게 한다.
@@ -436,12 +415,12 @@ Central은 폐기 가능한 PostgreSQL에서 예산 동시 예약, 재전송된 
 
 ## 구현 순서
 
-각 항목이 draft PR 하나다. 외부 실행은 마지막 단계까지 기본으로 꺼져 있다.
+2번부터 4번까지는 PR 하나로 합쳤다. 장부와 결과 가져오기가 없으면 클라이언트를 호출하는 코드가 없어 따로 시험할 수 없기 때문이다. 나머지는 각 항목이 draft PR 하나다. 외부 실행은 마지막 단계까지 기본으로 꺼져 있다.
 
 | PR | 내용 | 완료 기준 |
 | --- | --- | --- |
 | 1 | `domain`: 지원 범위, 세션 상태 전이, 복구 판단 | 중복 prompt와 정리 전 완료가 불가능함을 상태 탐색 테스트로 확인 |
-| 2 | service: trait, boat 클라이언트, 세션별 모델 키, 가짜 서버 | OpenAPI 대조, 오류 분류, 비밀 값 비노출 테스트 |
+| 2 | service: trait, boat 클라이언트, 세션별 모델 키, 가짜 서버 | API 문서 대조, 오류 분류, 비밀 값 비노출 테스트 |
 | 3 | service: 장부, 감시 루프, 재시작 복구, 취소와 정리 | 단계별 강제 종료 테스트 |
 | 4 | service: 코드 묶음, 결과 가져오기, 구현 역할 연결, 인계 묶음과 자동 수정 | 가짜 서버로 리뷰 거부, 수정, 커밋까지 완료. loopback 주소에서만 실행 가능 |
 | 5 | Central과 `project-executor.mjs`: 예산 예약, 기능 협상, 세션 목록, 후속 지시, 취소 | PostgreSQL 테스트와 이전 버전 호환 테스트 |
