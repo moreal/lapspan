@@ -15,11 +15,12 @@ export function stepLabel(step: NextStep, phase: string) {
     case "decide_after_failure": return phase === "partial" ? "Partial results, needs a decision" : "Failed, needs a decision";
     case "submit_plan": return "Plan ready to submit";
     case "revise_plan": return "Plan needs changes";
+    case "check_cleanup": return "Cleanup incomplete";
   }
 }
 
 export const stepPhase = (step: NextStep, phase: string) =>
-  step === "decide_after_failure" && phase !== "partial" ? "failed" : "waiting";
+  step === "check_cleanup" || step === "decide_after_failure" && phase !== "partial" ? "failed" : "waiting";
 
 export function taskStatus(task: Pick<WorkspaceTask, "kind" | "state" | "phase" | "cancelRequested" | "nextStep">) {
   if (task.nextStep) return { phase: stepPhase(task.nextStep, task.phase), label: stepLabel(task.nextStep, task.phase) };
@@ -52,6 +53,7 @@ export function attentionReason(item: AttentionItem) {
         : "Nothing continues until you run it again or start other work.";
     case "submit_plan": return "The experiment plan has not been submitted for review.";
     case "revise_plan": return "The plan cannot be submitted as it is.";
+    case "check_cleanup": return "A cloud session is not confirmed as removed and may still add cost.";
   }
 }
 
@@ -63,6 +65,7 @@ export function attentionAction(item: AttentionItem) {
       ? { label: "Set up executor", href: executorSetupLink(item.project) }
       : { label: "Set up workers", href: devicesLink(item.project) };
     case "decide_after_failure": return { label: "Review the result", href: attentionDetailLink(item) };
+    case "check_cleanup": return { label: "Open cloud session", href: attentionDetailLink(item) };
     case "submit_plan": return { label: "Review and submit", href: attentionDetailLink(item) };
     case "revise_plan": return { label: item.kind === "experiment" ? "Open experiment" : "Revise plan", href: attentionDetailLink(item) };
   }

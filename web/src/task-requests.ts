@@ -8,6 +8,7 @@ type TaskIdentity = { project: string; issueId: string; outcome: string } & (
   { kind: "local-review"; issueId: string; outcome: string; sourceOnly: boolean; criteria: string[] } |
   { kind: "review-retry"; project: string; issueId: string; reviewId: string } |
   { kind: "implementation-retry"; project: string; issueId: string; taskId: string } |
+  { kind: "implementation-instruction"; taskId: string; message: string } |
   { kind: "implementation-group"; outcome: string; targets: TaskGroupTargetRequest[]; planningProject?: string };
 
 const pendingRequests = new Map<string, string>();
@@ -19,6 +20,7 @@ function requestFields(task: TaskIdentity) {
   if (task.kind === "implementation-retry") {
     return [task.kind, task.project, task.issueId, task.taskId];
   }
+  if (task.kind === "implementation-instruction") return [task.kind, task.taskId, task.message];
   if (task.kind === "implementation-group") {
     const targets = task.targets.map(({ project, issueId, outcome, constraints, criteria, dependsOn }) =>
       outcome || constraints?.length || criteria?.length || dependsOn?.length
@@ -42,6 +44,9 @@ function requestFields(task: TaskIdentity) {
   }
   if (task.kind === "implementation" && task.followUpTaskId) {
     fields.push([["followUpTaskId", task.followUpTaskId]]);
+  }
+  if (task.kind === "implementation" && task.externalAgent) {
+    fields.push([["externalAgent", task.externalAgent]]);
   }
   if (task.kind === "implementation" && (task.constraints?.length || task.criteria?.length)) {
     fields.push([["constraints", ...(task.constraints ?? [])], ["criteria", ...(task.criteria ?? [])]]);

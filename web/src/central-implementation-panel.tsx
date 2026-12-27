@@ -13,6 +13,8 @@ import { ImplementationConversation } from "./implementation-conversation";
 import { ImplementationResult } from "./implementation-result";
 import type { ImplementationDraft, WorkspaceDrafts } from "./task-drafts";
 import { Markdown } from "./markdown";
+import { externalAgentName, planReservation, runsExternally } from "./external-agent";
+import { ExternalSessionPanel } from "./external-sessions";
 import { createExecutorPresence, ExecutorStatus } from "./project-executor-status";
 import { beginTaskRequest } from "./task-requests";
 import { downloadBlob } from "./text-download";
@@ -28,6 +30,7 @@ const featureLabels: Record<ExecutorTaskFeature, string> = {
   skills: "task skills",
   sandbox: "task sandbox settings",
   followUp: "follow-up implementations",
+  externalAgent: "external cloud agents",
 };
 
 const instructionLimit = 16 * 1024;
@@ -114,6 +117,9 @@ export function IssueImplementationPanel(props: {
     return state !== undefined && state !== "online";
   };
   const executorModelFailed = () => !executor.unavailable() && executor.presence()?.modelCheck?.outcome === "failed";
+  const [runLocally, setRunLocally] = createSignal(false);
+  const externalAgent = () => executor.unavailable() ? undefined : executor.presence()?.externalAgent;
+  const selectedExternalAgent = () => runLocally() ? undefined : externalAgent();
   const runtimeLink = () => executorSetupLink(props.project);
   const history = createTaskHistory((cursor) => props.client.implementations(props.project, props.issue.id, cursor), "implementation tasks", () => props.active);
   const detail = createTaskDetail({
@@ -128,6 +134,16 @@ export function IssueImplementationPanel(props: {
   const executorUpgrade = () => {
     const block = detail.data()?.queueBlock;
     return block?.reason === "executor_upgrade" ? block : undefined;
+  };
+  const localSessions = () => {
+    const task = detail.data();
+    return task?.activeSessions?.filter(({ sessionId }) => !runsExternally(task.externalSessions, sessionId));
+  };
+  const externalActivity = () => {
+    const task = detail.data();
+    const attempts = [...task?.activeSessions ?? [], ...task?.implementationSpans ?? []];
+    const attempt = attempts.find(({ sessionId }) => runsExternally(task?.externalSessions?.slice(-1), sessionId));
+    return task && attempt ? sessionAnchor(task.id, attempt.sessionId) : undefined;
   };
   const copyingInputs = () => Boolean(followUp()) && pendingInput() === "reuse";
   createEffect(on(() => props.taskRevision, () => {
@@ -148,7 +164,8 @@ export function IssueImplementationPanel(props: {
     const task = detail.data();
     if (props.active && !document.hidden && !busy() && !detail.loading() &&
         (detail.unavailable() || task && (active(task) || task.retries?.some(active) ||
-          task.remoteReview && isReviewActive(task.remoteReview.phase)))) void detail.refetch();
+          task.remoteReview && isReviewActive(task.remoteReview.phase) ||
+          task.externalSessions?.some(({ step }) => step !== "released")))) void detail.refetch();
   }, 2500);
   onCleanup(() => {
     disposed = true;
@@ -301,6 +318,7 @@ export function IssueImplementationPanel(props: {
         const { project, issue } = props;
         const issueId = issue.id;
         const source = followUp();
+        const external = selectedExternalAgent();
         const key = draftKey(source?.id);
         const submittedDraft = draft();
         const files = submittedDraft?.files ?? [];
@@ -312,6 +330,7 @@ export function IssueImplementationPanel(props: {
             ...(constraints && { constraints: [constraints] }),
             ...(criteria && { criteria: [criteria] }),
             ...(source && { followUpTaskId: source.id }),
+            ...(external && { externalAgent: external.backend }),
           };
           const request = await beginTaskRequest({ kind: "implementation", ...submission });
           const accepted = await props.client.submitImplementation({ requestId: request.requestId, ...submission });
@@ -328,6 +347,16 @@ export function IssueImplementationPanel(props: {
             <ActionLink href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>Connect project executor</ActionLink>
           </Show>
         </div>
+        <Show when={externalAgent()}>{(external) => <>
+          <FormField.Select label="Run with" name="runWith" disabled={busy()} value={runLocally() ? "executor" : "external"}
+            onChange={(event) => setRunLocally(event.currentTarget.value === "executor")}>
+            <option value="external">{externalAgentName(external())}</option>
+            <option value="executor">Agent on the project executor</option>
+          </FormField.Select>
+          <Show when={!runLocally()}>
+            <p class="ui-field-description">Tracked project files are sent to {external().backend}. The model provider receives the code the agent reads. Up to {planReservation(external())} is reserved for each attempt.</p>
+          </Show>
+        </>}</Show>
         <Show when={props.drafts.warning()}><p class="muted" role="status">Browser storage could not save this task draft for reload.</p></Show>
         <Show when={followUp()}>{(source) =>
           <div class="implementation-follow-up-context">
@@ -464,7 +493,21 @@ export function IssueImplementationPanel(props: {
           current().queueBlock?.reason === "executor_model_check_failed")}>
           <ActionLink href={runtimeLink()} onClick={(event) => props.onFollow(event, runtimeLink())}>View executor setup</ActionLink>
         </Show>
-        <Show when={current().activeSessions?.length ? current().activeSessions : undefined}>{(sessions) =>
+        <Show when={current().externalSessions?.length ? current().externalSessions : undefined}>{(sessions) =>
+          <ExternalSessionPanel sessions={sessions()} followUps={current().externalFollowUps ?? []} busy={busy()}
+            activity={externalActivity()}
+            accepting={current().state === "running" && !cancelling(current())}
+            onInstruct={(message) => {
+              const id = current().id;
+              return apply(async () => {
+                const request = await beginTaskRequest({ kind: "implementation-instruction", taskId: id, message });
+                const updated = await props.client.instructImplementation(id, request.requestId, message);
+                request.acknowledge();
+                return updated;
+              }, "Could not send the instruction.");
+            }} />
+        }</Show>
+        <Show when={localSessions()?.length ? localSessions() : undefined}>{(sessions) =>
           <ActiveImplementationSessions sessions={sessions()} link={(id) => sessionAnchor(current().id, id)} />
         }</Show>
         <Show when={(!active(current()) && !props.issue.duplicateOf) || current().retryOfTaskId}>

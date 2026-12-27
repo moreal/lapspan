@@ -7,7 +7,7 @@ export const concepts = {
   review: { parent: "issue", place: "tasks", uses: ["device", "budget"] },
   attempt: { parent: "implementation", place: "tasks" },
   event: { parent: "attempt", place: "tasks" },
-  cloud_session: { parent: "attempt", place: "tasks", uses: ["executor", "budget"], proposed: true },
+  cloud_session: { parent: "attempt", place: "tasks", uses: ["executor", "budget"] },
   task_group: { parent: "workspace", place: "tasks", uses: ["implementation"] },
   analysis: { parent: "project", place: "analysis", uses: ["implementation", "budget"] },
   research_session: { parent: "project", place: "research" },
@@ -236,7 +236,6 @@ export const subjects = {
 
   cloud_session: {
     title: "Cloud session",
-    proposed: true,
     fields: {
       step: ["preparing", "running", "collecting", "releasing", "released"],
       goal: ["run", "cancel"],
@@ -252,7 +251,7 @@ export const subjects = {
       follow_up_message: {
         refusal: s => unless([!s.supportsFollowUp, "unsupported"], [s.goal === "cancel", "cancelling"],
           [s.step !== "running", "not_running"], [s.pendingAction, "message_pending"]),
-        source: "central/EXTERNAL-AGENTS.md",
+        source: "central/src/implementation_tasks/external_sessions.rs:follow_up",
       },
     },
   },

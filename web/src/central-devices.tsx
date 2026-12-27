@@ -5,6 +5,8 @@ import { refreshWhenVisible } from "./visible-refresh";
 import { DeviceEnrollmentToken } from "./device-enrollment-token";
 import { bundledReviewProfiles, DeviceRegistration, downloadDeviceModule } from "./device-registration";
 import { DeviceRevocation } from "./device-revocation";
+import type { ProjectExternalSession } from "./external-agent";
+import { ExternalSessionInventory } from "./external-sessions";
 import { modelCheckMessages } from "./model-check-reasons";
 import { createProjectDevices } from "./project-devices-data";
 import { ProjectExecutorSetup } from "./project-executor-setup";
@@ -16,6 +18,7 @@ import { ActionButton, ActionLink, ActionMenu, Status, Surface } from "./ui";
 import { PaginationControls } from "./ui/pagination-controls";
 
 type Follow = (event: MouseEvent, path: string) => void;
+type ExternalSessions = { sessions?: ProjectExternalSession[]; error?: string };
 const setupTitles: Record<RuntimeSetup, string> = {
   register: "Register Device",
   executor: "Connect project executor",
@@ -160,6 +163,14 @@ export function DeviceInventory(props: {
 }) {
   const executor = createExecutorPresence(props.client, () => props.project);
   const { devices, loaded, error, refresh } = createProjectDevices(props.client, props.project);
+  const [external, { refetch: refreshExternal }] = createResource<ExternalSessions, string>(() => props.project, async (project, { value }) => {
+    try {
+      return { sessions: await props.client.externalSessions(project) };
+    } catch {
+      return { sessions: value?.sessions, error: "Could not load cloud sessions." };
+    }
+  });
+  refreshWhenVisible(() => void refreshExternal(), () => !external.loading);
   const [revoked, setRevoked] = createSignal("");
   const [checking, setChecking] = createSignal(false);
   let devicesHeading!: HTMLElement;
@@ -297,6 +308,9 @@ export function DeviceInventory(props: {
           onGrantChanged={() => { void executor.refresh(); }} onFollow={props.onFollow} />
       </Show>
     </Surface>
+    <Show when={!props.setup && (external.latest?.sessions?.length || external.latest?.error || executor.presence()?.externalAgent)}>
+      <ExternalSessionInventory project={props.project} sessions={external.latest?.sessions} error={external.latest?.error} onFollow={props.onFollow} />
+    </Show>
     <DeviceWorkerScreen localDeviceId={props.localDeviceId} devices={devices()} selectedDeviceId={props.setupDevice} state={runtimeState()}
       devicesHeadingRef={(element) => { devicesHeading = element; }}
       notices={<Show when={revoked()}>{(id) => <p role="status">Revoked <code>{id()}</code>.</p>}</Show>}

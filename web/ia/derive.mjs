@@ -71,7 +71,7 @@ const actionNode = { implementation: "pending_implementation", review: "pending_
   executor: "executor_setup", device: "project_devices", research_session: "pending_research" };
 
 export function personSteps() {
-  return Object.entries(subjects).filter(([, subject]) => !subject.proposed && !subject.shownOnlyOnRuntime).flatMap(([id, subject]) => {
+  return Object.entries(subjects).filter(([, subject]) => !subject.shownOnlyOnRuntime).flatMap(([id, subject]) => {
     const steps = new Map();
     for (const state of states(subject)) {
       const { who, step, at } = subject.next(state);
@@ -173,13 +173,13 @@ function report() {
   for (const subject of Object.values(subjects)) {
     const rows = states(subject);
     const person = rows.filter(state => subject.next(state).who === "person").length;
-    console.log(`${subject.title}${subject.proposed ? " (proposed)" : ""}: ${rows.length} states, ${person} wait for a person`);
+    console.log(`${subject.title}: ${rows.length} states, ${person} wait for a person`);
     for (const [id, action] of Object.entries(subject.actions)) {
       const reasons = Map.groupBy(rows, state => action.refusal(state));
       console.log(`  ${id}: ${reasons.get(null)?.length ?? 0} allowed; ${[...reasons].filter(([reason]) => reason)
         .map(([reason, blocked]) => `${reason} ${blocked.length}`).join(", ")}`);
     }
-    for (const gap of subject.proposed ? [] : gaps(subject)) console.log("  gap", JSON.stringify(gap));
+    for (const gap of gaps(subject)) console.log("  gap", JSON.stringify(gap));
     console.log("  fields for the next step:", requiredFields(subject, state => subject.next(state).step).map(set => set.join("+")).join(" or "));
     console.log("  fields for actions:", requiredFields(subject, state => allowed(subject, state).join()).map(set => set.join("+")).join(" or "));
     if (subject.stateLabel) console.log("  ambiguous labels:", JSON.stringify(ambiguousLabels(subject)));
