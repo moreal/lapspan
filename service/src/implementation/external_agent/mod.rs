@@ -1,12 +1,13 @@
 use super::{
-    AgentAttempt, PATCH_LIMIT, checkout, git, git_process, operator, stop_before_review, string,
-    unix_ms, verification,
+    AgentAttempt, BudgetHold, PATCH_LIMIT, checkout, git, git_process, operator,
+    stop_before_review, string, unix_ms, verification,
 };
 use crate::storage::Store;
 use crate::{Cancellation, Outcome, command};
 use client::{Call, Client, loopback};
 use lapspan_domain::external_agent::{
-    Capabilities, FollowUp, Outcome as SessionOutcome, Session, Start, next_attempt,
+    Backend, Capabilities, FollowUp, NanoUsd, Outcome as SessionOutcome, Plan, Session,
+    SessionReport, Start, cleanup_incomplete, next_attempt,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod boat;
+mod central;
 mod client;
 mod driver;
 mod model_keys;
@@ -109,13 +111,6 @@ fn nano_usd(value: &Value) -> Option<i64> {
         .as_f64()
         .filter(|usd| usd.is_finite() && (0.0..1e9).contains(usd))
         .map(|usd| (usd * 1e9).round() as i64)
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Backend {
-    #[default]
-    Boat,
 }
 
 #[derive(Clone, Deserialize)]
@@ -235,8 +230,8 @@ impl Config {
             return Err("External agent denyPaths must be relative path patterns.".into());
         }
         let local = env::var(ALLOW_LOOPBACK).is_ok_and(|value| value == "1");
-        let boat = service_url(&settings.boat_url, local)?;
-        let model_keys = service_url(&settings.model_keys_url, local)?;
+        let boat = service_url(&settings.boat_url, boat::URL, local)?;
+        let model_keys = service_url(&settings.model_keys_url, model_keys::URL, local)?;
         Ok(Some(Self {
             boat,
             model_keys,
@@ -246,21 +241,30 @@ impl Config {
         }))
     }
 
-    pub(crate) fn plan(&self) -> Value {
+    pub(crate) fn plan(&self) -> Plan {
         let mut network = vec!["openrouter.ai".to_owned()];
         for host in &self.settings.allow_hosts {
             if !network.contains(host) {
                 network.push(host.clone());
             }
         }
-        json!(Plan {
+        Plan {
             backend: Backend::Boat,
+            agent: "pi".into(),
             model: self.settings.model.clone(),
-            network,
+            network_hosts: network,
             run_ms: self.settings.run_seconds * 1_000,
-            model_limit_nano_usd: i64::from(self.settings.model_limit_cents) * 10_000_000,
-            sandbox_limit_nano_usd: i64::from(self.settings.sandbox_limit_cents) * 10_000_000,
-        })
+            model_limit_nano_usd: cents(self.settings.model_limit_cents),
+            sandbox_limit_nano_usd: cents(self.settings.sandbox_limit_cents),
+        }
+    }
+
+    pub(crate) fn accepts(&self, run_id: &str) -> bool {
+        self.local_test() || central::request_id(run_id).is_some()
+    }
+
+    fn local_test(&self) -> bool {
+        loopback(&self.boat) && loopback(&self.model_keys)
     }
 
     fn agent(&self) -> Outcome<Box<dyn ExternalAgent>> {
@@ -278,6 +282,10 @@ impl Config {
             false,
         )?))
     }
+}
+
+fn cents(amount: u32) -> NanoUsd {
+    NanoUsd(i64::from(amount) * 10_000_000)
 }
 
 fn absolute(path: &std::ffi::OsStr) -> Outcome<PathBuf> {
@@ -299,12 +307,14 @@ fn token(name: &str) -> Outcome<String> {
     Ok(value.to_owned())
 }
 
-fn service_url(value: &str, local: bool) -> Outcome<Url> {
+fn service_url(value: &str, fixed: &str, local: bool) -> Outcome<Url> {
     let url = Url::parse(value).map_err(|_| "Invalid external agent service URL.")?;
-    if local && loopback(&url) && url.query().is_none() && url.username().is_empty() {
+    if value == fixed
+        || (local && loopback(&url) && url.query().is_none() && url.username().is_empty())
+    {
         return Ok(url);
     }
-    Err("External agents only run against a loopback test service in this version.".into())
+    Err(format!("The external agent service URL must be {fixed}.").into())
 }
 
 fn public_host(host: &str) -> bool {
@@ -324,21 +334,11 @@ fn public_host(host: &str) -> bool {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Plan {
-    backend: Backend,
-    model: String,
-    network: Vec<String>,
-    run_ms: u64,
-    model_limit_nano_usd: i64,
-    sandbox_limit_nano_usd: i64,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Record {
     pub(crate) id: String,
     pub(crate) run_id: String,
     pub(crate) attempt_session: String,
+    attempt: usize,
     round: usize,
     start: Start,
     plan: Plan,
@@ -403,25 +403,42 @@ impl Record {
         })
     }
 
-    pub(crate) fn view(&self, attempt: usize, follow_ups: &[Value], now_ms: u64) -> Value {
-        let cleaning = self.session.outcome.is_some() && self.session.holds_resources();
-        json!({
-            "id":self.id,"attempt":attempt,"start":self.start,"backend":self.plan.backend,
-            "agent":"pi","model":self.plan.model,"step":self.session.step,
-            "outcome":self.session.outcome,"baseRevision":self.base_revision,
-            "networkHosts":self.plan.network,"createdAtMs":self.created_at_ms,
-            "startedAtMs":self.started_at_ms,"deadlineAtMs":self.deadline_at_ms,
-            "releasedAtMs":self.released_at_ms,"sandboxId":self.sandbox,
-            "modelLimitNanoUsd":self.plan.model_limit_nano_usd.to_string(),
-            "reservedNanoUsd":(self.plan.model_limit_nano_usd + self.plan.sandbox_limit_nano_usd).to_string(),
-            "modelCostNanoUsd":self.model_cost_nano_usd.map(|cost| cost.to_string()),
-            "sandboxCostNanoUsd":self.sandbox_cost_nano_usd.map(|cost| cost.to_string()),
-            "capabilities":self.capabilities,"followUps":follow_ups,"artifacts":self.artifacts,
-            "cleanupSinceMs":cleaning.then_some(self.step_since_ms),
-            "cleanupIncomplete":lapspan_domain::external_agent::cleanup_incomplete(
-                &self.session, self.step_since_ms, now_ms),
-            "lastError":self.session.holds_resources().then_some(self.last_error.as_ref()).flatten(),
-            "retryAtMs":(self.failures > 0 && self.session.holds_resources()).then_some(self.retry_at_ms),
+    fn cleaning_since(&self) -> Option<u64> {
+        (self.session.outcome.is_some() && self.session.holds_resources())
+            .then_some(self.step_since_ms)
+    }
+
+    fn report(&self, follow_ups: &[Value]) -> Outcome<SessionReport> {
+        let open = self.session.holds_resources();
+        Ok(SessionReport {
+            attempt: self.attempt,
+            start: self.start,
+            plan: self.plan.clone(),
+            capabilities: self.capabilities.clone(),
+            base_revision: self.base_revision.clone(),
+            step: self.session.step,
+            outcome: self.session.outcome,
+            settled: self.session.settled,
+            sandbox_id: self.sandbox.clone(),
+            created_at_ms: self.created_at_ms,
+            started_at_ms: self.started_at_ms,
+            deadline_at_ms: self.deadline_at_ms,
+            released_at_ms: self.released_at_ms,
+            model_cost_nano_usd: self.model_cost_nano_usd.map(NanoUsd),
+            sandbox_cost_nano_usd: self.sandbox_cost_nano_usd.map(NanoUsd),
+            follow_ups: follow_ups
+                .iter()
+                .filter(|follow_up| follow_up["sessionId"] == self.id)
+                .map(|follow_up| serde_json::from_value(follow_up.clone()))
+                .collect::<Result<_, _>>()?,
+            artifacts: self
+                .artifacts
+                .iter()
+                .map(|artifact| serde_json::from_value(artifact.clone()))
+                .collect::<Result<_, _>>()?,
+            cleanup_since_ms: self.cleaning_since(),
+            last_error: open.then(|| self.last_error.clone()).flatten(),
+            retry_at_ms: (self.failures > 0 && open).then_some(self.retry_at_ms),
         })
     }
 }
@@ -432,18 +449,17 @@ pub(crate) fn views(database: &dyn Store, run_id: &str) -> Outcome<Vec<Value>> {
     database
         .external_sessions(run_id)?
         .into_iter()
-        .enumerate()
-        .map(|(index, record)| {
+        .map(|record| {
             let record: Record = serde_json::from_value(record)?;
-            let sent = follow_ups
-                .iter()
-                .filter(|follow_up| follow_up["sessionId"] == record.id)
-                .map(|follow_up| {
-                    json!({"requestId":follow_up["requestId"],"state":follow_up["state"],
-                        "createdAtMs":follow_up["createdAtMs"]})
-                })
-                .collect::<Vec<_>>();
-            Ok(record.view(index + 1, &sent, now))
+            let mut view = serde_json::to_value(record.report(&follow_ups)?)?;
+            view["id"] = json!(record.id);
+            view["reservedNanoUsd"] = json!(record.plan.reservation());
+            view["cleanupIncomplete"] = json!(cleanup_incomplete(
+                &record.session,
+                record.step_since_ms,
+                now
+            ));
+            Ok(view)
         })
         .collect()
 }
@@ -525,13 +541,20 @@ impl<'a> Work<'a> {
         ) {
             return self.import(last);
         }
+        let unpaid = outcome == SessionOutcome::OverBudget;
+        if unpaid && self.database.attempt_running(&last.attempt_session)? {
+            self.close_attempt(last, &mut run)?;
+            return Err(BudgetHold(last.plan.reservation().0).into());
+        }
         self.close_attempt(last, &mut run)?;
-        if let Some(start) = next_attempt(&sessions, false) {
+        let repairing = unpaid && last.start == Start::Repair;
+        if let Some(start) = next_attempt(&sessions, repairing) {
             let handoff = read_handoff(&last.directory(self.state))?;
             let started = self.start(run, start, handoff, task, requirements)?;
             return Ok(Advance::Pending(started));
         }
         let message = failure(outcome, last.outcome_code.as_deref());
+        restore_candidate(&mut run)?;
         stop_before_review(self.database, self.id, run, &message).map(Advance::Pending)
     }
 
@@ -627,16 +650,24 @@ impl<'a> Work<'a> {
             check,
         };
         let mut next = run.clone();
-        let mut superseded = next["supersededCandidates"]
+        let mut rounds = next["implementationReviewRounds"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        superseded.push(json!({
-            "patchSha256":run["patchSha256"],"resultDiff":run["resultDiff"],
-            "summary":run["implementationSummary"],"reviews":run["implementationReviews"],
-            "failedCheck":failed.map(|check| check["id"].clone()),"supersededAtMs":unix_ms()?,
+        let round = rounds.len() + 1;
+        let failed_check = failed.map(|check| check["id"].clone());
+        next["implementationRepair"] = json!({
+            "round":round,"previousPatchSha256":run["patchSha256"],"failedCheck":failed_check,
+            "feedback":run["implementationReviews"].as_array().into_iter().flatten()
+                .filter(|review| review["approved"] == false).collect::<Vec<_>>(),
+        });
+        rounds.push(json!({
+            "round":round,"patchSha256":run["patchSha256"],"resultTree":run["resultTree"],
+            "resultDiff":run["resultDiff"],"implementationSummary":run["implementationSummary"],
+            "reviews":run["implementationReviews"],"failedCheck":failed_check,
+            "verification":run["implementationVerification"],"repairedAtMs":unix_ms()?,
         }));
-        next["supersededCandidates"] = json!(superseded);
+        next["implementationReviewRounds"] = json!(rounds);
         next["patchSha256"] = json!("");
         for field in ["resultDiff", "resultTree", "externalArtifacts"] {
             next.as_object_mut()
@@ -703,6 +734,7 @@ impl<'a> Work<'a> {
             attempt_session: format!("{}-implementation-{id}", self.id),
             id,
             run_id: self.id.to_owned(),
+            attempt: self.database.external_sessions(self.id)?.len() + 1,
             round: run["answers"].as_array().map_or(0, Vec::len),
             start,
             plan,
@@ -732,7 +764,12 @@ impl<'a> Work<'a> {
             artifacts: Vec::new(),
             released_at_ms: None,
         };
-        let prompt = instructions(task, requirements, handoff.as_ref(), &record.plan.network)?;
+        let prompt = instructions(
+            task,
+            requirements,
+            handoff.as_ref(),
+            &record.plan.network_hosts,
+        )?;
         if prompt.len() > PROMPT_LIMIT {
             return stop_before_review(
                 self.database,
@@ -759,6 +796,28 @@ impl<'a> Work<'a> {
             .start_external_session(&run, &serde_json::to_value(&record)?)?;
         Ok(run)
     }
+}
+
+fn restore_candidate(run: &mut Value) -> Outcome<()> {
+    if !run["implementationRepair"].is_object() {
+        return Ok(());
+    }
+    let round = run["implementationReviewRounds"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .ok_or("The repair has no earlier candidate.")?;
+    for field in [
+        "patchSha256",
+        "resultTree",
+        "resultDiff",
+        "implementationSummary",
+    ] {
+        run[field] = round[field].clone();
+    }
+    run["implementationReviews"] = round["reviews"].clone();
+    run["implementationVerification"] = round["verification"].clone();
+    run["implementationRepair"] = Value::Null;
+    Ok(())
 }
 
 fn failure(outcome: SessionOutcome, code: Option<&str>) -> String {
@@ -891,4 +950,37 @@ fn instructions(
         prompt.push_str("\nEnd of earlier attempt.");
     }
     Ok(prompt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_fixed_addresses_or_an_allowed_loopback_service_are_used() {
+        let accepted = |url: &str, local| service_url(url, boat::URL, local).is_ok();
+        assert!(accepted(boat::URL, false));
+        assert!(accepted("http://127.0.0.1:9000/boat", true));
+        assert!(!accepted("http://127.0.0.1:9000/boat", false));
+        for url in [
+            "http://boat.dev/api/v1",
+            "https://boat.dev.example.org/api/v1",
+            "https://user@boat.dev/api/v1",
+            model_keys::URL,
+        ] {
+            assert!(!accepted(url, true), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_budget_is_reserved_only_for_a_central_task() {
+        let request = format!("central-{}", "a".repeat(32));
+        assert_eq!(
+            central::request_id(&format!("task-{request}")),
+            Some(request.as_str())
+        );
+        for run in ["task-local", "task-central-", "central-a"] {
+            assert_eq!(central::request_id(run), None);
+        }
+    }
 }

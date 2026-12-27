@@ -136,7 +136,7 @@ service의 `implementation/external_agent/mod.rs`에 Rust trait `ExternalAgent`�
 
 1. Central이 `externalAgent: "boat"`가 있는 작업을 받는다. executor가 이 기능을 지원한다고 알린 경우에만 배정한다. 기존 `skills`, `sandbox`, `followUp`과 같은 호환성 방식이다.
 2. 로컬 operator가 지금처럼 질문하거나 구현을 위임한다.
-3. service가 코드 반출 정책을 검사하고 Central에 세션 비용 상한을 예약한다. 예산이 부족하면 기존 `budgetHold`로 기다린다.
+3. service가 코드 반출 정책을 검사하고 Central에 세션 비용 상한을 예약한다. 예산이 부족하면 기존 `budgetHold`로 기다린다. 기다린 세션은 시도 횟수에 넣지 않는다.
 4. 장부에 시도를 기록하고, 제한된 모델 키와 sandbox를 만든 뒤 코드를 올리고 prompt를 보낸다.
 5. 작업을 `delegated` 단계의 외부 대기 상태로 둔다. 감시 루프가 상태와 이벤트를 읽는다.
 6. prompt가 끝나면 patch를 가져온다. 새 로컬 checkout에서 검증하고 기존 후보로 저장한다.
@@ -162,7 +162,7 @@ service의 `implementation/external_agent/mod.rs`에 Rust trait `ExternalAgent`�
 
 작업 하나에 끝나지 않은 외부 세션은 하나만 허용한다. SQLite 부분 unique index로 강제한다. 작업이 실패하거나 취소되어도 장부 행은 정리가 끝날 때까지 남는다.
 
-Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저장한다. 외부 ID, 상태, 시각, 비용, 지원 범위가 대상이다. 로컬 DB를 잃어버렸을 때 운영자가 외부 세션을 찾을 수 있게 한다. prompt, 이벤트 본문, 도구 입력과 출력, 서명된 URL은 보내지 않는다.
+Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저장한다. 감시 루프가 상태를 바꿀 때마다 service가 Central에 직접 보고한다. 작업이 끝난 뒤의 정리와 정산도 이 경로로 전달되고, Central이 응답하지 않으면 다시 보낸다. 보고 형식은 `domain/src/external_agent.rs`의 `SessionReport`를 service와 Central이 함께 쓴다. 외부 ID, 상태, 시각, 비용, 지원 범위가 대상이다. 로컬 DB를 잃어버렸을 때 운영자가 외부 세션을 찾을 수 있게 한다. prompt, 이벤트 본문, 도구 입력과 출력, 서명된 URL은 보내지 않는다.
 
 ### 단계별 복구
 
@@ -195,7 +195,7 @@ Central은 `pika_external_sessions`에 표시와 예산에 필요한 값만 저�
 ### 후속 지시
 
 - Central에 `POST /v1/tasks/{id}/follow-up`을 추가한다. 본문은 `requestId`와 최대 4 KiB의 `message`다. 기존 작업별 `action`에 `follow_up` 종류를 더한다.
-- 처리되지 않은 `action`이 있으면 409를 돌려준다. 취소는 대기 중인 후속 지시보다 우선한다.
+- 처리되지 않은 `action`이 있으면 409를 돌려준다. 전달하기 전에 세션이 끝나면 `not_delivered`로 표시한다. 취소는 대기 중인 후속 지시보다 우선한다.
 - 실행 중인 세션에만 보낸다. 끝난 작업에는 기존 **Start follow-up**을 쓴다.
 - `steer`도 중복 방지 키가 문서에 없다. 응답을 못 받으면 `전달 여부 확인 불가`로 표시하고 자동으로 다시 보내지 않는다.
 - 사람이 답하면 시도 횟수를 다시 센다. 자동으로 이어지는 시도는 답변마다 최대 두 번이다.
@@ -338,7 +338,7 @@ Amp와 Claude 클라우드의 결과가 Git 브랜치로 오더라도 `collect`�
 1. 리뷰가 변경을 요청하거나 필수 검사가 실패하면 인계 묶음을 장부에 저장한다.
 2. 이전 sandbox와 모델 키를 정리하고 새 시도를 시작한다.
 3. 새 patch는 digest가 다르므로 독립 리뷰와 필수 검사를 처음부터 다시 거친다. 이전 승인은 쓰지 않는다.
-4. 다시 거부되면 작업을 끝내고 마지막 patch와 의견을 보여 준다.
+4. 다시 거부되면 작업을 끝내고 마지막 patch와 의견을 보여 준다. 수정하는 세션이 후보를 만들지 못하고 끝나면 이전 후보와 의견을 되돌려 보여 준다.
 
 원격 리뷰 workflow를 쓰는 작업은 자동 수정을 하지 않는다. 원격 리뷰 결과가 작업 하나에 patch 하나로 묶여 있기 때문이다. 리뷰가 거부되면 지금처럼 끝난다.
 
@@ -428,7 +428,7 @@ Central은 폐기 가능한 PostgreSQL에서 예산 동시 예약, 재전송된 
 | 7 | NixOS 설정, 운영 문서, 1회 시험 실행 스크립트 | Nix 검사. 별도 승인 후 시험 실행하고 결과를 기록 |
 
 - 1 → 2 → 3 → 4 → 5 → 6 → 7 순서로 진행한다. 5번의 Central 예산 부분은 2번과 동시에 진행할 수 있다.
-- 실제 boat 주소는 5번의 예산 예약이 들어간 뒤에만 허용한다.
+- 실제 boat와 OpenRouter 주소는 Central이 예산을 예약하는 작업에만 쓴다. 로컬에서 바로 만든 작업은 거부한다.
 - 배포할 때는 Central을 먼저, service와 executor를 그다음에 올린다. 되돌리기 전에는 외부 세션을 모두 끝내거나 취소한다.
 - Amp와 Claude는 boat 시험 실행 후 별도 설계 확인을 거친다. Amp는 삭제 권한, Claude는 상태 조회와 중지 방법이 먼저 필요하다.
 

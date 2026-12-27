@@ -154,9 +154,14 @@ function taskRequest(value, project, artifactFormat = "content") {
   if (followUp !== undefined && !object(followUp)) {
     throw new Error("Invalid previous implementation context.");
   }
+  const externalAgent = value.externalAgent;
+  if (externalAgent !== undefined && externalAgent !== "boat") {
+    throw new Error("Invalid project task external agent.");
+  }
   return { requestId, project, outcome, constraints, criteria,
     ...(artifacts.length ? { inputArtifacts: artifacts } : {}), ...(skills ? { skills } : {}),
-    ...(sandbox ? { sandbox } : {}), ...(followUp ? { followUp } : {}) };
+    ...(sandbox ? { sandbox } : {}), ...(followUp ? { followUp } : {}),
+    ...(externalAgent ? { externalAgent } : {}) };
 }
 
 function projectSkills(value) {
@@ -252,11 +257,15 @@ function taskAction(value) {
   if (!object(value) || typeof value.id !== "string" || !/^[A-Za-z0-9._-]{1,128}$/.test(value.id)) {
     throw new Error("Invalid project task action.");
   }
-  const { id, kind, questionId, answer } = value;
+  const { id, kind, questionId, answer, requestId, message } = value;
   if (kind === "cancel") return { id, kind };
   if (kind === "answer" && typeof questionId === "string" &&
       /^[A-Za-z0-9-]{1,100}$/.test(questionId) && text(answer, 16_384) && answer.trim()) {
     return { id, kind, questionId, answer };
+  }
+  if (kind === "follow_up" && typeof requestId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(requestId) &&
+      text(message, 4_096) && message.trim()) {
+    return { id, kind, requestId, message };
   }
   throw new Error("Invalid project task action.");
 }
@@ -599,6 +608,20 @@ function observation(detail, includeVerificationArtifacts) {
     }
     result.implementationReviews = reviews;
   }
+  if (Array.isArray(detail.implementationReviewRounds)) {
+    const reviews = value => value.map(review => implementationReview(review, detail.id));
+    const failedCheck = check => text(check, 100) && check ? { failedCheck: check } : {};
+    result.implementationReviewRounds = detail.implementationReviewRounds.map(round => ({
+      round: round.round, patchSha256: round.patchSha256, resultTree: round.resultTree,
+      implementationSummary: round.implementationSummary, repairedAtMs: round.repairedAtMs,
+      reviews: reviews(round.reviews), ...failedCheck(round.failedCheck),
+    }));
+    const repair = terminal.has(result.state) ? null : detail.implementationRepair;
+    result.implementationRepair = repair ? {
+      round: repair.round, previousPatchSha256: repair.previousPatchSha256,
+      feedback: reviews(repair.feedback), ...failedCheck(repair.failedCheck),
+    } : null;
+  }
   if (detail.implementationVerification != null) {
     const value = detail.implementationVerification;
     if (!object(value) || typeof value.policySha256 !== "string" || !digestPattern.test(value.policySha256) ||
@@ -760,6 +783,9 @@ async function syncTask(raw, config, central, local, prefix) {
   if (request.followUp !== undefined && !config.projectTaskFollowUp) {
     throw new Error("Local project service does not support implementation follow-ups.");
   }
+  if (request.externalAgent !== undefined && !config.externalAgent) {
+    throw new Error("Local project service does not support external agents.");
+  }
   const manifest = taskManifest(request);
   const action = taskAction(raw.action);
   const localId = `task-${request.requestId}`;
@@ -795,7 +821,13 @@ async function syncTask(raw, config, central, local, prefix) {
   const detail = localDetail(current.document, localId, manifest);
 
   let actionId;
-  if (action) {
+  let actionRefused = false;
+  if (action?.kind === "follow_up") {
+    const response = await local(`${path}/follow-up`,
+      { requestId: action.requestId, message: action.message }, [202, 409], 0, resume);
+    actionId = action.id;
+    actionRefused = response.status === 409;
+  } else if (action) {
     if (action.kind === "cancel" && detail.state === "cancelled") {
       actionId = action.id;
     } else {
@@ -840,6 +872,7 @@ async function syncTask(raw, config, central, local, prefix) {
     events,
     observation: synchronized,
     ...(actionId ? { actionId } : {}),
+    ...(actionRefused ? { actionRefused } : {}),
   });
   if (action?.kind !== "cancel" && fresh.state === "running" && fresh.remoteReview?.state === "pending") {
     await syncRemoteReview(config, central, local, `${prefix}/${id}/remote-review`, privatePath, resume);
@@ -849,7 +882,7 @@ async function syncTask(raw, config, central, local, prefix) {
 export async function pollProjectExecutor(config, signal, { fetcher = fetch, report = console.error } = {}) {
   const central = client(config.central, "Central", signal, fetcher, { authorization: `Bearer ${config.token}` });
   const localClient = headers => client(config.local, "Local project service", signal, fetcher, headers);
-  const { document: identity } = await localClient()("/internal/project-executor/identity", undefined, [200], 512);
+  const { document: identity } = await localClient()("/internal/project-executor/identity", undefined, [200], 16_384);
   if (!object(identity) || identity.project !== config.project ||
       typeof identity.instanceId !== "string" || !instancePattern.test(identity.instanceId)) {
     throw new Error("Local project executor identity does not match the configured project.");
@@ -858,12 +891,14 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
   const projectTaskSkills = identity.projectTaskSkills === true;
   const projectTaskSandbox = identity.projectTaskSandbox === true;
   const projectTaskFollowUp = identity.projectTaskFollowUp === true;
+  const externalAgent = object(identity.externalAgent) ? identity.externalAgent : undefined;
   const local = localClient({ "x-pika-project-instance": localInstance });
   const prefix = `/v1/project-executor/${config.project}`;
   const capabilities = new URLSearchParams();
   if (projectTaskSkills) capabilities.set("projectTaskSkills", "true");
   if (projectTaskSandbox) capabilities.set("projectTaskSandbox", "true");
   if (projectTaskFollowUp) capabilities.set("projectTaskFollowUp", "true");
+  if (externalAgent) capabilities.set("externalAgent", JSON.stringify(externalAgent));
   const poll = capabilities.size ? `${prefix}/poll?${capabilities}` : `${prefix}/poll`;
   const { document } = await central(poll, {
     executorId: config.executorId, localInstance,
@@ -872,7 +907,7 @@ export async function pollProjectExecutor(config, signal, { fetcher = fetch, rep
     throw new Error("Invalid Central project task poll response.");
   }
   const syncConfig = {
-    ...config, localInstance, projectTaskSkills, projectTaskSandbox, projectTaskFollowUp,
+    ...config, localInstance, projectTaskSkills, projectTaskSandbox, projectTaskFollowUp, externalAgent,
     verificationArtifacts: document.verificationArtifacts === true,
   };
   for (const task of document.tasks) {

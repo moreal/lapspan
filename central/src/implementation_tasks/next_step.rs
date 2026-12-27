@@ -1,4 +1,7 @@
-use lapspan_domain::next_step::{Implementation, ImplementationState};
+use lapspan_domain::{
+    external_agent::CLEANUP_NOTICE_MS,
+    next_step::{Implementation, ImplementationState},
+};
 use serde::Deserialize;
 use sqlx::types::Json;
 
@@ -53,6 +56,7 @@ pub(crate) async fn items<Q>(
                         OR COALESCE(binding.last_poll_at < statement_timestamp()-$4*interval '1 second',true)
                         OR COALESCE(task.local_request ?| binding.unsupported_task_fields,false)
                         OR pika_executor_model_check_blocks_dispatch(active.project,active.executor_id,active.credential)),
+                'cleanupIncomplete',overdue.task_id IS NOT NULL,
                 'executorConfigured',active.project IS NOT NULL,
                 'settled',COALESCE(issue.status IN ('done','canceled') OR issue.archived_at IS NOT NULL
                         OR issue.duplicate_of_issue_id IS NOT NULL,false)
@@ -66,7 +70,10 @@ pub(crate) async fn items<Q>(
          LEFT JOIN active ON active.project=task.project
          LEFT JOIN pika_implementation_executor_bindings binding
             ON (binding.project,binding.executor_id)=(active.project,active.executor_id)
-         WHERE task.state IN ('queued','waiting','failed')
+         LEFT JOIN (SELECT DISTINCT task_id FROM pika_external_sessions session
+                WHERE NOT released AND pika_external_cleanup_incomplete(session,$8)) overdue
+            ON overdue.task_id=task.id
+         WHERE (task.state IN ('queued','waiting','failed') OR overdue.task_id IS NOT NULL)
            AND ($5::text[] IS NULL OR task.id=ANY($5))
            AND ($5::text[] IS NOT NULL OR issue.id IS NOT NULL)
            AND ($6::text IS NULL OR task.project=$6)
@@ -80,6 +87,7 @@ pub(crate) async fn items<Q>(
     .bind(scope.ids)
     .bind(scope.project)
     .bind(scope.assignee)
+    .bind(CLEANUP_NOTICE_MS as i64)
     .fetch_all(central.reviews.pool())
     .await?;
     Ok(rows

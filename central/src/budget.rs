@@ -229,7 +229,7 @@ enum ExecutorOwner<'a> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ExecutorScope {
+pub(crate) struct ExecutorScope {
     executor_id: String,
     local_instance: String,
     local_request_id: String,
@@ -712,7 +712,7 @@ async fn device_reserve<Q: Queue>(
 }
 
 impl ExecutorScope {
-    async fn authorize<Q>(
+    pub(crate) async fn authorize<Q>(
         &self,
         central: &Central<Q>,
         project: &str,
@@ -749,7 +749,7 @@ impl ExecutorScope {
         Ok(*authentication.billing_owner())
     }
 
-    async fn lock_task(
+    pub(crate) async fn lock_task(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         project: &str,

@@ -250,6 +250,16 @@ fn only_a_released_session_allows_one_more_attempt() {
             "{outcome:?}"
         );
     }
+    let unpaid = released(Outcome::OverBudget);
+    assert_eq!(next_attempt(&[unpaid, unpaid], false), Some(Start::First));
+    assert_eq!(
+        next_attempt(&[released(Outcome::Lost), unpaid], false),
+        Some(Start::Recovery)
+    );
+    assert_eq!(
+        next_attempt(&[released(Outcome::Candidate), unpaid], true),
+        Some(Start::Repair)
+    );
     let cleaning = Session {
         step: Step::Cleaning,
         ..released(Outcome::Lost)

@@ -304,6 +304,7 @@ pub(super) async fn create_children<Q>(
                 input_artifacts: Default::default(),
                 skills: Default::default(),
                 sandbox: Default::default(),
+                external_agent: None,
             },
             upstream,
             Some(GroupMembership {

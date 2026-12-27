@@ -521,11 +521,15 @@ temporary checkout and a deterministic runner.
 
 ### Run the implementation role on an external cloud agent
 
-This feature is off by default and is still being built. Until Central can
-reserve a budget for external sessions, the service accepts only loopback
-addresses for the two external APIs, so it can run only against the fake server
-in `service/fixtures/fake-boat.mjs`. `central/EXTERNAL-AGENTS.md` describes the
-design.
+This feature is off by default. `central/EXTERNAL-AGENTS.md` describes the design.
+The service sends tracked files to boat and starts a paid model key and sandbox
+for each session, so turn it on only for a project whose source may leave the
+host.
+
+Central reserves the limits of a session before the service creates anything.
+The service therefore needs the implementation model gateway configuration and
+runs only tasks that Central assigned. It uses the same executor credential to
+report the session state, cleanup and settled cost.
 
 Set `LAPSPAN_EXTERNAL_AGENT_CONFIG_FILE` to the absolute path of a JSON file:
 
@@ -534,7 +538,7 @@ Set `LAPSPAN_EXTERNAL_AGENT_CONFIG_FILE` to the absolute path of a JSON file:
 | `project` | The project ID that may send its source out. It must match `LAPSPAN_PROJECT_ID`. | Required |
 | `backend` | `boat` | Required |
 | `model` | `openrouter:<vendor>/<model>` | Required |
-| `boatUrl`, `modelKeysUrl` | API base URLs. The defaults are refused for now. | The public APIs |
+| `boatUrl`, `modelKeysUrl` | API base URLs. Only the public addresses are accepted, or a loopback test server when `LAPSPAN_EXTERNAL_AGENT_ALLOW_LOOPBACK_HTTP=1` is set. | The public APIs |
 | `allowHosts` | Hosts the sandbox may reach in addition to `openrouter.ai` | `[]` |
 | `denyPaths` | Git path patterns. A baseline that tracks a matching file is refused. | `[]` |
 | `runSeconds` | Time limit for the agent | `3600` |
@@ -542,9 +546,9 @@ Set `LAPSPAN_EXTERNAL_AGENT_CONFIG_FILE` to the absolute path of a JSON file:
 
 `LAPSPAN_EXTERNAL_AGENT_BOAT_TOKEN_FILE` and
 `LAPSPAN_EXTERNAL_AGENT_MODEL_KEY_ADMIN_TOKEN_FILE` name private files with the
-two service credentials. Submit a task with `"externalAgent": "boat"` to use the
-external agent for its implementation role. The operator, reviews, required
-checks and commit still run locally.
+two service credentials. Submit a task to Central with
+`"externalAgent": "boat"` to use the external agent for its implementation role.
+The operator, reviews, required checks and commit still run locally.
 
 Run `node service/verify-external-agent.mjs` after building the service and web
 app. It runs the real service against the fake server, including a forced exit
@@ -552,6 +556,10 @@ before and after each external call takes effect. Pass part of a scenario name t
 run only the matching scenarios. On Linux, set `LAPSPAN_FOREGROUND_BASH`,
 `LAPSPAN_FOREGROUND_SHELL_CLOSURE` and `LAPSPAN_BWRAP` to include the required
 check scenario.
+
+Run `node central/verify-external-agent.mjs` with
+`LAPSPAN_TEST_IMPLEMENTATION_DATABASE_URL` set to an isolated loopback PostgreSQL
+database to test the budget, session reports and follow-ups through Central.
 
 ### Central reviews on an issue
 

@@ -6,6 +6,7 @@ pub enum NextStep {
     Answer,
     RaiseBudget,
     FixRuntime,
+    CheckCleanup,
     DecideAfterFailure,
     SubmitPlan,
     RevisePlan,
@@ -32,10 +33,14 @@ pub struct Implementation {
     pub needs_executor: bool,
     pub executor_configured: bool,
     pub settled: bool,
+    pub cleanup_incomplete: bool,
 }
 
 impl Implementation {
     pub fn next_step(&self) -> Option<NextStep> {
+        if self.cleanup_incomplete {
+            return Some(NextStep::CheckCleanup);
+        }
         if self.cancel_requested {
             return None;
         }

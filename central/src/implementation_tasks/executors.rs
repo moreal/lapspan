@@ -42,7 +42,7 @@ pub(crate) async fn presence<Q>(
     let pool = central.reviews.pool();
     crate::workspace::require_project(pool, &project).await?;
     let configured = central.implementation_executors.0.get(&project);
-    let active = sqlx::query_as::<_, (Option<i64>, bool, Option<sqlx::types::Json<serde_json::Value>>)>(
+    let active = sqlx::query_as::<_, (Option<i64>, bool, Option<sqlx::types::Json<serde_json::Value>>, Option<sqlx::types::Json<serde_json::Value>>)>(
         "WITH active_grant AS (
             SELECT $1::text AS project,$2::text AS executor_id,$3::bytea AS credential_digest WHERE $2 IS NOT NULL
             UNION ALL
@@ -52,7 +52,8 @@ pub(crate) async fn presence<Q>(
                 COALESCE(binding.last_poll_at > statement_timestamp()-$4 * interval '1 second',false),
                 CASE WHEN checkup.project IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
                     'outcome',checkup.outcome,'reason',checkup.reason,
-                    'checkedAtMs',(extract(epoch FROM checkup.checked_at)*1000)::bigint)) END
+                    'checkedAtMs',(extract(epoch FROM checkup.checked_at)*1000)::bigint)) END,
+                binding.external_agent
          FROM active_grant
          LEFT JOIN pika_implementation_executor_bindings binding USING (project,executor_id)
          LEFT JOIN pika_implementation_executor_model_checks checkup
@@ -62,11 +63,14 @@ pub(crate) async fn presence<Q>(
         .bind(configured.map(|executor| executor.credential.as_slice()))
         .bind(POLL_WINDOW_SECONDS).fetch_optional(pool).await?;
     let configured = active.is_some();
-    let (last_poll, fresh, model_check) = active.unwrap_or_default();
+    let (last_poll, fresh, model_check, external_agent) = active.unwrap_or_default();
     let state = presence_state(configured, last_poll.is_some(), fresh);
     let mut result = json!({"state":state,"lastPollAtMs":last_poll});
     if let Some(sqlx::types::Json(check)) = model_check {
         result["modelCheck"] = check;
+    }
+    if let Some(sqlx::types::Json(agent)) = external_agent {
+        result["externalAgent"] = agent;
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
 }
