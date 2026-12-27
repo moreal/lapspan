@@ -267,6 +267,7 @@ export function ImplementationAttempts(props: {
 function eventContent(event: ProgressEvent, executionAttempts: () => readonly ImplementationAttempt[] | undefined, sessionLink?: SessionLink) {
   switch (event.kind) {
     case "answer_accepted": return <span>Answer accepted</span>;
+    case "follow_up_accepted": return <span>Instruction accepted</span>;
     case "cancellation_requested": return <span>Cancellation requested</span>;
     case "review_progress": return <>
       <span>Review progress</span>

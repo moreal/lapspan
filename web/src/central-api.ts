@@ -5,6 +5,11 @@ import {
   type VerificationEvidence, type VerificationReport,
 } from "./api";
 import { isBudgetHold, type BudgetHold } from "./budget";
+import {
+  isExternalAgentPlan, isExternalFollowUp, isExternalSession, isProjectExternalSession,
+  type ExternalAgentPlan, type ExternalFollowUp, type ExternalSession,
+} from "./external-agent";
+import type { ImplementationRepair, ImplementationReviewRound } from "./patterns/review-timeline";
 import { isInputArtifactReference, sha256Hex, type InputArtifact, type InputArtifactReference } from "./input-artifacts";
 import { detail, isReviewIdentifier, isTaskQuestion, record, reviewConversation, summary, type ReviewDetail, type ReviewSummary, type TaskQuestion } from "./issue-reviews";
 import type { LoadReviewConversation } from "./review-conversation";
@@ -64,7 +69,7 @@ export interface IssueRelation extends IssueReference {
 export type ProjectExecutorPresence = (
   | { state: "unconfigured" | "awaiting_connection"; lastPollAtMs: null }
   | { state: "online" | "stale"; lastPollAtMs: number }
-) & { modelCheck?: ModelCheck };
+) & { modelCheck?: ModelCheck; externalAgent?: ExternalAgentPlan };
 const modelCheckReasons = ["configuration", "credentials", "access_denied", "rate_limited", "unavailable", "invalid_response"] as const;
 export type ModelCheckReason = typeof modelCheckReasons[number];
 type ModelCheck = { checkedAtMs: number } & (
@@ -236,6 +241,7 @@ export interface ImplementationTaskRequest extends TaskSubmission {
   criteria?: string[];
   inputArtifacts?: InputArtifact[];
   followUpTaskId?: string;
+  externalAgent?: ExternalAgentPlan["backend"];
 }
 export interface TaskPage<T> { tasks: T[]; nextCursor: string | null }
 
@@ -257,7 +263,7 @@ export interface WorkspaceTask {
   createdAtMs: number;
 }
 
-export const nextSteps = ["answer", "raise_budget", "fix_runtime", "decide_after_failure", "submit_plan", "revise_plan"] as const;
+export const nextSteps = ["answer", "raise_budget", "fix_runtime", "decide_after_failure", "submit_plan", "revise_plan", "check_cleanup"] as const;
 export type NextStep = (typeof nextSteps)[number];
 
 interface AttentionFacts {
@@ -399,7 +405,7 @@ type ImplementationEvent = {
   phase: string;
   state: TaskState;
 } & (
-  | { kind: "phase" | "answer_accepted" | "cancellation_requested" | "implementation_tool" }
+  | { kind: "phase" | "answer_accepted" | "cancellation_requested" | "follow_up_accepted" | "implementation_tool" }
   | { kind: "review_progress"; resultsCompleted: number; resultsFailed: number }
   | { kind: "verification_progress"; verification: VerificationEvidence }
   | { kind: "implementation_attempt"; attempt: ImplementationAttemptEvent }
@@ -426,7 +432,7 @@ interface ExecutionInstructions {
 
 type ImplementationReference = Pick<ImplementationTask, "id" | "outcome" | "state">;
 
-const executorTaskFeatures = ["skills", "sandbox", "followUp"] as const;
+const executorTaskFeatures = ["skills", "sandbox", "followUp", "externalAgent"] as const;
 export type ExecutorTaskFeature = (typeof executorTaskFeatures)[number];
 type ImplementationQueueBlock = { reason: "prerequisites" | "shared_capacity" | "implementation_capacity" | "executor_model_check_failed" } |
   { reason: "executor_upgrade"; features: ExecutorTaskFeature[] };
@@ -458,6 +464,10 @@ export interface ImplementationDetail extends ImplementationTask {
   activeSessions?: ActiveImplementationSession[];
   implementationReviewPlan?: ImplementationReviewPlan | null;
   implementationReviews?: ImplementationReview[] | null;
+  implementationReviewRounds?: ImplementationReviewRound[];
+  implementationRepair?: ImplementationRepair | null;
+  externalSessions?: ExternalSession[];
+  externalFollowUps?: ExternalFollowUp[];
   remoteReview?: RemoteReview | null;
   error?: unknown;
 }
@@ -841,6 +851,7 @@ function parseImplementationEvent(value: unknown): ImplementationEvent {
       return { ...base, kind: value.kind, verification: decode(value.verification, isVerificationEvidence) };
     case "answer_accepted":
     case "cancellation_requested":
+    case "follow_up_accepted":
     case "implementation_tool":
       return { ...base, kind: value.kind };
     default:
@@ -894,6 +905,18 @@ const isImplementationQueueBlock = (value: unknown): value is ImplementationQueu
     Array.isArray(value.features) && value.features.length > 0 &&
     value.features.every((feature) => executorTaskFeatures.some((known) => known === feature)));
 
+const isSha256 = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+
+const isImplementationReviewRound = (value: unknown): value is ImplementationReviewRound =>
+  record(value) && isNatural(value.round) && isSha256(value.patchSha256) && typeof value.resultTree === "string" &&
+  typeof value.implementationSummary === "string" && Array.isArray(value.reviews) && value.reviews.every(isImplementationReview) &&
+  (value.failedCheck === undefined || typeof value.failedCheck === "string") && isTimestamp(value.repairedAtMs);
+
+const isImplementationRepair = (value: unknown): value is ImplementationRepair =>
+  record(value) && isNatural(value.round) && isSha256(value.previousPatchSha256) &&
+  Array.isArray(value.feedback) && value.feedback.every(isImplementationReview) &&
+  (value.failedCheck === undefined || typeof value.failedCheck === "string");
+
 const isImplementationDetail = (value: unknown): value is ObservedImplementationDetail =>
   record(value) && typeof value.project === "string" && typeof value.issueId === "string" &&
   (value.dispatched === undefined || typeof value.dispatched === "boolean") &&
@@ -924,6 +947,11 @@ const isImplementationDetail = (value: unknown): value is ObservedImplementation
     value.activeSessions.length <= 64 && value.activeSessions.every(isActiveImplementationSession)) &&
   (value.implementationReviewPlan == null || isImplementationReviewPlan(value.implementationReviewPlan)) &&
   (value.implementationReviews == null || Array.isArray(value.implementationReviews) && value.implementationReviews.every(isImplementationReview)) &&
+  (value.implementationReviewRounds === undefined || Array.isArray(value.implementationReviewRounds) &&
+    value.implementationReviewRounds.every(isImplementationReviewRound)) &&
+  (value.implementationRepair == null || isImplementationRepair(value.implementationRepair)) &&
+  (value.externalSessions === undefined || Array.isArray(value.externalSessions) && value.externalSessions.every(isExternalSession)) &&
+  (value.externalFollowUps === undefined || Array.isArray(value.externalFollowUps) && value.externalFollowUps.every(isExternalFollowUp)) &&
   (value.remoteReview == null || isRemoteReview(value.remoteReview)) &&
   isImplementationTask(value);
 
@@ -1112,11 +1140,14 @@ export function centralClient(token?: string) {
     executorPresence: async (project: string): Promise<ProjectExecutorPresence> => {
       const value = decode(await request(`${projectPath(project)}/executor`), record);
       const { state, lastPollAtMs, modelCheck } = value;
+      const externalAgent = value.externalAgent ? decode(value.externalAgent, isExternalAgentPlan) : undefined;
       if (modelCheck !== undefined && !isModelCheck(modelCheck)) throw new Error("Central returned an unexpected model check.");
       if ((state === "unconfigured" || state === "awaiting_connection") && lastPollAtMs === null) return { state, lastPollAtMs, modelCheck };
-      if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs, modelCheck };
+      if ((state === "online" || state === "stale") && isTimestamp(lastPollAtMs)) return { state, lastPollAtMs, modelCheck, externalAgent };
       throw new Error("Central returned an unexpected executor status.");
     },
+    externalSessions: async (project: string) =>
+      list(decode(await request(`${projectPath(project)}/external-sessions`), record).sessions, isProjectExternalSession),
     executorGrant: async (project: string, signal?: AbortSignal) => {
       const result = await request(`${projectPath(project)}/executor/grant`, "GET", undefined, signal);
       if (result === null) return null;
@@ -1392,6 +1423,8 @@ export function centralClient(token?: string) {
       parseImplementationDetail(await request("/v1/tasks", "POST", submission)),
     answerImplementation: async (id: string, questionId: string, answer: string) =>
       parseImplementationDetail(await request(`${taskPath(id)}/answer`, "POST", { questionId, answer })),
+    instructImplementation: async (id: string, requestId: string, message: string) =>
+      parseImplementationDetail(await request(`${taskPath(id)}/follow-up`, "POST", { requestId, message })),
     cancelImplementation: async (id: string) =>
       parseImplementationDetail(await request(`${taskPath(id)}/cancel`, "POST")),
     taskGroups: async () => list(decode(await request(taskGroupsPath), record).items, isTaskGroup),

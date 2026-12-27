@@ -8,6 +8,7 @@ export interface ImplementationReviewRound {
   resultTree: string;
   implementationSummary: string;
   reviews: ImplementationReview[];
+  failedCheck?: string;
   repairedAtMs: number;
 }
 
@@ -15,6 +16,12 @@ export interface ImplementationRepair {
   round: number;
   previousPatchSha256: string;
   feedback: ImplementationReview[];
+  failedCheck?: string;
+}
+
+function repairSource({ feedback, failedCheck }: ImplementationRepair) {
+  if (failedCheck) return `the failed ${failedCheck} check`;
+  return feedback.length === 1 ? "1 requested change" : `${feedback.length} requested changes`;
 }
 
 export function ReviewTimeline(props: {
@@ -29,7 +36,7 @@ export function ReviewTimeline(props: {
       <For each={props.rounds}>{(round) => <li>
         <div class="pattern-review-marker" aria-hidden="true" />
         <article>
-          <header><Text as="strong" role="label">Candidate {round.round}</Text><Status phase="failed" label="Changes requested" /></header>
+          <header><Text as="strong" role="label">Candidate {round.round}</Text><Status phase="failed" label={round.failedCheck ? "Check failed" : "Changes requested"} /></header>
           <Text>{round.implementationSummary}</Text>
           <Text role="code" tone="secondary">{round.patchSha256}</Text>
           <ul>
@@ -38,6 +45,7 @@ export function ReviewTimeline(props: {
                 label={`${review.focus === "correctness" ? "Correctness" : "Tests"}: ${review.approved ? "Approved" : "Changes requested"}`} />
               <Text>{review.reason}</Text>
             </li>}</For>
+            <Show when={round.failedCheck}>{(check) => <li><Status phase="failed" label={`Required check: ${check()}`} /></li>}</Show>
           </ul>
         </article>
       </li>}</For>
@@ -45,7 +53,7 @@ export function ReviewTimeline(props: {
         <div class="pattern-review-marker" aria-hidden="true" />
         <article>
           <header><Text as="strong" role="label">Repair {repair().round}</Text><Status phase="running" label="Applying feedback" /></header>
-          <Text tone="secondary">A new candidate is being prepared from {repair().feedback.length} requested changes.</Text>
+          <Text tone="secondary">A new candidate is being prepared from {repairSource(repair())}.</Text>
         </article>
       </li>}</Show>
     </ol>

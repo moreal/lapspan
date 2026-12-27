@@ -55,6 +55,7 @@ phase. **Needs attention** lists every item with such a step.
 | Connect an executor or worker | Needs runtime setup | Runtime |
 | Decide after a failure | Failed, needs a decision / Partial results, needs a decision | The task |
 | Submit a research plan | Plan ready to submit | The research session |
+| Check a cloud session that is not removed | Cleanup incomplete | The implementation task |
 | Change a research plan | Plan needs changes | The research session or experiment |
 
 Questions come first, then work that is stopped, then finished work that needs

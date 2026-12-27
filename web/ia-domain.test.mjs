@@ -70,7 +70,7 @@ test("a finished or cancelling task never accepts an answer or another cancellat
 });
 
 test("known gaps between the screens and Central are listed", () => {
-  const found = Object.entries(subjects).filter(([, subject]) => !subject.proposed)
+  const found = Object.entries(subjects)
     .flatMap(([id, subject]) => gaps(subject).map(({ action, refused, hidden }) =>
       `${id}.${action} ${[refused && "refused", hidden && "hidden"].filter(Boolean).join("+")}`));
   assert.deepEqual(found, ["implementation.follow_up refused",
@@ -92,7 +92,7 @@ test("the modeled status names match the workspace", () => {
 
 test("the inbox opens the page that resolves each step directly", () => {
   const steps = stepsFromInbox();
-  assert.equal(steps.length, 11);
+  assert.equal(steps.length, 12);
   for (const { subject, step, costs } of steps) for (const cost of costs) assert.ok(cost <= 1, `${subject} ${step}: ${cost}`);
 });
 

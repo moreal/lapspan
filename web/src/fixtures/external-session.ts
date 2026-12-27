@@ -1,0 +1,36 @@
+import type { ProjectExternalSession } from "../external-agent";
+
+const start = 1_796_449_200_000;
+
+export const catalogExternalSession: ProjectExternalSession = {
+  id: "a18c281cb754368d1a4553ba1123075c",
+  taskId: "implementation-catalog-142",
+  issueId: "issue-catalog-142",
+  issueKey: "LAP-142",
+  title: "Migrate the implementation conversation to shared product patterns.",
+  attempt: 2,
+  start: "repair",
+  backend: "boat",
+  agent: "pi",
+  model: "openrouter:example/model",
+  networkHosts: ["openrouter.ai"],
+  runMs: 3_600_000,
+  modelLimitNanoUsd: "5000000000",
+  sandboxLimitNanoUsd: "1000000000",
+  reservedNanoUsd: "6000000000",
+  capabilities: { followUp: { support: "native" } },
+  baseRevision: "ba88a44ec159ebcc80fa62066684539053ce89f2",
+  step: "running",
+  outcome: null,
+  settled: false,
+  sandboxId: "bx_catalog",
+  createdAtMs: start,
+  startedAtMs: start + 60_000,
+  deadlineAtMs: start + 3_660_000,
+  modelCostNanoUsd: "1240000000",
+  sandboxCostNanoUsd: null,
+  artifacts: [],
+  lastError: null,
+  retryAtMs: null,
+  cleanupIncomplete: false,
+};

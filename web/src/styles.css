@@ -881,6 +881,19 @@ form { display: grid; gap: var(--scale-space-5); }
   font-weight: var(--scale-font-weight-bold);
   overflow-wrap: anywhere;
 }
+.external-session { display: grid; gap: var(--scale-space-3); margin-block: var(--scale-space-3) var(--scale-space-6); }
+.external-session .budget-grid { margin-block: 0; }
+.external-session .status-row { flex-wrap: wrap; }
+@media (min-width: 48rem) { .external-session .status-row > a { margin-inline-start: auto; } }
+.central-workspace .external-session details > summary { margin-block: 0; }
+.central-workspace .external-session details { margin-block: 0; padding-block: 0; }
+.external-session-inventory { margin-block: var(--scale-space-8); }
+.external-session-inventory td { white-space: nowrap; }
+.external-session-inventory th:not(.numeric) { text-align: start; }
+.external-session-message { display: flex; flex-wrap: wrap; align-items: end; gap: var(--scale-space-2); }
+.external-session-message > .ui-field { flex: 1 1 16rem; }
+.external-session-instructions { display: grid; gap: var(--scale-space-2); margin: 0; padding: 0; list-style: none; }
+.external-session-instructions li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--scale-space-1) var(--scale-space-4); overflow-wrap: anywhere; }
 .budget-run { margin: calc(-1 * var(--scale-space-1)) 0 var(--scale-space-2); color: var(--color-fg-secondary); overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .budget-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

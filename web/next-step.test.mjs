@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { attentionAction, attentionDetailLink, stepLabel, taskStatus } from "./src/next-step.ts";
 
-const nextSteps = ["answer", "raise_budget", "fix_runtime", "decide_after_failure", "submit_plan", "revise_plan"];
+const nextSteps = ["answer", "raise_budget", "fix_runtime", "decide_after_failure", "submit_plan", "revise_plan", "check_cleanup"];
 const base = { id: "item", project: "lapspan", projectName: "Lapspan", title: "Title", phase: "queued", atMs: 1 };
 const task = { kind: "implementation", state: "failed", phase: "failed", cancelRequested: false };
 
