@@ -109,6 +109,21 @@ pub trait Store: Send + Sync {
         succeeded: bool,
         at_ms: u64,
     ) -> Outcome<()>;
+    fn attempt_running(&self, session: &str) -> Outcome<bool>;
+    fn start_external_session(&self, run: &Value, record: &Value) -> Outcome<()>;
+    fn save_external_session(&self, id: &str, step: &Value, record: &Value) -> Outcome<()>;
+    fn external_sessions(&self, run_id: &str) -> Outcome<Vec<Value>>;
+    fn open_external_sessions(&self) -> Outcome<Vec<Value>>;
+    fn add_external_follow_up(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        message: &str,
+        at_ms: u64,
+    ) -> Outcome<bool>;
+    fn external_follow_ups(&self, run_id: &str) -> Outcome<Vec<Value>>;
+    fn save_external_follow_up(&self, run_id: &str, request_id: &str, state: &Value)
+    -> Outcome<()>;
     fn operator_checkpoint(&self, _operator_id: &str) -> Outcome<Option<OperatorCheckpoint>> {
         Err("Project storage does not support Pi operator checkpoints".into())
     }
@@ -174,7 +189,8 @@ impl SqliteStore {
         self.query(&format!(
             "UPDATE implementation_attempts
              SET state='interrupted', finished_at_ms=max(started_at_ms, {at_ms})
-             WHERE state='running';"
+             WHERE state='running'
+               AND session_id NOT IN (SELECT attempt_session FROM external_sessions);"
         ))?;
         Ok(())
     }
@@ -244,7 +260,9 @@ impl Store for SqliteStore {
 
     fn pending_runs(&self) -> Outcome<Vec<String>> {
         Ok(self.query("SELECT id FROM runs WHERE json_extract(document,'$.phase') IN ('queued','delegated','reviewed')
-             AND json_extract(document,'$.remoteReview.state') IS NOT 'pending' ORDER BY rowid;")?
+             AND json_extract(document,'$.remoteReview.state') IS NOT 'pending'
+             AND NOT EXISTS (SELECT 1 FROM external_sessions WHERE run_id=runs.id AND step<>'released')
+             ORDER BY rowid;")?
             .lines().map(str::to_owned).collect())
     }
 
@@ -413,6 +431,119 @@ impl Store for SqliteStore {
         if changes.trim() != "1" {
             return Err("Run no longer accepts this implementation result".into());
         }
+        Ok(())
+    }
+
+    fn attempt_running(&self, session: &str) -> Outcome<bool> {
+        Ok(!self
+            .query(&format!(
+                "SELECT 1 FROM implementation_attempts WHERE session_id={} AND state='running';",
+                literal(session)
+            ))?
+            .trim()
+            .is_empty())
+    }
+
+    fn start_external_session(&self, run: &Value, record: &Value) -> Outcome<()> {
+        let field = |value: &Value| -> Outcome<String> {
+            Ok(literal(value.as_str().ok_or("Invalid external session")?))
+        };
+        let run_id = field(&record["runId"])?;
+        let id = field(&record["id"])?;
+        let attempt = field(&record["attemptSession"])?;
+        let step = field(&record["session"]["step"])?;
+        let at_ms = record["createdAtMs"]
+            .as_u64()
+            .ok_or("Invalid external session")?;
+        let changes = self.query(&format!(
+            "BEGIN IMMEDIATE;
+             UPDATE runs SET document={document} WHERE id={run_id}
+               AND json_extract(document,'$.kind')='implementation'
+               AND json_extract(document,'$.phase')='delegated';
+             INSERT INTO external_sessions(id, run_id, attempt_session, step, document)
+             SELECT {id}, {run_id}, {attempt}, {step}, {record} WHERE changes()=1;
+             INSERT INTO implementation_attempts(run_id, session_id, role, started_at_ms, state)
+             SELECT {run_id}, {attempt}, 'implementation', {at_ms}, 'running' WHERE changes()=1;
+             SELECT changes();
+             COMMIT;",
+            document = literal(&run.to_string()),
+            record = literal(&record.to_string()),
+        ))?;
+        if changes.trim() != "1" {
+            return Err("Run no longer accepts an external session".into());
+        }
+        Ok(())
+    }
+
+    fn save_external_session(&self, id: &str, step: &Value, record: &Value) -> Outcome<()> {
+        if !self.changed(&format!(
+            "UPDATE external_sessions SET step={}, document={} WHERE id={} AND step<>'released'",
+            literal(step.as_str().ok_or("Invalid external session step")?),
+            literal(&record.to_string()),
+            literal(id)
+        ))? {
+            return Err("The external session was already released".into());
+        }
+        Ok(())
+    }
+
+    fn external_sessions(&self, run_id: &str) -> Outcome<Vec<Value>> {
+        self.documents(&format!(
+            "SELECT document FROM external_sessions WHERE run_id={} ORDER BY rowid;",
+            literal(run_id)
+        ))
+    }
+
+    fn open_external_sessions(&self) -> Outcome<Vec<Value>> {
+        self.documents(
+            "SELECT json_object('record', json(external_sessions.document),
+                 'phase', json_extract(runs.document,'$.phase'))
+             FROM external_sessions JOIN runs ON runs.id=external_sessions.run_id
+             WHERE external_sessions.step<>'released' ORDER BY external_sessions.rowid;",
+        )
+    }
+
+    fn add_external_follow_up(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        message: &str,
+        at_ms: u64,
+    ) -> Outcome<bool> {
+        self.changed(&format!(
+            "INSERT INTO external_follow_ups(run_id, request_id, session_id, message, state, created_at_ms)
+             SELECT session.run_id, {}, session.id, {}, 'pending', {at_ms}
+             FROM external_sessions AS session JOIN runs ON runs.id=session.run_id
+             WHERE session.run_id={} AND session.step='running'
+               AND json_extract(runs.document,'$.phase')='delegated'
+             ON CONFLICT(run_id, request_id) DO NOTHING",
+            literal(request_id),
+            literal(message),
+            literal(run_id)
+        ))
+    }
+
+    fn external_follow_ups(&self, run_id: &str) -> Outcome<Vec<Value>> {
+        self.documents(&format!(
+            "SELECT json_object('requestId',request_id,'sessionId',session_id,'message',message,
+                 'state',state,'createdAtMs',created_at_ms)
+             FROM external_follow_ups WHERE run_id={} ORDER BY rowid;",
+            literal(run_id)
+        ))
+    }
+
+    fn save_external_follow_up(
+        &self,
+        run_id: &str,
+        request_id: &str,
+        state: &Value,
+    ) -> Outcome<()> {
+        self.query(&format!(
+            "UPDATE external_follow_ups SET state={} WHERE run_id={} AND request_id={};",
+            literal(state.as_str().ok_or("Invalid follow-up state")?),
+            literal(run_id),
+            literal(request_id)
+        ))?;
         Ok(())
     }
 
@@ -753,6 +884,24 @@ fn initialize(store: &SqliteStore) -> Outcome<()> {
              ON implementation_attempts(run_id, role, slot_id);
          CREATE UNIQUE INDEX IF NOT EXISTS implementation_attempt_active_scope
              ON implementation_attempts(run_id, role, coalesce(slot_id,'')) WHERE state='running';
+         CREATE TABLE IF NOT EXISTS external_sessions(
+             id TEXT PRIMARY KEY,
+             run_id TEXT NOT NULL REFERENCES runs(id),
+             attempt_session TEXT NOT NULL UNIQUE,
+             step TEXT NOT NULL,
+             document TEXT NOT NULL CHECK(json_valid(document))
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS external_session_open_run
+             ON external_sessions(run_id) WHERE step<>'released';
+         CREATE TABLE IF NOT EXISTS external_follow_ups(
+             run_id TEXT NOT NULL REFERENCES runs(id),
+             request_id TEXT NOT NULL,
+             session_id TEXT NOT NULL REFERENCES external_sessions(id),
+             message TEXT NOT NULL,
+             state TEXT NOT NULL,
+             created_at_ms INTEGER NOT NULL,
+             PRIMARY KEY(run_id, request_id)
+         );
          CREATE TABLE IF NOT EXISTS operator_checkpoints(
              operator_id TEXT PRIMARY KEY CHECK(length(operator_id)=73
                  AND substr(operator_id,1,9)='operator-' AND substr(operator_id,10) NOT GLOB '*[^0-9a-f]*'),

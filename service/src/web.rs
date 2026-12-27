@@ -2,6 +2,7 @@ mod central;
 mod tasks;
 
 use super::Cancellation;
+use super::implementation::external_agent::{self, Config, Driver};
 use super::storage::Store;
 use super::{Outcome, ReviewSubmission, Runtime, advance, checked_json, string, submit, valid_id};
 use crate::unix_ms;
@@ -29,6 +30,7 @@ type ResponseError = (u16, &'static str);
 struct App {
     central: Option<central::Central>,
     trace_viewer: Option<TraceViewer>,
+    external_agent: Option<Config>,
     project: String,
     instance_id: String,
     state: PathBuf,
@@ -139,6 +141,10 @@ impl App {
                         error.downcast_ref::<super::implementation::AgentLimitError>()
                     {
                         limit.to_string()
+                    } else if let Some(unusable) =
+                        error.downcast_ref::<external_agent::UnusableResult>()
+                    {
+                        unusable.to_string()
                     } else {
                         format!("Implementation stopped during {phase}. See service output.")
                     }
@@ -862,7 +868,10 @@ fn stored_run(web: &Web, id: &str) -> Result<Value, ResponseError> {
     }
 }
 
-fn run_response(web: &Web, status: u16, run: Value, task: bool) -> Response {
+fn run_response(web: &Web, status: u16, mut run: Value, task: bool) -> Response {
+    if let Err((status, message)) = attach_external_sessions(&web.app, &mut run) {
+        return error_response(status, message);
+    }
     if task {
         tasks::run_response(status, run, &web.app.project)
     } else {
@@ -1192,6 +1201,20 @@ async fn trace_viewer(State(web): State<Arc<Web>>) -> Response {
     json_response(200, json!({"template": template}))
 }
 
+fn attach_external_sessions(app: &App, run: &mut Value) -> Result<(), ResponseError> {
+    if run["externalAgent"].is_null() {
+        return Ok(());
+    }
+    let sessions = string(run, "id")
+        .and_then(|id| external_agent::views(app.database.as_ref(), &id))
+        .map_err(|error| {
+            eprintln!("load external sessions: {error}");
+            (500, "Could not load external sessions.")
+        })?;
+    run["externalSessions"] = json!(sessions);
+    Ok(())
+}
+
 fn error_response(status: u16, message: &str) -> Response {
     json_response(status, json!({"error":message}))
 }
@@ -1222,10 +1245,13 @@ pub fn serve(
         return Err("build the web assets before starting the service".into());
     }
     let profiles: Value = serde_json::from_slice(&fs::read(profiles)?)?;
+    let project = tasks::configured_project()?;
+    let external_agent = Config::from_env(&project)?;
     let app = Arc::new(App {
+        external_agent,
         central: central::Central::configure()?,
         trace_viewer: TraceViewer::from_env()?,
-        project: tasks::configured_project()?,
+        project,
         instance_id: database.instance_id()?,
         state,
         worker_fence,
@@ -1256,6 +1282,23 @@ pub fn serve(
             }
         }
     });
+    if let Some(config) = &app.external_agent {
+        let driver = Driver::new(config, app.state.clone(), app.instance_id.clone())?;
+        driver.recover(app.database.as_ref())?;
+        let (watched, wake) = (app.clone(), wake.clone());
+        std::thread::spawn(move || {
+            loop {
+                match driver.tick(watched.database.as_ref()) {
+                    Ok(true) => {
+                        let _ = wake.send(());
+                    }
+                    Ok(false) => {}
+                    Err(error) => eprintln!("external sessions: {error}"),
+                }
+                std::thread::sleep(driver.interval());
+            }
+        });
+    }
     let routes = router(Arc::new(Web {
         app,
         wake,

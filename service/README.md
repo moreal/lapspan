@@ -519,6 +519,40 @@ app to verify submission, cursor replay, cancellation, and recovery after
 forcing the service process to exit during a review. The verifier uses a
 temporary checkout and a deterministic runner.
 
+### Run the implementation role on an external cloud agent
+
+This feature is off by default and is still being built. Until Central can
+reserve a budget for external sessions, the service accepts only loopback
+addresses for the two external APIs, so it can run only against the fake server
+in `service/fixtures/fake-boat.mjs`. `central/EXTERNAL-AGENTS.md` describes the
+design.
+
+Set `LAPSPAN_EXTERNAL_AGENT_CONFIG_FILE` to the absolute path of a JSON file:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `project` | The project ID that may send its source out. It must match `LAPSPAN_PROJECT_ID`. | Required |
+| `backend` | `boat` | Required |
+| `model` | `openrouter:<vendor>/<model>` | Required |
+| `boatUrl`, `modelKeysUrl` | API base URLs. The defaults are refused for now. | The public APIs |
+| `allowHosts` | Hosts the sandbox may reach in addition to `openrouter.ai` | `[]` |
+| `denyPaths` | Git path patterns. A baseline that tracks a matching file is refused. | `[]` |
+| `runSeconds` | Time limit for the agent | `3600` |
+| `modelLimitCents`, `sandboxLimitCents` | Cost limits for one session | `500`, `100` |
+
+`LAPSPAN_EXTERNAL_AGENT_BOAT_TOKEN_FILE` and
+`LAPSPAN_EXTERNAL_AGENT_MODEL_KEY_ADMIN_TOKEN_FILE` name private files with the
+two service credentials. Submit a task with `"externalAgent": "boat"` to use the
+external agent for its implementation role. The operator, reviews, required
+checks and commit still run locally.
+
+Run `node service/verify-external-agent.mjs` after building the service and web
+app. It runs the real service against the fake server, including a forced exit
+before and after each external call takes effect. Pass part of a scenario name to
+run only the matching scenarios. On Linux, set `LAPSPAN_FOREGROUND_BASH`,
+`LAPSPAN_FOREGROUND_SHELL_CLOSURE` and `LAPSPAN_BWRAP` to include the required
+check scenario.
+
 ### Central reviews on an issue
 
 Set `LAPSPAN_CENTRAL_URL` to the Central HTTPS origin, `LAPSPAN_CENTRAL_PROJECT` to the

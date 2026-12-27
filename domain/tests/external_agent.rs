@@ -116,6 +116,11 @@ fn successors(world: World) -> Vec<World> {
                     ..settled
                 });
                 next.push(World {
+                    session: world.session.finish(action, Reply::NotSent).unwrap(),
+                    in_flight: None,
+                    ..world
+                });
+                next.push(World {
                     session: world.session.recover(),
                     ..settled
                 });
