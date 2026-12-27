@@ -25,6 +25,11 @@ let
   };
   modelCredentials = [ "model-executor-token:${cfg.modelGateway.executorTokenFile}" ]
     ++ lib.optional (cfg.modelGateway.upstreamTokenFile != null) "model-upstream-token:${cfg.modelGateway.upstreamTokenFile}";
+  externalAgentFile = pkgs.writeText "lapspan-external-agent.json" (builtins.toJSON {
+    inherit (cfg) project;
+    backend = "boat";
+    inherit (cfg.externalAgent) model allowHosts denyPaths runSeconds modelLimitCents sandboxLimitCents;
+  });
   serviceArgs = [
     "${cfg.package}/bin/lapspan-service"
     "serve" "127.0.0.1:${toString cfg.port}"
@@ -184,6 +189,56 @@ in
       default = null;
       description = "Required model gateway for Pi or for implementation tasks assigned by Central.";
     };
+    externalAgent = lib.mkOption {
+      type = lib.types.nullOr (lib.types.submodule {
+        options = {
+          model = lib.mkOption {
+            type = lib.types.strMatching "openrouter:[A-Za-z0-9._:-]+/[A-Za-z0-9/._:-]+";
+            example = "openrouter:vendor/model";
+            description = "OpenRouter model that Pi uses in the cloud sandbox.";
+          };
+          boatTokenFile = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "Runtime file containing the boat API credential.";
+          };
+          modelKeyAdminTokenFile = lib.mkOption {
+            type = lib.types.nonEmptyStr;
+            description = "Runtime file containing the OpenRouter credential that creates and deletes session keys.";
+          };
+          allowHosts = lib.mkOption {
+            type = lib.types.listOf (lib.types.strMatching "[a-z0-9.-]+\\.[a-z0-9-]+");
+            default = [];
+            description = "Hosts the sandbox may reach in addition to openrouter.ai.";
+          };
+          denyPaths = lib.mkOption {
+            type = lib.types.listOf lib.types.nonEmptyStr;
+            default = [];
+            example = [ "secrets/**" ];
+            description = "Git path patterns that must not leave the host. A baseline that tracks a matching file is refused.";
+          };
+          runSeconds = lib.mkOption {
+            type = lib.types.ints.between 1 86400;
+            default = 3600;
+            description = "Time limit for the agent in one session.";
+          };
+          modelLimitCents = lib.mkOption {
+            type = lib.types.ints.between 1 99900;
+            default = 500;
+            description = "Model cost limit for one session in US cents.";
+          };
+          sandboxLimitCents = lib.mkOption {
+            type = lib.types.ints.between 1 99900;
+            default = 100;
+            description = "Sandbox cost reserved for one session in US cents.";
+          };
+        };
+      });
+      default = null;
+      description = ''
+        Allows Central tasks of this project to run their implementation role with Pi on boat.
+        Each session sends the tracked files at the base commit to boat and starts a paid sandbox and model key.
+      '';
+    };
     resources = {
       cpuPercent = lib.mkOption {
         type = lib.types.ints.between 1 100000;
@@ -249,6 +304,12 @@ in
         );
         message = "The model gateway requires an absolute settings file and exactly one runtime model credential outside the Nix store and checkout.";
       }
+      {
+        assertion = cfg.externalAgent == null || (cfg.modelGateway != null
+          && lib.all (file: runtimePath file && separate cfg.checkout file)
+            [ cfg.externalAgent.boatTokenFile cfg.externalAgent.modelKeyAdminTokenFile ]);
+        message = "The external agent requires the model gateway and runtime credentials outside the Nix store and checkout.";
+      }
     ];
 
     systemd.services.lapspan-project-service = {
@@ -278,6 +339,10 @@ in
         LAPSPAN_PROJECT_PI_PROFILES_FILE = cfg.projectPiProfilesFile;
       } // lib.optionalAttrs (cfg.projectPiToolchains != {}) {
         LAPSPAN_PROJECT_PI_TOOLCHAINS_FILE = toString projectPiToolchainsFile;
+      } // lib.optionalAttrs (cfg.externalAgent != null) {
+        LAPSPAN_EXTERNAL_AGENT_CONFIG_FILE = toString externalAgentFile;
+        LAPSPAN_EXTERNAL_AGENT_BOAT_TOKEN_FILE = "%d/external-agent-boat-token";
+        LAPSPAN_EXTERNAL_AGENT_MODEL_KEY_ADMIN_TOKEN_FILE = "%d/external-agent-model-key-admin-token";
       } // modelEnvironment;
 
       preStart = lib.optionalString (!cfg.projectPiResourceLimits) ''
@@ -313,7 +378,10 @@ in
         Delegate = "cpu memory pids";
         DelegateSubgroup = "daemon";
       } // lib.optionalAttrs (cfg.modelGateway != null) {
-        LoadCredential = modelCredentials;
+        LoadCredential = modelCredentials ++ lib.optionals (cfg.externalAgent != null) [
+          "external-agent-boat-token:${cfg.externalAgent.boatTokenFile}"
+          "external-agent-model-key-admin-token:${cfg.externalAgent.modelKeyAdminTokenFile}"
+        ];
       };
     };
 

@@ -800,6 +800,44 @@ cancelled attempts appear under the same swarm trace.
 nix build .#checks.x86_64-linux.device-cancel-vm
 ```
 
+### External cloud agent for implementation tasks
+
+A project can let Central tasks run their implementation role with Pi in a boat
+sandbox. This is off by default. Each session sends all files tracked at the base
+commit to boat, and the model provider receives the code the agent reads. Reviews,
+required checks and the commit stay on this host.
+
+```nix
+services.lapspan.project-service.externalAgent = {
+  model = "openrouter:<vendor>/<model>";
+  boatTokenFile = "/run/secrets/lapspan-app-boat";
+  modelKeyAdminTokenFile = "/run/secrets/lapspan-app-openrouter-keys";
+  denyPaths = [ "secrets/**" ];
+};
+```
+
+It requires `modelGateway`, because Central reserves $6.00 for each session by
+default before anything is created. Change `modelLimitCents` and
+`sandboxLimitCents` to reserve a different amount. Create a boat API key that may
+manage sandboxes and network rules, and an OpenRouter management key. Neither is
+passed to the sandbox, which gets its own model key with the session limit.
+
+To turn it on:
+
+1. Deploy Central first, then the project service and project executor.
+2. Run the [one-time trial](../service/README.md#try-the-real-services-once) with
+   the same credentials and model.
+3. Set the project's budget in Central, then set `externalAgent` and deploy.
+4. Open the project's **Runtime** page and check that **Cloud sessions** appears.
+
+To turn it off or roll back, finish or cancel the running tasks and wait until
+**Cloud sessions** shows none that is running or cleaning up. Then remove
+`externalAgent`. The service needs its credentials to remove a session, so
+removing them earlier can leave a sandbox that still adds cost. If **Needs
+attention** shows **Cleanup incomplete**, open the task to see the sandbox ID and
+the last error, and remove the sandbox in the boat console if the retries keep
+failing.
+
 ### Re-enroll a revoked Device
 
 Keep the same Device ID and preserve the configured systemd state directory.
