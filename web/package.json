@@ -40,6 +40,7 @@
     "vitest": "5.1.2"
   },
   "resolutions": {
+    "babel-plugin-jsx-dom-expressions/parse5": "^8.1.1",
     "node-gyp/tar": "^8.0.0"
   },
   "packageManager": "yarn@4.14.1"
