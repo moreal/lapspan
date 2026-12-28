@@ -43,7 +43,7 @@ test("the CLI returns the Pi result as a JSON document", async () => {
     version: 1,
     ok: true,
     role: "reviewer",
-    piVersion: "1.7.0",
+    piVersion: "1.12.0",
     skills: ["review-evidence"],
     tools: ["read"],
     toolCalls: [{ name: "read", ok: true }],

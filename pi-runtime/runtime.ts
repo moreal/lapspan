@@ -151,7 +151,7 @@ async function readRole(role: Role) {
 }
 
 const sdkPackage = "@earendil-works/pi-coding-agent";
-const expectedPiVersion = "1.7.0";
+const expectedPiVersion = "1.12.0";
 const fixtureProvider = "lapspan-fixture";
 const fixtureModel = "skill-reader";
 const zeroUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };

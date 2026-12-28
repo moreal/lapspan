@@ -2,7 +2,7 @@
 
 The Rust command stores a run in SQLite and advances one persisted phase per invocation. A Pi orchestrator requests two reviews. Embedded Hatchet dispatches them to two workers on one logical Device. Each worker reads a hash-checked copy of the patch inside a macOS sandbox. A new Pi orchestrator turn receives both reports and commits the final review.
 
-Run from the repository root on macOS. Use a standalone Node.js 22.19+ binary, Pi SDK 1.7.0, Rust, and the system sqlite3. Invoke the verifier with that binary. The sandbox grants read access to the declared runtime and SDK directories, so a Homebrew Node linked to other packages can fail at startup. Run from an environment that permits applying a macOS sandbox policy.
+Run from the repository root on macOS. Use a standalone Node.js 22.19+ binary, Pi SDK 1.12.0, Rust, and the system sqlite3. Invoke the verifier with that binary. The sandbox grants read access to the declared runtime and SDK directories, so a Homebrew Node linked to other packages can fail at startup. Run from an environment that permits applying a macOS sandbox policy.
 
 ```sh
 nix develop

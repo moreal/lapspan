@@ -139,7 +139,7 @@ try {
     const output = job.attempts[0].output;
     assert.equal(output.revision, revision);
     assert.equal(output.artifactSha256, job.job.input.artifact.sha256);
-    assert.equal(output.piVersion, "1.7.0");
+    assert.equal(output.piVersion, "1.12.0");
     assert.equal(output.usage.source, "fixture");
     assert.equal(output.report.profile, name);
     assert.equal(output.report.evidence[0].file, "src/settings.rs");
