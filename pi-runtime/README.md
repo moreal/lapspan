@@ -1,6 +1,6 @@
 # 헤드리스 Pi 실행 검증
 
-저장소 루트에서 Nix 개발 셸을 열고 Yarn으로 Pi SDK 1.7.0을 설치한다.
+저장소 루트에서 Nix 개발 셸을 열고 Yarn으로 Pi SDK 1.12.0을 설치한다.
 
 ```sh
 nix develop
@@ -8,7 +8,7 @@ yarn --cwd pi-runtime install --immutable
 yarn --cwd pi-runtime test
 ```
 
-Homebrew로 설치한 Pi SDK 1.7.0을 쓰려면 설치 대신 다음 명령을 실행한다.
+Homebrew로 설치한 Pi SDK 1.12.0을 쓰려면 설치 대신 다음 명령을 실행한다.
 
 ```sh
 export PI_SDK_DIR="$(brew --prefix pi-coding-agent)/libexec/lib/node_modules/@earendil-works/pi-coding-agent"

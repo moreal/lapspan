@@ -38,7 +38,7 @@ test("the Device runner returns revision-bound evidence from a real Pi session",
   assert.equal(result.revision, revision);
   assert.equal(result.artifactSha256, createHash("sha256").update(artifact).digest("hex"));
   assert.equal("sourceSnapshotSha256" in result, false);
-  assert.equal(result.piVersion, "1.7.0");
+  assert.equal(result.piVersion, "1.12.0");
   assert.ok(result.sessionId);
   assert.deepEqual(result.toolCalls, [{ name: "review_patch", ok: true }]);
   assert.equal(result.usage.source, "fixture");

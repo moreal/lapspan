@@ -197,7 +197,7 @@
           yarn = pkgs.yarn-berry_4-fetcher;
           yarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./pi-runtime/yarn.lock;
-            hash = "sha256-sGts9YKUAUjMqEw9Vtf7xmGFVEJXQ8lDVWxxM958llM=";
+            hash = "sha256-UcwupP1RfvaVvrJHDh1o05EdjcIzZKW53mv6L6jd+5I=";
           };
           runtimeFor = { nodejs, piSdkVersion }:
             assert package.dependencies."@earendil-works/pi-coding-agent" == piSdkVersion;
