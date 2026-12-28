@@ -281,7 +281,7 @@
           webYarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./web/yarn.lock;
             missingHashes = ./web/missing-hashes.json;
-            hash = "sha256-3drT2R8bZGYvQsvaGa/toHT5NCCMrSs0HSBpVnE6Xes=";
+            hash = "sha256-8e4891lTIrAMQzpJYqEv6oUHZqLeE2FSn7Z5LfhFCow=";
           };
           webAssets = pkgs.stdenvNoCC.mkDerivation {
             pname = "lapspan-web";
