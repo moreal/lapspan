@@ -197,7 +197,7 @@
           yarn = pkgs.yarn-berry_4-fetcher;
           yarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./pi-runtime/yarn.lock;
-            hash = "sha256-UcwupP1RfvaVvrJHDh1o05EdjcIzZKW53mv6L6jd+5I=";
+            hash = "sha256-VOkDawCsKs/rriL3daKiqeScBFPUKbh7KLatofhZjqY=";
           };
           runtimeFor = { nodejs, piSdkVersion }:
             assert package.dependencies."@earendil-works/pi-coding-agent" == piSdkVersion;
@@ -281,7 +281,7 @@
           webYarnOfflineCache = yarn.fetchYarnBerryDeps {
             yarnLock = ./web/yarn.lock;
             missingHashes = ./web/missing-hashes.json;
-            hash = "sha256-8e4891lTIrAMQzpJYqEv6oUHZqLeE2FSn7Z5LfhFCow=";
+            hash = "sha256-CY5YrmtjjLXLofqyvSpgGO/dI65wENSUsVIo64MwELs=";
           };
           webAssets = pkgs.stdenvNoCC.mkDerivation {
             pname = "lapspan-web";
